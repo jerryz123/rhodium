@@ -237,18 +237,12 @@ void stimulus() {
     CHECK(sequencing);
     drain();
     clear();
-    // One descriptor per cycle, across both queue pointers and owner-ring wrap.
-    for (int n = 0; n < 16; n++) {
-      instruction = move_insn(n + 8, 1);
-      scalar = ((n)&low_mask(64));
-      vl = 1;
-      vtype = 24;
-      request_valid = 1;
-      tick();
-      CHECK(accepted);
-    }
-    request_valid = 0;
+    // Keep offering descriptors across queue and owner-ring wrap, holding each
+    // offer until the available credit permits a transfer.
+    for (int n = 0; n < 16; ++n)
+      launch(move_insn(n + 8, 1), n, 1, 24);
     drain();
+    CHECK(completions == 16);
 
     // An uncertified indexed store replaces the older compute on its tail read,
     // then sequences before the final arithmetic write, not after whole drain.
@@ -394,20 +388,27 @@ void stimulus() {
     request_valid = 0;
     drain();
 
-    // The checker can probe a store while the older compute descriptor still
-    // waits for dispatch. The store barrier covers both checking and sequencing.
+    // A queued store blocks younger admission before it reaches the head and
+    // can probe its memory range.
     clear();
     launch(move_insn(8, 1), UINT64_C(16), 16, 27);
     launch(move_insn(16, 2), UINT64_C(32), 16, 27);
     launch(memory_insn(24, 1), UINT64_C(768), 2, 24);
     settle();
     CHECK(stores_pending && !loads_pending && certification_pending &&
-          precheck_out.prequest.pvalid);
+          !request_ready);
     // Live input changes must not alter the captured memory range or its PC.
     instruction = move_insn(4, 7);
     scalar = UINT64_C(57005);
     vl = 1;
     vtype = 0;
+    settle();
+    while (!precheck_out.prequest.pvalid) {
+      tick();
+      settle();
+      CHECK(stores_pending && !loads_pending && certification_pending &&
+            !request_ready);
+    }
     certify(UINT64_C(768), UINT64_C(783), 0);
     CHECK(certification_pending);
     drain();

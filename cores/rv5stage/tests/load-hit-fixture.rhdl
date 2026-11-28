@@ -37,7 +37,7 @@ sync_circuit RV5StageLoadHit(~vector: vector_profile :: VectorProfile = DefaultV
   output(demand_attempt, demand_fire, cache_fire): Bool
   output cache_address: Bits(64)
   inst core(RV5StageCoreFixture(RV5StageConfig(~xlen: XLen.X64, ~extensions: RV5StageExtensions(~floating_point: FloatingPointProfile.D), ~mmu_mode: RiscvMmuType.Sv39, ~vector: vector_profile, ~vector_length: vlen, ~vector_completion_slots: vector_completion_slots), ~reset_address: 0, ~vector_translation: #true))
-  inst mmu(RV5StageMmu(XLen.X64, RiscvMmuType.Sv39, test_rv5stage_uncached_config.physical_map, ~vector_completion_slots: vector_completion_slots))
+  inst mmu(RV5StageMmu(XLen.X64, RiscvMmuType.Sv39, test_rv5stage_uncached_config.physical_map, ~vector_completion_slots: vector_completion_slots, ~retirement_owned: #true))
   inst router(RV5StageMemoryRouter(XLen.X64, test_rv5stage_uncached_config.physical_map, ~vector_completion_slots: vector_completion_slots))
   inst data_port_arbiter(RV5StageDataPortArbiter(XLen.X64, vector_completion_slots))
   inst cache(L1DCache(XLen.X64, CacheConfig(32, 2), ~chi: test_rv5stage_uncached_config, ~context: RV5StageMemoryContext(vector_completion_slots)))
