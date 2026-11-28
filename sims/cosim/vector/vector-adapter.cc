@@ -135,9 +135,10 @@ void VectorAdapter::resolve(observation::Collector& collector, Word instance, Ha
       flags = flags.value_or(0) | r.flags;
     }
   }
-  auto transfers = [&](const auto& rows) {
+  auto transfers = [&](const auto& rows, const RowRequest& request) {
     std::optional<Word> first_lane;
     for (const auto& [chunk, r] : rows) {
+      require(request.owner == r.owner && request.store == r.store, "distributed row transfer does not match request");
       require(chunk * 64 < dlen && r.byte_mask < 256, "invalid distributed memory chunk");
       const auto& instruction = owner(hart, r.owner);
       const auto eew = instruction.eew;
@@ -163,12 +164,27 @@ void VectorAdapter::resolve(observation::Collector& collector, Word instance, Ha
         const Word byte = (r.data >> (8*b)) & 255;
         const Word access = r.singleton ? (offset >> eew) * instruction.fields + field : offset >> eew;
         emit(r.owner, MemoryEffect{access, offset & ((Word{1} << eew) - 1), r.store ? AccessKind::Store : AccessKind::Load,
-             (r.va + i) & address_mask, true, r.pa + i, 1, !r.store, bool(r.store), r.store ? 0 : byte, r.store ? byte : 0, AccessResult::Success});
+             (request.va + i) & address_mask, true, request.pa + i, 1, !r.store, bool(r.store), r.store ? 0 : byte, r.store ? byte : 0, AccessResult::Success});
       }
     }
   };
-  transfers(std::get<std::map<Word, RowTransfer>>(frame.events));
-  transfers(std::get<std::map<Word, StoreRowTransfer>>(frame.events));
+  const auto& loads = std::get<std::map<Word, RowTransfer>>(frame.events);
+  const auto& stores = std::get<std::map<Word, StoreRowTransfer>>(frame.events);
+  const auto& request = event.template operator()<RowRequest>();
+  // Resolve every chunk of the old response before admitting this edge's request.
+  if (!loads.empty()) {
+    require(!hart.row_loads.empty(), "distributed load return without accepted request");
+    transfers(loads, hart.row_loads.front());
+    hart.row_loads.pop_front();
+  }
+  require(!stores.empty() == bool(request && request->store), "distributed store request and data disagree");
+  if (request) {
+    if (request->store) transfers(stores, *request);
+    else {
+      owner(hart, request->owner); // Reject a request without a live instruction.
+      hart.row_loads.push_back(*request);
+    }
+  }
   auto memory = [&](Word tag, Word data, const Fragment* fragment, bool direct) {
     auto& token = slot(hart, tag);
     auto& instruction = owner(hart, token.issue.owner);
@@ -234,6 +250,8 @@ void VectorAdapter::resolve(observation::Collector& collector, Word instance, Ha
     for (auto& token : hart.slots) if (token && !token->accepted) token.reset();
   if (const auto& drain = event.template operator()<Drain>(); drain) {
     auto& instruction = owner(hart, drain->owner);
+    for (const auto& outstanding : hart.row_loads)
+      require(outstanding.owner != drain->owner, "instruction drained before distributed load returned");
     for (const auto& token : hart.services)
       require(!token || token->id != instruction.id, "instruction drained before service completed");
     for (auto& token : hart.slots) if (token && token->owner_id == instruction.id) {
@@ -340,9 +358,15 @@ extern "C" void rhodium_vector_row_write(std::int64_t instance, std::int64_t own
   });
 }
 
-extern "C" void rhodium_vector_row_transfer(std::int64_t instance, std::int64_t owner, std::int64_t store, std::int64_t singleton, std::int64_t row, std::int64_t offset, std::int64_t va, std::int64_t pa, std::int64_t chunk, std::int64_t data, std::int64_t byte_mask) noexcept {
+extern "C" void rhodium_vector_row_request(std::int64_t instance, std::int64_t owner, std::int64_t store, std::int64_t va, std::int64_t pa) noexcept {
   observation::dpi_receive_adapter<VectorAdapter>([&](VectorAdapter& adapter, observation::Collector& collector) {
-    const RowTransfer transfer{Word(owner), Word(store), Word(singleton), Word(row), Word(offset), Word(va), Word(pa), Word(chunk), Word(data), Word(byte_mask)};
+    adapter.capture(collector.sample(), Word(instance), collector.epoch(Word(instance)), RowRequest{Word(owner), Word(store), Word(va), Word(pa)});
+  });
+}
+
+extern "C" void rhodium_vector_row_transfer(std::int64_t instance, std::int64_t owner, std::int64_t store, std::int64_t singleton, std::int64_t row, std::int64_t offset, std::int64_t chunk, std::int64_t data, std::int64_t byte_mask) noexcept {
+  observation::dpi_receive_adapter<VectorAdapter>([&](VectorAdapter& adapter, observation::Collector& collector) {
+    const RowTransfer transfer{Word(owner), Word(store), Word(singleton), Word(row), Word(offset), Word(chunk), Word(data), Word(byte_mask)};
     if (store) adapter.capture(collector.sample(), Word(instance), collector.epoch(Word(instance)), StoreRowTransfer{transfer});
     else adapter.capture(collector.sample(), Word(instance), collector.epoch(Word(instance)), transfer);
   });

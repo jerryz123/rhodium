@@ -119,10 +119,6 @@ sync_circuit VectorRowEngine(xlen :: XLen, vlen :: VectorLength, slots :: Pow2In
   loads.finished.ready <== !vlsu.store_delivered
   finished.valid <== vlsu.store_delivered ||| loads.finished.valid
   finished.bits <== mux(vlsu.store_delivered, vlsu.delivered.bits, loads.finished.bits)
-  /* Physical byte effects use the original cache beat, not merged VRF lanes. */
-  fun describe_transfer(prefix :: String, fire :: Bool, ctx :: RowCredit(xlen, vlen, Owner), data :: Bits(dlen)):
-    for Map ((key, value) in {"transfer": fire, "owner": ctx.owner, "singleton": ctx.singleton, "row": ctx.row, "offset": ctx.offset, "va": ctx.va, "pa": ctx.pa, "byte_mask": ctx.enabled, "data": data}):
-      values(prefix ++ key, value)
-  describe_cosim_signals(describe_transfer("load_", vlsu.loaded.valid, vlsu.loaded.bits.credit, vlsu.loaded.bits.data) ++ describe_transfer("store_", vlsu.stored.valid, vlsu.stored.bits.credit, vlsu.stored.bits.data) ++ {"write": write.fire(), "write_owner": chain.owner, "write_row": write.bits.address, "write_data": write.bits.data, "write_mask": write.bits.mask})
+  describe_cosim_signals({"write": write.fire(), "write_owner": chain.owner, "write_row": write.bits.address, "write_data": write.bits.data, "write_mask": write.bits.mask}, ~components: {"vlsu": vlsu})
 
 export VectorRowEngine

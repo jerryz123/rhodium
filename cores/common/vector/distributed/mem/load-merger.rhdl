@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
-  lib("riscv/isa/xlen.rhm").XLen
   lib("riscv/isa/vector.rhm").VectorLength
   lib("rhodium/std/bits.rhdl") open
   lib("flow/main.rhdl") open
@@ -14,7 +13,7 @@ import:
 /* VLSeq retains one owner and displacement until its final write. Bytes below
    the displacement finish the preceding register row; bytes above it start the
    next. An incomplete prefix consumes a beat without waiting for a VRF grant. */
-sync_circuit VectorLoadMerger(xlen :: XLen, vlen :: VectorLength, Owner :: DataType):
+sync_circuit VectorLoadMerger(vlen :: VectorLength, Owner :: DataType):
   def dlen = vector_dlen(vlen)
   def bytes = dlen div 8
   def Mask = Bits(bytes)
@@ -22,7 +21,7 @@ sync_circuit VectorLoadMerger(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   input elementwise: Bool
   input displacement: Bits(index_width(bytes))
   input field_lanes: Bits(bytes)
-  interface beat(Decoupled(ReturnedRow(xlen, vlen, Owner)), ~role: consumer)
+  interface beat(Decoupled(ReturnedRow(vlen, Owner)), ~role: consumer)
   interface result(Decoupled(Write), ~role: producer)
   reg carry_data(Bits(dlen))
   reg carry_mask(~init: Mask(0))

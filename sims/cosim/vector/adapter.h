@@ -19,7 +19,8 @@ struct Dispatch { Word owner, base, eew, instruction, vtype; };
 struct Issue { Word owner, tag, first, destination, packed, enabled, store, address, effective_address, physical, precertified, mask, data; };
 struct Write { Word address, mask, data, local, packed, splat, local_owner, packed_owner, splat_owner; };
 struct RowWrite { Word owner, row, chunk, data, mask, flags_valid, flags; };
-struct RowTransfer { Word owner, store, singleton, row, offset, va, pa, chunk, data, byte_mask; };
+struct RowRequest { Word owner, store, va, pa; };
+struct RowTransfer { Word owner, store, singleton, row, offset, chunk, data, byte_mask; };
 struct StoreRowTransfer : RowTransfer {};
 struct ScalarWrite { Word owner, floating, rd, data; };
 struct Direct { Word tag, data; };
@@ -61,7 +62,7 @@ class VectorAdapter final : public observation::DpiAdapter {
 
  private:
   using ScalarWrites = std::array<std::optional<ScalarWrite>, 2>;
-  using Events = std::tuple<std::optional<Cycle>, std::optional<Allocate>, std::optional<Admission>, std::optional<Service>, std::optional<FpService>, std::optional<Dispatch>, std::optional<Issue>, std::optional<Write>, std::map<Word, RowTransfer>, std::map<Word, StoreRowTransfer>, std::map<Word, RowWrite>, ScalarWrites, std::optional<Direct>, std::optional<Complete>, std::optional<StoreComplete>, std::optional<Translation>, std::optional<FragmentStart>, std::optional<Fragment>, std::optional<Fault>, std::optional<Decision>, std::optional<Drain>>;
+  using Events = std::tuple<std::optional<Cycle>, std::optional<Allocate>, std::optional<Admission>, std::optional<Service>, std::optional<FpService>, std::optional<Dispatch>, std::optional<Issue>, std::optional<Write>, std::optional<RowRequest>, std::map<Word, RowTransfer>, std::map<Word, StoreRowTransfer>, std::map<Word, RowWrite>, ScalarWrites, std::optional<Direct>, std::optional<Complete>, std::optional<StoreComplete>, std::optional<Translation>, std::optional<FragmentStart>, std::optional<Fragment>, std::optional<Fault>, std::optional<Decision>, std::optional<Drain>>;
   struct Frame { std::optional<Word> sample; Word epoch = 0; Events events; };
   struct Owner { Id id; Word base, eew, fields, destination, group_shift, count = 0; std::optional<Word> flags; bool fp_reduction = false, elementwise_memory = false; };
   struct Slot { Issue issue; Id owner_id; Word access, physical; bool translated, accepted = false, done = false; };
@@ -70,6 +71,7 @@ class VectorAdapter final : public observation::DpiAdapter {
   struct Hart {
     Word epoch, xlen, vlen, capacity, dispatch_depth;
     std::deque<Id> pending;
+    std::deque<RowRequest> row_loads; // Accepted physical beats, retired once per response, not per DPI chunk.
     std::vector<std::optional<Owner>> owners;
     std::vector<std::optional<Slot>> slots;
     std::vector<std::optional<ServiceSlot>> services;
@@ -90,7 +92,8 @@ VectorAdapter& vector_adapter();
 
 extern "C" {
 void rhodium_vector_row_write(std::int64_t instance, std::int64_t owner, std::int64_t row, std::int64_t chunk, std::int64_t data, std::int64_t mask, std::int64_t flags_valid, std::int64_t flags) noexcept;
-void rhodium_vector_row_transfer(std::int64_t instance, std::int64_t owner, std::int64_t store, std::int64_t singleton, std::int64_t row, std::int64_t offset, std::int64_t va, std::int64_t pa, std::int64_t chunk, std::int64_t data, std::int64_t byte_mask) noexcept;
+void rhodium_vector_row_request(std::int64_t instance, std::int64_t owner, std::int64_t store, std::int64_t va, std::int64_t pa) noexcept;
+void rhodium_vector_row_transfer(std::int64_t instance, std::int64_t owner, std::int64_t store, std::int64_t singleton, std::int64_t row, std::int64_t offset, std::int64_t chunk, std::int64_t data, std::int64_t byte_mask) noexcept;
 void rhodium_vector_scalar_write(std::int64_t instance, std::int64_t owner, std::int64_t floating, std::int64_t rd, std::int64_t data) noexcept;
 void rhodium_vector_fp(std::int64_t instance, std::int64_t allocated, std::int64_t owner, std::int64_t tag, std::int64_t launch, std::int64_t launch_tag, std::int64_t returned, std::int64_t return_tag, std::int64_t flags_valid, std::int64_t flags) noexcept;
 void rhodium_vector_service(std::int64_t instance, std::int64_t allocated, std::int64_t owner, std::int64_t tag, std::int64_t divide, std::int64_t multiply_launch, std::int64_t multiply_tag, std::int64_t divide_launch, std::int64_t divide_tag, std::int64_t multiply_return, std::int64_t multiply_return_tag, std::int64_t divide_return, std::int64_t divide_return_tag, std::int64_t packed) noexcept;

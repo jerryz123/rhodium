@@ -4,6 +4,7 @@
 
 import:
   lib("cores/common/mmu/vector.rhdl") open
+  "../../../cosim-source.rhm".describe_cosim_signals
   "../common/paths.rhm" open
   lib("riscv/isa/xlen.rhm").XLen
   lib("riscv/isa/vector.rhm").VectorLength
@@ -28,7 +29,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def isa = trace_isa || (if xlen == XLen.X32 | "rv32imafdcv" | "rv64imafdcv")
   def row_bytes = dlen div 8
   def Owner = Bits(index_width(slots))
-  def Credit = RowCredit(xlen, vlen, Owner)
+  def Credit = RowCredit(vlen, Owner)
   input oldest_owner: Owner
   input trace_instructions: Vec(slots, VectorTraceInstruction(xlen))
   interface enqueue[MemoryPaths.length()](Decoupled(MemoryLaunch(xlen, vlen, slots)), ~role: consumer)
@@ -43,11 +44,9 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   interface load_visit(Valid(SegmentFieldVisit()), ~role: producer)
   interface element_loaded(Valid(Owner), ~role: producer)
   interface splat(Decoupled(SplatPosition(dlen)), ~role: consumer)
-  interface loaded(Valid(ReturnedRow(xlen, vlen, Owner)), ~role: producer)
   interface memory(VectorRowMemory(dlen), ~role: requester)
   interface issued(Valid(MemoryEvent(slots)), ~role: producer)
   interface delivered(Valid(MemoryEvent(slots)), ~role: producer)
-  interface stored(Valid(ReturnedRow(xlen, vlen, Owner)), ~role: producer)
   output resident: Vec(MemoryPaths.length(), Bool)
   inst load_return(VectorLoadReturn(xlen, vlen, Owner))
   input drain_active: Bool
@@ -288,7 +287,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def Array(request, metadata) = grant_merge(grants, traced_offers) |> atomic_fork(2)
   request |> memory.request
 
-  def issue_context = RowCredit(xlen, vlen, Owner):
+  def issue_context = RowCredit(vlen, Owner):
     owner: owners[selected]
     singleton: checked
     row: prepared.bits.row
@@ -297,8 +296,6 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
     enabled: enabled
     continues: prepared.bits.continues ||| prefix
     element_end: streaming[selected] & prepared.bits.last & !prefix
-    va: address
-    pa: physical
 
   def Array(load_issue, store_issue) = metadata |> demux_flow(2, req => req.store)
   load_issue |> map_flow(_r => issue_context) |> load_metadata.ingress
@@ -308,7 +305,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   ) |> store_acks.ingress
   def Array(load_reply, store_reply) = memory.response |> demux_flow(2, reply => reply.store)
   def load = Array(load_reply, load_metadata.egress) |> zip_flow(reply, ctx):
-    ReturnedRow(xlen, vlen, Owner):
+    ReturnedRow(vlen, Owner):
       credit: ctx
       data: reply.data
   def ack = Array(store_reply, store_acks.egress) |> zip_flow(_reply, element_end => element_end)
@@ -318,11 +315,8 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
      owner(~format: "unsigned"): reply.credit.owner
      row(~format: "unsigned"): reply.credit.row
      offset(~format: "unsigned"): reply.credit.offset
-     pa: reply.credit.pa
      byte_mask: reply.credit.enabled
   ) |> load_return.returned
-  loaded.valid <== load.fire()
-  loaded.bits <== load.bits
   ack.ready <== Bool(#true)
   when (prepared.valid):
     locked <== !fragments.left.ready
@@ -353,10 +347,14 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   issued.bits <== MemoryEvent(slots):
     owner: owners[selected]
     checked: resolved_issue(kinds[selected])
-  stored.valid <== accepted & store
-  stored.bits <== ReturnedRow(xlen, vlen, Owner):
-    credit: issue_context
-    data: payload
+  /* Observe addresses once at request acceptance. The host monitor pairs
+     returning load bytes with its own FIFO, outside the functional datapath. */
+  fun transfer(prefix :: String, fire :: Bool, ctx :: RowCredit(vlen, Owner), data :: Bits(dlen)):
+    for Map ((key, value) in {"transfer": fire, "owner": ctx.owner, "singleton": ctx.singleton, "row": ctx.row, "offset": ctx.offset, "byte_mask": ctx.enabled, "data": data}):
+      values(prefix ++ key, value)
+  describe_cosim_signals({"request": accepted, "request_owner": owners[selected], "request_store": store, "request_va": address, "request_pa": physical}
+                           ++ transfer("load_", load.fire(), load.bits.credit, load.bits.data)
+                           ++ transfer("store_", accepted & store, issue_context, payload))
 
   def first_done :: Endpoint = queues[LoadPath].done
   def second_done :: Endpoint = queues[StorePath].done

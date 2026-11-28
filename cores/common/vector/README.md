@@ -218,7 +218,8 @@ store is acknowledged. An overlapping load/store pair waits for the older
 instruction's physical delivery, not an unrelated VRF write. Split or segmented
 accesses need not have one return per write, and a fully masked row produces
 no synthetic return or write.
-Each load return links to its accepted AGEN fragment. Each VRF write links to
+Each load return links to its accepted AGEN fragment; read the virtual and physical
+addresses on that AGEN event. Each VRF write links to
 the returns that supplied its enabled bytes, including bytes retained across
 beats, field visits, or repeated writes from a splat seed.
 

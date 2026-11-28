@@ -546,7 +546,9 @@ void writeback_window(Window scenario) {
   launch_0_in.pbits.pissue.pdescriptor.pinstruction=8u<<7; launch_0_in.pbits.pissue.powner=2;
   launch_0_in.pvalid=1; offer_operands(false); eval(); CHECK(launch_0_out.pready && prepare_out.pready); tick_model(); prepare_in.pvalid=launch_0_in.pvalid=0;
   unsigned requests=0, responses=0, grants=0, finishes=0;
-  unsigned cycle=0;
+  constexpr auto agen=row_sites::vector_load_agen, reply=row_sites::vector_load_return;
+  const auto first_request=next_event(agen), first_return=next_event(reply);
+  unsigned cycle=0, denied_replies=0;
   std::array<unsigned,rows+1> accepted{};
   auto edge=[&] {
     memory_in.presponse.pvalid=(!cold || cycle>=metadata+8) && responses<requests && cycle>=accepted[responses]+3;
@@ -559,6 +561,7 @@ void writeback_window(Window scenario) {
       if (!block_write || (cold && requests<metadata)) CHECK(cycle==accepted[0]+requests);
       ++requests;
     }
+    denied_replies+=memory_in.presponse.pvalid && !memory_out.presponse.pready;
     responses+=memory_in.presponse.pvalid && memory_out.presponse.pready;
     if (write_out.pvalid) {
       CHECK(!chain_in.polder_uaccesses && grants<responses && chain_out.powner==2);
@@ -598,10 +601,17 @@ void writeback_window(Window scenario) {
   if (scenario==Window::promote) {
     oldest_owner=2;
     for (unsigned t=0;t<metadata+3;++t) edge();
-    CHECK(requests==rows && responses==credits && !grants);
+    CHECK(requests==rows && responses==credits && !grants && denied_replies>1);
+    CHECK(next_event(reply)==first_return+responses);
     write_in.pready=1;
     for (unsigned t=0;t<rows+12 && !finishes;++t) edge();
-    CHECK(grants==rows && finishes==1);
+    CHECK(grants==rows && finishes==1 && responses==rows);
+    CHECK(next_event(reply)==first_return+responses && next_event(agen)==first_request+requests);
+    for (unsigned i=0;i<responses;++i) {
+      const rheg::Ref parent{agen,first_request+i};
+      CHECK(parent_sequences({reply,first_return+i},agen)==std::set<std::uint64_t>{parent.sequence});
+      CHECK(rheg::graph().field(parent,"pa").unsigned_value()==0x60000+16*i);
+    }
     return;
   }
   for (unsigned t=0;t<8;++t) { eval(); CHECK(write_out.pvalid); edge(); }

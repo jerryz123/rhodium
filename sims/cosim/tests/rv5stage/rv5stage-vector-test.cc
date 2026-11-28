@@ -400,14 +400,16 @@ void native_row(unsigned xlen, bool store, bool execute = false, Word low_mask =
     rhodium_vector_row_write(0,0,17,0,lo,low_mask,floating,17);
   }
   else {
-    rhodium_vector_row_transfer(0,0,store,0,0,16,0x1010,0xf010,1,hi,enabled >> 8);
-    rhodium_vector_row_transfer(0,0,store,0,0,16,0x1010,0xf010,0,lo,enabled & 255);
+    rhodium_vector_row_request(0,0,store,0x1010,0xf010);
+    if (!store) { binding.check(); require(collector.end_sample().empty()); begin(2); }
+    rhodium_vector_row_transfer(0,0,store,0,0,16,1,hi,enabled >> 8);
+    rhodium_vector_row_transfer(0,0,store,0,0,16,0,lo,enabled & 255);
     low_mask = high_mask = 0;
     for (unsigned i = 0; i < 16; ++i)
       if (enabled & (1u << i)) (i < 8 ? low_mask : high_mask) |= Word{255} << (8*(i%8));
     if (!store) {
       binding.check(); require(collector.end_sample().empty());
-      begin(2);
+      begin(3);
       rhodium_vector_row_write(0,0,17,1,hi,high_mask,0,0);
       rhodium_vector_row_write(0,0,17,0,lo,low_mask,0,0);
     }
@@ -454,11 +456,13 @@ void simultaneous_native_rows(unsigned xlen, unsigned vlen, bool store_first_cal
     collector.retire(0,{0,owner},{0x8004+4*owner,{3,false}});
     test_rv5stage_vector_allocate(0,0,owner,1,1,insn);
     test_rv5stage_vector_dispatch(0,0,owner,0x1000+16*owner,2,insn,16);
+    if (owner==1) rhodium_vector_row_request(0,0,0,0x1000,0x4000);
     binding.check(); require(collector.end_sample().empty());
   }
   sample(2);
+  rhodium_vector_row_request(0,1,1,0x1010,0x4010);
   for (bool store : {store_first_callback,!store_first_callback})
-    rhodium_vector_row_transfer(0,store,store,0,0,0,0x1000+16*store,0x4000+16*store,chunk,0x20+store,1);
+    rhodium_vector_row_transfer(0,store,store,0,0,0,chunk,0x20+store,1);
   rhodium_vector_row_write(0,0,17,chunk,0x20,255,0,0);
   for (unsigned owner=0;owner<2;++owner) {
     if (owner) sample(3);
@@ -481,7 +485,7 @@ void simultaneous_native_rows(unsigned xlen, unsigned vlen, bool store_first_cal
   collector.finish();
 }
 
-void displaced_native_transfer(unsigned xlen, bool store) {
+void displaced_native_transfer(unsigned xlen, bool store, bool replace_on_return=false) {
   const unsigned vlen=4*xlen, beat_bytes=vlen/16, base=0x1ffc;
   Collector collector; collector.reset(0,0,{0,0x8000,{3,false},xlen,vlen}); DpiBinding binding(collector);
   auto sample=[&](unsigned cycle) {
@@ -496,12 +500,20 @@ void displaced_native_transfer(unsigned xlen, bool store) {
   test_rv5stage_vector_dispatch(0,0,0,base,2,insn,16);
   binding.check(); require(collector.end_sample().empty());
   sample(1);
-  rhodium_vector_row_transfer(0,0,store,0,0,0,0x2000-beat_bytes,0x61000-beat_bytes,(beat_bytes-1)/8,UINT64_C(0x0403020100000000),0xf0);
-  binding.check(); require(collector.end_sample().empty());
-  sample(2);
-  rhodium_vector_row_transfer(0,0,store,0,0,beat_bytes,0x2000,0x90000,0,0x08070605,0x0f);
-  binding.check(); require(collector.end_sample().empty());
-  sample(3);
+  unsigned cycle=1;
+  rhodium_vector_row_request(0,0,store,0x2000-beat_bytes,0x61000-beat_bytes);
+  auto advance=[&] { binding.check(); require(collector.end_sample().empty()); sample(++cycle); };
+  if (!store) {
+    advance();
+    if (!replace_on_return) rhodium_vector_row_request(0,0,0,0x2000,0x90000);
+    for (int stall=0;stall<4;++stall) advance();
+  }
+  rhodium_vector_row_transfer(0,0,store,0,0,0,(beat_bytes-1)/8,UINT64_C(0x0403020100000000),0xf0);
+  if (replace_on_return) rhodium_vector_row_request(0,0,0,0x2000,0x90000);
+  advance();
+  rhodium_vector_row_transfer(0,0,store,0,0,beat_bytes,0,0x08070605,0x0f);
+  if (store) rhodium_vector_row_request(0,0,1,0x2000,0x90000);
+  advance();
   if (!store) rhodium_vector_row_write(0,0,16,0,UINT64_C(0x0807060504030201),UINT64_MAX,0,0);
   test_rv5stage_vector_drain(0,0,0);
   binding.check(); const auto records=collector.end_sample();
@@ -544,7 +556,9 @@ void elementwise_row_transfer(unsigned xlen,bool store,unsigned mop,unsigned eew
       unsigned n=std::min(size-byte,beat_bytes-lane);
       Word payload=0;
       for(unsigned b=0;b<n;++b) payload|=Word(0x40+byte+b)<<(8*(lane%8+b));
-      rhodium_vector_row_transfer(0,0,store,fields>1,2*(8+i),size*i+byte,va-lane,0xf000+va-lane,lane/8,payload,((1u<<n)-1)<<(lane%8));
+      rhodium_vector_row_request(0,0,store,va-lane,0xf000+va-lane);
+      if (!store) { binding.check(); require(collector.end_sample().empty()); sample(++cycle); }
+      rhodium_vector_row_transfer(0,0,store,fields>1,2*(8+i),size*i+byte,lane/8,payload,((1u<<n)-1)<<(lane%8));
       binding.check(); require(collector.end_sample().empty());
       byte+=n;
     }
@@ -599,7 +613,10 @@ int main() {
     for(unsigned mop:{0u,1u,2u,3u}) elementwise_row_transfer(xlen,store,mop,1,3);
     for(unsigned mop:{1u,3u}) for(unsigned e=0;e<=(xlen==32?2u:3u);++e) elementwise_row_transfer(xlen,store,mop,e);
   }
-  for (unsigned xlen : {32u,64u}) for (bool store : {false,true}) displaced_native_transfer(xlen,store);
+  for (unsigned xlen : {32u,64u}) {
+    for (bool store : {false,true}) displaced_native_transfer(xlen,store);
+    displaced_native_transfer(xlen,false,true); // Old reply and new request on the same edge.
+  }
   for (unsigned xlen : {32u,64u}) for (unsigned vlen : {128u,256u,512u})
     for (bool store_first : {false,true}) simultaneous_native_rows(xlen,vlen,store_first);
   for (unsigned xlen : {32u, 64u}) for (bool store : {false,true})

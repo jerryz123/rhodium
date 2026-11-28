@@ -262,3 +262,8 @@ Do not add a new
 qualification matrix, opcode-specific gates, weaken checks, exclude
 failing workloads, or add bespoke software fixtures to declare support. Each
 workload must exit successfully and produce a nonempty successful checked stream.
+For distributed vector rows, capture the VA and PA once per accepted request.
+The native per-hart monitor pairs each load response with the oldest request,
+consuming one pair for all its DPI chunks before queuing any same-edge load.
+Store data uses the address from its own request edge. Stalled offers do not
+advance the monitor, and a reset epoch discards its outstanding addresses.

@@ -156,8 +156,8 @@ interface ScatterOperand(dlen :: PosInt):
   sequencer -> issuer:
     operand: Valid(Bits(dlen))
 
-/* Retains the owner, destination and observed addresses of one accepted cache row. */
-bundle RowCredit(xlen :: XLen, vlen :: VectorLength, Owner :: DataType):
+/* Retains the owner and destination geometry of one accepted cache row. */
+bundle RowCredit(vlen :: VectorLength, Owner :: DataType):
   owner: Owner
   singleton: Bool
   row: RowAddress
@@ -167,8 +167,6 @@ bundle RowCredit(xlen :: XLen, vlen :: VectorLength, Owner :: DataType):
   // Last physical fragment of an independently certified unordered slice.
   element_end: Bool
   memory_lane: Bits(index_width(vector_row_bytes(vector_dlen(vlen))))
-  va: Bits(xlen.width)
-  pa: Bits(64)
 
 /* Tags a prepared mask or store-data row for its admitted address cursor. */
 bundle OwnedRow(Payload :: DataType, Owner :: DataType):
@@ -176,8 +174,8 @@ bundle OwnedRow(Payload :: DataType, Owner :: DataType):
   payload: Payload
 
 /* Carries the original destination and enabled bytes with a returned cache row. */
-bundle ReturnedRow(xlen :: XLen, vlen :: VectorLength, Owner :: DataType):
-  credit: RowCredit(xlen, vlen, Owner)
+bundle ReturnedRow(vlen :: VectorLength, Owner :: DataType):
+  credit: RowCredit(vlen, Owner)
   data: Bits(vector_dlen(vlen))
 
 export RegisterSet PhysicalRows RowAddress RowSet RegisterRowIndex PredicateSet group_row MemoryRowCredits MemoryCreditCount MemoryRequestEntries MemoryStoreAckEntries MemoryPendingCount

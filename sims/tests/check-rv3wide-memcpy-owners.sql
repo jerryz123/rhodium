@@ -13,6 +13,11 @@ WITH events AS MATERIALIZED (
   -- instruction. Number its runs independently of both the WB graph and PC reuse.
   SELECT *, sum(previous IS NOT owner) OVER (PARTITION BY name,pc ORDER BY ts) occurrence
   FROM roots
+), load_beats AS MATERIALIZED (
+  -- The public cache port replies in request order. Owner IDs and rows are
+  -- reused; only the corresponding dynamic AGEN occurrence is a valid parent.
+  SELECT *, row_number() OVER (PARTITION BY name ORDER BY ts) AS ordinal
+  FROM events WHERE name IN ('vector/load.agen','vector/load.return')
 ), wb AS (
   SELECT *, row_number() OVER (PARTITION BY pc ORDER BY ts) occurrence
   FROM events WHERE name GLOB 'core/s4.wb.slot*'
@@ -21,6 +26,16 @@ WITH events AS MATERIALIZED (
 )
 SELECT
   (SELECT count(DISTINCT name)=2 FROM beats) AND
+  (SELECT count(*) FROM load_beats WHERE name='vector/load.agen') =
+    (SELECT count(*) FROM load_beats WHERE name='vector/load.return') AND
+  NOT EXISTS (
+    SELECT 1 FROM load_beats r
+    JOIN load_beats a ON a.ordinal=r.ordinal AND a.name='vector/load.agen'
+    WHERE r.name='vector/load.return' AND (
+      a.ts>=r.ts OR a.owner!=r.owner OR
+      (SELECT count(*) FROM parents p WHERE p.child=r.id AND p.name='vector/load.agen')!=1 OR
+      NOT EXISTS (SELECT 1 FROM parents p WHERE p.child=r.id AND p.id=a.id))
+  ) AND
   NOT EXISTS (SELECT 1 FROM beats GROUP BY name,pc HAVING max(occurrence)<=count(DISTINCT owner)) AND
   NOT EXISTS (
     SELECT 1 FROM beats b LEFT JOIN wb w ON w.pc=b.pc AND w.occurrence=b.occurrence
@@ -32,7 +47,6 @@ SELECT
       (e.name='vector/store.agen' AND NOT EXISTS (
         SELECT 1 FROM parents p WHERE p.child=e.id AND p.name='vector/store.sequence' AND p.owner=e.owner
       )) OR (e.name='vector/load.return' AND (
-        NOT EXISTS (SELECT 1 FROM parents p WHERE p.child=e.id AND p.name='vector/load.agen' AND p.owner=e.owner) OR
         NOT EXISTS (SELECT 1 FROM parents p WHERE p.child=e.id AND p.name IN ('dcache/service.resolve','dcache/replay.hit','dcache/refill.data'))
       )) OR (e.name='vector/load.sequence' AND NOT EXISTS (
         SELECT 1 FROM parents p WHERE p.child=e.id AND p.name='vector/load.return' AND p.owner=e.owner

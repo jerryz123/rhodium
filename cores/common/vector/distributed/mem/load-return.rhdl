@@ -20,7 +20,7 @@ sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   def dlen = vector_dlen(vlen)
   def lane_bits = index_width(dlen div 8)
   interface setup(Valid(LoadReturnSetup(dlen)), ~role: consumer)
-  interface returned(Decoupled(ReturnedRow(xlen, vlen, Owner)), ~role: consumer)
+  interface returned(Decoupled(ReturnedRow(vlen, Owner)), ~role: consumer)
   interface splat(Decoupled(SplatPosition(dlen)), ~role: consumer)
   interface result(Decoupled(VectorRegisterWrite(dlen, vlen)), ~role: producer)
   interface visit(Valid(SegmentFieldVisit()), ~role: producer)
@@ -44,7 +44,7 @@ sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
     when (add =/= remove): pending[i] <== mux(add, pending[i] + MemoryPendingCount(1), pending[i] - MemoryPendingCount(1))
   def format = setup.bits
   def layout = format.layout
-  inst merger(VectorLoadMerger(xlen, vlen, Owner))
+  inst merger(VectorLoadMerger(vlen, Owner))
   merger.elementwise <== format.elementwise
   merger.displacement <== format.displacement
   loads |> merger.beat

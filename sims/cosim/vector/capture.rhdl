@@ -49,8 +49,11 @@ dpi_import procedure rhodium_vector_write(
   local_owner: Bits(64), packed_owner: Bits(64), splat_owner: Bits(64)
 )
 
+/* Snapshot a physical beat's translated addresses once, on request acceptance. */
+dpi_import procedure rhodium_vector_row_request(instance: Bits(64), owner: Bits(64), store: Bits(64), va: Bits(64), pa: Bits(64))
+
 /* Reports enabled bytes at cache load delivery or irrevocable store acceptance. */
-dpi_import procedure rhodium_vector_row_transfer(instance: Bits(64), owner: Bits(64), store: Bits(64), singleton: Bits(64), row: Bits(64), offset: Bits(64), va: Bits(64), pa: Bits(64), chunk: Bits(64), data: Bits(64), byte_mask: Bits(64))
+dpi_import procedure rhodium_vector_row_transfer(instance: Bits(64), owner: Bits(64), store: Bits(64), singleton: Bits(64), row: Bits(64), offset: Bits(64), chunk: Bits(64), data: Bits(64), byte_mask: Bits(64))
 
 /* Reports a load or execute result at physical VRF writeback, independently of memory. */
 dpi_import procedure rhodium_vector_row_write(instance: Bits(64), owner: Bits(64), row: Bits(64), chunk: Bits(64), data: Bits(64), mask: Bits(64), flags_valid: Bits(64), flags: Bits(64))
@@ -105,12 +108,16 @@ fun cosim_vector(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, owners ::
     def last = math.min(first + word_bits, types[name].packed_width())
     value.as_bits()[first..last].zext(64)
 
+  def mem = "vector_backend_rows_vlsu_"
+  if types.has_key(mem ++ "request")
+  | rhodium_vector_row_request.call(instance, lane(mem ++ "request_owner"), lane(mem ++ "request_store"), lane(mem ++ "request_va"), lane(mem ++ "request_pa"), ~enable: active & flag(mem ++ "request"))
+  | #void
   def chunks = (vlen div 2 + 63) div 64
   for (chunk in 0..chunks):
     for (kind in ["load", "store"]):
-      def rows = "vector_backend_rows_" ++ kind ++ "_"
+      def rows = mem ++ kind ++ "_"
       if types.has_key(rows ++ "transfer")
-      | rhodium_vector_row_transfer.call(instance, lane(rows ++ "owner"), Bits(64)(if kind == "store" | 1 | 0), lane(rows ++ "singleton"), lane(rows ++ "row"), lane(rows ++ "offset"), lane(rows ++ "va"), lane(rows ++ "pa"), Bits(64)(chunk), part(rows ++ "data", chunk, 64), part(rows ++ "byte_mask", chunk, 8), ~enable: active & flag(rows ++ "transfer"))
+      | rhodium_vector_row_transfer.call(instance, lane(rows ++ "owner"), Bits(64)(if kind == "store" | 1 | 0), lane(rows ++ "singleton"), lane(rows ++ "row"), lane(rows ++ "offset"), Bits(64)(chunk), part(rows ++ "data", chunk, 64), part(rows ++ "byte_mask", chunk, 8), ~enable: active & flag(rows ++ "transfer"))
       | #void
     def load = "vector_backend_rows_write"
     if types.has_key(load)
