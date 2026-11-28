@@ -53,7 +53,6 @@ interface L1DVictimReader(width :: PosInt, ways :: PosInt, data_bytes :: PosInt)
 sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: PosInt, config :: RiscvHartCHIConfig):
   def p = config.flit
   def Target = L1DMissTarget(width, ways)
-  def Command = CacheLineRefillCommand(Target)
   def Result = CacheLineRefillResult(Target, width)
   trace_instance("mshr", Bits(12)(i), ~under: "dcache")
   input node_id: Bits(p.node_id_width)
@@ -78,28 +77,23 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: Pos
   interface completion(Decoupled(Result), ~role: producer)
 
   reg pending(~init: Bool(#false))
-  reg saved(Command)
+  reg replacement(Target)
+  reg deferred_opcode(CHIReqOpcode)
   reg victim_line(L1DLineState(width))
   wire early_ready: Bool
   wire resume_ready: Bool
 
-  inst engine(CacheLineRefill(Target, width, config, ~slot: i))
+  inst engine(CacheLineRefill(Bool, width, config, ~slot: i))
   engine.node_id <== node_id
   inst wb(CacheLineWriteback(Bits(index_width(count)), width, config, cache_copyback_txn_id(i, count)))
   def active = !wb.command.ready
   pinned <== active
   free <== engine.command.ready & !pending & !active
-  target <== mux(pending, saved.context, engine.active_context)
-  acquiring_unique <== mux(pending, saved.opcode === CHIReqOpcode.ReadUnique, engine.acquiring_unique)
+  target <== replacement
+  acquiring_unique <== mux(pending, deferred_opcode === CHIReqOpcode.ReadUnique, engine.acquiring_unique)
   def id = Bits(index_width(count))(i)
   def Array(direct, eviction) = command |> demux_flow(2, request => (request.victim.state =/= CHICacheState.Invalid).as_bits())
-  /* Drops victim metadata once the allocation has been routed. */
-  fun as_refill(request :: L1DMissAllocation(width, ways)):
-    CacheLineRefillCommand(Target):
-      opcode: request.opcode
-      context: request.target
-
-  def clean = direct |> map_flow(request => as_refill(request))
+  def clean = direct |> map_flow(request => request.opcode)
   def Array(victim, acquisition) = eviction |> atomic_fork(2)
   acquisition.ready <== Bool(#true)
   def copyback = victim |> map_flow(_request):
@@ -118,28 +112,36 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: Pos
   reader.request.valid <== wb.packet_needed ||| wb.completion.valid
   reader.request.bits <== L1DVictimRead(width, ways, cache_line_rows(p.data_bytes)):
     address: victim_line.address
-    way: saved.context.way
+    way: replacement.way
     index: wb.packet_index
     release: wb.completion.valid
 
   protected_line.valid <== wb.granted
   protected_line.bits <== victim_line.address
 
-  def early = inject_interface(Decoupled(Command), ~valid: pending & allow_early_acquire, ~bits: saved, ~ready: early_ready)
+  def early = inject_interface(Decoupled(CHIReqOpcode), ~valid: pending & allow_early_acquire, ~bits: deferred_opcode, ~ready: early_ready)
   def early_name = "buffered-replacement-" ++ to_string(i)
   describe_interface_retained_storage(victim.fire() & allow_early_acquire, early.fire(), pending & allow_early_acquire, ~name: early_name)
   describe_interface_contract(acquisition, early, early_name, ~trace_model: interface_trace_retained(~name: early_name))
   def launch = pending & !allow_early_acquire & wb.granted
-  def resumed = inject_interface(Decoupled(Command), ~valid: launch, ~bits: saved, ~ready: resume_ready)
+  def resumed = inject_interface(Decoupled(CHIReqOpcode), ~valid: launch, ~bits: deferred_opcode, ~ready: resume_ready)
   def granted_slot = wb.grant |> filter_valid(_slot => !allow_early_acquire)
   def name = "replacement-" ++ to_string(i)
   describe_interface_retained_storage(granted_slot.valid, resumed.fire(), launch, ~name: name)
   describe_interface_contract(granted_slot, resumed, name, ~trace_model: interface_trace_retained(~name: name))
-  Array(clean, resumed, early) |> arbiter() |> engine.command
-  engine.line_address <== mux(engine.command.ready, engine.command.bits.context.address, engine.active_context.address)
+  (
+    Array(clean, resumed, early) |> arbiter() |> map_flow(opcode => CacheLineRefillCommand(Bool)):
+      opcode: opcode
+      context: Bool(#false)
+  ) |> engine.command
+  // A direct launch needs its home lookup on the allocation edge. Thereafter
+  // both CHI retries and stalled completion use the slot, never the live input.
+  engine.line_address <== mux(free, command.bits.target.address, replacement.address)
+  when (command.fire()):
+    replacement <== command.bits.target
   when (victim.fire()):
     pending <== Bool(#true)
-    saved <== as_refill(victim.bits)
+    deferred_opcode <== victim.bits.opcode
   elsewhen (resumed.fire() ||| early.fire()):
     pending <== Bool(#false)
   when (victim.fire()):
@@ -151,7 +153,13 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: Pos
   engine.requests |> read_request
   engine.acknowledgements |> ack
   engine.packet_write |> packet
-  engine.completion |> completion
+  (
+    engine.completion |> map_flow(r => CacheLineRefillResult(Target, width)):
+      line_address: replacement.address
+      context: replacement
+      state: r.state
+      pass_dirty: r.pass_dirty
+  ) |> completion
 
 /* Each allocated entry owns its destination until all rows install and its
    completion transfers. The request window, not this file, owns response order. */

@@ -89,7 +89,11 @@ training across a full MSHR bank, CHI retries, and same-line row waiters.
 In [`mshrs.rhdl`](mshrs.rhdl), each slot owns one retryable refill and one
 writeback. The classifier and the resolved head each offer an allocation containing the acquisition
 and its victim; an invalid victim state means no copyback. The bank arbitrates
-whole allocations and rotates among free entries. RV3Wide uses CHI IDs
+whole allocations and rotates among free entries. Capture the replacement target
+once, on allocation. A direct refill uses the incoming line for its home lookup
+on that edge; deferred launch, retry, installation and stalled completion use
+the slot's held target. The victim address remains independent until copyback
+releases it. RV3Wide uses CHI IDs
 0 and 3–9 for refills and 1 and 10–16 for copybacks; ID 2 stays reserved
 for maintenance. The two-slot fixture uses refill IDs 0 and 3 and copyback IDs 1 and 4. DAT and
 tagged responses identify their transaction; untagged PCrdGrant matches one
@@ -174,3 +178,5 @@ grant in one run and grants A while B's first data packet is stalled in another.
 The buffered-load case withholds both copyback grants through reordered
 replacement DAT and CompAck. It probes either the dirty victim or the staged
 clean replacement, checks every returned row, and verifies older-first responses.
+The early-retry case holds victim DAT while the replacement retries and receives
+CompAck; a third miss must wait for publication before reusing that slot.

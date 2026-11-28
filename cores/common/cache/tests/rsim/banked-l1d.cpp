@@ -657,6 +657,53 @@ void check_two_dirty_misses(const Line &a, const Line &b, bool probe_waiting_vic
   request(base+576, load); response(a[1]);
 }
 
+void check_early_refill_retry(const Line &a, const Line &b) {
+  const auto wa = prepare_dirty_pair(a, b);
+  constexpr unsigned replacement = base + 576, next = base + 128;
+  request(replacement + 32, load, {}, 0xffff, true, 2);
+  const auto [tb, wb] = accept_buffered_pair();
+  request(next, load, {}, 0xffff, true, 3); // Both slots are occupied.
+  grant_copyback(wb, 0x52);
+  until([] { return chi_out.prequest_udata.pvalid; });
+  const auto held = [&] {
+    const auto &dat = chi_out.prequest_udata;
+    CHECK(dat.pvalid && dat.pbits.ptxn_uid == 0x52 && dat.pbits.pdata_uid == 0);
+    CHECK(dat.pbits.pbyte_uenable == 0xffff && dat.pbits.pdata == b[0]);
+  };
+
+  retry_response(3, tb, 5);
+  for (unsigned i = 0; i < 4; ++i) {
+    eval(); held(); CHECK(!chi_out.prequests.pvalid); tick_model();
+  }
+  retry_response(7, 0, 5);
+  until([] { return chi_out.prequests.pvalid; });
+  for (unsigned i = 0; i < 4; ++i) {
+    eval(); held();
+    const auto &req = chi_out.prequests;
+    CHECK(req.pvalid && req.pbits.paddress == replacement && req.pbits.ptxn_uid == tb);
+    CHECK(!req.pbits.pallow_uretry && req.pbits.ppcrd_utype == 5);
+    tick_model();
+  }
+  CHECK(accept_request(replacement, 2) == tb);
+  for (unsigned i : {2u, 0u, 3u, 1u}) refill_packet(tb, i, 1, a[i]);
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  CHECK(chi_out.prequester_uresponses.pbits.popcode == 2); tick_model();
+  // CompAck is not slot release: completion cannot publish while the
+  // original dirty victim is pinned. The waiting third miss cannot reuse B.
+  for (unsigned i = 0; i < 8; ++i) {
+    eval(); held(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid); tick_model();
+  }
+  drain_copyback(0x52, b, true);
+  CHECK(accept_request(next, 2) == tb);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(tb, i, 1, b[i]);
+  grant_copyback(wa, 0x51);
+  const auto ta = accept_request(base + 512, 7);
+  drain_copyback(0x51, a, true);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(ta, i, 2, a[i]);
+  response({}, 1); response(a[2], 2); response(b[0], 3);
+  for (unsigned i = 0; i < 4; ++i) hit(replacement + 16*i, load, a[i]);
+}
+
 static void check_squashed_store_stays_clean(const Line &line) {
   request(base, lr, {}, 0xff, false);
   refill(base, 7, line);
@@ -758,6 +805,7 @@ static void check_victim_refill(const Line& a, const Line& b, int first_row) {
 int main() {
   rheg::graph().bind_manifest(rheg_generated::manifest());
   return run_wide_l1d([](const Line& a, const Line& b) {
+    check_early_refill_retry(a, b);
     reset = 1; tick_model(); reset = 0;
     check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;
