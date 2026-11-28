@@ -1,12 +1,12 @@
 {
   "skl_depthwise_conv2d_f16_f16_f16_zvfh": {
-    "cycles": 29372
+    "cycles": 29355
   },
   "skl_depthwise_conv2d_f32_f32_f32_zve32f": {
-    "cycles": 47011
+    "cycles": 46918
   },
   "skl_depthwise_conv2d_i8_i8_i32_zve32x": {
-    "cycles": 21918
+    "cycles": 21908
   },
   "skl_exp_bf16_zve32f": {
     "cycles": 9942
@@ -21,28 +21,28 @@
     "cycles": 16553
   },
   "skl_gemm_f16_f16_f16_zvfh": {
-    "cycles": 54969
+    "cycles": 53574
   },
   "skl_gemm_f16_f16_f32_zvfh": {
-    "cycles": 27689
+    "cycles": 26069
   },
   "skl_gemm_f32_f32_f32_zve32f": {
-    "cycles": 30987
+    "cycles": 31516
   },
   "skl_gemm_f64_f64_f64_zve64d": {
-    "cycles": 28064
+    "cycles": 25703
   },
   "skl_gemm_i8_i8_i32_zve32x": {
-    "cycles": 27023
+    "cycles": 26992
   },
   "skl_pack_e16rc_e16rcprc_zve32x": {
-    "cycles": 224002
+    "cycles": 223759
   },
   "skl_pack_e32rc_e32rcprc_zve32x": {
-    "cycles": 469370
+    "cycles": 468922
   },
   "skl_pack_e8rc_e8rcprc_zve32x": {
-    "cycles": 77314
+    "cycles": 77188
   },
   "skl_sigmoid_bf16_zve32f": {
     "cycles": 16446
@@ -54,33 +54,33 @@
     "cycles": 16922
   },
   "skl_softmax_bf16_zve32f": {
-    "cycles": 27183
+    "cycles": 27166
   },
   "skl_softmax_f16_zvfh": {
-    "cycles": 25155
+    "cycles": 25144
   },
   "skl_softmax_f32_zve32f": {
-    "cycles": 22247
+    "cycles": 22238
   },
   "skl_softmax_f32r_zve32f": {
-    "cycles": 91338
+    "cycles": 91168
   },
   "skl_transpose_e16_zve32x": {
-    "cycles": 170849
+    "cycles": 170716
   },
   "skl_transpose_e32_zve32x": {
-    "cycles": 453756
+    "cycles": 453380
   },
   "skl_transpose_e8_zve32x": {
-    "cycles": 77002
+    "cycles": 76933
   },
   "skl_unpack_e16rcprc_e16rc_zve32x": {
-    "cycles": 243353
+    "cycles": 243099
   },
   "skl_unpack_e32rcprc_e32rc_zve32x": {
-    "cycles": 483752
+    "cycles": 483320
   },
   "skl_unpack_e8rcprc_e8rc_zve32x": {
-    "cycles": 83655
+    "cycles": 83503
   }
 }

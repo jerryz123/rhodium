@@ -1,6 +1,6 @@
 {
   "aha-mont64": {
-    "cycles": 6724,
+    "cycles": 6726,
     "rtl/soc/hart/core/issue_1": 4905,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 211,
@@ -13,7 +13,7 @@
     "rtl/soc/hart/l1i/icache_miss": 16
   },
   "crc32": {
-    "cycles": 12672,
+    "cycles": 12676,
     "rtl/soc/hart/core/issue_1": 9385,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 4,
@@ -26,8 +26,8 @@
     "rtl/soc/hart/l1i/icache_miss": 7
   },
   "depthconv": {
-    "cycles": 2884,
-    "rtl/soc/hart/core/issue_1": 1541,
+    "cycles": 2810,
+    "rtl/soc/hart/core/issue_1": 1574,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 4,
     "rtl/soc/hart/core/mispredict_indirect_target": 1,
@@ -39,8 +39,8 @@
     "rtl/soc/hart/l1i/icache_miss": 14
   },
   "edn": {
-    "cycles": 53458,
-    "rtl/soc/hart/core/issue_1": 42398,
+    "cycles": 52952,
+    "rtl/soc/hart/core/issue_1": 42706,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 108,
     "rtl/soc/hart/core/mispredict_indirect_target": 1,
@@ -52,34 +52,34 @@
     "rtl/soc/hart/l1i/icache_miss": 36
   },
   "huffbench": {
-    "cycles": 319323,
-    "rtl/soc/hart/core/issue_1": 227955,
+    "cycles": 311382,
+    "rtl/soc/hart/core/issue_1": 227348,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 7068,
     "rtl/soc/hart/core/mispredict_indirect_target": 2,
     "rtl/soc/hart/core/mispredict_nonbranch": 0,
     "rtl/soc/hart/core/mispredict_ras_action": 0,
     "rtl/soc/hart/core/mispredict_return_target": 5,
-    "rtl/soc/hart/core/retired_slot0": 206049,
+    "rtl/soc/hart/core/retired_slot0": 206047,
     "rtl/soc/hart/l1d/dcache_miss": 358,
     "rtl/soc/hart/l1i/icache_miss": 62
   },
   "matmult-int": {
-    "cycles": 86958,
-    "rtl/soc/hart/core/issue_1": 62483,
+    "cycles": 82191,
+    "rtl/soc/hart/core/issue_1": 61973,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 84,
     "rtl/soc/hart/core/mispredict_indirect_target": 1,
     "rtl/soc/hart/core/mispredict_nonbranch": 0,
     "rtl/soc/hart/core/mispredict_ras_action": 0,
     "rtl/soc/hart/core/mispredict_return_target": 1,
-    "rtl/soc/hart/core/retired_slot0": 48771,
+    "rtl/soc/hart/core/retired_slot0": 48774,
     "rtl/soc/hart/l1d/dcache_miss": 397,
     "rtl/soc/hart/l1i/icache_miss": 23
   },
   "md5sum": {
-    "cycles": 35466,
-    "rtl/soc/hart/core/issue_1": 31639,
+    "cycles": 35438,
+    "rtl/soc/hart/core/issue_1": 31727,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 166,
     "rtl/soc/hart/core/mispredict_indirect_target": 2,
@@ -91,8 +91,8 @@
     "rtl/soc/hart/l1i/icache_miss": 38
   },
   "nettle-aes": {
-    "cycles": 59638,
-    "rtl/soc/hart/core/issue_1": 52115,
+    "cycles": 59624,
+    "rtl/soc/hart/core/issue_1": 52097,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 80,
     "rtl/soc/hart/core/mispredict_indirect_target": 1,
@@ -104,8 +104,8 @@
     "rtl/soc/hart/l1i/icache_miss": 68
   },
   "nettle-sha256": {
-    "cycles": 9461,
-    "rtl/soc/hart/core/issue_1": 6117,
+    "cycles": 9452,
+    "rtl/soc/hart/core/issue_1": 6105,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 20,
     "rtl/soc/hart/core/mispredict_indirect_target": 3,
@@ -117,7 +117,7 @@
     "rtl/soc/hart/l1i/icache_miss": 79
   },
   "nsichneu": {
-    "cycles": 12461,
+    "cycles": 12463,
     "rtl/soc/hart/core/issue_1": 2508,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 150,
@@ -130,21 +130,21 @@
     "rtl/soc/hart/l1i/icache_miss": 278
   },
   "picojpeg": {
-    "cycles": 449742,
-    "rtl/soc/hart/core/issue_1": 389924,
+    "cycles": 439260,
+    "rtl/soc/hart/core/issue_1": 386390,
     "rtl/soc/hart/core/mispredict_direct_target": 11,
     "rtl/soc/hart/core/mispredict_direction": 3489,
     "rtl/soc/hart/core/mispredict_indirect_target": 63,
     "rtl/soc/hart/core/mispredict_nonbranch": 0,
     "rtl/soc/hart/core/mispredict_ras_action": 0,
     "rtl/soc/hart/core/mispredict_return_target": 4,
-    "rtl/soc/hart/core/retired_slot0": 353795,
+    "rtl/soc/hart/core/retired_slot0": 353794,
     "rtl/soc/hart/l1d/dcache_miss": 68,
     "rtl/soc/hart/l1i/icache_miss": 178
   },
   "qrduino": {
-    "cycles": 685287,
-    "rtl/soc/hart/core/issue_1": 582429,
+    "cycles": 685216,
+    "rtl/soc/hart/core/issue_1": 582357,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 18311,
     "rtl/soc/hart/core/mispredict_indirect_target": 12,
@@ -156,8 +156,8 @@
     "rtl/soc/hart/l1i/icache_miss": 255
   },
   "sglib-combined": {
-    "cycles": 125404,
-    "rtl/soc/hart/core/issue_1": 94733,
+    "cycles": 125398,
+    "rtl/soc/hart/core/issue_1": 94724,
     "rtl/soc/hart/core/mispredict_direct_target": 6,
     "rtl/soc/hart/core/mispredict_direction": 3875,
     "rtl/soc/hart/core/mispredict_indirect_target": 1,
@@ -169,7 +169,7 @@
     "rtl/soc/hart/l1i/icache_miss": 82
   },
   "slre": {
-    "cycles": 28130,
+    "cycles": 28142,
     "rtl/soc/hart/core/issue_1": 23348,
     "rtl/soc/hart/core/mispredict_direct_target": 4,
     "rtl/soc/hart/core/mispredict_direction": 400,
@@ -182,8 +182,8 @@
     "rtl/soc/hart/l1i/icache_miss": 56
   },
   "statemate": {
-    "cycles": 3197,
-    "rtl/soc/hart/core/issue_1": 1035,
+    "cycles": 3193,
+    "rtl/soc/hart/core/issue_1": 1033,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 25,
     "rtl/soc/hart/core/mispredict_indirect_target": 3,
@@ -195,7 +195,7 @@
     "rtl/soc/hart/l1i/icache_miss": 47
   },
   "tarfind": {
-    "cycles": 37849,
+    "cycles": 37856,
     "rtl/soc/hart/core/issue_1": 28568,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 99,
@@ -208,33 +208,33 @@
     "rtl/soc/hart/l1i/icache_miss": 18
   },
   "ud": {
-    "cycles": 6431,
-    "rtl/soc/hart/core/issue_1": 3276,
+    "cycles": 6386,
+    "rtl/soc/hart/core/issue_1": 3302,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 31,
     "rtl/soc/hart/core/mispredict_indirect_target": 1,
     "rtl/soc/hart/core/mispredict_nonbranch": 0,
     "rtl/soc/hart/core/mispredict_ras_action": 0,
     "rtl/soc/hart/core/mispredict_return_target": 0,
-    "rtl/soc/hart/core/retired_slot0": 2761,
+    "rtl/soc/hart/core/retired_slot0": 2763,
     "rtl/soc/hart/l1d/dcache_miss": 64,
     "rtl/soc/hart/l1i/icache_miss": 40
   },
   "wikisort": {
-    "cycles": 399617,
-    "rtl/soc/hart/core/issue_1": 357284,
+    "cycles": 399259,
+    "rtl/soc/hart/core/issue_1": 357982,
     "rtl/soc/hart/core/mispredict_direct_target": 3,
     "rtl/soc/hart/core/mispredict_direction": 5401,
     "rtl/soc/hart/core/mispredict_indirect_target": 10,
     "rtl/soc/hart/core/mispredict_nonbranch": 0,
     "rtl/soc/hart/core/mispredict_ras_action": 0,
     "rtl/soc/hart/core/mispredict_return_target": 0,
-    "rtl/soc/hart/core/retired_slot0": 351197,
+    "rtl/soc/hart/core/retired_slot0": 351200,
     "rtl/soc/hart/l1d/dcache_miss": 179,
     "rtl/soc/hart/l1i/icache_miss": 41
   },
   "xgboost": {
-    "cycles": 403596,
+    "cycles": 403600,
     "rtl/soc/hart/core/issue_1": 266594,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 10279,

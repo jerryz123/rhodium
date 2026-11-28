@@ -1,7 +1,7 @@
 {
   "dhrystone.riscv": {
-    "cycles": 445042,
-    "rtl/soc/hart/core/issue_1": 187606,
+    "cycles": 442536,
+    "rtl/soc/hart/core/issue_1": 185604,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 3684,
     "rtl/soc/hart/core/mispredict_indirect_target": 11,
@@ -13,8 +13,8 @@
     "rtl/soc/hart/l1i/icache_miss": 70
   },
   "median.riscv": {
-    "cycles": 29166,
-    "rtl/soc/hart/core/issue_1": 15086,
+    "cycles": 29169,
+    "rtl/soc/hart/core/issue_1": 15085,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 371,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -26,8 +26,8 @@
     "rtl/soc/hart/l1i/icache_miss": 34
   },
   "memcpy.riscv": {
-    "cycles": 80081,
-    "rtl/soc/hart/core/issue_1": 45945,
+    "cycles": 77039,
+    "rtl/soc/hart/core/issue_1": 48885,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 61,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -39,8 +39,8 @@
     "rtl/soc/hart/l1i/icache_miss": 30
   },
   "mm.riscv": {
-    "cycles": 382053,
-    "rtl/soc/hart/core/issue_1": 283575,
+    "cycles": 373112,
+    "rtl/soc/hart/core/issue_1": 284729,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 571,
     "rtl/soc/hart/core/mispredict_indirect_target": 2,
@@ -65,8 +65,8 @@
     "rtl/soc/hart/l1i/icache_miss": 36
   },
   "qsort.riscv": {
-    "cycles": 214926,
-    "rtl/soc/hart/core/issue_1": 155209,
+    "cycles": 214908,
+    "rtl/soc/hart/core/issue_1": 155205,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 9992,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -78,8 +78,8 @@
     "rtl/soc/hart/l1i/icache_miss": 38
   },
   "rsort.riscv": {
-    "cycles": 206983,
-    "rtl/soc/hart/core/issue_1": 174892,
+    "cycles": 203940,
+    "rtl/soc/hart/core/issue_1": 174513,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 84,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -91,8 +91,8 @@
     "rtl/soc/hart/l1i/icache_miss": 36
   },
   "spmv.riscv": {
-    "cycles": 109901,
-    "rtl/soc/hart/core/issue_1": 55040,
+    "cycles": 109905,
+    "rtl/soc/hart/core/issue_1": 55035,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 661,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -104,8 +104,8 @@
     "rtl/soc/hart/l1i/icache_miss": 36
   },
   "towers.riscv": {
-    "cycles": 23753,
-    "rtl/soc/hart/core/issue_1": 11593,
+    "cycles": 23760,
+    "rtl/soc/hart/core/issue_1": 11595,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 112,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -117,8 +117,8 @@
     "rtl/soc/hart/l1i/icache_miss": 46
   },
   "vec-daxpy.riscv": {
-    "cycles": 50921,
-    "rtl/soc/hart/core/issue_1": 16629,
+    "cycles": 50449,
+    "rtl/soc/hart/core/issue_1": 16660,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 60,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -130,8 +130,8 @@
     "rtl/soc/hart/l1i/icache_miss": 30
   },
   "vec-memcpy.riscv": {
-    "cycles": 74968,
-    "rtl/soc/hart/core/issue_1": 31672,
+    "cycles": 74413,
+    "rtl/soc/hart/core/issue_1": 41840,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 60,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -143,8 +143,8 @@
     "rtl/soc/hart/l1i/icache_miss": 32
   },
   "vec-sgemm.riscv": {
-    "cycles": 77231,
-    "rtl/soc/hart/core/issue_1": 53179,
+    "cycles": 75216,
+    "rtl/soc/hart/core/issue_1": 52602,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 136,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
@@ -156,7 +156,7 @@
     "rtl/soc/hart/l1i/icache_miss": 41
   },
   "vec-strcmp.riscv": {
-    "cycles": 19263,
+    "cycles": 19264,
     "rtl/soc/hart/core/issue_1": 7407,
     "rtl/soc/hart/core/mispredict_direct_target": 0,
     "rtl/soc/hart/core/mispredict_direction": 58,
@@ -169,8 +169,8 @@
     "rtl/soc/hart/l1i/icache_miss": 30
   },
   "vvadd.riscv": {
-    "cycles": 23388,
-    "rtl/soc/hart/core/issue_1": 10672,
+    "cycles": 23253,
+    "rtl/soc/hart/core/issue_1": 10773,
     "rtl/soc/hart/core/mispredict_direct_target": 1,
     "rtl/soc/hart/core/mispredict_direction": 59,
     "rtl/soc/hart/core/mispredict_indirect_target": 7,
