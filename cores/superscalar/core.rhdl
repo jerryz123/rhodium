@@ -105,8 +105,9 @@ fun pending_destination(xlen :: XLen, hypervisor :: Boolean, address :: Bits(5),
 /* Executes RV32/RV64 integer, optional RV64 F/D, and system operations with precise WB-owned state.
    The supplied issue circuit owns admission; each lane has a fixed GPR write port.
    Every lane can own a shared service; issue preserves the existing shared bandwidth.
-   Resolution inputs qualify the corresponding live MEM token in the same cycle. */
-sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~issue: issue :: Module || CircuitDefinition, ~vector_backend: vector_backend :: VectorBackendKind = VectorBackendKind.Unified, ~fp_timing: selected_fp_timing :: FpExecutionTiming = FpExecutionTiming(), ~owns_translation_epoch: owns_translation_epoch :: Boolean = #false):
+   Resolution inputs qualify the corresponding live MEM token in the same cycle.
+   The attachment supplies the address width for G-stage roots. */
+sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~issue: issue :: Module || CircuitDefinition, ~vector_backend: vector_backend :: VectorBackendKind = VectorBackendKind.Unified, ~fp_timing: selected_fp_timing :: FpExecutionTiming = FpExecutionTiming(), ~owns_translation_epoch: owns_translation_epoch :: Boolean = #false, ~physical_address_width: physical_address_width :: PosInt = profile.xlen.width):
   def xlen = profile.xlen
   def hypervisor = profile.hypervisor
   def issue_width = superscalar_issue_width(xlen, issue)
@@ -273,7 +274,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
      WB owns CSR commands and retirement; FP and fixed GPR returns use
      explicit reservations rather than independent lane backpressure. */
 
-  inst wb_csrs(RiscvCsrFile(profile.csr_config, ~sampled_interrupts: #true))
+  inst wb_csrs(RiscvCsrFile(profile.csr_config, ~physical_address_width: physical_address_width, ~sampled_interrupts: #true))
   def empty_guest :: RiscvGuestFault() = literal(RiscvGuestFault(), 0)
   def guest_state :: RiscvHypervisorTranslation() = if profile.hypervisor | wb_csrs.guest_translation | literal(RiscvHypervisorTranslation(), 0)
   // Only committed redirects own this slot. An early MEM rejection merely

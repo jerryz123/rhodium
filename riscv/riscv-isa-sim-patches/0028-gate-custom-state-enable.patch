@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jerry Zhao <jerryz123@berkeley.edu>
+Subject: [PATCH] Gate stateen0.C on custom-state support
+Purpose: Keep the shared custom-state enable mask clear when no custom extension is loaded.
+SPDX-License-Identifier: Apache-2.0
+
+The C bit is read-only zero on harts without custom state. Derive the
+M/H/S masks from the processor's existing custom-extension capability.
+
+diff --git a/riscv/csr_init.cc b/riscv/csr_init.cc
+index 1328a3f4..eecbc57c 100644
+--- a/riscv/csr_init.cc
++++ b/riscv/csr_init.cc
+@@ -386,9 +386,11 @@ void state_t::csr_init(processor_t* const proc, reg_t max_isa)
+     add_hypervisor_csr(CSR_HENVCFG, henvcfg);
+   }
+   if (proc->extension_enabled_const(EXT_SMSTATEEN)) {
++    // The first reset precedes registration of ISA-declared custom extensions.
++    const bool has_custom_state = proc->any_custom_extensions() || !proc->get_isa().get_extensions().empty();
+     const reg_t sstateen0_mask = (proc->extension_enabled(EXT_ZFINX) ? SSTATEEN0_FCSR : 0) |
+                                  (proc->extension_enabled(EXT_ZCMT) ? SSTATEEN0_JVT : 0) |
+-                                 SSTATEEN0_CS;
++                                 (has_custom_state ? SSTATEEN0_CS : 0);
+     const reg_t hstateen0_mask = sstateen0_mask | HSTATEEN_SSTATEEN |
+                                  (proc->extension_enabled('S') ? HSTATEEN0_SENVCFG | HSTATEEN0_SCONTEXT : 0) |
+                                  (proc->extension_enabled_const(EXT_SSCSRIND) ? HSTATEEN0_CSRIND : 0) |

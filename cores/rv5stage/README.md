@@ -1108,11 +1108,12 @@ The existing CSR privilege checks let S-mode manage U-mode policy.
 
 Effective U-mode explicit accesses use this policy, including MPRV accesses,
 integer/FP loads and stores, LR/SC/AMO, CMOs, and all three prefetch hints.
-MXR disables masking, including with Bare translation. Nonvirtual S- and M-mode's own
-accesses, instruction fetches, page-table walks, branch targets, and software
-CSR values are unchanged. Hardware address-fault values contain the transformed
-address. Translation, access permissions, alignment, and memory ordering remain
-unchanged; masking does not make all tagged addresses legal.
+On paging-capable harts, MXR disables masking even when the current translation
+mode is Bare. Nonvirtual S- and M-mode's own accesses, instruction fetches,
+page-table walks, branch targets, and software CSR values are unchanged.
+Hardware address-fault values contain the transformed address. Translation,
+access permissions, alignment, and memory ordering remain unchanged; masking
+does not make all tagged addresses legal.
 The [experimental hypervisor integration](#experimental-hypervisor-integration)
 extends the same datapath to VS/VU and explicit guest accesses.
 

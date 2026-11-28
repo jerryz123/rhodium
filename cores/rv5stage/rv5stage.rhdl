@@ -135,7 +135,7 @@ sync_circuit RV5Stage(profile :: RV5StageConfig,
   interface dmem(CHIRNChannels(p), ~role: node)
   interface umem(CHIRNIChannels(p), ~role: node)
 
-  inst core(RV5StageCore(profile, ~reset_address: reset_address))
+  inst core(RV5StageCore(profile, ~reset_address: reset_address, ~physical_address_width: config.physical_map.address_width))
   inst frontend(RV5StageFrontend(
     profile, ~btb_entries: btb_entries, ~ras_entries: ras_entries
   ))

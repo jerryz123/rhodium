@@ -14,8 +14,14 @@ Import `cores/common/csr/config.rhm`, `cores/common/csr/protocol.rhdl`, and
 instantiate `RiscvCsrFile(config)` in the caller's clock/reset domain.
 The supplied `RiscvIsaProfile` determines XLEN and MISA; optional bank choices
 are explicit. The caller must keep those choices consistent with its ISA.
-In a Bare-only configuration, privileged software may access `satp`, but it
-reads zero and writes do not install a translation root.
+In a Bare-only configuration, `SUM`, `MXR`, and `TVM` are read-only zero.
+Privileged software may access `satp`, but it reads zero and writes do not
+install a translation root. Paging-capable harts retain writable controls
+even when their current translation mode is Bare.
+
+For guest translation, pass `~physical_address_width` (default: XLEN) to
+bound the PPN in `hgatp`. The G-stage root must be 16 KiB aligned. Unsupported
+MODE writes retain the mode but still legalize the written PPN.
 
 ## Authorization contract
 
@@ -91,8 +97,8 @@ remain claims of the integrating core, not this state bank.
 
 ## Scope and navigation
 
-The bank preserves the existing RV32 Bare and RV64 Bare/Sv39 behavior,
-including optional RV64 hypervisor state. Trap vectors are direct. Retirement
+The bank supports RV32 Bare and RV64 Bare/Sv39, including optional RV64
+hypervisor state. Trap vectors are direct. Retirement
 accounting accepts at most two instructions per cycle from one execution context.
 The integrating core must serialize privilege transitions. There is no complete instruction decoder,
 page walker, cache engine, or issue/retirement queue here.

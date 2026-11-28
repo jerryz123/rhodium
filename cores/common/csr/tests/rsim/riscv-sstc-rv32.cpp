@@ -31,8 +31,8 @@ void csr(bool write, std::uint16_t address, std::uint32_t value,
   commit_in = {};
 }
 
-void enter_supervisor() {
-  csr(1, UINT64_C(0x300), UINT64_C(0x800));
+void enter_supervisor(std::uint32_t status = 0) {
+  csr(1, UINT64_C(0x300), UINT64_C(0x800) | status);
   csr(1, UINT64_C(0x341), UINT64_C(0x800));
   eval_csr();
   commit_in = {};
@@ -164,5 +164,18 @@ int main() {
     csr(0, UINT64_C(0x141), 0, UINT64_C(0x888));
     csr(1, UINT64_C(0x14d), 3);
     csr(0, UINT64_C(0x144), 0, 0);
+
+    // Attempting to set TVM must not trap S-mode SATP access on a Bare-only hart.
+    reset = 1;
+    tick_csr();
+    reset = 0;
+    constexpr std::uint32_t translation_controls = 7u << 18; // SUM, MXR, TVM.
+    csr(1, 0x300, translation_controls);
+    csr(0, 0x300, 0, 0);
+    enter_supervisor(translation_controls);
+    csr(1, 0x100, translation_controls);
+    csr(0, 0x100, 0, 0);
+    csr(1, 0x180, UINT32_MAX);
+    csr(0, 0x180, 0, 0);
   });
 }

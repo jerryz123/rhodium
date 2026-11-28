@@ -130,6 +130,15 @@ static void check_architecture(unsigned xlen, bool zicclsm, bool hypervisor, boo
   write_csr(CSR_MEDELEG, 0);
   assert(read_csr(CSR_MEDELEG) == 0);
 
+  // Bare-only harts don't implement the paging controls in mstatus/sstatus.
+  const reg_t translation_controls = MSTATUS_SUM | MSTATUS_MXR | MSTATUS_TVM;
+  const reg_t initial_status = read_csr(CSR_MSTATUS);
+  write_csr(CSR_MSTATUS, initial_status | translation_controls);
+  assert(!(read_csr(CSR_MSTATUS) & translation_controls));
+  write_csr(CSR_SSTATUS, read_csr(CSR_SSTATUS) | MSTATUS_SUM | MSTATUS_MXR);
+  assert(!(read_csr(CSR_SSTATUS) & (MSTATUS_SUM | MSTATUS_MXR)));
+  write_csr(CSR_MSTATUS, initial_status);
+
   for (unsigned csr : {CSR_MENVCFG, CSR_SENVCFG}) {
     write_csr(csr, MENVCFG_FIOM);
     assert(read_csr(csr) & MENVCFG_FIOM); // FIOM remains writable on a Bare-only S hart.
@@ -194,6 +203,34 @@ static void check_architecture(unsigned xlen, bool zicclsm, bool hypervisor, boo
     assert(cpu.get_csr(CSR_MTVAL) == 0x2001 && cpu.get_csr(CSR_MEPC) == 0x1000);
     assert(state->XPR[3] == 99 && memory.memory == before);
   }
+
+  if (xlen == 64 && zicclsm) {
+    cpu.set_max_vaddr_bits(39);
+    cpu.reset();
+    if (logged) cpu.enable_log_commits();
+    cpu.put_csr(CSR_MTVEC, 0x3000);
+    // An all-zero root at 0x4000 leaves the operand unmapped. Fetch in M-mode
+    // while MPRV makes each data operation use S-mode translation.
+    cpu.put_csr(CSR_SATP, (reg_t(SATP_MODE_SV39) << 60) | 4);
+    struct FaultCase { uint32_t instruction; unsigned translated_fault; unsigned atomic_fault; };
+    for (auto [instruction, translated_fault, atomic_fault] : {
+        FaultCase{0x0020a1af, CAUSE_STORE_PAGE_FAULT, CAUSE_STORE_ACCESS}, // amoadd.w x3,x2,(x1)
+        FaultCase{0x1000a1af, CAUSE_LOAD_PAGE_FAULT, CAUSE_LOAD_ACCESS},  // lr.w x3,(x1)
+        FaultCase{0x1820a1af, CAUSE_STORE_PAGE_FAULT, CAUSE_STORE_ACCESS}, // sc.w x3,x2,(x1)
+        FaultCase{0x0000a183, CAUSE_LOAD_PAGE_FAULT, CAUSE_LOAD_PAGE_FAULT}, // lw x3,0(x1)
+        FaultCase{0x0020a023, CAUSE_STORE_PAGE_FAULT, CAUSE_STORE_PAGE_FAULT}, // sw x2,0(x1)
+    }) {
+      for (reg_t address : {0x2000, 0x2002}) {
+        cpu.put_csr(CSR_MSTATUS, set_field(MSTATUS_MPRV, MSTATUS_MPP, PRV_S));
+        state->XPR.write(1, address);
+        state->XPR.write(3, 99);
+        run(instruction);
+        assert(state->pc == 0x3000 && state->XPR[3] == 99);
+        assert(cpu.get_csr(CSR_MCAUSE) == (address == 0x2000 ? translated_fault : atomic_fault));
+        assert(cpu.get_csr(CSR_MTVAL) == address && cpu.get_csr(CSR_MEPC) == 0x1000);
+      }
+    }
+  }
   std::fclose(log);
 }
 
@@ -211,6 +248,8 @@ static void check_stateen_p1p13(unsigned xlen, bool hypervisor, bool logged) {
   auto* state = cpu.get_state();
   const unsigned csr = xlen == 32 ? CSR_MSTATEEN0H : CSR_MSTATEEN0;
   const reg_t bit = MSTATEEN0_PRIV113 >> (xlen == 32 ? 32 : 0);
+  cpu.put_csr(CSR_MSTATEEN0, MSTATEEN0_CS);
+  assert(!(cpu.get_csr(CSR_MSTATEEN0) & MSTATEEN0_CS));
   cpu.put_csr(csr, bit);
   assert(cpu.get_csr(csr) == (xlen == 32 && hypervisor ? bit : 0));
   cpu.put_csr(csr, 0);

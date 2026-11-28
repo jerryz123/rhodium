@@ -14,7 +14,7 @@ import:
   "../../../riscv/isa/fp-profile.rhm" open
   "../../../riscv/isa/vector-profile.rhm" open
   "../../../riscv/isa/interrupt.rhm" open
-  "../../../riscv/isa/sv39.rhm".Sv39Mode
+  "../../../riscv/isa/sv39.rhm" open
   "../../../riscv/isa/xlen.rhm" open
   "../../../riscv/model/formats.rhm" as riscv_fields
   "../../../riscv/rtl/csr.rhdl" open
@@ -223,8 +223,9 @@ sync_circuit RiscvFpCsrs():
 /* Owns commit-time CSR access, privilege transitions, traps, interrupts, and profile-selected
    state.
    Synchronous traps outrank boundary interrupts; architectural state changes suppress
-   illegal writes, and shared FP/vector data retains separate host/guest status ownership. */
-sync_circuit RiscvCsrFile(config :: RiscvCsrConfig, ~sampled_interrupts: sampled_interrupts :: Boolean = #false):
+   illegal writes, and shared FP/vector data retains separate host/guest status ownership.
+   The caller's physical address width bounds the G-stage root PPN. */
+sync_circuit RiscvCsrFile(config :: RiscvCsrConfig, ~physical_address_width: physical_address_width :: PosInt = config.xlen.width, ~sampled_interrupts: sampled_interrupts :: Boolean = #false):
   def hypervisor = config.hypervisor
   def xlen = config.xlen
   def profile = config.floating_point
@@ -233,13 +234,14 @@ sync_circuit RiscvCsrFile(config :: RiscvCsrConfig, ~sampled_interrupts: sampled
   def compressed_enabled = compressed_extensions_enabled(compressed_extensions)
   def paged_memory = config.mmu_type != RiscvMmuType.Bare
   def zero = Bits(width)(0)
+  def page_permission_fields = if paged_memory | [MstatusSUM, MstatusMXR] | []
   def mstatus_writable_fields = [
     MstatusSIE, MstatusMIE, MstatusSPIE, MstatusMPIE,
-    MstatusSPP, MstatusMPP, MstatusMPRV, MstatusMXR, MstatusTVM,
+    MstatusSPP, MstatusMPP, MstatusMPRV,
     MstatusTW, MstatusTSR
-  ] ++ (if paged_memory | [MstatusSUM] | [])
+  ] ++ page_permission_fields ++ (if paged_memory | [MstatusTVM] | [])
 
-  def sstatus_writable_fields = [MstatusSIE, MstatusSPIE, MstatusSPP, MstatusMXR] ++ (if paged_memory | [MstatusSUM] | [])
+  def sstatus_writable_fields = [MstatusSIE, MstatusSPIE, MstatusSPP] ++ page_permission_fields
   def mstatus_write_mask = Bits(width)(csr_fields_mask(mstatus_writable_fields ++ (if hypervisor | [MstatusMPV, MstatusGVA] | [])))
   def sstatus_write_mask = Bits(width)(csr_fields_mask(sstatus_writable_fields))
   def xlen64_encoding = Bits(MstatusUXL.width)(XLen64Encoding)
@@ -656,9 +658,14 @@ sync_circuit RiscvCsrFile(config :: RiscvCsrConfig, ~sampled_interrupts: sampled
           read: state.hgatp
           write value:
             def mode = csr_field(value, Hgatp64Mode)
-            when (mode.is_one_of(Bits(4)(0), Bits(4)(Sv39Mode))):
-              // Sv39x4 has a four-page root; ASID/VMID are intentionally zero.
-              state.hgatp <== csr_keep_fields(value, [Hgatp64Mode, Hgatp64PPN]) & !Bits(64)(3)
+            def mode_supported = mode.is_one_of(Bits(Hgatp64Mode.width)(Sv39ModeBare), Bits(Hgatp64Mode.width)(Sv39Mode))
+            def next_mode = mux(mode_supported, mode, csr_field(state.hgatp, Hgatp64Mode))
+            def ppn_width = math.max(0, math.min(Hgatp64PPN.width, physical_address_width - index_width(Sv39PageBytes)))
+            // Legalize PPN even on an unsupported MODE write. Keep the root
+            // 16 KiB aligned and VMID read-only zero.
+            def ppn_mask = Bits(Hgatp64PPN.width)(2 ** ppn_width - 1) & !Bits(Hgatp64PPN.width)(3)
+            def ppn = csr_field(value, Hgatp64PPN) & ppn_mask
+            state.hgatp <== csr_field_value(Hgatp64Mode, next_mode, width) ||| csr_field_value(Hgatp64PPN, ppn, width)
     | bank
 
 

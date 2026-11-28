@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jerry Zhao <jerryz123@berkeley.edu>
+Subject: [PATCH] Prioritize forbidden atomic misalignment before translation
+Purpose: Apply the advertised high-priority misalignment only to AMO and LR/SC.
+SPDX-License-Identifier: Apache-2.0
+
+Reject misaligned atomics that are not safe to emulate before page walking
+on Zicclsm harts. Keep ordinary accesses and valid AMO alignment modes on
+their existing paths, including translated ownership and reservation checks.
+
+diff --git a/riscv/mmu.h b/riscv/mmu.h
+index 3e81e773..a2054311 100644
+--- a/riscv/mmu.h
++++ b/riscv/mmu.h
+@@ -123,7 +123,7 @@ public:
+ 
+   template<typename T>
+   T load_reserved(reg_t addr) {
+-    return load<T>(addr, {.lr=true, .require_alignment=true});
++    return load<T>(addr, atomic_alignment_flags(addr & (sizeof(T) - 1), /*lr=*/true));
+   }
+ 
+   template<typename T>
+@@ -201,6 +201,13 @@ public:
+     return addr & (size - 1);
+   }
+ 
++  // A forbidden atomic misalignment is rejected before translation. Zicclsm
++  // permits ordinary misaligned accesses, but a rejected atomic must not be emulated.
++  xlate_flags_t atomic_alignment_flags(bool forbidden_misalignment, bool lr = false) {
++    return {.lr=lr, .access_fault=forbidden_misalignment && is_misaligned_enabled(),
++            .require_alignment=lr || forbidden_misalignment};
++  }
++
+   struct amo_guard_t {
+     mmu_t* mmu;
+     explicit amo_guard_t(mmu_t* mmu) : mmu(mmu) {}
+@@ -230,7 +237,7 @@ public:
+   template<typename T, typename op>
+   T amo(reg_t addr, op f) {
+     convert_load_traps_to_store_traps({
+-      store_slow_path(addr, sizeof(T), nullptr, {.require_alignment=enforce_amo_alignment(addr, sizeof(T))}, false);
++      store_slow_path(addr, sizeof(T), nullptr, atomic_alignment_flags(enforce_amo_alignment(addr, sizeof(T))), false);
+       auto amo_guard = begin_amo(addr, sizeof(T));
+       auto lhs = load<T>(addr);
+       store<T>(addr, f(lhs));
+@@ -252,7 +259,7 @@ public:
+   template<typename T>
+   T amo_compare_and_swap(reg_t addr, T comp, T swap) {
+     convert_load_traps_to_store_traps({
+-      store_slow_path(addr, sizeof(T), nullptr, {.require_alignment=enforce_amo_alignment(addr, sizeof(T))}, false);
++      store_slow_path(addr, sizeof(T), nullptr, atomic_alignment_flags(enforce_amo_alignment(addr, sizeof(T))), false);
+       auto amo_guard = begin_amo(addr, sizeof(T));
+       auto lhs = load<T>(addr);
+       if (lhs == comp)
+@@ -307,7 +314,7 @@ public:
+   {
+     if (vaddr & (size-1)) {
+       // Raise either access fault or misaligned exception
+-      store_slow_path(vaddr, size, nullptr, {.require_alignment=true}, false);
++      store_slow_path(vaddr, size, nullptr, atomic_alignment_flags(true), false);
+     }
+ 
+     auto [tlb_hit, _, paddr] = access_tlb(tlb_store, vaddr);

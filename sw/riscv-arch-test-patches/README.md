@@ -27,6 +27,9 @@ The current queue contains independent fixes:
    inside multiple T-SBI memory calls.
 4. `0017-configurable-compiler-flags.patch` lets the target supply its native
    compiler flags without changing the canonical suite inventory.
+5. `0018-wait-for-machine-interrupt-priority-pair.patch` polls both pending bits
+   with `mie` disabled before checking pending-interrupt priority in M-mode.
+   The existing signature still fails when a source never becomes pending.
 
 Retired patch numbers are not reused. Canonical vector suite expansion and
 counter-inhibit handling are now supplied upstream. At pin

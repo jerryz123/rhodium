@@ -94,8 +94,8 @@ import:
 /* Implements feed-forward IF/ID/EX/MEM/WB with replay on rejected WB dispatch.
    EX prepares operands and side-effect-free lookups; WB authorizes mutations and
    fixed results and WB-launched variable services. Precise traps wait for older
-   accepted work to drain. */
-sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_address :: Nat, ~fp_timing: selected_fp_timing :: FpExecutionTiming = FpExecutionTiming()):
+   accepted work to drain. The attachment supplies the address width for G-stage roots. */
+sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_address :: Nat, ~fp_timing: selected_fp_timing :: FpExecutionTiming = FpExecutionTiming(), ~physical_address_width: physical_address_width :: PosInt = core_profile.xlen.width):
   def hypervisor = core_profile.extensions.hypervisor
   def xlen = core_profile.xlen
   def extensions = core_profile.extensions
@@ -260,7 +260,7 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
   inst wb_fp_integer_scoreboard(Scoreboard(register_count))
   def wb_fp_module = if floating_point_supports_f(profile) | RV5StageFpScalar(xlen, effective_fp_profile, Bits(width), ~half_precision: execution_half_precision, ~zfa: zfa_enabled, ~speculative_fixed: #true, ~timing: fp_timing) | RV5StageDisabledFpPipeline(xlen, effective_fp_profile, Bits(width))
   inst wb_fp(wb_fp_module)
-  inst wb_csrs(RiscvCsrFile(core_profile.csr_config))
+  inst wb_csrs(RiscvCsrFile(core_profile.csr_config, ~physical_address_width: physical_address_width))
 
   def wb_vector_retirement_link = interface_link(Valid(RV5StageRetirementCommand(xlen, vector_completion_slots, hypervisor)))
   wire wb_vector_active: Bool

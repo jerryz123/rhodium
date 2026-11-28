@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jerry Zhao <jerryz123@berkeley.edu>
+Subject: [PATCH] Wait for both pending bits in machine interrupt priority tests
+Purpose: Poll the full pending mask with mie disabled before checking interrupt priority.
+SPDX-License-Identifier: Apache-2.0
+
+Timer and software interrupt outputs can become visible after the
+platform's fixed idle delay. Wait for the pair with a bounded countdown,
+then let the existing signature check report a source that never became
+pending.
+
+diff --git a/generators/testgen/src/testgen/priv/extensions/InterruptsCommon.py b/generators/testgen/src/testgen/priv/extensions/InterruptsCommon.py
+index 495e71c3..02fb1edb 100644
+--- a/generators/testgen/src/testgen/priv/extensions/InterruptsCommon.py
++++ b/generators/testgen/src/testgen/priv/extensions/InterruptsCommon.py
+@@ -274,7 +274,9 @@ def generate_cp_priority(
+         coverpoint,
+         f"Priority of pairs of interrupts distinguished by {csr} in {priv} mode that are otherwise enabled and pending",
+     )
+-    tmp_reg, check_reg = test_data.int_regs.get_registers(2)
++    poll_pending_pairs = priv == "M" and suite.ip == "mip" and vary == "ip"
++    regs = test_data.int_regs.get_registers(3 if poll_pending_pairs else 2)
++    tmp_reg, check_reg = regs[:2]
+
+     types = suite.priority_types
+     if vary == "mideleg":
+@@ -314,6 +316,21 @@ def generate_cp_priority(
+                     "#endif // S_SUPPORTED",
+                 ]
+                 bin_name += f"_deleg_{deleg}"
++            wait_pending = [f"RVTEST_IDLE_FOR_INTERRUPT(x{tmp_reg})"]
++            if poll_pending_pairs:
++                # MMIO-triggered pending bits need not become visible immediately.
++                # Keep mie zero; on timeout the signature still checks the full mask.
++                poll_reg = regs[2]
++                wait_pending = [
++                    f"LI_FIXED_LEN(x{tmp_reg}, {raised_mask:#x})",
++                    f"LI_FIXED_LEN(x{poll_reg}, 256)",
++                    f"96: csrr x{check_reg}, mip",
++                    f"and x{check_reg}, x{check_reg}, x{tmp_reg}",
++                    f"beq x{check_reg}, x{tmp_reg}, 97f",
++                    f"addi x{poll_reg}, x{poll_reg}, -1",
++                    f"bnez x{poll_reg}, 96b",
++                    "97:",
++                ]
+             tc.code += [
+                 f"#ifdef {guard_symbol(first)}",
+                 f"#ifdef {guard_symbol(second)}",
+@@ -324,7 +341,7 @@ def generate_cp_priority(
+                 *write_ie(suite, tmp_reg, "0"),
+                 *mode_enter(suite, priv),
+                 *_raise(raised, pair, "SET", priv),
+-                f"RVTEST_IDLE_FOR_INTERRUPT(x{tmp_reg}) # Wait until every raised interrupt is pending",
++                *wait_pending,
+                 test_data.add_testcase(bin_name, _priority_label(suite, coverpoint, priv, pair), suite.covergroup),
+                 tsbi_call_or_direct(f"csrr x{check_reg}, {suite.ip}", flavor(priv)),
+                 *(
+@@ -350,7 +367,7 @@ def generate_cp_priority(
+                 "",
+             ]
+
+-    test_data.int_regs.return_registers([tmp_reg, check_reg])
++    test_data.int_regs.return_registers(regs)
+
+
+ def generate_cp_priority_pending(

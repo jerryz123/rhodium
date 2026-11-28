@@ -9,11 +9,11 @@
 0009-route-cbo-zero-through-simif.patch
 0010-scope-amo-memory-access.patch
 0011-check-cbo-management-physical-access.patch
-0012-keep-mxr-writable-with-bare-supervisor.patch
-0013-keep-tvm-writable-with-bare-supervisor.patch
 0015-keep-medeleg-page-fault-bits-in-bare-mode.patch
 0017-delegate-only-implemented-hypervisor-interrupts.patch
 0019-implement-sscofpmf-counter.patch
 0022-mask-unimplemented-guest-interrupt-enable.patch
 0025-scope-store-conditional.patch
 0026-reuse-atomic-translation.patch
+0027-prioritize-forbidden-atomic-misalignment.patch
+0028-gate-custom-state-enable.patch

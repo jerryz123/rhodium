@@ -14,5 +14,5 @@ import:
   "../csr-profile.rhm".csr_test_isa
 
 def config = RiscvCsrConfig(csr_test_isa(XLen.X64, ~fp: #true, ~hypervisor: #true, ~vector: #true), ~mmu_type: RiscvMmuType.Sv39, ~hypervisor: #true, ~floating_point: FloatingPointProfile.D, ~smstateen: #true, ~sstc: #true, ~ssnpm: #true, ~svpbmt: #true, ~zicbom: #true, ~zicboz: #true, ~vector: VectorProfile.V, ~vector_length: 128)
-def program = elaborate(RiscvCsrFile(config))
+def program = elaborate(RiscvCsrFile(config, ~physical_address_width: 44))
 export program

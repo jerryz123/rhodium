@@ -903,11 +903,13 @@ void sha_csr_contracts() {
           UINT64_C(9223372036854780468));
       replacement =
           (((mode)&low_mask(64)) << 60) | UINT64_C(1152903912726222459);
-      expected = (mode == 0 || mode == 8)
-                     ? (((mode)&low_mask(64)) << 60) | UINT64_C(305419899)
-                     : UINT64_C(9223372036854780468);
+      const bool supported = mode == 0 || mode == 8;
+      const auto selected_mode = std::uint64_t(supported ? mode : 8) << 60;
       if (bank == 2)
-        expected &= ~UINT64_C(3);
+        expected = selected_mode | UINT64_C(0x12345678);
+      else
+        expected = selected_mode | (supported ? UINT64_C(0x1234567b)
+                                             : UINT64_C(0x1234));
       csr(1,
           bank == 0   ? UINT64_C(384)
           : bank == 1 ? UINT64_C(640)
@@ -1008,10 +1010,12 @@ int main() {
     csr(0, UINT64_C(0x280), 0, UINT64_C(9223372037160195704));
     csr(1, UINT64_C(0x280), UINT64_C(10376293541461622784));
     csr(0, UINT64_C(0x280), 0, UINT64_C(9223372037160195704));
-    csr(1, UINT64_C(0x680), UINT64_C(10376275949580998267));
-    csr(0, UINT64_C(0x680), 0, UINT64_C(9223372037160195704));
-    csr(1, UINT64_C(0x680), UINT64_C(10376293541461622784));
-    csr(0, UINT64_C(0x680), 0, UINT64_C(9223372037160195704));
+    // A 44-bit PA implements 32 PPN bits, with PPN[1:0] and VMID zero.
+    csr(1, UINT64_C(0x680), UINT64_C(0x8fffffffffffffff));
+    csr(0, UINT64_C(0x680), 0, UINT64_C(0x80000000fffffffc));
+    // An unsupported mode does not suppress legalization of the written PPN.
+    csr(1, UINT64_C(0x680), UINT64_C(0x9000000100000043));
+    csr(0, UINT64_C(0x680), 0, UINT64_C(0x8000000000000040));
     fence(4, 1);
     fence(5, 1);
 
