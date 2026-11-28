@@ -28,6 +28,17 @@ import:
   lib("chi/transactions/cache-maintenance.rhdl") open
   lib("chi/protocol/channels.rhdl").CHIRNChannels
 
+/* Predictor-private hints. Both directions carry physical line numbers, never
+   byte addresses. Neither sampling a miss nor suggesting a line can stall. */
+interface L1DPrefetch(line_bits :: PosInt):
+  role cache
+  role predictor
+  provider predictor
+  cache -> predictor:
+    train: Valid(Bits(line_bits))
+  predictor -> cache:
+    candidate: Valid(Bits(line_bits))
+
 /* Pairs an authorized physical request with demand or best-effort prefetch intent. */
 bundle L1DLookup(xlen :: XLen, Context :: DataType, beat_bytes :: Pow2Int, address_width :: PosInt):
   request: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, address_width)
@@ -66,6 +77,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
                             cache :: CacheConfig,
                             ~chi: config :: RiscvHartCHIConfig,
                             ~mshr_count: mshr_count :: Int.in(2 ..= 2047) = 2,
+                            ~prefetcher: prefetcher :: maybe(Function) = #false,
                             ~context: Context :: DataType,
                             ~beat_bytes: beat_bytes :: Pow2Int = xlen.width / 8):
   def width = xlen.width
@@ -178,7 +190,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   inst read_tag(ValidPipe(L1DReadTag(retained_width), 1))
   inst resolution_slot(Pipe(L1DResolved(way_width), 1))
   def lookup_data_valid = scheduler.service_result.bits.with_data
-  def lookup_metadata_valid = scheduler.service_result.valid
+  def lookup_metadata_valid = if prefetcher | read_tag.egress.valid | scheduler.service_result.valid
   // Retain a slow completion until its downstream writeback path accepts it.
   // Registered-only input capacity keeps response backpressure out of request
   // admission and the core's translation-flush ready path.
@@ -478,7 +490,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      service actions may stall independently of core cycles. */
 
   def window_nonempty = service_requests.count.any()
-  def hint_eligible = prefetch_valid & !miss_busy & !virtual_lookup.valid & !window_nonempty & !reservation_count.any() & !pipeline_lookup.valid & !pipeline.request.valid & !store_candidate.egress.valid & stores.empty
+  def hint_idle = !miss_busy & !virtual_lookup.valid & !window_nonempty & !reservation_count.any() & !pipeline_lookup.valid & !pipeline.request.valid & !store_candidate.egress.valid & stores.empty
+  def hint_eligible = prefetch_valid & hint_idle
 
 
   /* Reconstruct a best-effort prefetch, which has no demand-window descriptor. */
@@ -925,15 +938,40 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def candidate_lookup = Array(demand_lookup, hint_lookup) |> arbiter() |> gate_flow(issue_turn)
   def issue_access :: CacheOperation = candidate_lookup.bits.request.access
   def fits_reply = classifying ||| (issue_access =/= CacheOperation.Load) ||| next_reply_free
-  scheduler.issue.bits <== read_command(candidate_lookup.bits.request.address.zext(width), !classifying & !issue_access.is_store())
-  scheduler.issue.valid <== candidate_lookup.valid & fits_reply
+  def service_read = read_command(candidate_lookup.bits.request.address.zext(width), !classifying & !issue_access.is_store())
+  def service_offer = candidate_lookup.valid & fits_reply
+  /* A hardware candidate may only inspect tags on an idle edge. Its return
+     has no window ID, permission, replacement update, MSHR, or CHI effect. */
+  def candidate_return = if prefetcher
+  | block:
+      def line_bits = physical_width - offset_width
+      inst predictor(prefetcher(line_bits))
+      def port :: Endpoint.of(L1DPrefetch(line_bits)) = predictor.port
+      def allocation = misses.allocate.bits
+      def ordinary = mux(allocation.target.ordered,
+                         !resolved_prefetch & (resolved_access === CacheOperation.Load),
+                         lookup_request.access === CacheOperation.Load)
+      (observe_transfer(misses.allocate) |> filter_valid(a => a.target.install & ordinary)
+         |> map_valid(a => a.target.address[offset_width..physical_width])) |> port.train
+      def candidate :: Endpoint = port.candidate
+      def inspect = candidate.valid & hint_idle & issue_turn & !core.request.valid & !prefetch.valid & !candidate_lookup.valid
+      def address = (candidate.bits ++ Bits(offset_width)(0)).zext(width)
+      scheduler.issue.valid <== service_offer ||| inspect
+      scheduler.issue.bits <== mux(inspect, read_command(address, Bool(#false)), service_read)
+      reg inspected(~init: Bool(#false))
+      inspected <== inspect & scheduler.issue.ready
+      inspected
+  | block:
+      scheduler.issue.valid <== service_offer
+      scheduler.issue.bits <== service_read
+      Bool(#false)
   (candidate_lookup |> gate_flow(scheduler.issue.ready & fits_reply) |> map_flow(command => L1DReadTag(retained_width)):
      key: mux(command.prefetch, command.request.address, service_requests.issue_id.zext(retained_width))
      prefetch: command.prefetch
      prefetch_write: command.prefetch_write
   ) |> to_valid() |> read_tag.ingress
   def service_request_accept = core.request.fire()
-  assert(read_tag.egress.valid === scheduler.service_result.valid, "l1d_one_cycle_lookup_result")
+  assert((read_tag.egress.valid ||| candidate_return) === scheduler.service_result.valid, "l1d_one_cycle_lookup_result")
 
   when service_request_accept:
     assert(virtual_lookup.valid, "l1d_physical_request_has_virtual_lookup")
@@ -1279,3 +1317,4 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
 export:
   BankedL1DCache
+  L1DPrefetch

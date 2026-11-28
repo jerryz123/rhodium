@@ -3,6 +3,42 @@
 #include "test-sites.h"
 #include "../../../../../rheg/runtime/rheg.h"
 
+std::vector<std::uint64_t> samples(unsigned site, const char* field) {
+  std::vector<std::uint64_t> values;
+  const auto &graph = rheg::graph();
+  for (const auto &[ref, node] : graph.nodes)
+    if (ref.site == site) values.push_back(graph.field(ref, field).unsigned_value());
+  return values;
+}
+
+void check_candidate_priority(const Line &a) {
+  constexpr unsigned addr = base + 3*64; // Same line as the always-offered candidate.
+  const auto before = samples(TagSite, "index").size();
+  for (unsigned i = 0; i < 6; ++i) {
+    tick_model(); eval();
+    CHECK(core_out.pdrained && !core_out.presponse.pvalid && !chi_out.prequests.pvalid);
+  }
+  const auto tags = samples(TagSite, "index");
+  CHECK(tags.size() == before+6);
+  CHECK(std::all_of(tags.begin()+before, tags.end(), [](auto set){ return set==3; }));
+  CHECK(samples(ReadSite, "index").empty() && samples(TrainSite, "line").empty());
+  // Idle candidate tag probes cannot install or acquire. Only the demand misses.
+  request(addr, load); refill(addr, 2, a); response(a[0]);
+  until([] { return core_out.pdrained; });
+  tick_model(); // A candidate is in flight when the fast demand arrives.
+  const auto idle = samples(TagSite, "index").size();
+  hit(addr+32, load, a[2]);
+  CHECK(samples(TagSite, "index").size()==idle); // No service tag grant on either demand edge.
+  // These also acquire lines, but neither is an ordinary demand-load allocation.
+  prefetch_in.pbits.poperation = 2; // software prefetch.read
+  prefetch_in.pbits.paddress = base+64;
+  prefetch_in.pvalid = 1; tick_model(); prefetch_in.pvalid = 0;
+  refill(base+64, 2, a);
+  until([] { return core_out.pdrained; });
+  request(base, store, a[0]); refill(base, 7, a); response({});
+  CHECK(samples(TrainSite, "line")==std::vector<std::uint64_t>{addr/64});
+}
+
 void retry_response(unsigned opcode, unsigned txn, unsigned credit) {
   auto &r = chi_in.presponses;
   r.pbits = {}; r.pbits.popcode = opcode; r.pbits.ptxn_uid = txn;
@@ -67,6 +103,9 @@ void check_overlapping_loads(const Line &a, const Line &b, bool reverse) {
     CHECK(graph.field(parent, "address").unsigned_value() == (row < 4 ? base : other));
   }
   CHECK(rows.size() == 8);
+  // Four A rows and two B rows, even with CHI retries, are only two acquisitions.
+  const std::vector<std::uint64_t> expected_lines{base/64, other/64};
+  CHECK(samples(TrainSite, "line")==expected_lines);
 }
 
 void check_demand_window(const Line &a, Line b) {
@@ -292,16 +331,20 @@ void check_mshr_reuse(const Line &a, const Line &b, bool b_first) {
     return reads;
   };
   until([&] { return c_tag_reads() == 1; });
+  const std::vector<std::uint64_t> full_lines{base/64, addr_b/64};
   for (unsigned i = 0; i < 20; ++i) {
     eval(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid);
     tick_model();
     CHECK(c_tag_reads() == 1);
+    CHECK(samples(TrainSite, "line")==full_lines);
   }
   for (unsigned i : {1u, 0u, 3u, 2u})
     refill_packet(b_first ? tb : ta, i, 1, (b_first ? b : a)[i]);
   const auto tc = accept_request(addr_c, 2);
   CHECK(tc == (b_first ? tb : ta));
   CHECK(c_tag_reads() == 2);
+  const std::vector<std::uint64_t> released_lines{base/64, addr_b/64, addr_c/64};
+  CHECK(samples(TrainSite, "line")==released_lines);
   for (unsigned i : {2u, 3u, 0u, 1u})
     refill_packet(tc, i, 1, a[3-i]);
   for (unsigned i = 0; i < 8; ++i) {
@@ -337,6 +380,7 @@ void check_mshr_reuse(const Line &a, const Line &b, bool b_first) {
     const std::multiset<unsigned> expected{addr_b + 16, addr_b + 32, addr_c + 48};
     CHECK(waited == expected);
   }
+  CHECK(samples(TrainSite, "line")==released_lines);
 }
 
 void check_miss_barrier(const Line &a, const Line &b, bool reservation_barrier) {
@@ -714,6 +758,8 @@ static void check_victim_refill(const Line& a, const Line& b, int first_row) {
 int main() {
   rheg::graph().bind_manifest(rheg_generated::manifest());
   return run_wide_l1d([](const Line& a, const Line& b) {
+    reset = 1; tick_model(); reset = 0;
+    check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;
     for (bool reverse : {true, false}) {
       check_replay_load_credits(a, b, reverse);

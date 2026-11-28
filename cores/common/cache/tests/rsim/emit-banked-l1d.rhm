@@ -3,7 +3,7 @@
 import:
   lib("riscv/isa/xlen.rhm").XLen
   "../../geometry.rhdl".CacheConfig
-  "../../banked-l1d/cache.rhdl".BankedL1DCache
+  "../../banked-l1d/cache.rhdl" open
   "../../banked-l1d/scheduler.rhdl".L1DResourceScheduler
   "../../banked-l1d/arrays.rhdl".BankedL1DArrays
   "../params.rhdl" open
@@ -23,6 +23,14 @@ def config = RiscvHartCHIConfig(test_cache_flit, 64, test_cache_uncached_config.
   RiscvHartCHIRegion(RiscvPhysicalMemoryRegion(AddressSet(0x400001000, 0xff), rom), test_cache_uncached_home)
 ])
 
+sync_circuit TestLinePredictor(line_bits :: PosInt):
+  interface port(L1DPrefetch(line_bits), ~role: predictor)
+  port.train |> trace_valid_event("test/train", ~fields: line):
+    line: line
+  // Continuously compete for set 3, including when demand uses that same bank.
+  port.candidate.valid <== Bool(#true)
+  port.candidate.bits <== Bits(line_bits)(0x10c0 div 64)
+
 sync_circuit TracedBankedL1D():
   def xlen = XLen.X64
   input node_id: Bits(test_cache_flit.node_id_width)
@@ -32,7 +40,7 @@ sync_circuit TracedBankedL1D():
   interface pipeline(CachePipelineAccess(xlen, 16), ~role: responder)
   interface prefetch(Valid(CachePrefetchReq(64)), ~role: consumer)
   interface chi(CHIRNChannels(test_cache_flit), ~role: node)
-  inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16))
+  inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: TestLinePredictor))
   cache.node_id <== node_id
   virtual_lookup |> cache.virtual_lookup
   pipeline_lookup |> cache.pipeline_lookup
@@ -52,6 +60,7 @@ def program = elaborate(TracedBankedL1D())
 fun site_header(manifest):
   def constants = for List (site in manifest.sites, i in 0..manifest.sites.length()):
     match site.label
+    | "test/train": "constexpr unsigned TrainSite = " ++ to_string(i) ++ ";\n"
     | "test/reply": "constexpr unsigned ReplySite = " ++ to_string(i) ++ ";\n"
     | "dcache/refill.data": "constexpr unsigned FillSite = " ++ to_string(i) ++ ";\n"
     | "dcache/replay.hit": "constexpr unsigned ReplaySite = " ++ to_string(i) ++ ";\n"

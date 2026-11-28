@@ -58,6 +58,32 @@ case checks uninterrupted returns with one physical row-6 read, then holds
 the first return for eight cycles and requires exactly one row-6 read
 across the entire stalled run.
 
+## Address-only hardware prefetch hook
+
+`BankedL1DCache` takes an optional host factory, `~prefetcher`. Given the
+physical **line-number** width, it returns a circuit with `port` in the
+predictor role of `L1DPrefetch`. Both channels are Valid, without ready or
+completion. RV3Wide leaves the factory unset: there is no predictor instance,
+candidate lookup, or predictor-specific state.
+
+- **Train (cache → predictor):** one sample on each accepted MSHR allocation
+  for an ordinary, installing load miss. The ordered head and younger
+  classifier share this allocation point. SRAM retries, CHI retries, merged
+  waiters, software hints, hits, and ownership acquisitions are not samples.
+  The port does not identify the instruction or distinguish load origins
+  that the cache request itself does not distinguish.
+- **Candidate (predictor → cache):** an expendable suggestion, distinct from
+  the externally qualified software prefetch port. For now a candidate can
+  only probe tags on an idle service edge. The cache discards the result;
+  it does not read data, touch replacement state, reserve a set or MSHR,
+  issue CHI traffic, or generate a core response. Never treat a suggestion
+  as authority to fetch. There are no hardware-prefetched lines to mark or
+  train on first use in this implementation.
+
+`cache-banked-l1d` uses a test predictor that always offers the same line.
+It checks actual idle tag reads versus same-bank demand hits, and samples
+training across a full MSHR bank, CHI retries, and same-line row waiters.
+
 ## Miss ownership and ordered replay
 
 In [`mshrs.rhdl`](mshrs.rhdl), each slot owns one retryable refill and one
