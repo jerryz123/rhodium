@@ -212,6 +212,52 @@ void check_nested_frame_reuse() {
   }
 }
 
+void check_translated_pte_offer_and_drain() {
+  defaults();
+  vs_mode = g_mode = g_pbmte = 1;
+  // VS root in G root slot 0x605; VS VPN[2] = 0x12. G translates the
+  // table page above 4 GiB with a 1 GiB leaf, preserving its 0x090 slot.
+  vs_root = (UINT64_C(0x605) << 18) | 0x123;
+  launch(UINT64_C(0x4aaeeaabc), LOAD);
+  reply(0x7028, entry(0x140000, GR | (UINT64_C(1) << 61)));
+  constexpr auto physical_pte = UINT64_C(0x140123090);
+  wait_read(physical_pte, 1);
+  for (unsigned i = 0; i < 3; ++i) {
+    address = UINT64_C(0xbad00000) + (UINT64_C(1) << (30 + i));
+    vs_root = g_root = 0x10 + i;
+    vs_mode = g_pbmte = i & 1;
+    pte = entry(0x40000 * (i + 1), GR);
+    eval();
+    CHECK(memory_valid && memory_address == physical_pte && memory_pbmt == 1);
+    tick_model();
+  }
+
+  memory_ready = 1;
+  tick_model();
+  memory_ready = 0;
+  cancel_now();
+  defaults();
+  g_mode = 1;
+  // Same low nine root-index bits as the canceled walk, different quadrant.
+  const auto next = (UINT64_C(0x205) << 30) | 0x678;
+  address = next;
+  command_valid = 1;
+  for (unsigned i = 0; i < 3; ++i) {
+    eval();
+    CHECK(!command_ready && !completed && !memory_valid);
+    tick_model();
+  }
+  response_valid = 1;
+  pte = entry(0x40000, VR);
+  tick_model();
+  response_valid = 0;
+  eval();
+  CHECK(command_ready && !completed && !memory_valid);
+  launch(next, LOAD);
+  reply(0x5028, entry(0x80000, GR));
+  finish_guest_under_stall(NONE, next, LOAD, 0x80000678, next, next);
+}
+
 void stall_host_fault(std::uint64_t va, std::uint8_t kind,
                       std::uint64_t waiting_va, std::uint8_t waiting_kind) {
   launch(va, kind);
@@ -454,6 +500,7 @@ int main() {
       launch(bad_gpa, LOAD);
       finish_guest_under_stall(GUEST, bad_gpa, LOAD, 0, bad_gpa, bad_gpa);
     }
+    check_translated_pte_offer_and_drain();
     defaults();
     g_mode = 1;
     g_root = 5;

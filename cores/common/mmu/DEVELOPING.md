@@ -71,6 +71,11 @@ Preserve these invariants when extending the components:
   its request on the same edge. Use
   `RiscvTlbLookup.same_request` to identify a retained failure or an active
   walk. TLB entries use page-size matching and recheck current permissions.
+- The active frame drives each physical PTE offer. For an implicit G leaf,
+  restore the saved VS level and global bit with the translated table PPN;
+  its PTE slot is unchanged and its PBMT comes from that G leaf. With G-Bare,
+  restore the frame unchanged and use PMA. Only a Sv39x4 root uses an 11-bit
+  slot in a 16 KiB table; all other PTE reads index a single 4 KiB page.
 - An accepted PTE owns its reply across cancellation and invalidation. Keep
   Drain separate from Idle; zero-latency responses are valid on acceptance.
 - Invalidation wins over refill at the edge. Core-owned flush/retirement

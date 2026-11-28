@@ -72,7 +72,6 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
   reg frame(RiscvPageWalkFrame())
   reg saved_vs(RiscvPageWalkFrame())
   reg vs_leaf(Sv39Pte())
-  reg memory_address(Bits(64))
   reg memory_pbmt(PageMemoryType)
   reg result(RiscvPageWalkResult())
 
@@ -150,10 +149,12 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
   def permission_fault = leaf & !sv39_permission_valid(pte, checked_access, user, supervisor, sum, mxr, operation.execute_read & !implicit_access)
   def page_size = sv39_page_size(pte, frame.level)
   def translated_address = sv39_physical_address(walk_address, sv39_base_ppn(pte.ppn, page_size), page_size)
-  def pte_offset = mux(virtual_stage, (operation.virtual_address.sv39_vpn(frame.level) ++ Bits(3)(0)).zext(64), (sv39x4_vpn(walk_address, frame.level) ++ Bits(3)(0)).zext(64))
-  def pte_address = (frame.table_ppn ++ Bits(12)(0)).zext(64) + pte_offset
+  // Only an aligned Sv39x4 root spans four pages. Its extra index bits
+  // select the page; at every other level the full table PPN is unchanged.
+  def pte_index = sv39x4_vpn(walk_address, frame.level)
+  def table_page = mux(!virtual_stage & (frame.level === Bits(2)(2)), pte_index[9..11], frame.table_ppn[0..2])
   memory.request.bits <== RiscvPteRead():
-    address: mux(operation.virtualized, memory_address, pte_address)
+    address: (frame.table_ppn[2..44] ++ table_page ++ pte_index[0..9] ++ Bits(3)(0)).zext(64)
     pbmt: mux(operation.virtualized, memory_pbmt, PageMemoryType.PMA)
 
   def occupied = (state =/= RiscvPageWalkState.Idle) & (state =/= RiscvPageWalkState.Drain)
@@ -238,7 +239,6 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
   elsewhen (checking_address & bad_address):
     state <== RiscvPageWalkState.Complete
   elsewhen (checking_address & !virtual_stage & guest_bare & implicit_access):
-    memory_address <== walk_address
     memory_pbmt <== PageMemoryType.PMA
     frame <== saved_vs
     phase <== RiscvPageWalkPhase.Virtual
@@ -253,7 +253,6 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
     phase <== RiscvPageWalkPhase.GuestPte
     state <== RiscvPageWalkState.CheckAddress
   elsewhen preparing_read:
-    memory_address <== pte_address
     memory_pbmt <== PageMemoryType.PMA
     state <== RiscvPageWalkState.Request
   elsewhen (memory_fire & memory.request_access_fault):
@@ -277,9 +276,10 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
     phase <== RiscvPageWalkPhase.GuestFinal
     state <== RiscvPageWalkState.CheckAddress
   elsewhen (response_received & implicit_access):
-    memory_address <== translated_address.zext(64)
     memory_pbmt <== pte.pbmt
-    frame <== saved_vs
+    // G preserves the PTE byte offset. Resume the saved VS level in the
+    // resolved physical table page so its held frame alone drives the read.
+    frame <== saved_vs.updated(~table_ppn: translated_address[12..56])
     phase <== RiscvPageWalkPhase.Virtual
     state <== RiscvPageWalkState.Request
   elsewhen response_received:
