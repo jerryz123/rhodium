@@ -41,6 +41,17 @@ void check_candidate_priority(const Line &a) {
 
 enum class PrefetchUse { Waiters, Discard, LateHit, Store };
 
+void invalidate_clean(std::uint64_t address, unsigned txn) {
+  auto &snp = chi_in.psnoops;
+  snp.pbits = {}; snp.pbits.paddress = address >> 3; snp.pbits.popcode = 9;
+  snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = txn; snp.pvalid = 1;
+  until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  const auto &rsp = chi_out.prequester_uresponses.pbits;
+  CHECK(rsp.ptxn_uid == txn && rsp.popcode == 1);
+  tick_model();
+}
+
 void check_high_resident_tag(const Line &line) {
   reset = 1; tick_model(); reset = 0;
   constexpr std::uint64_t ram = 0x1000010c0, alias = 0x3000010c0;
@@ -85,17 +96,8 @@ void check_high_resident_tag(const Line &line) {
     CHECK(pipeline_out.presponse.pbits.poutcome == (addr == alias ? 0 : 5));
     tick_model(); pipeline_in.prequest.pvalid = 0;
   }
-  auto invalidate = [](std::uint64_t address) {
-    auto &snp = chi_in.psnoops;
-    snp.pbits = {}; snp.pbits.paddress = address >> 3; snp.pbits.popcode = 9;
-    snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x71; snp.pvalid = 1;
-    until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
-    until([] { return chi_out.prequester_uresponses.pvalid; });
-    CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x71);
-    tick_model();
-  };
-  invalidate(alias); hit(ram+32, load, line[2]);
-  invalidate(ram); request(ram+32, load); refill(ram, 2, line); response(line[2]);
+  invalidate_clean(alias, 0x71); hit(ram+32, load, line[2]);
+  invalidate_clean(ram, 0x71); request(ram+32, load); refill(ram, 2, line); response(line[2]);
 }
 
 void check_last_slot_reserved(const Line &data) {
@@ -113,8 +115,8 @@ void check_last_slot_reserved(const Line &data) {
 }
 
 void check_prefetch_probe_filters(const Line &a, const Line &b) {
-  constexpr unsigned trigger = 0x1cc0, first = 0x11c0, next = 0x1180;
-  auto cycles = [](unsigned site, const char *field, unsigned value) {
+  constexpr std::uint64_t trigger = 0x1cc0, first = 0x1000010c0, next = 0x1180;
+  auto cycles = [](unsigned site, const char *field, std::uint64_t value) {
     std::vector<std::uint64_t> result;
     const auto &graph = rheg::graph();
     for (const auto &[ref, node] : graph.nodes)
@@ -124,18 +126,22 @@ void check_prefetch_probe_filters(const Line &a, const Line &b) {
   };
   request(trigger, load); refill(trigger, 2, a); response(a[0]);
   const auto first_txn = accept_request(first, 2);
-  for (unsigned i = 0; i < 8; ++i) tick_model();
+  refill_packet(first_txn, 0, 1, a[0]);
+  // Withhold the rest of DAT. B is offered throughout; a snoop differing only
+  // above the resident tag must finish without discarding A or admitting B.
+  invalidate_clean(first | (UINT64_C(1) << 33), 0x73);
   CHECK(cycles(ProbeSite, "address", next).empty()); // Includes first's allocation edge.
-  for (unsigned i = 0; i < 4; ++i) refill_packet(first_txn, i, 1, a[i]);
+  for (unsigned i = 1; i < 4; ++i) refill_packet(first_txn, i, 1, a[i]);
   const auto next_txn = accept_request(next, 2);
   const auto installs = cycles(InstallSite, "index", (first/64)%4);
   CHECK(installs.size() == 2); // Trigger, then first prefetch.
   CHECK(cycles(ProbeSite, "address", next) == std::vector<std::uint64_t>{installs.back()});
   CHECK(cycles(AcquireSite, "address", next) == std::vector<std::uint64_t>{installs.back()+1});
 
-  for (unsigned i = 0; i < 4; ++i) refill_packet(next_txn, i, 1, a[i]);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(next_txn, i, 1, b[i]);
   until([] { return core_out.pdrained; });
-  hit(next, load, a[0]); // First use must not erase the residency proof.
+  hit(first+16, load, a[1]); // A was installed at its original high address.
+  hit(next, load, b[0]); // First use must not erase the residency proof.
   request(0x1200, load); refill(0x1200, 2, a); response(a[0]); // Unrelated set changes.
   for (unsigned i = 0; i < 8; ++i) tick_model();
   CHECK(cycles(ProbeSite, "address", next).size() == 1);
@@ -151,9 +157,9 @@ void check_prefetch_probe_filters(const Line &a, const Line &b) {
   CHECK(cycles(ProbeSite, "address", next).size() == 1);
   chi_in.prequester_uresponses.pready = 1; tick_model();
   CHECK(cycles(ProbeSite, "address", next).size() == 2); // Reprobe on invalidation itself.
-  refill(next, 2, b);
+  refill(next, 2, a);
   until([] { return core_out.pdrained; });
-  hit(next, load, b[0]);
+  hit(next, load, a[0]);
 }
 
 void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
@@ -270,7 +276,9 @@ void check_reserved_victim(const Line &a, const Line &b) {
 }
 
 void check_background_acquisition(const Line &a, const Line &b, PrefetchUse use) {
-  constexpr unsigned predicted = 0x11c0, resident = 0x10c0, trigger = 0x1c00, other = 0x1040;
+  constexpr unsigned resident = 0x10c0, other = 0x1040;
+  const std::uint64_t predicted = use == PrefetchUse::Discard ? UINT64_C(0x1000010c0) : 0x11c0;
+  const unsigned trigger = use == PrefetchUse::Discard ? 0x1c80 : 0x1c00;
   request(resident, load); refill(resident, 2, a); response(a[0]);
   request(trigger, load); refill(trigger, 2, a); response(a[0]);
   const auto bg = accept_request(predicted, 2);
@@ -325,13 +333,7 @@ void check_background_acquisition(const Line &a, const Line &b, PrefetchUse use)
   refill_packet(bg, 1, 1, a[1]);
   CHECK(training() == 1);
   if (use == PrefetchUse::Discard) {
-    auto &snp = chi_in.psnoops;
-    snp.pbits = {}; snp.pbits.paddress = predicted >> 3; snp.pbits.popcode = 9;
-    snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x53; snp.pvalid = 1;
-    until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
-    until([] { return chi_out.prequester_uresponses.pvalid; });
-    CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x53);
-    tick_model();
+    invalidate_clean(predicted, 0x53);
   }
   for (unsigned i : {0u, 3u, 2u}) refill_packet(bg, i, 1, a[i]);
   if (use == PrefetchUse::Discard) refill(predicted, 2, b); // Must reacquire, never publish stale DAT.

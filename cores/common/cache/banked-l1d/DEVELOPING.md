@@ -96,6 +96,9 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
 Before requesting the banks, compute whether the background slot will be
 occupied when tags return: a grant this cycle closes the slot; an accepted
 background completion reopens it for a different-bank probe this cycle.
+This gate holds the inspected physical address stable from admission through
+release. Use that register for the active miss; on a simultaneous probe and
+release, completion and snoop matching still see the outgoing address.
 Reuse the first-use tracker even after first use: a matching physical tag
 and valid marked way prove residency unless the set is still filling or its
 metadata can change on this edge (allocation, publication, copyback release,

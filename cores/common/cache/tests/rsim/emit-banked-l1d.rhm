@@ -41,6 +41,7 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
     selected <== mux_lookup(trigger, ~default: Line(0x11c0 div 64)):
       0x1c40 div 64: Line(0x3000010c0 div 64)
       0x1c80 div 64: Line(0x1000010c0 div 64)
+      0x1cc0 div 64: Line(0x1000010c0 div 64)
   elsewhen (delay.any()):
     delay <== delay - Bits(6)(1)
   def offered_line = priority_mux(~default: Line(0x10c0 div 64)):

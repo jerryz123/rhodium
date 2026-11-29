@@ -1075,19 +1075,19 @@ sync_circuit BankedL1DCache(xlen :: XLen,
                 ordered: Bool(#false)
                 install: Bool(#true)
           reg active(~init: Bool(#false))
-          reg line(Bits(width))
           reg discarded(~init: Bool(#false))
           def discard = snoop.lookup.valid & probes_background
           def release_background = misses.complete.fire() & background_done
           def busy_on_return = background_admit ||| (active & !release_background)
           active <== busy_on_return
           when background_admit:
-            line <== inspected_address
             discarded <== Bool(#false)
           elsewhen (discard & !release_background):
             discarded <== Bool(#true)
           background_active <== active
-          background_address <== line
+          // Probes stop on admission and while active. A release-edge probe replaces
+          // the inspected address only after the completing miss has used it.
+          background_address <== inspected_address
           discard_background <== discarded ||| discard
 
           def allocated = allocation.target
