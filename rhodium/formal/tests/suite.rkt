@@ -7,6 +7,8 @@
          (submod "atomic-fork.rkt" test)
          (submod "broadcast.rkt" test)
          (submod "broadcast-receipt.rkt" test)
+         (submod "arbitrated-broadcast.rkt" test)
+         (submod "distribution-receipt.rkt" test)
          "selector-refinement.rkt"
          "stalled-offer.rkt"
          (submod "offer-register.rkt" test)

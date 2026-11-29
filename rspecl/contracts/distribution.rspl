@@ -1,0 +1,45 @@
+#lang rspecl
+/* Defines the public per-recipient suffix contract of a bounded, ordered distribution channel. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "broadcast.rspl".broadcast_events
+export distribution_monitor distribution_contract
+
+/* Count each accepted word once, and retire it independently at each recipient. */
+fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt, capacity :: PosInt, transfers :: Function):
+  def word = Bits(width)
+  def suffix = Seq(word, capacity)
+  monitor:
+    sample broadcast_events(transfers)
+    publish [reset, accepted[0..lanes], delivery[0..recipients]]
+    batch rst = present(reset)
+    state owed[recipients]: suffix initially []
+    def mutable push = const(Bool, #false)
+    def mutable incoming = const(word, 0)
+    for (i in 0..lanes):
+      batch take = present(accepted[i])
+      batch data: word = payload(accepted[i]) when take
+      guarantee ("only-winner-" ++ to_string(i)) = !push when take
+      incoming := select(take, data, incoming)
+      push := push || take
+    def mutable active = push
+    for (i in 0..recipients):
+      batch pop = present(delivery[i])
+      batch out: word = payload(delivery[i]) when pop
+      // A delivery must consume this recipient's old head, even on a new acceptance.
+      guarantee ("ordered-" ++ to_string(i)) = !empty(owed[i]) && bits_equal(out, front(owed[i])) when pop
+      guarantee ("space-" ++ to_string(i)) = pop || !full(owed[i]) when push
+      let rest = select(pop, tail(owed[i]), owed[i])
+      next owed[i] = select(rst, const(suffix, []), select(push, append(rest, incoming), rest))
+      active := active || pop
+    guarantee "quiet-reset" = !active when rst
+
+/* Bind the contract to actual indexed interfaces, without a recipe for proving the producer. */
+fun distribution_contract(capacity :: PosInt):
+  fun bind(ports :: Map, sample :: Function):
+    def inputs = port_ref(ports, ingress)
+    def outputs = port_ref(ports, egress)
+    def first :: Endpoint = inputs[0]
+    def source = rv_transfers(~accepted: inputs, ~delivery: outputs)
+    distribution_monitor(inputs.length(), outputs.length(), first.bits.type.width, capacity, sample(source))
+  shared_contract(bind)

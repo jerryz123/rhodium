@@ -1,0 +1,57 @@
+#lang rhodium
+/* Emits a word-valued receipt on the edge its last outstanding recipient accepts it. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/main.rhdl") open
+import lib("rhodium/frontend/support/clocking.rhm").ambient_reset_register
+import "arbitrated-broadcast.rhdl".ArbitratedBroadcast
+
+/* Level zero means at least one word is outstanding for this recipient. */
+fun backlog_site(i :: Nat, level :: Nat): "backlog_" ++ to_string(i) ++ "_" ++ to_string(level)
+
+/* Each row is a unary outstanding count. The highest occupied level identifies
+   the recipients that still need the oldest word. Simultaneous push/pop holds a row. */
+fun completion(push :: Bool, pops :: List, words :: List, capacity :: PosInt):
+  def rows = for List (pop in pops, i in 0..pops.length()):
+    def row = for List (j in 0..capacity):
+      ambient_reset_register(backlog_site(i, j), Bool, Bool(#false))
+    for (bit in row, j in 0..capacity):
+      def grow = if j == 0 | Bool(#true) | row[j - 1]
+      def shrink = if j + 1 == capacity | Bool(#false) | row[j + 1]
+      bit <== mux(push & !pop, grow, mux(pop & !push, shrink, bit))
+    row
+  def mutable pulse = Bool(#false)
+  def mutable payload = words[0]
+  for (j in 0..capacity):
+    def mutable occupied = Bool(#false)
+    def mutable complete = Bool(#true)
+    for (row in rows, pop in pops, word in words):
+      occupied := occupied ||| row[j]
+      complete := complete & (!row[j] ||| pop)
+      payload := mux(row[j], word, payload)
+    pulse := mux(occupied, complete, pulse)
+  values(!reset_active().into(Bool) & pulse, payload)
+
+/* Count only external handshakes. No queue or fanout internals cross the subsystem boundary. */
+sync_circuit DistributionReceipt(lanes :: PosInt, recipients :: PosInt, width :: PosInt, depth :: PosInt,
+                                 ~round_robin: rotating :: Boolean = #false, ~eager_ready: eager :: Boolean = #false,
+                                 ~queued: queued :: Boolean = #false):
+  interface ingress[lanes](Decoupled(Bits(width)), ~role: consumer)
+  interface egress[recipients](Irrevocable(Bits(width)), ~role: producer)
+  output receipt: Bool
+  output receipt_word: Bits(width)
+  inst distribution(ArbitratedBroadcast(
+    lanes, recipients, width, depth, ~round_robin: rotating, ~eager_ready: eager, ~queued: queued
+  ))
+  def mutable push = Bool(#false)
+  for (i in 0..lanes):
+    ingress[i] |> distribution.ingress[i]
+    push := push ||| ingress[i].fire()
+  for (i in 0..recipients): distribution.egress[i] |> egress[i]
+  def pops = for List (i in 0..recipients): egress[i].fire()
+  def words = for List (i in 0..recipients): egress[i].bits
+  def values(pulse, word) = completion(push, pops, words, depth + 1)
+  receipt <== pulse
+  receipt_word <== word
+
+export DistributionReceipt backlog_site completion

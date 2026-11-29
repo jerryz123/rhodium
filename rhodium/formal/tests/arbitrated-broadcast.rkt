@@ -1,0 +1,120 @@
+#lang rosette
+;; SPDX-License-Identifier: Apache-2.0
+
+(require rackunit racket/match racket/string "composition-checks.rkt" "stall-replay.rhm"
+         "arbitrated-broadcast-faults.rhdl" "../spec-engine.rkt" "../engine.rkt"
+         (only-in "../snapshot.rhm" formal_snapshot) (only-in "../spec.rhm" spec_snapshot)
+         (only-in "../refinement.rkt" pack-pins unpack-pins) (only-in "../wiring.rhm" leaf_layout)
+         (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts interface_prefixes)
+         (only-in "../../../rspecl/runner.rkt" prove-design child_definition)
+         (only-in "../../../rspecl/proof.rkt" transaction-for? transaction-step)
+         "../../../examples/formal/arbitrated-broadcast.rspl" "../../../examples/formal/prove-arbitrated-broadcast.rhm")
+
+(define (key field i) (format "~a[~a]" field i))
+
+;; Arbitrary ordinal k, counted independently of the monitor's own queues. Each recipient
+;; has its own delivery count; all share the same accepted count and remembered kth word.
+(define (check-order top seal lanes recipients w depth)
+  (define view (ArbitratedBroadcast top #:transaction_view #t))
+  (check-true (transaction-for? seal top view))
+  (define-values (_ m _ins _outs) (transaction_parts view))
+  (define model (spec_snapshot m))
+  (define old (symbolic-spec-state model))
+  (define batch (fresh-fields (hash-ref model "inputs")))
+  (define-values (allowed next) (transaction-step seal view old batch))
+  (define legal (&& allowed (spec-state-legal? old)))
+  (define rst (hash-ref batch "rst"))
+  (define-symbolic* k accepted delivered integer?)
+  (define-symbolic* remembered (bitvector w))
+  (define-values (takes incoming)
+    (for/fold ([count 0] [v (bv 0 w)]) ([i (in-range lanes)])
+      (define take (hash-ref batch (key "take" i)))
+      (values (+ count (if take 1 0)) (if take (hash-ref batch (key "data" i)) v))))
+  (define (holds q a d word)
+    (define count (bitvector->natural (sequence-value-count q)))
+    (&& (<= 0 d a) (= count (- a d)) (<= count (+ depth 1))
+        (for/fold ([ok #t]) ([v (sequence-value-slots q)] [i (in-naturals)])
+          (&& ok (=> (&& (< i count) (= k (+ d i))) (bveq v word))))))
+  (require-feasible (&& legal rst))
+  (discharge 'unique-acceptance legal (<= takes 1))
+  (for ([i (in-range recipients)])
+    (define name (key "owed" i))
+    (define pop (hash-ref batch (key "pop" i)))
+    (define out (hash-ref batch (key "out" i)))
+    (define q+ (hash-ref next name))
+    (define base (&& legal rst (>= k 0)))
+    (define step (&& legal (! rst) (>= k 0) (holds (hash-ref old name) accepted delivered remembered)))
+    (require-feasible (&& step pop (= delivered k) (= takes 1)))
+    (discharge 'empty-epoch base (&& (= takes 0) (! pop) (holds q+ 0 0 remembered)))
+    (discharge 'accounted-suffix step
+               (holds q+ (+ accepted takes) (+ delivered (if pop 1 0))
+                      (if (&& (= accepted k) (= takes 1)) incoming remembered)))
+    (discharge 'kth-delivery step (=> (&& pop (= k delivered))
+                                      (&& (< k accepted) (bveq out remembered))))))
+
+;; Execute the complete, uncut RTL. Drive the public rspecsim monitor exclusively from
+;; observed pre-edge pins, not from RTL internals or a prediction of which lane was ready.
+(provide (rename-out [replay replay-distribution]))
+(define (replay top view rows #:payload-pins [payload-pins '()])
+  (define plan (prepare_transition_snapshot (formal_snapshot top) "clock"))
+  (match-define (list ins outs) (leaf_layout top (interface_prefixes top)))
+  (define initial (for/hash ([reg (transition_registers plan)]) (values (hash-ref reg "name") 0)))
+  (for/fold ([regs initial] [history #f] [log '()] #:result (reverse log)) ([row rows])
+    (match-define (list rst a b left right) row)
+    (define inputs (hash "reset" rst "ingress[0].valid" (number? a) "ingress[0].bits" (or a 0)
+                         "ingress[1].valid" (number? b) "ingress[1].bits" (or b 0)
+                         "egress[0].ready" left "egress[1].ready" right))
+    (define edge (step_transition plan regs (pack-pins ins inputs)))
+    (check-true (transition_step_validity edge))
+    (define pins (for/fold ([p inputs]) ([(k v) (unpack-pins outs (transition_step_outputs edge))])
+                   (define n (bitvector->natural v))
+                   (hash-set p k (if (or (string-suffix? k ".bits") (member k payload-pins)) n (= n 1)))))
+    (define events (for/hash ([(k v) (sample_events view pins)]) (values k v)))
+    (define-values (next verdict) (replay_sample view history pins))
+    (define failed (sort (for/list ([(k ok) verdict] #:unless (or ok (equal? k "allowed"))) k) string<?))
+    (check-equal? (hash-ref verdict "allowed") (null? failed))
+    (values (transition_step_state edge) next (cons (list events failed) log))))
+
+(module+ test
+  (for* ([policy '(default eager rotating)] [queued? '(#f #t)]
+         [shape '((1 1 1 1) (2 2 2 2) (2 3 8 3))])
+    (test-case (format "ordinal and suffix: ~a, queued=~a, ~a" policy queued? shape)
+      (define-values (top seal) (apply prove_subsystem (append shape (list policy queued?))))
+      (apply check-order top seal shape)))
+
+  (for ([queued? '(#f #t)])
+    (define-values (good crossed dropped) (fixtures queued?))
+    (define view (ArbitratedBroadcast good #:transaction_view #t))
+    (define plan (without-child-proofs ArbitratedBroadcast good))
+    (define seals (child_seals good #f queued?))
+    (test-case (format "incorrect handoff breaks suffix equality; dropping a copy violates its space bound, queued=~a" queued?)
+      (check-true (transaction-for? (prove-design good plan #:children seals) good view))
+      (for ([bad (list crossed dropped)] [goal (list #rx"step/successor not proved" #rx"step/space-1 not proved")])
+        (for ([site '("queue" "fanout")])
+          (check-eq? (child_definition bad site) (child_definition good site)))
+        (check-exn goal (lambda () (prove-design bad plan #:children seals)))))
+
+    (test-case (format "split, last delivery, replacement and reset with live words, queued=~a" queued?)
+      ;; Both inputs initially request. Accept 1, then 2; left drains 1 before right.
+      ;; Broadcast can install 2 on right's final delivery of 1. QueuedFork needs another edge.
+      (define rows '((#t #f #f #f #f) (#f 1 3 #f #f) (#f #f 2 #f #f)
+                     (#f #f #f #t #f) (#f 3 #f #f #f) (#f #f #f #t #t)
+                     (#f #f #f #t #f) (#t #f #f #t #t)
+                     (#f 0 #f #f #f) (#f #f #f #f #f) (#f #f #f #t #t)))
+      (define expected (list (hash "reset" #t) (hash "accepted[0]" 1) (hash "accepted[1]" 2)
+                             (hash "delivery[0]" 1) (hash "accepted[0]" 3) (hash "delivery[1]" 1)
+                             (if queued? (hash) (hash "delivery[0]" 2)) (hash "reset" #t)
+                             (hash "accepted[0]" 0) (hash) (hash "delivery[0]" 0 "delivery[1]" 0)))
+      (define good-log (replay good view rows))
+      (check-equal? good-log (map (lambda (e) (list e '())) expected))
+      ;; The crossed wire loads current lane 1's word 2 rather than the accepted FIFO head 1.
+      (define cross-log (replay crossed view (take rows 4)))
+      (check-equal? (take cross-log 3) (take good-log 3))
+      (check-equal? (last cross-log) (list (hash "delivery[0]" 2) '("ordered-0")))
+      ;; Let right resume immediately after missing 1. Broadcast has already replaced it;
+      ;; QueuedFork needs a handoff edge first. Both then present 2 as right's *first* word.
+      (define resumed (make-list (if queued? 2 1) '(#f #f #f #f #t)))
+      (define drop-log (replay dropped view (append (take rows 4) resumed)))
+      (check-equal? (take drop-log 4) (take good-log 4))
+      (when queued? (check-equal? (list-ref drop-log 4) (list (hash) '())))
+      (check-equal? (last drop-log) (list (hash "delivery[1]" 2) '("ordered-1"))))))

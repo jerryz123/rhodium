@@ -1,0 +1,21 @@
+#lang rhodium
+/* Buffers arbitrated input words and sends one copy to each independently backpressured recipient. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/main.rhdl") open
+import "arbiter-queue.rhdl".ArbiterQueue
+import "queued-fork.rhdl".QueuedFork
+
+/* Queue depth, winner policy and fanout implementation are independent choices. */
+sync_circuit ArbitratedBroadcast(lanes :: PosInt, recipients :: PosInt, width :: PosInt, depth :: PosInt,
+                                 ~round_robin: rotating :: Boolean = #false, ~eager_ready: eager :: Boolean = #false,
+                                 ~queued: queued :: Boolean = #false):
+  interface ingress[lanes](Decoupled(Bits(width)), ~role: consumer)
+  interface egress[recipients](Irrevocable(Bits(width)), ~role: producer)
+  inst queue(ArbiterQueue(width, ~depth: depth, ~lanes: lanes, ~round_robin: rotating, ~eager_ready: eager))
+  inst fanout(if queued | QueuedFork(recipients, width) | Broadcast(Bits(width), recipients))
+  for (i in 0..lanes): ingress[i] |> queue.ingress[i]
+  queue.egress |> fanout.ingress
+  for (i in 0..recipients): fanout.egress[i] |> egress[i]
+
+export ArbitratedBroadcast

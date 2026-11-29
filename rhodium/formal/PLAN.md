@@ -84,7 +84,7 @@ example is work *within* a milestone, not a milestone of its own.
    uses the same theorem for each seal. The [capture replay](tests/selector-refinement.rkt)
    checks the raw-ready counterexample at the gate and at the parent's output.
 
-2. **Compose a subsystem with independent backpressure end to end.** Connect
+2. **Compose a subsystem with independent backpressure end to end (implemented).** Connect
    the arbitrated FIFO to a broadcast stage. Specify the subsystem in terms
    of accepted input words and deliveries per recipient: after reset, each
    recipient's observed stream must be an ordered prefix of the accepted
@@ -100,7 +100,14 @@ example is work *within* a milestone, not a milestone of its own.
    payload and a dropped recipient. The parent proof may inspect its wiring,
    not the arbiter's priority state, FIFO registers, or fanout pending bits.
 
-3. **Make the subsystem proof reusable by its caller.** Export the subsystem
+   Evidence: [ArbitratedBroadcast](../../examples/formal/arbitrated-broadcast.rspl)
+   relates each recipient's outstanding suffix to its public fanout copy followed
+   by the queue's public history. The [standalone proof](../../examples/formal/prove-arbitrated-broadcast.rhm)
+   takes seals at the two actual occurrences. The [ordinal observer and mutant replays](tests/arbitrated-broadcast.rkt)
+   count accepted words once and deliveries separately for each recipient. They
+   do not infer eventual delivery from an idle or stalled trace.
+
+3. **Make the subsystem proof reusable by its caller (implemented).** Export the subsystem
    contract from milestone 2 and use it at a second hierarchy level. Prove a
    recorder emits one receipt per fully delivered word, in accepted order,
    even when recipients finish on different edges. The caller should name
@@ -113,6 +120,14 @@ example is work *within* a milestone, not a milestone of its own.
    counts only simultaneous deliveries. Provide one repeatable validation
    target covering the supported configurations, proofs, RTL/rspecsim replays
    and negatives, with no test-oracle imports in the proof entry points.
+
+   Evidence: the [recorder spec](../../examples/formal/distribution-receipt.rspl)
+   requests the [public distribution contract](../../rspecl/contracts/distribution.rspl)
+   at one occurrence. Its [proof](../../examples/formal/prove-distribution-receipt.rhm)
+   accepts that occurrence's seal. The [independent observer](tests/distribution-receipt.rkt)
+   proves that the receipt count equals the minimum recipient delivery count
+   in each reset epoch, and receipt *k* carries accepted word *k*. Run
+   `moon run rhodium:formal-distribution-receipt-test` for proofs, replay and both negatives.
 
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone

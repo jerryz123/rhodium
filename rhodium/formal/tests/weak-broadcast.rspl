@@ -6,9 +6,9 @@ import lib("rhodium/formal/spec.rhm") as ir
 
 // Keep the sampler, history schema and even the label. Erase just the left-delivery
 // predicate wherever the monitor uses it, including its combined verdict and update guards.
-fun weaker_view(view):
+fun weaker_view(view, label :: String = "delivery-0"):
   def model = view.monitor
-  def checked = model.outputs["delivery-0"].value
+  def checked = model.outputs[label].value
   fun weaken(expr):
     if expr === checked | const(Bool, #true) | expr with (args = expr.args.map(weaken))
   def outputs = for Map ((key, field) in model.outputs):
@@ -20,4 +20,4 @@ fun weaker_view(view):
 fun weak_leaf(top, ~proof_plan: plan :: Boolean):
   let PairList["leaf", name, cycle, view, relation, hints] = Broadcast(top, ~proof_plan: plan)
   PairList["leaf", name, cycle, weaker_view(view), relation, hints]
-export weak_leaf
+export weak_leaf weaker_view

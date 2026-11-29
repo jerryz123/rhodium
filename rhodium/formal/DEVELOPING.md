@@ -752,6 +752,13 @@ concrete differences at the paired outputs.
 
 ## Validation
 
+For changes to ordered distribution or receipt accounting, run
+`moon run rhodium:formal-distribution-receipt-test` in a Rosette-enabled checkout.
+The [target's regression](tests/distribution-receipt.rkt) runs the public recorder
+proof, ordinal observer, RTL/rspecsim replays, and weaker-seal and recorder
+negatives. The caller's [standalone entry point](../../examples/formal/prove-distribution-receipt.rhm)
+has no test imports.
+
 For changes to rspecsim, run `moon run rhodium:formal-spec-test`.
 This host-only target enumerates all 21 legal contents and all 32 input samples
 of a depth-two, two-bit FIFO, checks observations and state against a list

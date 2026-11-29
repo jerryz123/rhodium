@@ -1,0 +1,36 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/main.rhdl") open
+import lib("examples/formal/arbitrated-broadcast.rhdl").ArbitratedBroadcast
+import lib("examples/formal/arbiter-queue.rhdl").ArbiterQueue
+import lib("examples/formal/queued-fork.rhdl").QueuedFork
+import lib("rhodium/frontend/kernel.rhm").materialize_circuit
+
+sync_circuit FaultyDistribution(crossed :: Boolean, queued :: Boolean):
+  interface ingress[2](Decoupled(Bits(2)), ~role: consumer)
+  interface egress[2](Irrevocable(Bits(2)), ~role: producer)
+  inst queue(ArbiterQueue(2, ~depth: 2, ~lanes: 2))
+  inst fanout(if queued | QueuedFork(2, 2) | Broadcast(Bits(2), 2))
+  for (i in 0..2): ingress[i] |> queue.ingress[i]
+  fanout.ingress.valid <== queue.egress.valid
+  queue.egress.ready <== fanout.ingress.ready
+  // Cross the payload only; the FIFO still retires the correct head.
+  fanout.ingress.bits <== (if crossed | ingress[1].bits | queue.egress.bits)
+  for (i in 0..2):
+    egress[i].valid <== fanout.egress[i].valid
+    egress[i].bits <== fanout.egress[i].bits
+    // Consume the last recipient's copy inside the fanout even when its external sink stalls.
+    fanout.egress[i].ready <== (if crossed == #false && i == 1 | Bool(#true) | egress[i].ready)
+
+// One elaboration per backend; proof rejection must concern behavior, not child identity.
+fun fixtures(queued :: Boolean):
+  def mutable correct = #false
+  def mutable crossed = #false
+  fun inventory():
+    correct := materialize_circuit(ArbitratedBroadcast(2, 2, 2, 2, ~queued: queued))
+    crossed := materialize_circuit(FaultyDistribution(#true, queued))
+    FaultyDistribution(#false, queued)
+  def dropped = elaborate(inventory()).top
+  values(correct, crossed, dropped)
+export fixtures

@@ -4,6 +4,7 @@
 
 import:
   lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rhodium/core/ir.rhm").Module
   lib("rspecl/runner.rkt") as proof
   "arbiter-queue.rhdl" as rtl
   "arbiter-queue.rspl" as spec
@@ -17,12 +18,15 @@ fun prove_queue_order(depth :: PosInt, lanes :: PosInt, width :: PosInt, policy 
   def rotating = policy == #'rotating
   def top = elaborate(rtl.ArbiterQueue(width, ~depth: depth, ~lanes: lanes,
                                        ~round_robin: rotating, ~eager_ready: policy == #'eager)).top
+  values(top, certify_queue_order(top, rotating))
+
+/* Build evidence for this exact occurrence, also when the queue is a child of a larger design. */
+fun certify_queue_order(top :: Module, rotating :: Boolean):
   def arb = proof.prove_design(proof.child_definition(top, "arbiter_stage"), if rotating | RRArbiter | fixed_transfers)
   def fifo = proof.prove_design(proof.child_definition(top, "shift_queue_stage"), ShiftQueue)
-  def parent = proof.prove_design(top, spec.queue_order, ~children: {"arbiter_stage": arb, "shift_queue_stage": fifo})
-  values(top, parent)
+  proof.prove_design(top, spec.queue_order, ~children: {"arbiter_stage": arb, "shift_queue_stage": fifo})
 
-export prove_queue_order
+export prove_queue_order certify_queue_order
 
 module main:
   for (policy in [#'default, #'eager, #'rotating]):

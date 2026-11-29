@@ -276,6 +276,12 @@ tasks:
     deps: ["check-boundaries", "racket-cache"]
     env: *test-env
     options: *racket-options
+  formal-distribution-receipt-test:
+    command: "tools/run-racket-tests.sh rhodium/formal/tests/distribution-receipt.rkt"
+    inputs: []
+    deps: ["check-boundaries", "racket-cache"]
+    env: *test-env
+    options: *racket-options
   unit-test:
     command: noop
     inputs: []
@@ -569,6 +575,8 @@ tasks:
       env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-gated-capture.rhm
       env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-arbitrated-capture.rhm
       env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-arbiter-queue.rhm
+      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-arbitrated-broadcast.rhm
+      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-distribution-receipt.rhm
       env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-buffered-arbiter-queue.rhm
       env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-gated-arbiter-queue.rhm
       env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-two-tag-rob.rhm
