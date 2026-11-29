@@ -20,25 +20,24 @@ bundle RowFootprint():
   crosses: Bool
 
 /* Capture the certified physical envelope before any address cursor runs. */
-fun physical_span(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, launch :: MemoryLaunch(xlen, vlen, slots)) :~ RowFootprint():
+fun physical_span(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ppn_width :: PosInt, launch :: MemoryLaunch(xlen, vlen, slots, ppn_width)) :~ RowFootprint():
   def command = launch.issue.command
   RowFootprint():
     store: command.store
-    pages: launch.pages
+    pages: vec(for List (i in 0..2): launch.pages[i].zext(VectorPageNumber.packed_width()))
     first: command.first
     last: command.last
     crosses: command.crosses
 
 /* Check all present pairs of page-local intervals, including physical synonyms. */
-fun physical_overlap(xlen :: XLen, a :: RowFootprint(), b :: RowFootprint()) :~ Bool:
-  def ppn_bits = math.min(VectorPageNumber.packed_width(), xlen.width - VectorPageOffsetBits)
+fun physical_overlap(a :: RowFootprint(), b :: RowFootprint()) :~ Bool:
   /* Select inclusive endpoints of the initial or terminal page. */
   fun intersects(i :: Nat, j :: Nat) :~ Bool:
     def lo = if i == 0 | a.first | Bits(VectorPageOffsetBits)(0)
     def hi = if i == 0 | mux(a.crosses, !Bits(VectorPageOffsetBits)(0), a.last) | a.last
     def other_lo = if j == 0 | b.first | Bits(VectorPageOffsetBits)(0)
     def other_hi = if j == 0 | mux(b.crosses, !Bits(VectorPageOffsetBits)(0), b.last) | b.last
-    (Bool(i == 0) ||| a.crosses) & (Bool(j == 0) ||| b.crosses) & (a.pages[i][0..ppn_bits] === b.pages[j][0..ppn_bits]) & (lo <= other_hi) & (other_lo <= hi)
+    (Bool(i == 0) ||| a.crosses) & (Bool(j == 0) ||| b.crosses) & (a.pages[i] === b.pages[j]) & (lo <= other_hi) & (other_lo <= hi)
   any(for List (i in 0..2): any(for List (j in 0..2): intersects(i, j)))
 
 def AddressQueueEntries = 4
@@ -46,13 +45,14 @@ def AddressQueueEntries = 4
 /* Allocation snapshots blockers against all older entries, including unissued
    instructions. Clear dependencies on physical delivery, not on VRF writeback.
    Load and store instances share this controller, not a FIFO or data buffer. */
-sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~store: store :: Boolean):
-  def Command = MemoryLaunch(xlen, vlen, slots)
+sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~store: store :: Boolean, ~ppn_width: ppn_width :: PosInt):
+  def Command = MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width())
+  def Stored = MemoryLaunch(xlen, vlen, slots, ppn_width)
   def Entry = Bits(index_width(AddressQueueEntries))
   def EntryMask = Bits(AddressQueueEntries)
   def Owner = Bits(index_width(slots))
   interface enqueue(Decoupled(Command), ~role: consumer)
-  interface issue(Decoupled(Command), ~role: producer)
+  interface issue(Decoupled(Stored), ~role: producer)
   interface done(Decoupled(MemoryEvent(slots)), ~role: producer)
   input peer_live: EntryMask
   input peer_spans: Vec(AddressQueueEntries, RowFootprint())
@@ -62,7 +62,7 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   output room: Bool
   input(request, response, last, continuation, stream_live): Bool
   input(response_owner, cursor_owner): Owner
-  reg entries(Vec(AddressQueueEntries, Command))
+  reg entries(Vec(AddressQueueEntries, Stored))
   reg live(~init: EntryMask(0).as_vec(Bool))
   reg closed(~init: EntryMask(0).as_vec(Bool))
   reg waiting(~init: EntryMask(0).as_vec(Bool))
@@ -74,9 +74,9 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   reg peers(Vec(AddressQueueEntries, EntryMask))
   reg predecessors(Vec(AddressQueueEntries, EntryMask))
   live_mask <== live.as_bits()
-  spans <== vec(for List (i in 0..AddressQueueEntries): physical_span(xlen, vlen, slots, entries[i]))
+  spans <== vec(for List (i in 0..AddressQueueEntries): physical_span(xlen, vlen, slots, ppn_width, entries[i]))
   def candidate = enqueue.bits
-  def footprint = physical_span(xlen, vlen, slots, candidate)
+  def footprint = physical_span(xlen, vlen, slots, VectorPageNumber.packed_width(), candidate)
   def matches = vec(for List (i in 0..AddressQueueEntries): live[i] & (entries[i].issue.owner === candidate.issue.owner))
   def stream = candidate.issue.kind === MemoryIssueKind.ResolvedStream
   def reuse = stream & matches[drain] & !waiting[drain] & closed[drain]
@@ -86,10 +86,19 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   def compatible = !matches.as_bits().any() & (!live_mask.any() ||| (!exclusive & !resolved_issue(entries[drain].issue.kind)))
   enqueue.ready <== reuse ||| (room & compatible)
   def push = enqueue.fire()
-  def Array(physical_origin, physical_bypass) = observe_transfer(enqueue) |> fork_valid(2)
-  def peer_hits = vec(for List (i in 0..AddressQueueEntries): physical_overlap(xlen, footprint, peer_spans[i])).as_bits() & peer_live
+  // Admission and overlap see the original mapping. Only certified pages enter storage.
+  def arrival = observe_transfer(enqueue) |> map_valid(launch => MemoryLaunch(xlen, vlen, slots, ppn_width)):
+    issue: launch.issue
+    pages: vec(for List (i in 0..2): launch.pages[i][0..ppn_width])
+    service: launch.service
+  when push:
+    for (i in 0..2):
+      when (Bool(i == 0) ||| candidate.issue.command.crosses):
+        assert(arrival.bits.pages[i].zext(VectorPageNumber.packed_width()) === candidate.pages[i], "vector_queue_admitted_page_fits_map")
+  def Array(physical_origin, physical_bypass) = arrival |> fork_valid(2)
+  def peer_hits = vec(for List (i in 0..AddressQueueEntries): physical_overlap(footprint, peer_spans[i])).as_bits() & peer_live
   def self_hits = if store
-  | vec(for List (i in 0..AddressQueueEntries): physical_overlap(xlen, footprint, spans[i])).as_bits() & live_mask
+  | vec(for List (i in 0..AddressQueueEntries): physical_overlap(footprint, spans[i])).as_bits() & live_mask
   | EntryMask(0)
   done.valid <== live[drain] & closed[drain] & !pending[drain].any() & !stream_live & !(enqueue.valid & reuse)
   done.bits <== MemoryEvent(slots):
@@ -99,7 +108,7 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   release_mask <== mux(release, EntryMask(1) << drain, EntryMask(0))
   // Bypass an empty address head; queued work retains its original provenance.
   def bypass = push & !waiting[head] & ((index === head) ||| reuse)
-  def saved = inject_interface(Valid(Command), ~valid: waiting[head] & !peers[head].any() & !predecessors[head].any(), ~bits: entries[head])
+  def saved = inject_interface(Valid(Stored), ~valid: waiting[head] & !peers[head].any() & !predecessors[head].any(), ~bits: entries[head])
   def incoming = physical_bypass |> filter_valid(_entry => bypass & !peer_hits.any() & (!self_hits.any() ||| reuse))
   Array(saved, incoming) |> valid_arbiter() |> offer_decoupled() |> issue
   describe_interface_retained_bank(
@@ -121,7 +130,7 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
     def current = live[i] & (entries[i].issue.owner === cursor_owner)
     def returned = response & live[i] & (entries[i].issue.owner === response_owner)
     when (install ||| (release & (drain === id))): live[i] <== install
-    when install: entries[i] <== candidate
+    when install: entries[i] <== arrival.bits
     when (install ||| begin): waiting[i] <== !begin
     peers[i] <== mux(install, peer_hits, peers[i]) & !peer_release
     predecessors[i] <== mux(install, mux(reuse, EntryMask(0), self_hits), predecessors[i]) & !release_mask

@@ -4,6 +4,7 @@
 import:
   lib("flow/main.rhdl") open
   lib("riscv/isa/xlen.rhm").XLen
+  lib("cores/common/mmu/vector.rhdl") open
   lib("cores/common/vector/bundles.rhdl").VectorRowMemory
   lib("cores/common/vector/distributed/common/row-types.rhdl") open
   lib("cores/common/vector/distributed/common/memory-route.rhdl") open
@@ -12,8 +13,8 @@ import:
 sync_circuit LoadSelectorFixture(xlen :: XLen):
   def vlen = 256
   def Owner = Bits(2)
-  inst vlsu(VectorVLSU(xlen, vlen, 4))
-  def Launch = MemoryLaunch(xlen, vlen, 4)
+  inst vlsu(VectorVLSU(xlen, vlen, 4, ~ppn_width: vector_ppn_width(33)))
+  def Launch = MemoryLaunch(xlen, vlen, 4, VectorPageNumber.packed_width())
   interface start(Decoupled(Launch), ~role: consumer)
   interface normal(Decoupled(OwnedRow(PreparedBeat(vlen), Owner)), ~role: consumer)
   interface element(Decoupled(CheckedIndexElement(xlen, vlen)), ~role: consumer)

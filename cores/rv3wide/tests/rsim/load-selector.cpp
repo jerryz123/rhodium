@@ -13,6 +13,9 @@ int main() {
     start_in.pbits.pissue.pkind=6; // ResolvedStream
     start_in.pbits.pissue.pcommand.playout.peew=1;
     start_in.pbits.pissue.pcommand.paddress=4;
+    constexpr std::uint64_t device=0x100002000ULL;
+    start_in.pbits.ppages[0]=device>>12;
+    start_in.pbits.pservice=2; // exact device mapping, not cacheable RAM
     normal_in.pvalid=1;
     normal_in.pbits.ppayload.penabled=3;
     normal_in.pbits.ppayload.plast=1;
@@ -21,12 +24,15 @@ int main() {
     // Queue another normal row while the first transfers. It competes with
     // the gathered offer and must stay queued until a new normal launch.
     element_in.pvalid=1; element_in.pbits.paddress=31;
-    auto check_offer = [](unsigned address, unsigned mask, bool accept,
+    start_in.pbits.ppages[0]=0;
+    start_in.pbits.pservice=0;
+    auto check_offer = [&](unsigned address, unsigned mask, bool accept,
                           bool normal_fire, bool element_ready) {
       memory_in.prequest.pready=accept;
       eval();
       CHECK(memory_out.prequest.pvalid && !memory_out.prequest.pbits.pstore);
-      CHECK(memory_out.prequest.pbits.paddress==address);
+      CHECK(memory_out.prequest.pbits.paddress==device+address);
+      CHECK(memory_out.prequest.pbits.pservice==2);
       CHECK(memory_out.prequest.pbits.pbyte_umask==mask);
       CHECK(bool(normal_accepted)==normal_fire && bool(element_out.pready)==element_ready);
       tick_model();
@@ -42,6 +48,8 @@ int main() {
     check_offer(32,0x300,true,false,true);
 
     start_in.pvalid=1; start_in.pbits.pissue.pcommand.paddress=48;
+    start_in.pbits.ppages[0]=device>>12;
+    start_in.pbits.pservice=2;
     eval(); CHECK(start_out.pready && !memory_out.prequest.pvalid);
     tick_model(); start_in.pvalid=0;
     check_offer(48,3,true,true,true);

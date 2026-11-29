@@ -107,7 +107,7 @@ fun pending_destination(xlen :: XLen, hypervisor :: Boolean, address :: Bits(5),
    Every lane can own a shared service; issue preserves the existing shared bandwidth.
    Resolution inputs qualify the corresponding live MEM token in the same cycle.
    The attachment supplies the address width for G-stage roots. */
-sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~issue: issue :: Module || CircuitDefinition, ~vector_backend: vector_backend :: VectorBackendKind = VectorBackendKind.Unified, ~fp_timing: selected_fp_timing :: FpExecutionTiming = FpExecutionTiming(), ~owns_translation_epoch: owns_translation_epoch :: Boolean = #false, ~physical_address_width: physical_address_width :: PosInt = profile.xlen.width):
+sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~issue: issue :: Module || CircuitDefinition, ~vector_backend: vector_backend :: VectorBackendKind = VectorBackendKind.Unified, ~fp_timing: selected_fp_timing :: FpExecutionTiming = FpExecutionTiming(), ~owns_translation_epoch: owns_translation_epoch :: Boolean = #false, ~physical_address_width: physical_address_width :: PosInt = profile.xlen.width, ~mapped_address_width: mapped_address_width :: PosInt = VectorPageNumber.packed_width() + VectorPageOffsetBits):
   def xlen = profile.xlen
   def hypervisor = profile.hypervisor
   def issue_width = superscalar_issue_width(xlen, issue)
@@ -179,7 +179,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   inst vector(
     if vector_enabled
     | SuperscalarVectorPipeline(
-        xlen, profile.vector_length, ~vector_backend: vector_backend, ~vector_fp32: vector_profile_supports_fp32(profile.vector), ~vector_fp16: vector_extensions_support_zvfh(profile.vector_extensions),
+        xlen, profile.vector_length, ~ppn_width: vector_ppn_width(mapped_address_width), ~vector_backend: vector_backend, ~vector_fp32: vector_profile_supports_fp32(profile.vector), ~vector_fp16: vector_extensions_support_zvfh(profile.vector_extensions),
         ~vector_completion_slots: vector_slots, ~instruction_owners: profile.vector_instruction_owners, ~dispatch_depth: profile.vector_dispatch_depth,
         ~fixed_fp: #true, ~fp_timing: fp_timing, ~trace_isa: trace_isa
       )

@@ -49,7 +49,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   output(certified, release_window): Bool
   input pages: VectorWindowPages
   interface prepare(Decoupled(MemoryIssue(xlen, vlen, slots)), ~role: producer)
-  interface launch(Decoupled(MemoryLaunch(xlen, vlen, slots)), ~role: producer)
+  interface launch(Decoupled(MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width())), ~role: producer)
   interface checked_element(Decoupled(CheckedIndexElement(xlen, vlen)), ~role: producer)
   output stream_live: Bool
   interface indices(Decoupled(IndexOperandRow(dlen, Bits(index_width(slots)))), ~role: consumer)
@@ -173,7 +173,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
     owner: entry.owner
     command: checked_memory_command(xlen, vlen, d, first, element, field)
     kind: kind
-  launch.bits <== MemoryLaunch(xlen, vlen, slots):
+  launch.bits <== MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width()):
     issue: prepare.bits
     pages: slice_pages
     service: slice_service

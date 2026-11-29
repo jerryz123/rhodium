@@ -228,6 +228,9 @@ At ordered dispatch a direct memory operation takes one VXDQ entry and the
 one-entry pipelined VMDQ on the same edge. VMDQ captures the translation;
 include its footprint in scalar alias probes until VLAQ/VSAQ accepts it.
 Each four-entry AQ holds its envelope until all requests have returned or ACKed.
+Keep admission and physical alias probes full-width. After MMU checks, both
+the address queues and the active cursors store PPNs sized for the highest
+mapped address, including devices, independently of XLEN.
 Only the head of the four-entry VXDQ can install register work, including any
 paired VPS reader. Thus younger VRF operations cannot overtake a queued
 descriptor; once installed, the row scoreboards enforce cross-sequencer hazards.

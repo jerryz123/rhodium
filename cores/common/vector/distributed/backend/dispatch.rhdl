@@ -29,7 +29,7 @@ bundle VectorDatapathDispatch(xlen :: XLen, slots :: Pow2Int):
 sync_circuit DistributedVectorDispatch(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int):
   def Entry = VectorDispatchEntry(xlen, slots)
   def Work = VectorDatapathDispatch(xlen, slots)
-  def Command = MemoryLaunch(xlen, vlen, slots)
+  def Command = MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width())
   interface ingress(Decoupled(Entry), ~role: consumer)
   input direct: Bool
   input window_pages: VectorWindowPages
@@ -45,9 +45,9 @@ sync_circuit DistributedVectorDispatch(xlen :: XLen, vlen :: VectorLength, slots
   ) |> vxdq.ingress
   vxdq.egress |> work
   /* Snapshot the certificate before dispatch can advance the translation window. */
-  fun physical_command(e :: VectorDispatchEntry(xlen, slots)) :~ MemoryLaunch(xlen, vlen, slots):
+  fun physical_command(e :: VectorDispatchEntry(xlen, slots)) :~ MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width()):
     def d = e.checked.descriptor
-    MemoryLaunch(xlen, vlen, slots):
+    MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width()):
       issue: direct_memory_issue(xlen, vlen, slots, e)
       pages: mux(d.precertified, d.certificate.pages(), window_pages)
       service: VectorMemoryService.Cached
@@ -57,7 +57,7 @@ sync_circuit DistributedVectorDispatch(xlen :: XLen, vlen :: VectorLength, slots
 
   interface scalar_probe(Valid(RowFootprint()), ~role: consumer)
   output scalar_conflict: Bool
-  def pending = physical_span(xlen, vlen, slots, address.bits)
-  scalar_conflict <== address.valid & (pending.store ||| scalar_probe.bits.store) & (!scalar_probe.valid ||| physical_overlap(xlen, scalar_probe.bits, pending))
+  def pending = physical_span(xlen, vlen, slots, VectorPageNumber.packed_width(), address.bits)
+  scalar_conflict <== address.valid & (pending.store ||| scalar_probe.bits.store) & (!scalar_probe.valid ||| physical_overlap(scalar_probe.bits, pending))
 
 export DistributedVectorDispatch VectorDatapathDispatch vector_dispatch_empty

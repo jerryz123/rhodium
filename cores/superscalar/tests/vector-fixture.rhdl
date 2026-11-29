@@ -49,7 +49,8 @@ sync_circuit SuperscalarVectorFixture(~xlen: xlen :: XLen = XLen.X64, ~vlen: vle
   output scalar_rd: Bits(5)
   output scalar_data: Bits(xlen.width)
   inst decode(VectorTestDecoder(VectorProfile.V, extensions))
-  inst vector(SuperscalarVectorPipeline(xlen, vlen, ~vector_completion_slots: 4, ~vector_backend: vector_backend))
+  // The synthetic page mapper includes RAM above 16 GiB and a device above 4 GiB.
+  inst vector(SuperscalarVectorPipeline(xlen, vlen, ~vector_completion_slots: 4, ~vector_backend: vector_backend, ~ppn_width: vector_ppn_width(35)))
   wire fp_source: Bits(xlen.width)
   if (vector_backend == VectorBackendKind.Distributed)
   | block:

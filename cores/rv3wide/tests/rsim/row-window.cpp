@@ -290,8 +290,10 @@ void physical_queue_depth(bool store) {
   auto& launch=store ? launch_1_in : launch_0_in;
   auto& ready=store ? launch_1_out : launch_0_out;
   auto& probe=store ? launch_0_in : launch_1_in;
+  const auto page=[](unsigned i) -> Word { return (Word(i&1)<<20) | (0x20+i); };
   auto select=[&](auto& port, bool is_store, unsigned i) {
     port.pbits={};
+    port.pbits.ppages[0]=page(i);
     auto& issue=port.pbits.pissue;
     issue.powner=i%4;
     issue.pdescriptor.pcontrol.pstore=is_store;
@@ -319,7 +321,7 @@ void physical_queue_depth(bool store) {
       memory_in.presponse.pbits.pstore=store;
       eval(); CHECK(bool(probe_conflict)==!delivered);
       if (memory_out.prequest.pvalid) {
-        CHECK(!sent && memory_out.prequest.pbits.paddress==64*i);
+        CHECK(!sent && memory_out.prequest.pbits.paddress==page(i)*4096+64*i);
         sent=true;
       }
       if (memory_in.presponse.pvalid && memory_out.presponse.pready) replied=true;
@@ -625,17 +627,20 @@ void writeback_window(Window scenario) {
 }
 
 // Cross either virtual page parity onto nonadjacent PPNs. A peer mapped onto
-// PPN 0x90 waits at byte 0, but not at byte 1 of the same physical row.
+// The terminal page waits at byte 0, but not byte 1 or an unmapped high alias.
 void physical_ranges(bool older_store, bool alias, bool odd_start) {
   auto& launch_in = older_store ? launch_1_in : launch_0_in;
   auto& launch_out = older_store ? launch_1_out : launch_0_out;
   launch_in={}; prepare_in={}; memory_in={}; write_in={}; chain_in={};
   read_result_in={}; read_in.pready=1;
   const unsigned base=odd_start ? 0x3ff0 : 0x2ff0;
+  const Word first_page=odd_start ? 0x100060 : 0x60;
+  const Word last_page=odd_start ? 0x90 : 0x100090;
+  const Word addresses[]={first_page*4096+0xff0, last_page*4096};
   launch_in.pbits.pissue.pdescriptor.pscalar=base;
   launch_in.pbits.pissue.pdescriptor.pstate.pvl=17;
   launch_in.pbits.pissue.pdescriptor.pcontrol.pstore=older_store; launch_in.pbits.pissue.pdescriptor.pinstruction=8<<7;
-  launch_in.pbits.pissue.powner=3; launch_in.pbits.ppages[0]=0x60; launch_in.pbits.ppages[1]=0x90;
+  launch_in.pbits.pissue.powner=3; launch_in.pbits.ppages[0]=first_page; launch_in.pbits.ppages[1]=last_page;
   launch_in.pvalid=1;
   offer_operands(older_store);
   eval(); CHECK(launch_out.pready && prepare_out.pready); tick_model();
@@ -648,8 +653,7 @@ void physical_ranges(bool older_store, bool alias, bool odd_start) {
   peer_in={};
   peer_in.pbits.pissue.pdescriptor.pscalar=0x8000; peer_in.pbits.pissue.pdescriptor.pstate.pvstart=alias ? 0 : 1;
   peer_in.pbits.pissue.pdescriptor.pstate.pvl=16; peer_in.pbits.pissue.pdescriptor.pcontrol.pstore=!older_store;
-  peer_in.pbits.pissue.pdescriptor.pprecertified=1; peer_in.pbits.pissue.pdescriptor.pcertificate.pppn=0x90;
-  peer_in.pbits.ppages[0]=peer_in.pbits.ppages[1]=0x90;
+  peer_in.pbits.pissue.pdescriptor.pprecertified=1; peer_in.pbits.pissue.pdescriptor.pcertificate.pppn=last_page;
   launch_in.pbits.ppages[0]=0xab; launch_in.pbits.ppages[1]=0xcd;
   launch_in.pbits.pissue.pdescriptor.pscalar ^= 0x1000;
   const auto agen=older_store ? row_sites::vector_store_agen : row_sites::vector_load_agen;
@@ -663,12 +667,17 @@ void physical_ranges(bool older_store, bool alias, bool odd_start) {
     memory_in.presponse.pvalid=n>=20 && responses<requests;
     memory_in.presponse.pbits.pstore=older_store;
     write_in.pready=n>=30;
+    for (Word upper : {Word(1)<<20, Word(1)<<21}) {
+      peer_in.pbits.ppages[0]=peer_in.pbits.ppages[1]=last_page ^ upper;
+      eval(); CHECK(!probe_conflict);
+    }
+    peer_in.pbits.ppages[0]=peer_in.pbits.ppages[1]=last_page;
     eval();
     CHECK(peer_out.pready && bool(probe_conflict)==(alias && !delivered));
     if (stalled) CHECK(memory_out.prequest.pvalid);
     if (memory_out.prequest.pvalid) {
       const auto& beat=memory_out.prequest.pbits;
-      CHECK(requests<2 && beat.paddress==(requests ? 0x90000u : 0x60ff0u));
+      CHECK(requests<2 && beat.paddress==addresses[requests]);
       CHECK(beat.pbyte_umask==(requests ? 1u : 0xffffu) && bool(beat.pstore)==older_store);
       if (!stalled) held_data=beat.pdata.words;
       else if (older_store) CHECK(beat.pdata.words==held_data);
@@ -690,7 +699,7 @@ void physical_ranges(bool older_store, bool alias, bool odd_start) {
   for (unsigned i=0;i<2;++i) {
     const rheg::Ref beat{agen,first_agen+i};
     CHECK(rheg::graph().field(beat,"va").unsigned_value()==base+16*i);
-    CHECK(rheg::graph().field(beat,"pa").unsigned_value()==(i ? 0x90000u : 0x60ff0u));
+    CHECK(rheg::graph().field(beat,"pa").unsigned_value()==addresses[i]);
   }
 }
 

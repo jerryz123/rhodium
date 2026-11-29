@@ -216,6 +216,7 @@ void step() {
     exact_probes.push_back(address);
     const bool denied=(refuse_page && address>=0xf000) || (iterative && !repair && address==0x3000);
     exact_mapping.ppage=(iterative || remap_exact)?mapped_page(address):address>>12;
+    if(segment_device && address==0xefff) exact_mapping.ppage=0x100002;
     exact_mapping.pservice=denied ? 3 : segment_device && address==0xefff ? 2 : 0;
     exact_mapping.pcause=exact_span.pstore?15:13;
     eval();
@@ -2214,7 +2215,7 @@ int main() {
       for(unsigned t=0;t<5;++t) step();
       CHECK(stalled && addresses.empty());
       hold_until=0; drain();
-      CHECK((addresses==std::vector<Word>{(mapped_page(0xefff)<<12)|0xff0,mapped_page(0xf000)<<12}));
+      CHECK((addresses==std::vector<Word>{UINT64_C(0x100002ff0),mapped_page(0xf000)<<12}));
       CHECK(exact_probes.size()==2 && faults==prior+1);
       CHECK((services==std::vector<unsigned>{2,0}));
       remap_exact=false;

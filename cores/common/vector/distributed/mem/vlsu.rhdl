@@ -24,7 +24,7 @@ import:
 
 /* The VLAQ and VSAQ independently allocate instructions, install address
    cursors, and discharge physical obligations on ordered replies. */
-sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~trace_isa: trace_isa :: maybe(String) = #false):
+sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~trace_isa: trace_isa :: maybe(String) = #false, ~ppn_width: ppn_width :: PosInt = VectorPageNumber.packed_width()):
   def dlen = vector_dlen(vlen)
   def isa = trace_isa || (if xlen == XLen.X32 | "rv32imafdcv" | "rv64imafdcv")
   def row_bytes = dlen div 8
@@ -32,7 +32,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def Credit = RowCredit(vlen, Owner)
   input oldest_owner: Owner
   input trace_instructions: Vec(slots, VectorTraceInstruction(xlen))
-  interface enqueue[MemoryPaths.length()](Decoupled(MemoryLaunch(xlen, vlen, slots)), ~role: consumer)
+  interface enqueue[MemoryPaths.length()](Decoupled(MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width())), ~role: consumer)
   interface checked_element(Decoupled(CheckedIndexElement(xlen, vlen)), ~role: consumer)
   input(stream_live, stream_store): Bool
   interface scatter(ScatterOperand(dlen), ~role: issuer)
@@ -73,13 +73,13 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   reg suffix(~init: Bits(MemoryPaths.length())(0).as_vec(Bool))
   // Admitted fragments touch at most two adjacent virtual pages; VPN bit 0 distinguishes them.
   reg first_page_parity(Vec(MemoryPaths.length(), Bits(1)))
-  reg spans(Vec(MemoryPaths.length(), RowFootprint()))
+  reg pages(Vec(MemoryPaths.length(), Vec(2, Bits(ppn_width))))
   def older_store = (owners[StorePath] - oldest_owner) < (owners[LoadPath] - oldest_owner)
   def RequestCount = Bits(index_width(MemoryRequestEntries + 1))
   reg awaiting(~init: literal(Vec(MemoryPaths.length(), RequestCount), 0))
   reg independent_load(Bool)
-  inst vlaq(VectorAddressQueue(xlen, vlen, slots, ~store: #false))
-  inst vsaq(VectorAddressQueue(xlen, vlen, slots, ~store: #true))
+  inst vlaq(VectorAddressQueue(xlen, vlen, slots, ~store: #false, ~ppn_width: ppn_width))
+  inst vsaq(VectorAddressQueue(xlen, vlen, slots, ~store: #true, ~ppn_width: ppn_width))
   def queues = for InstanceArray (q in [vlaq, vsaq]): q
   def start :: Array.later_of(Endpoint) = for Array (i in MemoryPaths): queues[i].issue
   for (i in MemoryPaths):
@@ -95,14 +95,13 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   output scalar_conflict: Bool
   def conflicts = for List (path in MemoryPaths):
     def q = queues[path]
-    (Bool(path == StorePath) ||| scalar_probe.bits.store) & any(for List (i in 0..AddressQueueEntries): q.live_mask.as_vec(Bool)[i] & (!scalar_probe.valid ||| physical_overlap(xlen, scalar_probe.bits, q.spans[i])))
+    (Bool(path == StorePath) ||| scalar_probe.bits.store) & any(for List (i in 0..AddressQueueEntries): q.live_mask.as_vec(Bool)[i] & (!scalar_probe.valid ||| physical_overlap(scalar_probe.bits, q.spans[i])))
   scalar_conflict <== any(conflicts)
   def first_rows = for List (i in MemoryPaths):
     def launch = start[i]
     def command = launch.bits.issue.command
     def kind = launch.bits.issue.kind
     def by_element = kind =/= MemoryIssueKind.Contiguous
-    def footprint = physical_span(xlen, vlen, slots, launch.bits)
     def stream = kind === MemoryIssueKind.ResolvedStream
     def reuse = stream & streaming[i] & !sequencing[i] & (launch.bits.issue.owner === owners[i])
     launch.ready <== !occupied[i] ||| reuse
@@ -113,7 +112,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
       steps[i] <== mux_lookup(kind, ~default: Bits(xlen.width)(0), [[MemoryIssueKind.Stride, command.stride], [MemoryIssueKind.Contiguous, Bits(xlen.width)(row_bytes)]])
       owners[i] <== launch.bits.issue.owner
       first_page_parity[i] <== command.address[VectorPageOffsetBits]
-      spans[i] <== footprint
+      pages[i] <== launch.bits.pages
     mux(by_element, command.address, command.address.align_down(row_bytes))
   def load_start = start[LoadPath]
   when (load_start.fire()):
@@ -244,8 +243,8 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def memory_lane = mux(second, StoreLane(0), first_lane)
   def enabled = mux(second, spill, prepared.bits.enabled << first_lane)
   def payload = mux(second, prepared.bits.data >> (cut ++ Bits(3)(0)), prepared.bits.data << (first_lane ++ Bits(3)(0)))
-  def span = spans[selected]
-  def ppn = mux(address[VectorPageOffsetBits] === first_page_parity[selected], span.pages[0], span.pages[1])
+  def selected_pages = pages[selected]
+  def ppn = mux(address[VectorPageOffsetBits] === first_page_parity[selected], selected_pages[0], selected_pages[1])
   def physical = (ppn ++ address[0..VectorPageOffsetBits]).zext(64)
   // Each physical fragment has a separate grant and credit. Keep the logical
   // element at the packer until its final fragment (or mask skip) transfers.

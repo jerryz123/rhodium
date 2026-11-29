@@ -23,11 +23,11 @@ import:
 
 /* The VLSU orders physical commands; each VRF sequencer accepts operand work
    independently. Only rows requiring VRF operands wait for both sides. */
-sync_circuit VectorRowEngine(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~trace_isa: trace_isa :: maybe(String) = #false):
+sync_circuit VectorRowEngine(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~trace_isa: trace_isa :: maybe(String) = #false, ~ppn_width: ppn_width :: PosInt = VectorPageNumber.packed_width()):
   def dlen = vector_dlen(vlen)
   def Owner = Bits(index_width(slots))
   input trace_instructions: Vec(slots, VectorTraceInstruction(xlen))
-  interface launch[MemoryPaths.length()](Decoupled(MemoryLaunch(xlen, vlen, slots)), ~role: consumer)
+  interface launch[MemoryPaths.length()](Decoupled(MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width())), ~role: consumer)
   input stream_owner: Owner
   interface prepare[MemoryPaths.length()](Decoupled(MemoryIssue(xlen, vlen, slots)), ~role: consumer)
   interface checked_element(Decoupled(CheckedIndexElement(xlen, vlen)), ~role: consumer)
@@ -47,7 +47,7 @@ sync_circuit VectorRowEngine(xlen :: XLen, vlen :: VectorLength, slots :: Pow2In
   interface delivered(Valid(MemoryEvent(slots)), ~role: producer)
   interface finished(Valid(MemoryEvent(slots)), ~role: producer)
   output unavailable: Vec(MemoryPaths.length(), Bool)
-  inst vlsu(VectorVLSU(xlen, vlen, slots, ~trace_isa: trace_isa))
+  inst vlsu(VectorVLSU(xlen, vlen, slots, ~ppn_width: ppn_width, ~trace_isa: trace_isa))
   input oldest_owner: Owner
   vlsu.oldest_owner <== oldest_owner
   vlsu.trace_instructions <== trace_instructions

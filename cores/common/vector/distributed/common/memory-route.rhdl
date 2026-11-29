@@ -68,9 +68,9 @@ fun operand_work(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, issue :: 
     kind: issue.kind
 
 /* Translation is captured at ordered VLSU allocation. */
-bundle MemoryLaunch(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int):
+bundle MemoryLaunch(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ppn_width :: PosInt):
   issue: MemoryIssue(xlen, vlen, slots)
-  pages: VectorWindowPages
+  pages: Vec(2, Bits(ppn_width))
   service: VectorMemoryService
 
 /* Checked events discharge one slice; only the checker finishes its macro. */
