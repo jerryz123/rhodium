@@ -70,23 +70,20 @@ fun ordered_retirement(w :: PosInt = 2):
     let two = full(order)
     let head = select(live, front(order), #false)
     let second = select(two, front(tail(order)), #false)
-    /* Membership is pre-edge: retiring a tag does not make it grantable on the same edge. */
-    fun contains(tag :: SpecExpr): (live && same(tag, head)) || (two && same(tag, second))
 
     guarantee "epoch" = !(grant || retire || complete_a || complete_b) when reset
     guarantee "history" = !same(head, second) when !reset && two
-    guarantee "fresh-grant" = !contains(grant_tag) && (!two || retire) when grant
+    guarantee "fresh-grant" = !contains(order, grant_tag) && (!two || retire) when grant
     // If B finishes before an older A, B must wait. These checks constrain a retirement if it happens, not when it happens.
     guarantee "oldest-tag" = live && same(retire_tag, head) when retire
     guarantee "completed-before-retirement" = select(head, done_b, done_a) when retire
     guarantee "retired-payload" = bits_equal(retire_data, select(head, saved_b, saved_a)) when retire
 
-    let rest = select(retire, tail(order), order)
-    next order = select(reset, cleared, select(grant, append(rest, grant_tag), rest))
+    next order = select(reset, cleared, seq_update(order, ~pop: retire, ~push: grant, ~item: grant_tag))
 
     /* Only the first matching response for an already live allocation writes its result. */
     fun captures(tag :: Boolean, done :: SpecExpr, pulse :: SpecExpr, echo :: SpecExpr, gen :: SpecExpr):
-      contains(const(Bool, tag)) && !done && pulse && same(echo, gen)
+      contains(order, tag) && !done && pulse && same(echo, gen)
     // The generation bit distinguishes successive uses of a tag. Once a result is saved, duplicate completions cannot replace it.
     let capture_a = captures(#false, done_a, complete_a, echo_a, gen_a)
     let capture_b = captures(#true, done_b, complete_b, echo_b, gen_b)

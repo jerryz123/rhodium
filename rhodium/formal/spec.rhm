@@ -13,7 +13,7 @@ export:
   rename: same_type as spec_type_equal
   SpecBool SpecBits SpecSeq
   literal input_ref state_ref choose_if bool_not bool_and bits_equal bits_slice guard_sample
-  seq_empty seq_full seq_front seq_tail seq_append seq_concat
+  seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat
   Observed make_spec include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
   cycle_state_projection input_premise_snapshot
 
@@ -32,7 +32,7 @@ class SpecSeq(element :: SpecBool || SpecBits, capacity :: PosInt):
   implements SpecType
 
 /* Constructors below own the types and arity of these immutable IR nodes. */
-class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Boolean || Nat || List = #false)
+class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Boolean || Nat || List || Symbol = #false)
 
 /* Compare specialized types by structure, not by descriptor identity. */
 fun same_type(a :: SpecType, b :: SpecType):
@@ -106,15 +106,16 @@ fun sequence_type(seq :: Expr) :: SpecSeq:
   unless seq.type is_a SpecSeq | error("expected a sequence expression")
   seq.type
 
-/* Test whether a sequence contains no live items. */
-fun seq_empty(seq :: Expr):
-  sequence_type(seq)
-  Expr("empty", SpecBool(), [seq])
+/* Compare the live count with a static threshold representable at this capacity. */
+fun seq_at_least(seq :: Expr, threshold :: Nat):
+  when threshold > sequence_type(seq).capacity | error("sequence threshold exceeds capacity")
+  Expr("at-least", SpecBool(), [seq], threshold)
 
-/* Test whether appending another element would exceed capacity. */
-fun seq_full(seq :: Expr):
-  sequence_type(seq)
-  Expr("full", SpecBool(), [seq])
+/* A sequence is empty when it has fewer than one live element. */
+fun seq_empty(seq :: Expr): bool_not(seq_at_least(seq, 1))
+
+/* A legal sequence is full when its live count reaches its declared capacity. */
+fun seq_full(seq :: Expr): seq_at_least(seq, sequence_type(seq).capacity)
 
 /* Read the oldest element; the selected execution path must be nonempty. */
 fun seq_front(seq :: Expr): Expr("front", sequence_type(seq).element, [seq])
@@ -134,6 +135,37 @@ fun seq_concat(left :: Expr, right :: Expr):
   def b = sequence_type(right)
   unless same_type(a.element, b.element) | error("sequence element type mismatch")
   Expr("sequence-concat", SpecSeq(a.element, a.capacity + b.capacity), [left, right])
+
+/* Expand a bounded search into oldest-first, short-circuit tests of live slots.
+   Build the user's predicate once, then specialize it to each slot projection. */
+fun seq_any(seq :: Expr, predicate :: Function.of_arity(1)):
+  def type = sequence_type(seq)
+  def binding = Symbol.gen(#'element)
+  def body = predicate(Expr("element", type.element, [], binding))
+  check_bool(body)
+  /* Substitute only this search's placeholder, preserving outer captures in nested calls. */
+  fun specialize(expr :: Expr, element :: Expr):
+    cond
+    | expr.op == "element" && expr.datum == binding: element
+    | expr.args.length() == 0: expr
+    | ~else: expr with (args = expr.args.map(fun (arg): specialize(arg, element)))
+  /* Guard the projection before testing its predicate, and search the tail only on a miss. */
+  fun search(rest :: Expr, threshold :: PosInt):
+    def hit = specialize(body, seq_front(rest))
+    def matches:
+      if threshold == type.capacity
+      | hit
+      | choose_if(hit, literal(SpecBool(), #true), search(seq_tail(rest), threshold + 1))
+    bool_and(seq_at_least(seq, threshold), matches)
+  search(seq, 1)
+
+/* Search for a scalar using logical or packed equality according to its type. */
+fun seq_contains(seq :: Expr, item :: Expr):
+  unless same_type(sequence_type(seq).element, item.type) | error("sequence element type mismatch")
+  /* Build equality for the already type-checked needle. */
+  fun matches(element :: Expr):
+    if item.type is_a SpecBool | choose_if(element, item, bool_not(item)) | bits_equal(element, item)
+  seq_any(seq, matches)
 
 /* Omit the named output or event field entirely when its care predicate is false. */
 class Observed(value :: Expr, care :: Expr = literal(SpecBool(), #true)):
@@ -167,6 +199,7 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
         def schema = if expr.op == "input" | inputs | state
         unless schema.has_key(expr.datum) && same_type(schema[expr.datum], expr.type)
         | error("undeclared or mistyped spec reference: " ++ expr.datum)
+    when expr.op == "element" | error("sequence element outside its predicate")
     for (child in expr.args): link(child)
   /* Input contracts use only total scalar expressions over the current sample. */
   fun check_input_expr(expr :: Expr):
@@ -302,8 +335,7 @@ fun evaluate(expr :: Expr, state :: Map, inputs :: Map):
   | "and": arg(0) && arg(1)
   | "bits-equal": arg(0) == arg(1)
   | "bits-slice": (arg(0) div (1 << expr.datum)) mod (1 << expr.type.width)
-  | "empty": arg(0).length() == 0
-  | "full": arg(0).length() == expr.args[0].type.capacity
+  | "at-least": arg(0).length() >= expr.datum
   | "sequence-concat": arg(0) ++ arg(1)
   | "front" || "tail":
       def seq = arg(0)

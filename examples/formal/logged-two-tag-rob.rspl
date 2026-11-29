@@ -64,12 +64,8 @@ spec for rtl.LoggedTwoTagROB:
     history b_data from rob.saved_b: Bits(w)
     history a_gen from rob.gen_a: Bool
     history b_gen from rob.gen_b: Bool
-    let live = !empty(pending)
-    let head = select(live, front(pending), #false)
-    let two = full(pending)
-    let last = select(two, front(tail(pending)), #false)
-    let has_a = (live && !head) || (two && !last)
-    let has_b = (live && head) || (two && last)
+    let has_a = contains(pending, #false)
+    let has_b = contains(pending, #true)
     relate order = pending
     relate gen_a = a_gen when has_a
     relate gen_b = b_gen when has_b

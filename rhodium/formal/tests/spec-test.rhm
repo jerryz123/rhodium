@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  "../spec-dsl.rhm".seq_update
   "../spec.rhm" open
   "../fifo-monitor.rhm" open
   lib("flow/shift-queue.rhdl") as rtl
@@ -143,3 +144,88 @@ check:
   make_spec({}, {}, {}, {}, {}, {}, ~assumptions: {"missing": input_ref("go", SpecBool())}) ~throws "reference"
   step_spec(swap, swap.initial, {"extra": 0}) ~throws "exact spec bindings"
   step_spec(swap, {"x": 2, "y": 0, "held": 1}, Map{}) ~throws "does not fit"
+
+// Thresholds count only live entries and always demand a defined sequence.
+check:
+  spec_snapshot(view(seq_empty(empty))) ~is spec_snapshot(view(bool_not(seq_at_least(empty, 1))))
+  spec_snapshot(view(seq_full(full))) ~is spec_snapshot(view(seq_at_least(full, 2)))
+  observe(seq_at_least(empty, 0)) ~is {"v": #true}
+  observe(seq_at_least(empty, 1)) ~is {"v": #false}
+  observe(seq_at_least(full, 1)) ~is {"v": #true}
+  observe(seq_at_least(seq_tail(empty), 0)) ~throws "empty sequence"
+  seq_at_least(empty, 3) ~throws "threshold exceeds capacity"
+
+// Membership ignores inactive storage and only demands the needle for a live prefix.
+def missing_word = seq_front(empty)
+check:
+  observe(seq_contains(empty, missing_word)) ~is {"v": #false}
+  observe(seq_contains(full, missing_word)) ~throws "empty sequence"
+  observe(seq_contains(seq_tail(empty), literal(SpecBits(2), 0))) ~throws "empty sequence"
+  observe(seq_contains(seq_tail(full), literal(SpecBits(2), 0))) ~is {"v": #false}
+  observe(seq_contains(full, literal(SpecBits(2), 1))) ~is {"v": #true}
+  seq_contains(empty, literal(SpecBool(), #true)) ~throws "element type mismatch"
+
+// The builder calls the predicate once. Its binding belongs only to that scan.
+def mutable saved_element = missing_word
+def mutable builds = 0
+def one_word = literal(SpecBits(2), 1)
+fun build_match(x):
+  builds := builds + 1
+  saved_element := x
+  bits_equal(x, one_word)
+def search = seq_any(full, build_match)
+check:
+  spec_snapshot(view(search)) ~is spec_snapshot(view(seq_contains(full, one_word)))
+  observe(search) ~is {"v": #true}
+  builds ~is 1
+  view(seq_any(full, fun (y): bits_equal(y, saved_element))) ~throws "outside its predicate"
+  seq_any(full, fun (x): x) ~throws "boolean expression"
+
+// Reach the third projection only after two misses. A partial predicate at
+// that position must still fail if reached, and stay unevaluated after a hit.
+def three_words = SpecSeq(SpecBits(2), 3)
+fun find_one(words):
+  fun matches(x):
+    guard_sample(bool_not(bits_equal(x, literal(SpecBits(2), 3))), bits_equal(x, one_word), "invalid word")
+  seq_any(literal(three_words, words), matches)
+check:
+  observe(find_one([0,2])) ~is {"v": #false}
+  observe(find_one([0,2,1])) ~is {"v": #true}
+  observe(find_one([0,1,3])) ~is {"v": #true}
+  observe(find_one([0,2,3])) ~throws "invalid word"
+
+def flag = SpecBool()
+// Inverted selects still demand guards in expression order. A rejected append
+// checks available space before demanding a potentially undefined payload.
+def q = state_ref("q", seq)
+def pop = guard_sample(input_ref("pop_ok", flag), input_ref("pop", flag), "pop")
+def push = guard_sample(input_ref("push_ok", flag), input_ref("push", flag), "push")
+def rest = choose_if(bool_not(pop), q, seq_tail(q))
+def item = guard_sample(input_ref("item_ok", flag), seq_front(q), "item")
+def edit = choose_if(bool_not(push), rest, seq_append(rest, item))
+def edits = make_spec({"pop": flag, "push": flag, "pop_ok": flag, "push_ok": flag, "item_ok": flag},
+                      {"q": seq}, {"q": []}, {"old": Observed(q)}, {}, {"q": edit})
+def edit_pins = {"pop": #false, "push": #false, "pop_ok": #true, "push_ok": #true, "item_ok": #false}
+fun edited(words, overrides):
+  step_spec(edits, {"q": words}, edit_pins ++ overrides)
+check:
+  edited([], {}).next_state ~is {"q": []}
+  edited([1,2], {"pop": #true}).next_state ~is {"q": [2]}
+  edited([], {"pop_ok": #false, "push_ok": #false}) ~throws "undefined event sample: push"
+  edited([], {"pop_ok": #false}) ~throws "undefined event sample: pop"
+  edited([], {"pop": #true, "push": #true}) ~throws "empty sequence"
+  edited([1,2], {"push": #true}) ~throws "full sequence"
+  edited([1,2], {"pop": #true, "push": #true}) ~throws "undefined event sample: item"
+def rotated = edited([1,2], {"pop": #true, "push": #true, "item_ok": #true})
+check:
+  rotated.outputs ~is {"old": [1,2]}
+  rotated.next_state ~is {"q": [2,1]}
+
+// The helper uses the same demand order as the conditional append above.
+def helper_edit = make_spec(edits.inputs, edits.state, edits.initial, edits.outputs, {},
+                            {"q": seq_update(q, ~pop: pop, ~push: push, ~item: item)})
+check:
+  step_spec(helper_edit, {"q": []}, edit_pins).next_state ~is {"q": []}
+  step_spec(helper_edit, {"q": []}, edit_pins ++ {"pop_ok": #false, "push_ok": #false}) ~throws "sample: push"
+  step_spec(helper_edit, {"q": [1,2]}, edit_pins ++ {"push": #true}) ~throws "full sequence"
+  step_spec(helper_edit, {"q": [1,2]}, edit_pins ++ {"push": #true, "pop": #true, "item_ok": #true}).next_state ~is {"q": [2,1]}

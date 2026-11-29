@@ -39,8 +39,7 @@ spec for rtl.ShiftQueue:
   transactions fifo_monitor(depth, ingress.bits.type.width, transfers)
 
   // If both transfers happen, remove the old head and append the arriving word after the survivors.
-  let rest = select(pop, tail(q), q)
-  next q = select(reset, cleared, select(push, append(rest, ingress.bits), rest))
+  next q = select(reset, cleared, seq_update(q, ~pop: pop, ~push: push, ~item: ingress.bits))
 
   refinement:
     relate q = q

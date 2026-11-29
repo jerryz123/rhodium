@@ -30,8 +30,7 @@ spec for rtl.ArbiterQueue:
   events transfers = ready_valid_events(reset, ingress, egress)
   transactions fifo_monitor(depth, ingress[0].bits.type.width, transfers)
 
-  let retained = select(pop, tail(pending), pending)
-  next pending = select(reset, cleared, select(push, append(retained, winner), retained))
+  next pending = select(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
 
   refinement:
     child arbiter_stage: arbitrated_transfers

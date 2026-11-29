@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "../spec-engine.rkt")
-(provide check_fifo check_guard check_concat)
+(provide check_fifo check_guard check_concat check_membership check_any)
 
 ;; For every legal split of asymmetric banks, unconstrained padding must never precede a live word.
 (define (check_concat snapshot)
@@ -74,3 +74,31 @@
   (define gate (hash-ref (edge-inputs e) "gate"))
   (check-true (sat? (solve (assert (&& (edge-legal e) (! (edge-defined e)))))))
   (check-true (unsat? (solve (assert (&& (edge-legal e) (! (equal? (edge-defined e) (! gate)))))))))
+
+;; Exhaust the legal counts of a two-slot word sequence with independent, arbitrary slots.
+(define (check_membership snapshot)
+  (define e (symbolic-spec-edge snapshot))
+  (match-define (sequence-value n (list a b)) (hash-ref (edge-state e) "q"))
+  (define needle (hash-ref (edge-inputs e) "word"))
+  (define expected (cond [(bveq n (bv 0 2)) #f]
+                         [(bveq n (bv 1 2)) (bveq a needle)]
+                         [else (|| (bveq a needle) (bveq b needle))]))
+  (define found (observation-value (hash-ref (edge-outputs e) "found")))
+  (check-true (unsat? (solve (assert (&& (edge-legal e)
+                                         (! (&& (edge-defined e) (equal? found expected)))))))))
+
+;; Independently describe which of two slots is demanded. The first match
+;; suppresses a bad second word, while a bad first word fails even if the second matches.
+(define (check_any snapshot)
+  (define e (symbolic-spec-edge snapshot))
+  (match-define (sequence-value n (list a b)) (hash-ref (edge-state e) "q"))
+  (define needle (hash-ref (edge-inputs e) "word"))
+  (define first-live (! (bveq n (bv 0 2))))
+  (define visit-second (&& (bveq n (bv 2 2)) (! (bveq a needle))))
+  (define defined (&& (=> first-live (! (bveq a (bv 7 3))))
+                      (=> visit-second (! (bveq b (bv 7 3))))))
+  (define expected (|| (&& first-live (bveq a needle)) (&& visit-second (bveq b needle))))
+  (define found (observation-value (hash-ref (edge-outputs e) "found")))
+  (check-true (unsat? (solve (assert (&& (edge-legal e)
+                                         (|| (! (equal? (edge-defined e) defined))
+                                             (&& defined (! (equal? found expected))))))))))

@@ -8,13 +8,14 @@ import:
   "spec.rhm" open
 
 export:
-  SpecExpr Bool select append seq_concat bool_equal bits_equal bits_slice ! && || operand
+  SpecExpr Bool select append any all map contains seq_update seq_concat bool_equal bits_equal bits_slice ! && || operand
   rename:
     SpecBits as Bits
     SpecSeq as Seq
     literal as const
     seq_empty as empty
     seq_full as full
+    seq_at_least as at_least
     seq_front as front
     seq_tail as tail
 
@@ -34,6 +35,40 @@ fun bool_equal(left :: Boolean || SpecExpr, right :: Boolean || SpecExpr) :: Spe
 
 /* Booleans can be sequence elements; packed constants still need an explicit width. */
 fun append(seq :: SpecExpr, value :: Boolean || SpecExpr): seq_append(seq, operand(value))
+
+/* Lift a Boolean result from the author’s predicate while constructing its typed body. */
+fun any(seq :: SpecExpr, predicate :: Function.of_arity(1)):
+  seq_any(seq, fun (element): operand(predicate(element)))
+
+/* Every live element satisfies the predicate if the search finds no counterexample. */
+fun all(seq :: SpecExpr, predicate :: Function.of_arity(1)):
+  bool_not(any(seq, fun (element): bool_not(operand(predicate(element)))))
+
+/* Build one optional output slot per source slot, preserving order and capacity.
+   The occupancy guard protects both the source projection and its transformation. */
+fun map(seq :: SpecExpr, transform :: Function.of_arity(1)):
+  def source_type :: SpecSeq = seq.type
+  /* A live source slot contributes one value of the inferred result type. */
+  fun slot(rest :: SpecExpr, threshold :: PosInt):
+    def item = operand(transform(seq_front(rest)))
+    def vacant = literal(SpecSeq(item.type, 1), [])
+    select(seq_at_least(seq, threshold), seq_append(vacant, item), vacant)
+  def mutable rest = seq
+  def mutable result = slot(rest, 1)
+  for (i in 1..source_type.capacity):
+    rest := seq_tail(rest)
+    result := seq_concat(result, slot(rest, i + 1))
+  result
+
+/* Compare a Boolean or packed word against the live entries of a bounded sequence. */
+fun contains(seq :: SpecExpr, item :: Boolean || SpecExpr): seq_contains(seq, operand(item))
+
+/* Apply accepted pop and push decisions to old state. Check append capacity after the pop,
+   and demand its item only on a selected append with room. */
+fun seq_update(seq :: SpecExpr, ~pop: pop :: Boolean || SpecExpr, ~push: push :: Boolean || SpecExpr,
+               ~item: item :: Boolean || SpecExpr):
+  def retained = select(pop, seq_tail(seq), seq)
+  select(push, append(retained, item), retained)
 
 /* Short-circuit static Boolean decisions during construction. A sampled left operand
    builds a guarded expression; the construction thunk never enters the IR. */

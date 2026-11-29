@@ -3,6 +3,9 @@
 
 import:
   "../spec.rhm" open
+  "../spec-dsl.rhm".any
+  "../spec-dsl.rhm".all
+  "../spec-dsl.rhm".map
   lib("flow/shift-queue.rhdl") as rtl
   lib("rhodium/frontend/foundation.rhm").Bits
   lib("rhodium/frontend/foundation.rhm").elaborate
@@ -44,6 +47,60 @@ solver.check_guard(guarded(off, Observed(bool_and(gate, bad)), empty))
 solver.check_guard(guarded(off, off, choose_if(gate, seq_tail(empty), full)))
 solver.check_guard(guarded(off, off, choose_if(gate, seq_append(full, gate), empty)))
 solver.check_guard(guarded(Observed(gate, bool_and(gate, bad)), off, empty))
+
+// The search needle is partial and is demanded exactly when the queue is live.
+solver.check_guard(guarded(Observed(seq_contains(choose_if(gate, full, empty), bad)), off, empty))
+
+def word = SpecBits(3)
+def words = SpecSeq(word, 2)
+def found = seq_contains(state_ref("q", words), input_ref("word", word))
+solver.check_membership(spec_snapshot(make_spec({"word": word}, {"q": words}, {"q": []},
+                                                {"found": Observed(found)}, {}, {})))
+
+// Capture the outer element in a nested search. The guard can fail only on a visited word.
+def sought = input_ref("word", word)
+fun check_word(x):
+  guard_sample(bool_not(bits_equal(x, literal(word, 7))),
+               any(seq_append(literal(words, []), sought), fun (y): bits_equal(x, y)),
+               "invalid word")
+def query = any(state_ref("q", words), check_word)
+def scan = make_spec({"word": word}, {"q": words}, {"q": []}, {"found": Observed(query)}, {}, {})
+solver.check_any(spec_snapshot(scan))
+fun scan_words(q): step_spec(scan, {"q": q}, {"word": 3}).outputs["found"]
+check:
+  scan_words([]) ~is #false
+  scan_words([3,7]) ~is #true
+  scan_words([7,3]) ~throws "invalid word"
+  scan_words([2,7]) ~throws "invalid word"
+  scan_words([2,3]) ~is #true
+  scan_words([2,4]) ~is #false
+
+def every_word = all(state_ref("q", words), check_word)
+def every_scan = make_spec({"word": word}, {"q": words}, {"q": []}, {"found": Observed(every_word)}, {}, {})
+fun all_match(q): step_spec(every_scan, {"q": q}, {"word": 3}).outputs["found"]
+check:
+  all_match([]) ~is #true
+  all_match([3,3]) ~is #true
+  all_match([2,7]) ~is #false
+  all_match([3,2]) ~is #false
+  all_match([3,7]) ~throws "invalid word"
+  all_match([7,2]) ~throws "invalid word"
+
+// Three slots exercise prefix assembly beyond the depth-two ROB. The mapped
+// value changes type, captures the input word, and is undefined on a live seven.
+def bank = SpecSeq(word, 3)
+def mapped = map(state_ref("q", bank), check_word)
+def project = make_spec({"word": word}, {"q": bank}, {"q": []}, {"tags": Observed(mapped)}, {}, {})
+fun project_words(q): step_spec(project, {"q": q}, {"word": 3}).outputs["tags"]
+check:
+  spec_type_equal(mapped.type, SpecSeq(flag, 3)) ~is #true
+  project_words([]) ~is []
+  project_words([3]) ~is [#true]
+  project_words([2,3]) ~is [#false,#true]
+  project_words([3,2,3]) ~is [#true,#false,#true]
+  project_words([3,7]) ~throws "invalid word"
+// A partial source must still be demanded even when the transform ignores its argument.
+solver.check_guard(guarded(Observed(map(choose_if(gate, seq_tail(empty), full), fun (_): #true)), off, empty))
 
 // A demanded uncared pin and a violated sampler domain are undefined, not excluded inputs.
 def pin = input_ref("pin", flag)

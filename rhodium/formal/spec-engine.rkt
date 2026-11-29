@@ -73,13 +73,12 @@
                    ([word younger] [j (in-naturals)] #:when (<= 0 (- i j) (length older)))
            (if (bveq n (bv (- i j) (type-of n))) word cell))))
      (result (sequence-value (bvadd (zero-extend n wide) (zero-extend m wide)) slots) all-defined)]
-    [(list* (or "empty" "full" "front" "tail" "append") q rest)
+    [(list "at-least" q) (result (bvuge (sequence-value-count q) (count-bv data q)) all-defined)]
+    [(list* (or "front" "tail" "append") q rest)
      (match-define (sequence-value n slots) q)
      (define empty (bveq n (count-bv 0 q)))
      (define full (bveq n (count-bv (length slots) q)))
      (match op
-       ["empty" (result empty all-defined)]
-       ["full" (result full all-defined)]
        ["front" (result (car slots) (&& all-defined (! empty)))]
        ["tail" (result (sequence-value (bvsub n (count-bv 1 q)) (append (cdr slots) (list (last slots))))
                        (&& all-defined (! empty)))]

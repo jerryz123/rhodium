@@ -17,22 +17,15 @@ spec for rtl.TwoTagROB:
     history words from order.q: Seq(Bits(2), 2)
     local (busy_a, busy_b, gen_a, gen_b, done_a, done_b): Bool
     local (saved_a, saved_b): Bits(w)
-    let live = !empty(words)
     let two = full(words)
     let zero = const(Bits(2), 0)
     let one = const(Bits(2), 1)
-    let first_word = select(live, front(words), zero)
-    let last_word = select(two, front(tail(words)), zero)
-    let head = bits_equal(first_word, one)
-    let last = bits_equal(last_word, one)
     // Only 0 (A) and 1 (B) may enter the order queue. Prove this before interpreting words as tags.
-    invariant tag_encoding = (bits_equal(first_word, zero) || head) && (bits_equal(last_word, zero) || last)
-    let vacant = const(Seq(Bool, 2), [])
-    let prefix = select(live, append(vacant, head), vacant)
-    let tags = select(two, append(prefix, last), prefix)
-    invariant unique = !two || select(head, !last, last)
-    let has_a = (live && !head) || (two && !last)
-    let has_b = (live && head) || (two && last)
+    invariant tag_encoding = all(words, fun (w): bits_equal(w, zero) || bits_equal(w, one))
+    let tags = map(words, fun (w): bits_equal(w, one))
+    let has_a = contains(tags, #false)
+    let has_b = contains(tags, #true)
+    invariant unique = !two || (has_a && has_b)
     invariant owns_a = select(busy_a, has_a, !has_a)
     invariant owns_b = select(busy_b, has_b, !has_b)
     invariant completed_live = (!done_a || busy_a) && (!done_b || busy_b)
@@ -56,7 +49,7 @@ spec for rtl.TwoTagROB:
     cover retire_b0 = retiring && retired_tag && !gen_b
     cover retire_b1 = retiring && retired_tag && gen_b
     // Look for A at the head with only B finished: even a ready consumer cannot retire B first.
-    cover younger_only = two && !head && !done_a && done_b && ready && !retiring
+    cover younger_only = two && !front(tags) && !done_a && done_b && ready && !retiring
 
   state history: Seq(Bool, 2) initially [] as cleared
   state finished_a: Bool initially #false
@@ -71,9 +64,8 @@ spec for rtl.TwoTagROB:
   let live = !empty(history)
   let two = full(history)
   let head_b = select(live, front(history), #false)
-  let last_b = select(two, front(tail(history)), #false)
-  let has_a = (live && !head_b) || (two && !last_b)
-  let has_b = (live && head_b) || (two && last_b)
+  let has_a = contains(history, #false)
+  let has_b = contains(history, #true)
   let a = issue_a && !has_a && !two
   let b = issue_b && !has_b && !two && !a
   // Completion can arrive out of order, but only the oldest tag's completion makes the output valid.
@@ -93,8 +85,7 @@ spec for rtl.TwoTagROB:
   let result = select(head_b, value_b, value_a)
   observe retire_result = result when !reset && available
 
-  let retained = select(pop, tail(history), history)
-  next history = select(reset, cleared, select(a || b, append(retained, b), retained))
+  next history = select(reset, cleared, seq_update(history, ~pop: pop, ~push: a || b, ~item: b))
   next next_gen_a = !reset && select(a, !next_gen_a, next_gen_a)
   next next_gen_b = !reset && select(b, !next_gen_b, next_gen_b)
   next finished_a = !reset && has_a && !(pop && !head_b) && (finished_a || response_a)

@@ -522,7 +522,28 @@ annotation for their nodes, not an unchecked constructor.
 
 Build typed constants with `const(type, value)` and sequence expressions with
 `empty`, `full`, `front`, `tail`, `append`, or `seq_concat`. Concatenation preserves
-live elements in operand order and adds the two capacities. To name a typed initial
+live elements in operand order and adds the two capacities. The predicate `at_least(q, n)`
+compares the live count with a static integer from zero through the declared capacity.
+`any(q, fun (x): predicate)` searches live elements oldest first. An empty sequence
+returns false. A match returns true immediately, so a later undefined predicate
+cannot fail that edge. The function builds a Boolean spec expression once and may
+capture inputs, state, or an enclosing search's element. For example,
+`any(words, fun (w): bits_equal(bits_slice(w, 0, 1), const(Bits(1), 1)))` tests
+whether any live word is odd. `contains(q, item)` uses `any` with equality on the
+sequence's element type. An empty sequence leaves the item unevaluated.
+`all(q, predicate)` returns true for an empty sequence and stops at the first
+live element for which the predicate is false.
+
+`map(q, transform)` returns the transformed live elements in oldest-first order,
+with the same length and capacity as `q`. For example, `map(words, fun (w): bits_equal(w, one))`
+turns a sequence of packed words into a sequence of Boolean tags. The helper
+calls the expression builder once per capacity slot. Each edge evaluates the
+resulting expressions only for live slots.
+
+`seq_update(q, ~pop: pop, ~push: push, ~item: item)` applies the caller’s
+accepted transfers. It tests the push guard, removes the head if pop is set,
+and appends the item if push is set. A pop from empty fails. A push requires
+room after the pop, and only then evaluates the item. To name a typed initial
 constant, write e.g. `state q: Seq(Bits(width), depth) initially [] as cleared`;
 using `cleared` in a reset update is explicit. All `next` clauses read the
 same old state. Omitted updates hold; two updates to one field are an error.
@@ -666,8 +687,8 @@ The optional `~assumptions` map binds names to Boolean input predicates.
 
 Build expressions using `literal`, `input_ref`, `state_ref`, Boolean `bool_not` /
 `bool_and`, `bits_equal` for equal-width packed operands, deterministic `choose_if`,
-and `seq_empty`, `seq_full`, `seq_front`,
-`seq_tail`, and `seq_append`. Model construction checks the names and types of
+and `seq_empty`, `seq_full`, `seq_at_least`, `seq_front`,
+`seq_tail`, `seq_append`, `seq_any`, and `seq_contains`. Model construction checks the names and types of
 references on both sides of conditionals, even in inactive branches. Output
 and event maps contain `Observed(value, care)` fields; care defaults to true.
 
