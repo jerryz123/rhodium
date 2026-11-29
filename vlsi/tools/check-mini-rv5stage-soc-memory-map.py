@@ -59,7 +59,7 @@ EXPECTED_SITES = {
     },
     "hart/l1i/tags/storage": {
         "decision": "infer",
-        "source_suffix": "_32x33",
+        "source_suffix": "_32x21",
     },
 }
 EXPECTED_TOTALS = {

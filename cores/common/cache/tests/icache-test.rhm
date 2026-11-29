@@ -16,7 +16,7 @@ import:
   "../../../../riscv/rtl/pma.rhdl" open
   "../../../../rhodium/std/interconnect.rhdl".AddressSet
 
-def config = test_params.test_cache_chi_config
+def config = test_params.test_instruction_cache_config
 def direct_cache = CacheConfig(8, 1)
 def associative_cache = CacheConfig(8, 2)
 def instruction_design = compile_program(elaborate(l1i.L1ICache(XLen.X64, direct_cache, ~chi: config, ~fetch_bits: 32)), rtl_target).report.design
@@ -39,7 +39,8 @@ fun tag_row_width(cache):
   ram.find_output("port_out").type.field("response").type.field("bits").type.packed_width()
 
 check:
-  tag_row_width(instruction_cache) ~is 44 - 6 - 3
+  // Instruction-only ROM sets the map ceiling (bit 37); RV32 clips it at XLEN.
+  tag_row_width(instruction_cache) ~is 38 - 6 - 3
   tag_row_width(rv32_instruction_cache) ~is 32 - 6 - 3
   wide_cache.find_output("core_out").type.field("response").type.field("bits").type.field("data").type.width ~is 64
   elaborate(l1i.L1ICache(XLen.X64, direct_cache, ~chi: config, ~fetch_bits: 48)) ~throws "fetch block"

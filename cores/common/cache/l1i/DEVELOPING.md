@@ -44,9 +44,11 @@ separation.
    the selected word, outcome, physical line number, and replacement way. Check
    the full lookup address before narrowing it. On a miss the line-read engine
    owns the aligned address; its only installation context is the replacement way.
-   Bound the active refill and saved demand-error line numbers by the
-   instruction-cacheable physical map, including immutable ROM. Keep them
-   independent: another refill may complete before the failed line is retried.
+   Bound resident tags, the active refill, and saved demand-error line numbers
+   by the instruction-cacheable physical map, including immutable ROM. Compare
+   zero-extended resident tags with the full physical tag for demand and prefetch.
+   Keep the saved demand error independent of the active refill: another refill
+   may complete before the failed line is retried.
    Compare the saved number against the full lookup line; neither a high alias
    nor an address-width fault may consume it. Do not narrow S2 with these owners.
 3. Invalidate the selected victim on command acceptance. Stream the first row

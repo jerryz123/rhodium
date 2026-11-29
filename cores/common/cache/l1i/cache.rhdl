@@ -73,7 +73,8 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   def word_offset_width = alignment_bits(word_bytes)
   def set_width = cache.set_width
   def way_width = cache.way_width
-  def tag_width = physical_width - offset_width - set_width
+  def tag_start = offset_width + set_width
+  def tag_width = math.max(1, refill_line_bits - set_width)
   def word_index_width = index_width(words_per_line)
   def data_address_width = index_width(data_depth)
 
@@ -147,11 +148,11 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   def lookup_set = lookup_address[offset_width..(offset_width + set_width)]
   def lookup_fits = cache_chi_address_fits(lookup_address, p)
   def lookup_line = lookup_address[offset_width..physical_width]
-  def lookup_tag = lookup_address[(offset_width + set_width)..physical_width]
+  def lookup_tag = lookup_address[tag_start..physical_width]
   def lookup_valids = valid_lines[lookup_set]
   def lookup_matches = vec(
     for List (way in 0..ways):
-      lookup_fits & lookup_valids[way] & (tags.port.response.bits[way] === lookup_tag)
+      lookup_fits & lookup_valids[way] & (tags.port.response.bits[way].zext(physical_width - tag_start) === lookup_tag)
   )
 
   def lookup_selection = priority_encoder_oh(lookup_matches)
@@ -180,7 +181,7 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   def completion_address = refill.owner.line_address
   def completion_way = refill.owner.context
   def completion_set = completion_address[offset_width..(offset_width + set_width)]
-  def completion_tag = completion_address[(offset_width + set_width)..physical_width]
+  def completion_tag = completion_address[tag_start..(tag_start + tag_width)]
   def write_allowed = refill_installable & !core.invalidate_all
   refill.packet.ready <== !tail_pending ||| !write_allowed
   def first_write = refill.packet.fire() & write_allowed

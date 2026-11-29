@@ -1,5 +1,5 @@
 // Verifies coherent and ROM instruction snapshots, VIPT hits, refill errors,
-// and FENCE.I cancellation.
+// full-address demand/prefetch tag matching, and FENCE.I cancellation.
 // SPDX-License-Identifier: Apache-2.0
 #include "../../../../../chi/tests/rsim/request.hpp"
 #include "test.hpp"
@@ -386,6 +386,62 @@ void check_refill_fault_replay() {
   rom_phase = false;
 }
 
+// A real prefetch hit touches PLRU; an alias must leave the high ROM line LRU.
+void check_resident_rom_aliases() {
+  constexpr auto rom = ADDRESS | (UINT64_C(1) << 37);
+  constexpr auto above_map = UINT64_C(1) << 38;
+  constexpr auto above_chi = UINT64_C(1) << 44;
+  for (auto extra : {UINT64_C(0), above_map, above_chi}) {
+    invalidate_cache(rom);
+    rom_phase = true;
+    send_core_request(rom);
+    accept_rom_request(rom);
+    return_line(rom, LINE_B);
+    expect_block(line_slice(LINE_B, 0, FETCH_BITS));
+    rom_phase = false;
+
+    if (extra) {
+      send_core_request(rom | extra);
+      const auto &response = core_out.presponse;
+      CHECK(response.pvalid && response.pbits.preplay == (extra == above_map) &&
+            response.pbits.paccess_ufault == (extra == above_chi));
+      // Squash the within-CHI, outside-PMA miss before refill admission.
+      core_in.pflush = 1;
+      cache_tick();
+      core_in.pflush = 0;
+    }
+
+    // Cache RAM in the other way. Its low address bits match the ROM.
+    send_core_request(ADDRESS);
+    accept_read_request(ADDRESS);
+    return_line(ADDRESS, LINE);
+    accept_comp_ack();
+    expect_block(line_slice(LINE, 0, FETCH_BITS));
+
+    forbid_core_response = true;
+    send_prefetch(rom | extra);
+    cache_tick(); // Resolve the hint in S1, including any PLRU touch.
+    core_in.pflush = 1; // Cancel S2 refill, not residency or PLRU.
+    cache_tick();
+    core_in.pflush = 0;
+    CHECK(!chi_out.preq.pvalid);
+    forbid_core_response = false;
+
+    send_core_request(COLLIDE_C_ADDRESS);
+    accept_read_request(COLLIDE_C_ADDRESS);
+    return_line(COLLIDE_C_ADDRESS, LINE_C);
+    accept_comp_ack();
+    expect_block(line_slice(LINE_C, 0, FETCH_BITS));
+    // Demand must hit the survivor immediately, without a replay or refill.
+    send_core_request(extra ? ADDRESS : rom);
+    CHECK(core_out.presponse.pvalid && !core_out.presponse.pbits.preplay &&
+          !core_out.presponse.pbits.paccess_ufault &&
+          core_out.presponse.pbits.pdata == line_slice(extra ? LINE : LINE_B, 0, FETCH_BITS));
+    cache_tick();
+  }
+  invalidate_cache(rom);
+}
+
 // Resolve hit, miss, hit on successive cycles while the miss waits for CHI.
 void check_mixed_lookup_outcomes() {
   forbid_core_response = true;
@@ -558,6 +614,7 @@ void run_case() {
     return;
   }
   check_refill_fault_replay();
+  check_resident_rom_aliases();
   check_mixed_lookup_outcomes();
 
   if (FETCH_BITS == 64) {

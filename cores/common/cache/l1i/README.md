@@ -33,10 +33,11 @@ its non-allocating RN-I path. The cache accepts `XLen.X32` or
 `XLen.X64`. The cache configuration supplies set/way geometry; the required
 CHI configuration supplies flit geometry and the Home map. A separate
 `node_id` input supplies the occurrence's RN-I identity. Core addresses use
-XLEN; resident tags use the smaller of XLEN and the CHI request-address width,
-less line-offset and set bits. At least one tag bit must remain. An out-of-range
-demand produces an S2 access fault, even when its low address is resident;
-neither it nor an out-of-range hint starts a refill.
+XLEN. Resident tags store only the bits above the set index needed to identify
+instruction-cacheable RAM and ROM within reach of XLEN and CHI (at least one
+storage bit). Demand and prefetch compare the full physical tag. A demand
+beyond the CHI address range produces an S2 access fault even if its low
+address matches a resident line. Neither it nor a hint beyond CHI starts a refill.
 
 ```rhdl
 import:
