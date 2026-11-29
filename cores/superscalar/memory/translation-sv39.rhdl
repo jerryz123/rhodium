@@ -27,6 +27,19 @@ import:
   lib("cores/common/mmu/vector-window.rhdl") open
   lib("cores/common/mmu/vector-certificate.rhdl").VectorCertificate
 
+/* Fetch-only replay has fixed Fetch access and no HLVX override. The signed cursor
+   preserves the positive sequential boundary; VS/G context and fault details stay exact. */
+bundle SuperscalarFetchFailure():
+  cursor: Bits(fetch_cursor_width(XLen.X64))
+  virtualized: Bool
+  context: RiscvGuestTranslationContext()
+  kind: RiscvTranslationFault
+  details: RiscvGuestFault()
+
+  /* Compare against the full incoming PC, not a truncated lookup alias. */
+  method matches(failure, key :: RiscvTlbLookup()) :: Bool:
+    (failure.cursor.sext(64) === key.virtual_address) & (failure.virtualized === key.virtualized) & (failure.context.as_bits() === key.context.as_bits())
+
 /* Resolves RV64 instruction/data queries using TLBs, retained failures, and a shared walker.
    Queries are combinational; only authorized misses and registered vector probes may allocate walks. */
 sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: svnapot :: Boolean = #false, ~hypervisor: hypervisor :: Boolean = #true, ~element_checks: element_checks :: Boolean = #false):
@@ -159,15 +172,19 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
 
   reg instruction_fault_valid(~init: Bool(#false))
   reg data_fault_valid(~init: Bool(#false))
-  reg instruction_fault(RiscvTranslationFailure())
+  reg instruction_fault(SuperscalarFetchFailure())
   reg data_fault(RiscvTranslationFailure())
   def instruction_key = instruction_lookup.retained_key(~host_root_epoch: !hypervisor)
   def data_key = data_lookup.retained_key(~host_root_epoch: !hypervisor)
-  def instruction_failed = instruction_fault_valid & instruction_fault.request.same_request(instruction_key)
+  def instruction_failed = instruction_fault_valid & instruction_fault.matches(instruction_key)
   def data_failed = data_fault_valid & data_fault.request.same_request(data_key)
   def instruction_known = itlb.hit ||| instruction_failed
   def data_known = dtlb.hit ||| data_failed ||| window_hit ||| certified_physical
-  def instruction_result = mux(instruction_failed, instruction_fault.mapping(), itlb.translation)
+  def fetch_failure = RiscvTranslationFailure():
+    request: instruction_key
+    kind: instruction_fault.kind
+    details: instruction_fault.details
+  def instruction_result = mux(instruction_failed, fetch_failure.mapping(), itlb.translation)
   def translated_result = mux(data_failed, data_fault.mapping(), dtlb.translation)
   def translation = riscv_host_result(translated_result)
   def (data_address :: Bits(64), data_pbmt) = vector_data_translation(
@@ -255,7 +272,15 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
     instruction_fault_valid <== Bool(#false)
   elsewhen (walker.completion.valid & walk_live & !walk_data):
     instruction_fault_valid <== walker.completion.bits.fault =/= RiscvTranslationFault.None
-    instruction_fault <== retained_failure
+    def address = retained_failure.request.virtual_address
+    def cursor = address[0..fetch_cursor_width(XLen.X64)]
+    assert(cursor.sext(64) === address, "superscalar_instruction_walk_owns_fetch_cursor")
+    instruction_fault <== SuperscalarFetchFailure():
+      cursor: cursor
+      virtualized: retained_failure.request.virtualized
+      context: retained_failure.request.context
+      kind: retained_failure.kind
+      details: retained_failure.details
 
   when invalidate:
     data_fault_valid <== Bool(#false)

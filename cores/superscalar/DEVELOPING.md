@@ -1075,8 +1075,12 @@ Only WB data misses enter the retained pending-walk slot. An instruction walk
 already in progress finishes first, and the pending WB lookup wins next admission.
 The walker captures its request context, independent of subsequent live CSRs.
 
-Each port retains its lookup key, fault class, and guest provenance in a shared
-`RiscvTranslationFailure` record.
+Each port retains its lookup key, fault class, and guest provenance. The data
+key keeps the full effective address. The instruction key stores the signed
+40-bit fetch cursor from the completed walk, not the live fetch input. Compare
+its sign extension to the full replay PC: a positive boundary fault must not
+match a canonical upper-half fetch with the same low 39 bits. Fetch has fixed
+access class and execute-read intent; both ports retain the applicable context.
 Replay matches the address, access class and permission controls. In host-only
 builds every SATP write invalidates pending work and both failures, so these
 owners omit the root PPN and a pending walk uses live SATP at launch. H-enabled

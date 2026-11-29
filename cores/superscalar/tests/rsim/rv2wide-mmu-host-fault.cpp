@@ -88,6 +88,43 @@ void check_data_alias(bool outside) {
   wb_valid = 0;
 }
 
+void check_fetch_cursor_faults() {
+  reset_host();
+  constexpr auto boundary = UINT64_C(0x0000004000000000);
+  constexpr auto upper = UINT64_C(0xffffffc000000000);
+  static_assert((upper ^ boundary) == (UINT64_MAX << 39));
+  fetch_valid = 1;
+  fetch_address = upper;
+  reply_pte(0x10, 0, 256); // Invalid leaf for the canonical upper-half PC.
+  fetch_address = boundary; // Change the live PC before the old walk publishes.
+  tick_model();
+
+  auto expect_page_fault = [](std::uint64_t pc) {
+    fetch_address = pc;
+    eval();
+    CHECK(fetch_resolution.pdisposition == 1 && fetch_resolution.pcause == 12 &&
+          fetch_resolution.pvalue == pc && !physical_valid);
+  };
+  expect_page_fault(upper);
+  fetch_address = boundary;
+  eval();
+  CHECK(fetch_resolution.pdisposition == 2); // Same low 39, not the cached failure.
+  for (unsigned cycle = 0; cycle < 8 && fetch_resolution.pdisposition == 2; ++cycle) {
+    CHECK(!physical_valid); // Noncanonical fault needs no PTE read.
+    tick_model();
+  }
+  expect_page_fault(boundary);
+  tick_model();
+  expect_page_fault(boundary);
+  fetch_address = upper;
+  eval();
+  CHECK(fetch_resolution.pdisposition == 2); // The boundary fault cannot hit in reverse.
+  reply_pte(0x10, 0x4b, 256); // Now map the canonical alias to executable RAM.
+  tick_model();
+  CHECK(fetch_resolution.pdisposition == 0 && fetch_physical == 0 && !physical_valid);
+  fetch_valid = 0;
+}
+
 void check_queued_data_epoch(bool cancel_pending) {
   reset_host();
   fetch_valid = 1;
@@ -194,6 +231,7 @@ int main() {
       check_instruction_alias(outside);
       check_data_alias(outside);
     }
+    check_fetch_cursor_faults();
     for (bool cancel_pending : {false, true})
       check_queued_data_epoch(cancel_pending);
     check_vector_range_without_element_checks();

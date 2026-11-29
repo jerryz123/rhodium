@@ -23,10 +23,6 @@ import:
   lib("rhodium/std/bits.rhdl") open
   lib("flow/main.rhdl") open
 
-/* RV64 keeps one bit beyond Sv39 so a sequential crossing cannot alias a canonical PC. */
-fun fetch_cursor_width(xlen :: XLen) :: PosInt:
-  if xlen == XLen.X32 | 32 | 40
-
 /* Retains the requested byte PC and the preceding block's hint on a continuation. */
 bundle SuperscalarFetchCursor(xlen :: XLen):
   pc: Bits(fetch_cursor_width(xlen))

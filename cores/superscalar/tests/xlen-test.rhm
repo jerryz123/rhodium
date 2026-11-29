@@ -81,7 +81,9 @@ for (xlen in [XLen.X32, XLen.X64]):
   def attempt = s2.find_output("egress_out").type.field("bits").type
   def cursor_width = if xlen == XLen.X32 | 32 | 40
   def hint = attempt.field("cursor").type.field("prediction").type
+  def service_owner = execution.operations.find(fun (op): op.opcode == "rtl.register" && op.attribute("name") == "wb_retained_owner")
   check:
+    service_owner.results[0].type.field("target").type ~is hint.field("target").type
     retired.field("fetched").type ~is execution.find_input("instructions_in").type.field("bits").type.field("entries").type.element_type
     attempt.field("fault").type.packed_width() ~is 1 + ExceptionCause.packed_width() + xlen.width
     attempt.field("source_offset").type.width ~is 3

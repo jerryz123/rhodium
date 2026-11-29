@@ -596,7 +596,7 @@ bundle SuperscalarResult(xlen :: XLen, hypervisor :: Boolean):
       instruction: result.fetched.instruction
       step: result.fetched.sequential_pc
       predicted: result.fetched.prediction.valid
-      target: result.fetched.prediction.target.expanded()
+      target: result.fetched.prediction.target
       predicted_compressed: result.fetched.prediction.compressed
       predicted_ras_action: result.fetched.prediction.ras_action
       speculated_ras_action: result.fetched.speculated_ras_action
@@ -672,7 +672,7 @@ bundle SuperscalarServiceOwner(xlen :: XLen, hypervisor :: Boolean):
   instruction: Bits(32)
   step: SuperscalarPcStep(xlen)
   predicted: Bool
-  target: Bits(xlen.width)
+  target: CompactPc(xlen)
   predicted_compressed: Bool
   predicted_ras_action: RasAction
   speculated_ras_action: RasAction
@@ -702,7 +702,7 @@ bundle SuperscalarServiceOwner(xlen :: XLen, hypervisor :: Boolean):
       prediction:
         SuperscalarLanePrediction(xlen):
           valid: owner.predicted
-          target: CompactPc.prediction(xlen, owner.target)
+          target: owner.target
           compressed: owner.predicted_compressed
           ras_action: owner.predicted_ras_action
       speculated_ras_action: owner.speculated_ras_action
@@ -861,7 +861,12 @@ bundle SuperscalarOperand(xlen :: XLen):
   blocked: Bool
   data: Bits(xlen.width)
 
+/* RV64 fetch preserves one bit beyond Sv39 for sequential boundary faults. */
+fun fetch_cursor_width(xlen :: XLen) :: PosInt:
+  if xlen == XLen.X32 | 32 | 40
+
 export:
+  fetch_cursor_width
   SuperscalarLoadOwner
   SuperscalarVectorMemoryOwner
   SuperscalarMemoryContext
