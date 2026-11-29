@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "test.hpp"
+#include <algorithm>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 constexpr unsigned bytes = sizeof(memory_in.presponse.pbits.pdata);
 unsigned probes, releases, requests, returns, writes, authorizations, completions;
@@ -217,6 +220,7 @@ void page_run(bool enable_bad, bool masked_tail=false, bool stall_vrf=false,
       }
     } else done=finished;
     window_edge(); start_in.pvalid=0;
+    if(stall_vrf) d.pscalar=0xdead0000; // Only the admitted base owns later indices.
     if (release) pages[0]=0;
   }
   CHECK(done && !owned && !pending && issued==(enable_bad?2u:8u) && issued==written && checks==(enable_bad?2u:1u) && released==checks);
@@ -592,6 +596,64 @@ void owned_window(bool ordered) {
   eval(); CHECK(start_out.pready && !window_released);
 }
 
+// Start partway through a three-field halfword load. Bare RAM is exactly 0x4000..0x4fff.
+void strided_restart(std::uint64_t base) {
+  start_in={}; check_in={}; memory_in={}; write_in={};
+  auto& d=start_in.pbits.pchecked.pdescriptor;
+  d.pstate.pvstart=2; d.pstate.pvl=4; d.pstate.pvtype=8;
+  d.pscalar=base; d.pstride=-16;
+  d.pcontrol.pmemory=1; d.pcontrol.pmemory_uaddressing=1;
+  d.pcontrol.pmemory_unf=2; d.pcontrol.pmemory_udata_ueew=1;
+  d.pinstruction=(2u<<29)|(2u<<26)|(1u<<25)|(1u<<20)|(5u<<12)|(8u<<7)|7u;
+  bare=start_in.pvalid=check_in.prequest.pready=write_in.pready=1;
+
+  std::vector<std::pair<std::uint64_t,std::uint64_t>> spans;
+  std::vector<std::uint64_t> fields;
+  std::uint64_t denied=0;
+  unsigned bad_element=0;
+  for(unsigned i=2;i<4 && !denied;++i) for(unsigned f=0;f<3 && !denied;++f) {
+    const auto a=base-16*i+2*f;
+    for(auto p=a;p<=a+1;) {
+      const auto end=std::min(a+1,p|std::uint64_t(4095));
+      spans.emplace_back(p,end);
+      if(p<0x4000 || end>=0x5000) { denied=p; bad_element=i; break; }
+      p=end+1;
+    }
+    if(!denied) fields.push_back(a);
+  }
+  unsigned seen=0,issued=0,returned=0,written=0,held=0;
+  bool reply=false;
+  for(unsigned t=0;t<240;++t) {
+    check_in.presponse.pvalid=reply; check_in.presponse.pbits=0; // Require exact translation.
+    memory_in.prequest.pready=held>=5;
+    memory_in.presponse.pvalid=returned<issued;
+    eval();
+    if(exact_valid) {
+      CHECK(seen<spans.size() && exact_span.pfirst==spans[seen].first && exact_span.plast==spans[seen].second);
+      ++seen;
+    }
+    if(memory_out.prequest.pvalid) {
+      CHECK(issued<fields.size());
+      const auto a=fields[issued];
+      const auto& r=memory_out.prequest.pbits;
+      CHECK(!r.pstore && r.paddress==(a & ~std::uint64_t(bytes-1)) && r.pbyte_umask==(3u<<(a%bytes)));
+      if(memory_in.prequest.pready) ++issued; else ++held;
+    }
+    returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    written+=write_out.pvalid;
+    reply=check_out.prequest.pvalid && check_in.prequest.pready;
+    const bool done=finished;
+    if(done) {
+      CHECK(seen==spans.size() && issued==fields.size() && returned==issued && written==issued);
+      CHECK(held==(fields.empty()?0u:5u) && bool(fault_out.pvalid)==bool(denied) && !truncate_out.pvalid);
+      if(denied) CHECK(fault_out.pbits.pcause==5 && fault_address==denied && restart==bad_element);
+    }
+    window_edge(); start_in.pvalid=0; d.pscalar=0; d.pstride=64;
+    if(done) { bare=0; return; }
+  }
+  throw std::runtime_error("strided restart did not finish");
+}
+
 int main() {
   return run_test([] {
     reset=1; window_edge(); reset=0;
@@ -619,5 +681,8 @@ int main() {
         CHECK(slice_latency(store,ordered,sew,lane)==latency);
       if(!sew) std::cout<<(ordered?"ordered ":"unordered ")<<(store?"scatter":"gather")<<" proof-to-offer: "<<latency<<" cycles at all "<<bytes<<" byte lanes\n";
     }
+    strided_restart(0x40a0); // Both remaining segments succeed in mapped RAM.
+    strided_restart(0x501b); // Third field at 0x4fff: fault at 0x5000, not 0x4fff.
+    if(bytes==16) strided_restart(UINT64_C(0x80000000000040a0)); // No alias to the successful low run.
   });
 }

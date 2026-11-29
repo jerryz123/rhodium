@@ -212,6 +212,12 @@ to select its captured PPNs, which need not be adjacent. The fault checker's
 single-page ownership bit qualifies comparison against the MMU window's
 registered first VPN. Do not capture a second tag or compare the live offer.
 
+The checker holds one XLEN-wide raw address per admitted instruction.
+Indexed and single-field unit-stride checks keep the base fixed; strided and
+unit-stride segmented checks advance it on seek or element advance, never
+between fields. Apply pointer masking after offset and field arithmetic.
+A fault on the second page reports the start of the suffix on that page.
+
 The VLSU has sixteen load metadata entries and buffers five returned load beats.
 Store acknowledgements use a separate five-entry FIFO of owners and element-boundary
 bits so an ACK still belongs to its instruction after the store cursor advances. Replies

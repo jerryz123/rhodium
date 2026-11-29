@@ -69,7 +69,9 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   reg entry(Entry)
   reg element(Word)
   reg field(~init: Bits(3)(0))
-  reg segment_address(Word)
+  // Indexed and single-field unit-stride accesses keep the base; stepped accesses
+  // reuse it as the current element address and leave it unchanged between fields.
+  reg address_cursor(Word)
   reg repeat_load(~init: Bool(#false))
   reg outstanding(~init: MemoryCreditCount(0))
   reg awaiting_issue(~init: Bool(#false))
@@ -95,7 +97,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def bits_at_lane = indices.bits.data >> (lane ++ Bits(3)(0))
   def offset = mux_lookup(eew, ~default: bits_at_lane[0..xlen.width],
                           for List (w in 0..bits.length(xlen.width div 8)): [w, bits_at_lane[0..(8 * 2 ** w)].zext(xlen.width)])
-  def base = mux(stepped, segment_address, d.scalar + mux(indexed, offset, element << data_eew))
+  def base = mux(stepped, address_cursor, address_cursor + mux(indexed, offset, element << data_eew))
   def raw = base + (field.zext(xlen.width) << data_eew)
   def first = apply_pointer_mask(xlen, raw, d.pointer_masking)
   def extent = (Word(1) << data_eew) - Word(1)
@@ -241,10 +243,10 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
     field <== mux(last_field, mux(checking_io, first_io_field, field), field + Bits(3)(1))
   elsewhen accepted: field <== field + Bits(3)(1)
   when (start.fire()):
-    segment_address <== start.bits.checked.descriptor.scalar
+    address_cursor <== start.bits.checked.descriptor.scalar
     repeat_load <== Bool(#false)
   elsewhen (stepped & (seek ||| advance)):
-    when (!d.zero_stride_load()): segment_address <== segment_address + step_bytes
+    when (!d.zero_stride_load()): address_cursor <== address_cursor + step_bytes
     when (accepted & d.zero_stride_load()): repeat_load <== Bool(#true)
   when finished: phase <== CheckPhase.Idle
   elsewhen (start.fire()):

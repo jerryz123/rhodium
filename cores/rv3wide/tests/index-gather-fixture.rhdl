@@ -17,6 +17,11 @@ import:
   lib("cores/common/vector/distributed/backend/special-sequencer.rhdl").VectorSpecialSequencer
   lib("cores/common/vector/decode.rhdl").VectorVpsUse
   lib("riscv/isa/xlen.rhm").XLen
+  lib("rhodium/std/interconnect.rhdl").AddressSet
+  lib("riscv/rtl/pma.rhdl") open
+  lib("riscv/rtl/svpbmt.rhdl").PageMemoryType
+  lib("riscv/rtl/hypervisor.rhdl").RiscvGuestFault
+  lib("riscv/rtl/trap.rhdl").ExceptionCause
   lib("flow/main.rhdl") open
 
 sync_circuit IndexGatherFixture(xlen :: XLen):
@@ -26,7 +31,10 @@ sync_circuit IndexGatherFixture(xlen :: XLen):
   interface start(Decoupled(Entry), ~role: consumer)
   interface fault(Valid(VectorElementMapping()), ~role: producer)
   interface truncate(Valid(Bits(xlen.width)), ~role: producer)
-  output restart: Bits(xlen.width)
+  output(restart, fault_address): Bits(xlen.width)
+  input bare: Bool
+  output exact_valid: Bool
+  output exact_span: VectorRange()
   interface check(VectorPrecheck(), ~role: requester)
   interface memory(VectorRowMemory(dlen), ~role: requester)
   interface write(Decoupled(VectorRegisterWrite(dlen, vlen)), ~role: producer)
@@ -59,10 +67,16 @@ sync_circuit IndexGatherFixture(xlen :: XLen):
   scan.fault |> fault
   scan.truncate |> truncate
   restart <== scan.restart
-  def refused = scan.exact.request |> to_valid() |> valid_pipe(1)
-  scan.exact.response.valid <== refused.valid
+  fault_address <== scan.fault_address
+  def ram = RiscvPhysicalMemoryAttributes(#true, #true, #false, #true, #false, #false, #true)
+  def physical_map = RiscvPhysicalMemoryMap(44, [RiscvPhysicalMemoryRegion(AddressSet(0x4000, 0xfff), ram)])
   def refused_mapping :: VectorElementMapping() = literal(VectorElementMapping(), 0)
-  scan.exact.response.bits <== refused_mapping.updated(~service: VectorMemoryService.Fault)
+  fun exact_mapping(span :: VectorRange()) :~ VectorElementMapping():
+    mux(bare, vector_element_mapping(physical_map, span, span.first, PageMemoryType.PMA, Bool(#false), dont_care(ExceptionCause), literal(RiscvGuestFault(), 0)),
+        refused_mapping.updated(~service: VectorMemoryService.Fault))
+  scan.exact.request |> to_valid() |> map_valid(span => exact_mapping(span)) |> valid_pipe(1) |> scan.exact.response
+  exact_valid <== scan.exact.request.fire()
+  exact_span <== scan.exact.request.bits
   scan.pages <== pages
   scan.check <=> check
   scan.splat |> rows.splat
