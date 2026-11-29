@@ -74,7 +74,6 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   reg outstanding(~init: MemoryCreditCount(0))
   reg awaiting_issue(~init: Bool(#false))
   reg page_owned(~init: Bool(#false))
-  reg owned_vpn(Bits(xlen.width - VectorPageOffsetBits))
   def d :: VectorDescriptor(xlen) = entry.checked.descriptor
   def eew = d.control.memory_index_eew
   def next = element + Word(1)
@@ -104,7 +103,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def contiguous = (end >= first) & ((end - first) === extent)
   def vpn = first[VectorPageOffsetBits..xlen.width]
   def single_page = vpn === end[VectorPageOffsetBits..xlen.width]
-  def page_hit = contiguous & single_page & page_owned & (owned_vpn === vpn)
+  def page_hit = contiguous & single_page & page_owned & (check.first_vpn === vpn.zext(64 - VectorPageOffsetBits))
   def checking = phase === CheckPhase.Check
   def sampling = phase === CheckPhase.Predicate
   predicate.sample.valid <== sampling & d.masked
@@ -212,9 +211,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def replace_page = checking & page_owned & !page_hit
   check.release.valid <== replace_page ||| (page_owned & scan_done) ||| (accepted & !issuing_io & !certified & !single_page & !exact_slice) ||| (check.response.fire() & !check.response.bits)
   when (check.release.valid): page_owned <== Bool(#false)
-  elsewhen (check.response.fire() & single_page):
-    page_owned <== Bool(#true)
-    owned_vpn <== vpn
+  elsewhen (check.response.fire() & single_page): page_owned <== Bool(#true)
   def final_issue = ((phase === CheckPhase.AwaitIssue) & issued) ||| (scan_done & !issue_pending)
   def complete = (final_issue ||| (phase === CheckPhase.Finish)) & (outstanding === drained.as_bits().zext(MemoryCreditCount.packed_width()))
   authorized <== final_issue

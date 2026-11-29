@@ -147,8 +147,8 @@ interface RiscvPageProbe():
   responder -> requester:
     response: Valid(RiscvTranslationResult())
 
-/* Retains a macro's range check until its decision transfers, then owns the window until
-   release. */
+/* The responder holds the accepted range's first VPN through release. The tag
+   is not a proof by itself; only a successful response grants ownership. */
 interface VectorPrecheck():
   role requester
   role responder
@@ -159,6 +159,7 @@ interface VectorPrecheck():
 
   responder -> requester:
     response: Irrevocable(Bool)
+    first_vpn: Bits(64 - VectorPageOffsetBits)
 
 export:
   vector_data_translation

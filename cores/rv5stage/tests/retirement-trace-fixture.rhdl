@@ -49,6 +49,7 @@ sync_circuit RV5StageRetirementTrace():
   core.pipeline_access.response.bits <== literal(CachePipelineResult(XLen.X64), 0)
   core.pipeline_access.commit_ready <== Bool(#false)
   core.vector_precheck.request |> map_flow(_request => Bool(#false)) |> pipe(1) |> core.vector_precheck.response
+  core.vector_precheck.first_vpn <== dont_care(core.vector_precheck.first_vpn.type)
   core.vector_fast.response.valid <== Bool(#false)
   core.vector_fast.response.bits <== dont_care(VectorFastCertificate(XLen.X64))
   core.vector_fast.candidate_current <== Bool(#false)

@@ -209,7 +209,8 @@ Inside `distributed/`, `frontend/` owns precise checks and admission,
 After admission, a VLSU cursor can issue within one virtual page or across two
 adjacent virtual pages. Keep the first VPN's parity with each load/store cursor
 to select its captured PPNs, which need not be adjacent. The fault checker's
-full VPN comparison still determines whether a checked element can reuse a proof.
+single-page ownership bit qualifies comparison against the MMU window's
+registered first VPN. Do not capture a second tag or compare the live offer.
 
 The VLSU has sixteen load metadata entries and buffers five returned load beats.
 Store acknowledgements use a separate five-entry FIFO of owners and element-boundary

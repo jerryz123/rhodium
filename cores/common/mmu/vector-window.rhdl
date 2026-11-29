@@ -70,6 +70,7 @@ sync_circuit VectorWindow(physical_map :: RiscvPhysicalMemoryMap):
 
   def admitting = state === VectorWindowState.Idle
   def first_page = first[VectorPageOffsetBits..64]
+  check.first_vpn <== first_page
   def first_offset = first[0..VectorPageOffsetBits]
   // Only a split can issue a second probe or consult the covering superpage.
   def next_page_va = (first_page + Bits(first_page.type.packed_width())(1)) ++ last_offset

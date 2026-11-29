@@ -6,6 +6,16 @@ constexpr unsigned bytes = sizeof(memory_in.presponse.pbits.pdata);
 unsigned probes, releases, requests, returns, writes, authorizations, completions;
 bool fault_next, delay_proof, proof_pending, overlap;
 
+// Model the responder's registered tag, including stale bits after release.
+// A pending request or a still-matching old tag does not grant ownership.
+void window_edge() {
+  eval();
+  const bool capture=check_out.prequest.pvalid && check_in.prequest.pready;
+  const auto first=check_out.prequest.pbits.pfirst;
+  tick_model();
+  if(capture) check_in.pfirst_uvpn=first>>12;
+}
+
 void step() {
   CHECK(test_cycles < 600);
   check_in.presponse.pvalid = proof_pending && !delay_proof;
@@ -57,7 +67,7 @@ void step() {
   }
   authorizations += authorized;
   completions += finished;
-  tick_model(); eval();
+  window_edge(); eval();
 }
 
 void gather(bool fail, bool masked_tail) {
@@ -125,8 +135,11 @@ void gather(bool fail, bool masked_tail) {
   CHECK(start_out.pready);
 }
 
-void page_run(bool enable_bad, bool masked_tail=false, bool stall_vrf=false) {
+void page_run(bool enable_bad, bool masked_tail=false, bool stall_vrf=false,
+              std::uint64_t base=0x1000, unsigned ppn=0x80) {
+  const auto stale_tag=check_in.pfirst_uvpn;
   start_in={}; memory_in={}; write_in={}; check_in={};
+  check_in.pfirst_uvpn=stale_tag;
   check_in.prequest.pready=memory_in.prequest.pready=1;
   write_in.pready=!enable_bad && !stall_vrf;
   const std::uint16_t offsets[]={0x40,0x11,0x5043,0x09};
@@ -136,14 +149,13 @@ void page_run(bool enable_bad, bool masked_tail=false, bool stall_vrf=false) {
   const std::uint64_t mask=enable_bad?0x3bf:0x3bb; // Skip element 6; optionally enable element 2.
   std::memcpy(&predicate,&mask,sizeof(mask));
   auto& d=start_in.pbits.pchecked.pdescriptor;
-  d.pstate.pvl=masked_tail?11:10; d.pmasked=1; d.pscalar=0x1000; // Optional masked tail on the bad page.
+  d.pstate.pvl=masked_tail?11:10; d.pmasked=1; d.pscalar=base; // Optional masked tail on the bad page.
   d.pcontrol.pmemory=1; d.pcontrol.pmemory_uaddressing=2; d.pcontrol.pmemory_uindex_ueew=1;
   d.pinstruction=(4u<<20)|(8u<<7);
   unsigned checks=0,released=0,issued=0,returned=0,written=0,first_issue=0,last_issue=0,reply_at=0,authorized_count=0;
   unsigned installs=0,streams=0,stalled=0,lookaheads=0;
   bool consecutive_streams=false;
   const unsigned element[]={0,1,3,4,5,7,8,9};
-  const unsigned ppn=enable_bad?0x90:0x80; // The next macro must not inherit the previous mapping.
   bool owned=false, pending=false, good=false, done=false;
   start_in.pvalid=1;
   for(unsigned t=0;t<300 && !done;++t) {
@@ -160,14 +172,16 @@ void page_run(bool enable_bad, bool masked_tail=false, bool stall_vrf=false) {
     lookaheads+=prefetched;
     if (check_out.prequest.pvalid && check_in.prequest.pready) {
       auto r=check_out.prequest.pbits;
-      good=r.pfirst/4096==1;
-      CHECK(!r.pstore && r.pfirst==(checks==0 ? 0x1000u : 0x6000u) && r.plast==r.pfirst+4095);
+      good=r.pfirst==base;
+      CHECK(!r.pstore && r.pfirst==base+(checks==0 ? 0 : 0x5000) && r.plast==r.pfirst+4095);
+      CHECK(released==checks);
       if (!good) CHECK(enable_bad && !written);
       pages[0]=ppn; pending=true; reply_at=t+3; ++checks;
     }
     if (check_in.presponse.pvalid && check_out.presponse.pready) { pending=false; owned=good; }
     if (memory_out.prequest.pvalid) {
       CHECK(issued<(enable_bad?2u:8u));
+      if(!issued) CHECK(checks && t>reply_at);
       if(issued==1) CHECK(t==first_issue+1);
       consecutive_streams|=issued>=2 && t==last_issue+1;
       unsigned offset=offsets[element[issued]%4];
@@ -202,7 +216,7 @@ void page_run(bool enable_bad, bool masked_tail=false, bool stall_vrf=false) {
         eval(); done=true;
       }
     } else done=finished;
-    tick_model(); start_in.pvalid=0;
+    window_edge(); start_in.pvalid=0;
     if (release) pages[0]=0;
   }
   CHECK(done && !owned && !pending && issued==(enable_bad?2u:8u) && issued==written && checks==(enable_bad?2u:1u) && released==checks);
@@ -269,7 +283,7 @@ unsigned slice_latency(bool store, bool ordered, unsigned sew, unsigned lane, bo
       wrote=true;
     }
     const bool done=finished;
-    tick_model(); start_in.pvalid=0;
+    window_edge(); start_in.pvalid=0;
     if(done) {
       CHECK(returned && wrote==!store && offer_at>proof_at);
       return offer_at-proof_at;
@@ -333,7 +347,7 @@ void stream_split_beat(bool store) {
       ++written;
     }
     const bool done=finished;
-    tick_model(); start_in.pvalid=0;
+    window_edge(); start_in.pvalid=0;
     if(done) {
       CHECK(probes==1 && installs==1 && streams==2 && stalls==4 && issued==4 && returned==4 && written==(store?0u:3u));
       return;
@@ -396,11 +410,11 @@ void page_scatter(bool delay_ack, bool deny=false) {
       CHECK(!auth && bool(finished)==bool(fault_out.pvalid));
       if(fault_out.pvalid) {
         CHECK(probes==2 && reads==1 && issued==2 && acks==2 && restart==2);
-        eval(); tick_model(); return;
+        eval(); window_edge(); return;
       }
     }
     const bool done=finished;
-    tick_model(); start_in.pvalid=0;
+    window_edge(); start_in.pvalid=0;
     if(done) {
       CHECK(issued==8 && acks==8 && auth==1 && probes==1);
       CHECK(installs==1 && streams==7 && reads==1+elements[7]/bytes);
@@ -456,7 +470,7 @@ void fault_first_write_stall(unsigned segment, unsigned fault_field=1, unsigned 
       CHECK(stalls==10 && committed==fault_field && issued==fault_field && bool(fault_out.pvalid)==(segment==0));
       CHECK(segment?truncate_out.pbits==segment:restart==0);
     }
-    tick_model(); start_in.pvalid=0;
+    window_edge(); start_in.pvalid=0;
     if(done) return;
   }
   throw std::runtime_error("fault-first field did not drain");
@@ -526,7 +540,7 @@ void overlapping_restart(unsigned shape) {
       CHECK(!truncate_out.pvalid && (!fault_out.pvalid || (!retry && write==bad && restart==bad)));
       done=finished;
       if(done) CHECK(bool(fault_out.pvalid)==!retry);
-      tick_model(); start_in.pvalid=0;
+      window_edge(); start_in.pvalid=0;
     }
     CHECK(done && write==issue && issue==(retry?count:bad) && stalls==(retry?0u:10u));
     CHECK(!std::memcmp(regs,expected,sizeof regs));
@@ -572,7 +586,7 @@ void owned_window(bool ordered) {
     if(finished) ++done;
     auth+=authorized;
     const bool accepted=start_in.pvalid && start_out.pready;
-    tick_model(); if(accepted) start_in.pvalid=0;
+    window_edge(); if(accepted) start_in.pvalid=0;
   }
   CHECK(done==1 && released_window==1 && grants==2 && held==9 && auth==1);
   eval(); CHECK(start_out.pready && !window_released);
@@ -580,7 +594,7 @@ void owned_window(bool ordered) {
 
 int main() {
   return run_test([] {
-    reset=1; tick_model(); reset=0;
+    reset=1; window_edge(); reset=0;
     owned_window(false); owned_window(true);
     fault_first_write_stall(0); fault_first_write_stall(3);
     fault_first_write_stall(0,2,1); fault_first_write_stall(bytes/2+1,2,1);
@@ -588,7 +602,12 @@ int main() {
     gather(false,true);
     gather(false,false);
     overlap=true; gather(true,false);
-    page_run(false); page_run(false,true); page_run(false,false,true); page_run(true);
+    // Consecutive macros reacquire the same VPN with a different PPN. Hold
+    // the new proof and stall writeback; no stale hit may launch a request.
+    const std::uint64_t base=bytes==8 ? UINT64_C(0x80001000) : UINT64_C(0xffffffc080001000);
+    page_run(false,false,false,base,0x80);
+    page_run(false,false,true,base,0x91);
+    page_run(false,true); page_run(true,false,false,0x1000,0x90);
     block_lookahead=1; page_run(false); block_lookahead=0;
     stream_split_beat(false); stream_split_beat(true);
     page_scatter(false); page_scatter(true); page_scatter(true,true);

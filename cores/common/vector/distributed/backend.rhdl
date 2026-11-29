@@ -272,6 +272,8 @@ sync_circuit DistributedVectorBackend(xlen :: XLen, vlen :: VectorLength, Fault 
   def exact = checker.check
   Array(normal.request |> gate_flow(!own), exact.request |> gate_flow(own)) |> arbiter() |> precheck.request
   route_precheck_response(own, precheck.response, normal.response, exact.response)
+  normal.first_vpn <== precheck.first_vpn
+  exact.first_vpn <== precheck.first_vpn
   precheck.release.valid <== normal.release.valid ||| exact.release.valid
   def empty :: VectorCommit(xlen, slots) = literal(VectorCommit(xlen, slots), 0)
   def success = inject_interface(Valid(VectorCommit(xlen, slots)), ~valid: checker.authorized & !checker.certified, ~bits: empty.updated(~pc: checker.pc, ~disposition: VectorDisposition.Authorized))

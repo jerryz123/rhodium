@@ -140,6 +140,7 @@ sync_circuit RV5StageCoreFixture(profile :: RV5StageConfig, ~reset_address: rese
       // This architectural word-memory model has no translation certificate.
       // Reject the optimization and retain exact element execution.
       core.vector_precheck.request |> map_flow(_request => Bool(#false)) |> pipe(1) |> core.vector_precheck.response
+      core.vector_precheck.first_vpn <== dont_care(core.vector_precheck.first_vpn.type)
       core.vector_fast.response.valid <== Bool(#false)
       core.vector_fast.response.bits <== dont_care(VectorFastCertificate(xlen))
       core.vector_fast.candidate_current <== Bool(#false)

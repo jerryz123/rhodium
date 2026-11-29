@@ -55,6 +55,7 @@ void check_span(uint64_t lo, uint64_t hi, bool store) {
   probe(lo, 0x90000, store);
   if (split) probe(hi, 0x35000, store);
   accept(true);
+  CHECK(check_out.pfirst_uvpn == (lo >> 12));
   const uint64_t cases[] = {lo, hi, lo - 1, hi + 1, lo | page_mask, hi & ~page_mask,
                             lo - 2 * page_bytes, hi + 2 * page_bytes};
   for (uint64_t a : cases) {
@@ -62,6 +63,7 @@ void check_span(uint64_t lo, uint64_t hi, bool store) {
       addresses[0] = a;
       addresses[1] = b;
       eval();
+      CHECK(check_out.pfirst_uvpn == (lo >> 12));
       for (unsigned port = 0; port < 2; ++port) {
         const uint64_t va = addresses[port];
         const bool hit = lo <= va && va <= hi;

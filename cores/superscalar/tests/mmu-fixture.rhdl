@@ -92,6 +92,7 @@ sync_circuit SuperscalarMmuFixture(~bare: bare :: Boolean = #false, ~hypervisor:
   mmu.request_vector <== vector_access
   vector_precheck.request |> gate_flow(!ordered_precheck ||| mmu.memory.request.ready) |> mmu.vector_precheck.request
   mmu.vector_precheck.response |> vector_precheck.response
+  vector_precheck.first_vpn <== mmu.vector_precheck.first_vpn
   vector_precheck.release |> mmu.vector_precheck.release
   vector_fast |> mmu.vector_fast
   mmu.split_guest_access <== guest_access

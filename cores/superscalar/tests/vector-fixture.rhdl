@@ -150,6 +150,9 @@ sync_circuit SuperscalarVectorFixture(~xlen: xlen :: XLen = XLen.X64, ~vlen: vle
   vector.split <=> split
   def proof = vector.precheck.request |> to_valid() |> map_valid(_range => precheck_safe) |> valid_pipe(1) |> to_decoupled() |> queue(1)
   proof |> vector.precheck.response
+  reg first_vpn(vector.precheck.first_vpn.type)
+  when (vector.precheck.request.fire()): first_vpn <== vector.precheck.request.bits.first[VectorPageOffsetBits..64]
+  vector.precheck.first_vpn <== first_vpn
   fp_flags_valid <== vector.service.fp_update.valid
   saturated <== vector.service.saturate.valid
   fp_flags <== vector.service.fp_update.bits
