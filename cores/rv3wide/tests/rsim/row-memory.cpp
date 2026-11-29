@@ -54,7 +54,8 @@ Word stalled_address, lookup_address, commit_address;
 unsigned stalled_mask;
 std::vector<unsigned> masks;
 std::vector<Word> precise_accesses, precise_stores;
-bool refuse_page, segment_device;
+bool refuse_page;
+Word segment_device_address; // Nonzero selects the final byte of the device page.
 std::vector<unsigned> services;
 bool iterative, repair, split_reply;
 std::vector<Word> probes, exact_probes;
@@ -214,10 +215,12 @@ void step() {
   if (exact_offer) {
     const Word address=exact_span.pfirst;
     exact_probes.push_back(address);
-    const bool denied=(refuse_page && address>=0xf000) || (iterative && !repair && address==0x3000);
+    const bool device=segment_device_address && address==segment_device_address;
+    const Word denied_from=segment_device_address?segment_device_address+1:0xf000;
+    const bool denied=(refuse_page && address>=denied_from) || (iterative && !repair && address==0x3000);
     exact_mapping.ppage=(iterative || remap_exact)?mapped_page(address):address>>12;
-    if(segment_device && address==0xefff) exact_mapping.ppage=0x100002;
-    exact_mapping.pservice=denied ? 3 : segment_device && address==0xefff ? 2 : 0;
+    if(device) exact_mapping.ppage=0x100002;
+    exact_mapping.pservice=denied ? 3 : device ? 2 : 0;
     exact_mapping.pcause=exact_span.pstore?15:13;
     eval();
   }
@@ -2196,30 +2199,47 @@ int main() {
 
     // Field zero is device memory; field one faults. Neither read nor write
     // may touch the device before the segment's remaining translations succeed.
-    for(bool writing:{false,true}) {
-      state(0,0,1,2); refuse_page=segment_device=true;
+    for(Word suffix:{0xf000,0x10000}) for(bool writing:{false,true}) {
+      const Word base=suffix-3; // vstart=1: fields at suffix-1 and suffix.
+      const std::vector<Word> probes_expected{suffix-1,suffix};
+      segment_device_address=suffix-1;
+      state(0,0,1,2); refuse_page=true;
       auto prior=faults; addresses.clear(); exact_probes.clear();
       auto ins=(writing?store(8):load(16))|seg2;
-      send(ins,0xeffd,false); drain();
-      CHECK((exact_probes==std::vector<Word>{0xefff,0xf000}) && addresses.empty());
-      CHECK(faults==prior+1 && last_fault==0xf000 && last_vstart==1 && last_cause==(writing?15u:13u));
+      send(ins,base,false); drain();
+      CHECK(exact_probes==probes_expected && addresses.empty());
+      CHECK(faults==prior+1 && last_fault==suffix && last_vstart==1 && last_cause==(writing?15u:13u));
       refuse_page=false; state(0,0,last_vstart,2); exact_probes.clear(); services.clear();
       remap_exact=true;
       hold_until=cycle_limit;
-      send(ins,0xeffd,false);
+      send(ins,base,false);
       while(!stalled) step();
-      CHECK((exact_probes==std::vector<Word>{0xefff,0xf000}) && addresses.empty());
+      CHECK(exact_probes==probes_expected && addresses.empty());
       // Both pages must already be pinned. Change the live reply while the
       // device field is held, then check both nonadjacent physical addresses.
       exact_mapping.ppage=0xbad;
       for(unsigned t=0;t<5;++t) step();
       CHECK(stalled && addresses.empty());
       hold_until=0; drain();
-      CHECK((addresses==std::vector<Word>{UINT64_C(0x100002ff0),mapped_page(0xf000)<<12}));
+      CHECK((addresses==std::vector<Word>{UINT64_C(0x100002ff0),mapped_page(suffix)<<12}));
       CHECK(exact_probes.size()==2 && faults==prior+1);
       CHECK((services==std::vector<unsigned>{2,0}));
       remap_exact=false;
-      segment_device=false;
+      segment_device_address=0;
+    }
+    // A single cached halfword uses the same page pair in first/last order.
+    for(Word suffix:{0xf000,0x10000}) {
+      state(1,0,0,1); exact_probes.clear(); addresses.clear(); masks.clear();
+      remap_exact=true; hold_until=cycle_limit;
+      send(load(16)|(5u<<12),suffix-1,false);
+      while(!stalled) step();
+      CHECK((exact_probes==std::vector<Word>{suffix-1,suffix}) && addresses.empty());
+      exact_mapping.ppage=0xbad;
+      for (unsigned t=0;t<5;++t) step();
+      CHECK(stalled && addresses.empty());
+      hold_until=0; drain(); remap_exact=false;
+      CHECK((addresses==std::vector<Word>{(mapped_page(suffix-1)<<12)|0xff0,mapped_page(suffix)<<12}));
+      CHECK((masks==std::vector<unsigned>{0x8000,1}));
     }
     // Mask is per segment. Segment one crosses onto the denied page but
     // does not probe either field. Segment zero is the only pair transferred.

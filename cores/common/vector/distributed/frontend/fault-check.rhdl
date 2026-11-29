@@ -63,7 +63,6 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   output store: Bool
   reg phase(~init: CheckPhase.Idle)
   reg second(~init: Bool(#false))
-  reg exact_pages(VectorWindowPages)
   reg exact_slice(~init: Bool(#false))
   reg mapping(VectorElementMapping())
   reg entry(Entry)
@@ -127,27 +126,30 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def uncached = answer.service.is_one_of(VectorMemoryService.Uncached, VectorMemoryService.Device)
   def io_misaligned = uncached & (first & extent).any()
   def failed = (answer.service === VectorMemoryService.Fault) ||| io_misaligned
+  // A field or an entire segment spans at most two adjacent virtual pages.
+  // Save each successful PPN by VPN parity; launch orders the pair for its field.
+  reg pinned_pages(VectorWindowPages)
+  def first_parity = first[VectorPageOffsetBits]
+  def last_parity = end[VectorPageOffsetBits]
   when resolved:
     assert((phase === CheckPhase.Translation) ||| exact.request.fire(), "vector_exact_reply_has_owner")
     mapping <== answer.updated(~cause: mux(io_misaligned, mux(d.control.store, ExceptionCause.StoreAccessFault, ExceptionCause.LoadAccessFault), answer.cause))
-    exact_pages[second.as_bits()] <== answer.page
+    when (!failed): pinned_pages[mux(second, last_parity, first_parity)] <== answer.page
   // Once a segment touches I/O, validate its remaining fields before emitting
-  // that first non-idempotent effect. Contiguous fields span at most two pages:
-  // VPN parity identifies each mapping even when the physical pages are disjoint.
+  // that first non-idempotent effect. Service is per field, not per page.
   reg checking_io(~init: Bool(#false))
   reg issuing_io(~init: Bool(#false))
   reg first_io_field(Bits(3))
-  reg io_pages(VectorWindowPages)
   reg io_services(Vec(8, VectorMemoryService))
   def save_io = resolved & !failed & segmented & (uncached ||| checking_io)
   def checked_field = save_io & (single_page ||| second)
   when save_io:
-    io_pages[mux(second, end, first)[VectorPageOffsetBits]] <== answer.page
     io_services[field] <== answer.service
     when (!checking_io): first_io_field <== field
-  def mapped = mux(exact_slice, exact_pages, pages)
-  def pinned = vec([io_pages[first[VectorPageOffsetBits]], io_pages[end[VectorPageOffsetBits]]])
-  def slice_pages = mux(issuing_io, pinned, mux(certified & d.precertified, d.certificate.pages(), mapped))
+  def pinned = vec([pinned_pages[first_parity], pinned_pages[last_parity]])
+  def slice_pages = priority_mux(~default: pages):
+    !issuing_io & certified & d.precertified: d.certificate.pages()
+    issuing_io ||| exact_slice: pinned
   def slice_service = mux(issuing_io, io_services[field], mux(exact_slice, mapping.service, VectorMemoryService.Cached))
   // Only a resolved fault can stop the scan. A later FOF fault retires at
   // the segment index, independent of its field, mask holes, and vstart.

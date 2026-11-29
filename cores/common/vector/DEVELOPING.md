@@ -217,6 +217,10 @@ Indexed and single-field unit-stride checks keep the base fixed; strided and
 unit-stride segmented checks advance it on seek or element advance, never
 between fields. Apply pointer masking after offset and field arithmetic.
 A fault on the second page reports the start of the suffix on that page.
+Exact translations and segmented I/O prechecks share a pair of PPNs indexed
+by virtual page parity. Keep the service per field: two fields on the same
+page can have different PMAs. Issue the first device access only after the
+remaining fields have passed their checks.
 
 The VLSU has sixteen load metadata entries and buffers five returned load beats.
 Store acknowledgements use a separate five-entry FIFO of owners and element-boundary
