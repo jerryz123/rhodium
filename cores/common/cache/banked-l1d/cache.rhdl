@@ -116,7 +116,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def store_address_width = math.max(retained_width, offset_width + set_width)
   def row_number_width = store_address_width - row_offset_width
   def way_width = cache.way_width
-  def tag_width = physical_width - offset_width - set_width
+  def tag_start = offset_width + set_width
+  def physical_tag_width = physical_width - tag_start
+  // SyncRam lanes need a positive width. If the map fits entirely within the
+  // indices, the single placeholder bit is zero on every admitted fill.
+  def tag_width = math.max(1, retained_width - tag_start)
   def word_index_width = index_width(words_per_line)
   def data_address_width = index_width(data_depth)
 
@@ -318,9 +322,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def spec_access :: CacheOperation = pipeline.request.bits.access
   def spec_store = spec_access.is_store()
   def spec_phys_set = pipeline.request.bits.address[offset_width..(offset_width + set_width)]
-  def spec_tag = pipeline.request.bits.address[(offset_width + set_width)..physical_width]
+  def spec_tag = pipeline.request.bits.address[tag_start..width]
   def spec_address_fits = cache_chi_address_fits(pipeline.request.bits.address, p)
-  def spec_tag_matches = vec(for List (way in 0..ways): spec_address_fits & valid_lines[spec_phys_set][way] & (scheduler.spec_result.bits.tags[way] === spec_tag))
+  def spec_tag_matches = vec(for List (way in 0..ways): valid_lines[spec_phys_set][way] & (scheduler.spec_result.bits.tags[way].zext(width - tag_start) === spec_tag))
   def spec_hit_way = priority_encoder_oh(spec_tag_matches)
   def spec_row = spec_hit_way.mux(for List (way in 0..ways): spec_array_words[way], ~default: Bits(beat_width)(0))
   spec_load_gen.data <== spec_row
@@ -519,7 +523,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def lookup_request :: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, retained_width) = mux(read_tag.egress.bits.prefetch, hint_request(read_tag.egress.bits.key), service_requests.lookup_request)
   def lookup_address = lookup_request.address.zext(physical_width)
   def lookup_set = lookup_address[offset_width..(offset_width + set_width)]
-  def lookup_tag = lookup_address[(offset_width + set_width)..physical_width]
+  def lookup_tag = lookup_address[tag_start..(tag_start + tag_width)]
   def lookup_valids = valid_lines[lookup_set]
   def lookup_matches = vec(for List (way in 0..ways): lookup_valids[way] & (scheduler.service_result.bits.tags[way] === lookup_tag))
   def lookup_hit_way = priority_encoder_oh(lookup_matches)
@@ -745,9 +749,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def snoop_address = snoop.address
   def snoop_set = snoop_address[offset_width..(offset_width + set_width)]
   // Compare the full CHI tag: an RV32 hart must miss snoops above its address space.
-  def snoop_tag = snoop_address[(offset_width + set_width)..snoop_width]
+  def snoop_tag = snoop_address[tag_start..snoop_width]
   def snoop_valids = valid_lines[snoop_set]
-  def snoop_matches = vec(for List (way in 0..ways): snoop_valids[way] & (scheduler.probe_result.bits.tags[way].zext(snoop_width - offset_width - set_width) === snoop_tag))
+  def snoop_matches = vec(for List (way in 0..ways): snoop_valids[way] & (scheduler.probe_result.bits.tags[way].zext(snoop_width - tag_start) === snoop_tag))
   def snoop_selection = priority_encoder_oh(snoop_matches)
   def snoop_line_hit = snoop_selection.valid
   def snoop_lookup_state = snoop_selection.mux(for List (way in 0..ways): scheduler.probe_result.bits.states[way], ~default: CHICacheState.Invalid).into(CHICacheState)
@@ -864,7 +868,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def first_req :: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, retained_width) = service_requests.egress.bits
   def first_address = first_req.address.zext(physical_width)
   def first_set = first_address[offset_width..(offset_width + set_width)]
-  def first_tag = first_address[(offset_width + set_width)..physical_width]
+  def first_tag = first_address[tag_start..(tag_start + tag_width)]
   def first_matches = for List (w in 0..ways):
     valid_lines[first_set][w] & (scheduler.spec_result.bits.tags[w] === first_tag)
   def first_way = priority_encoder_oh(vec(first_matches))
@@ -993,9 +997,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           reg inspected_address(Bits(width))
           when (inspect & scheduler.issue.ready): inspected_address <== address
           def set = inspected_address[offset_width..(offset_width + set_width)]
-          def tag = inspected_address[(offset_width + set_width)..physical_width]
+          def tag = inspected_address[tag_start..physical_width]
           def matches = for List (w in 0..ways):
-            valid_lines[set][w] & (scheduler.service_result.bits.tags[w] === tag)
+            valid_lines[set][w] & (scheduler.service_result.bits.tags[w].zext(physical_tag_width) === tag)
           def resident = vec(matches).any()
           def vacant = priority_encoder_oh((!valid_lines[set].as_bits()).as_vec(Bool))
           // Bound speculation to one not-yet-used line per set. The same tag
@@ -1003,7 +1007,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           reg tracked(~init: Bits(sets)(0).as_vec(Bool))
           reg used(Vec(sets, Bool))
           reg pending(~init: Bits(sets)(0).as_vec(Bool))
-          reg tags(Vec(sets, Bits(tag_width)))
+          reg tags(Vec(sets, Bits(physical_tag_width)))
           reg marked_way(Vec(sets, Bits(way_width)))
           def feedback_free = (!tracked[set] ||| used[set]) & !pending[set]
           def physical = cache_prefetch_physical(width, config.physical_map, inspected_address, CachePrefetchOperation.Read, PageMemoryType.PMA)
@@ -1170,7 +1174,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   scheduler.publish.bits <== L1DPublish(set_width, way_width, tag_width):
     set: install_set
     way: install_way
-    tag: completed.context.address[(offset_width + set_width)..physical_width]
+    tag: completed.context.address[tag_start..(tag_start + tag_width)]
     state: mux(completed.context.ordered & refill_access.needs_unique(), CHICacheState.UniqueDirty, installed_state)
 
   def live = core.request.bits.into(PhysicalMemoryBeatReq(xlen, Context, beat_bytes))

@@ -41,6 +41,63 @@ void check_candidate_priority(const Line &a) {
 
 enum class PrefetchUse { Waiters, Discard, LateHit, Store };
 
+void check_high_resident_tag(const Line &line) {
+  reset = 1; tick_model(); reset = 0;
+  constexpr std::uint64_t ram = 0x1000010c0, alias = 0x3000010c0;
+  auto no_acquisition = [] {
+    for (unsigned i = 0; i < 12; ++i) {
+      eval(); CHECK(!chi_out.prequests.pvalid && core_out.pdrained); tick_model();
+    }
+  };
+
+  // A vacant way cannot hide an erroneous admission. The platform permits
+  // both candidates, but only the lower one is in cacheable physical memory.
+  prefetch_in.pbits.poperation = 2; prefetch_in.pbits.paddress = alias;
+  prefetch_in.pvalid = 1; tick_model(); prefetch_in.pvalid = 0;
+  no_acquisition();
+  request(0x1c40, load); refill(0x1c40, 2, line); response(line[0]);
+  until([] { return !samples(CandidateSite, "line").empty(); });
+  CHECK(samples(CandidateSite, "line").back() == alias/64);
+  no_acquisition();
+  request(0x1c80, load); refill(0x1c80, 2, line); response(line[0]);
+  refill(ram, 2, line);
+  until([] { return core_out.pdrained; });
+  hit(ram+16, load, line[1]);
+  until([&] {
+    const auto lines = samples(TrainSite, "line");
+    return std::count(lines.begin(), lines.end(), ram/64) == 1;
+  });
+  // The aliased write hint must not upgrade the cached SharedClean line.
+  prefetch_in.pbits.poperation = 3; prefetch_in.pbits.paddress = alias;
+  prefetch_in.pvalid = 1; tick_model(); prefetch_in.pvalid = 0;
+  no_acquisition();
+
+  // Same VIPT index and stored tag; only the upper address bits differ.
+  // Within CHI it is a miss; outside CHI it is an access fault.
+  for (auto addr : {alias, ram | (UINT64_C(1) << 63)}) {
+    auto &lookup = pipeline_lookup_in;
+    lookup.pbits = {}; lookup.pbits.paddress = ram+16; lookup.pbits.paccess = load;
+    lookup.pbits.pwidth = doubleword; lookup.pbits.praw_ubeat = 1;
+    lookup.pbits.pbyte_umask = 0xffff; lookup.pvalid = 1; tick_model(); lookup.pvalid = 0;
+    pipeline_in.prequest = lookup; pipeline_in.prequest.pvalid = 1;
+    pipeline_in.prequest.pbits.paddress = addr+16;
+    eval(); CHECK(pipeline_out.presponse.pvalid);
+    CHECK(pipeline_out.presponse.pbits.poutcome == (addr == alias ? 0 : 5));
+    tick_model(); pipeline_in.prequest.pvalid = 0;
+  }
+  auto invalidate = [](std::uint64_t address) {
+    auto &snp = chi_in.psnoops;
+    snp.pbits = {}; snp.pbits.paddress = address >> 3; snp.pbits.popcode = 9;
+    snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x71; snp.pvalid = 1;
+    until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+    until([] { return chi_out.prequester_uresponses.pvalid; });
+    CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x71);
+    tick_model();
+  };
+  invalidate(alias); hit(ram+32, load, line[2]);
+  invalidate(ram); request(ram+32, load); refill(ram, 2, line); response(line[2]);
+}
+
 void check_drop_candidate(const Line &a, bool full_set) {
   constexpr unsigned trigger = 0x1c00, demand = 0x1040;
   if (full_set) {
@@ -955,6 +1012,7 @@ int main() {
   return run_wide_l1d([](const Line& a, const Line& b) {
     check_early_refill_retry(a, b);
     check_victim_tag_retry_and_snoop(a, b);
+    check_high_resident_tag(b);
     reset = 1; tick_model(); reset = 0;
     check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;

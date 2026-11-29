@@ -28,6 +28,11 @@ owns nothing. The synchronous SRAM result is Valid one cycle later; the
 client must have space for that result before it issues. The scheduler does
 not hold request payloads or coherence permissions.
 
+Size the resident tag banks from the highest cacheable data address, not the
+CHI port width. Only admitted fills may write a shortened tag. Speculative
+lookups, snoops and predictor probes compare against a zero-extended bank
+tag; permission and prefetch feedback still use the original physical address.
+
 Snoop gather and victim read can issue together on different row banks;
 the snoop wins a collision. Refill writes can also use a third bank that
 cycle. The window issues both new lookups and retries through the same
