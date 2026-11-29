@@ -265,7 +265,8 @@ bundle VectorRowResponse(dlen :: PosInt):
   store: Bool
   data: Bits(dlen)
 
-/* Accepted rows return exactly one load value or store acknowledgement in request order. */
+/* Each row returns exactly once. Load data is ordered with load data; store
+   ACKs are ordered with store ACKs. The kind identifies which FIFO to pop. */
 interface VectorRowMemory(dlen :: PosInt):
   role requester
   role responder

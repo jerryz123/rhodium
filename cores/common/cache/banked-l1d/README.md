@@ -4,9 +4,10 @@
 # Row-banked L1D
 
 RV3Wide selects `BankedL1DCache` from `cores/common/cache/banked-l1d/cache.rhdl`.
-It exposes the same [lookup, authorization, and ordered response contract](../README.md)
-as the simple cache. There is still only one external demand port; internal
-banking does not let the core issue two scalar loads at once.
+It shares the simple cache's [lookup and authorization interface](../README.md),
+but allows the load/store reply reordering described below. There is still
+only one external demand port; internal banking does not let the core issue
+two scalar loads at once.
 
 Four single-ported data banks per way are interleaved by **row**, not by
 line or way. On RV64, consecutive 16-byte rows of one line occupy banks
@@ -22,7 +23,7 @@ the SRAM bank, but its victim stays protected until copyback finishes.
 Misses to distinct sets can request dirty copybacks independently. The first
 granted victim can drain even if the older miss is still waiting for its grant.
 Their writeback engines share one victim reader and one outgoing CHI data port;
-refills can finish out of order, but authorized responses stay ordered.
+refills can finish out of order.
 
 RV3Wide's eight miss slots share one ordered window of 16 request descriptors.
 A distinct miss that finds all slots occupied waits in that window, not
@@ -33,7 +34,13 @@ a load. Neither limit changes the one-request-per-cycle demand port.
 
 Same-line loads can share an acquisition. A younger store may acquire a
 distinct line early, but its byte mask, data, and acknowledgement stay in
-request order. A probe that revokes its ownership forces a fresh lookup.
+store order. A probe that revokes its ownership forces a fresh lookup.
+The oldest unfinished ordinary load can return a resident hit before older
+ordinary store ACKs when their physical lines differ. It cannot pass an older
+unreturned load, a same-line store, or a nonordinary operation such as an
+atomic or cache-management request. Load data stays in load order and store
+ACKs stay in store order, including under backpressure. This rule applies
+equally to scalar and raw-beat requests; response context is opaque.
 These are properties of the banked cache, not configuration options on the
 [simple L1D](../l1d/README.md).
 
@@ -63,6 +70,7 @@ its `clean_victim` field distinguishes clean replacements from vacant-way fills.
 Trace names describe actions. `dcache/demand.access` is the speculative hit
 decision. `dcache/service.lookup` is an authorized lookup (or prefetch), and
 an ordinary ordered load hit can return its SRAM data at `dcache/replay.hit`.
+`dcache/row.hit` marks a load that used the store bypass.
 Transactions needing a retained decision go through `dcache/service.resolve`.
 A fresh authorized hit can resolve without a second lookup; an ordered load
 forwarded from the installing row cites `dcache/refill.data` instead. These are not

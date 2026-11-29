@@ -214,8 +214,9 @@ registered first VPN. Do not capture a second tag or compare the live offer.
 
 The VLSU has sixteen load metadata entries and buffers five returned load beats.
 Store acknowledgements use a separate five-entry FIFO of owners and element-boundary
-bits so an ACK still belongs to its instruction after the store cursor advances. Both cached and uncached replies
-echo the request kind in order. Check each cursor's capacity before arbitrating;
+bits so an ACK still belongs to its instruction after the store cursor advances. Replies
+echo the request kind and are ordered within that kind: a cached load hit can precede
+an older disjoint vector store's ACK. Check each cursor's capacity before arbitrating;
 neither a store ACK nor a masked skip needs a load slot. Normally a load reserves
 return space at request acceptance so a blocked VRF cannot strand a later store ACK. Only an
 oldest, direct, unmasked, single-field contiguous cached load may use free

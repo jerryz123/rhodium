@@ -57,15 +57,21 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   output count: Count
   output (classified_count, issue_offset): Count
   output retired_classified: Bool
+  output skipped_completed: Bool
   input wait_for_acquisition: Bool
   interface wake(Valid(Bits(set_width)), ~role: consumer)
   output (head_waiting, issue_waiting): Bool
+  output (bypass_valid, bypass_at_head, head_completed): Bool
+  output (bypass_id, bypass_offset): DemandIndex
+  output bypass_load: Descriptor
+  input bypass_complete: Bool
 
   reg head(~init: DemandIndex(0))
   reg tail(~init: DemandIndex(0))
   reg occupancy(~init: Count(0))
   reg entries(Vec(DemandEntries, Descriptor))
   reg live(~init: Bits(DemandEntries)(0).as_vec(Bool))
+  reg completed(~init: Bits(DemandEntries)(0).as_vec(Bool))
   def Operand = WriteOperand(beat_bytes)
   mem operands(WriteEntries, Operand)
   def WriteCount = Bits(index_width(WriteEntries + 1))
@@ -87,10 +93,15 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   // Replay starts at the head; an in-flight lookup accounts for one position.
   reg prefix(~init: Count(0))
   def removing = dequeue & prefix.any()
-  when (classified ^ removing):
-    prefix <== mux(classified, prefix + Count(1), prefix - Count(1))
   def next_class = head + prefix[0..index_width(DemandEntries)]
-  def current = lookup_id === mux(classifying, next_class, head)
+  // A bypassed load needs no bank classification. Count it in the prefix
+  // unless it is being removed directly from an empty prefix on this edge.
+  def skip = classifying & (prefix < occupancy) & completed[next_class] & !(dequeue & !prefix.any())
+  skipped_completed <== skip
+  def advancing = classified ||| skip
+  when (advancing ^ removing):
+    prefix <== mux(advancing, prefix + Count(1), prefix - Count(1))
+  def current = !completed[lookup_id] & (lookup_id === mux(classifying, next_class, head))
   lookup_current <== current
   def cursor = mux(classifying, prefix, Count(0)) + (lookup_in_flight & current).as_bits().zext(Count.width)
   classified_count <== prefix
@@ -112,12 +123,34 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
     sleeper <== lookup_id
   elsewhen (!no_mshr ||| (dequeue & (head === sleeper))):
     sleeping <== Bool(#false)
-  issue_asleep <== sleeping & no_mshr & (sleeper === issue_slot)
+  issue_asleep <== completed[issue_slot] ||| (sleeping & no_mshr & (sleeper === issue_slot))
   head_waiting <== waiting[head]
   issue_waiting <== waiting[issue_slot]
   def first :: DemandDescriptor(address_width, Context) = entries[head]
   def allocate = enqueue & writing
   def release = dequeue & has_operand(first.access)
+
+  // Stop at the first unfinished operation other than an ordinary store.
+  // Subtracting head compares ages across the ring's wrap boundary.
+  def ordinary_stores = for List (i in 0..DemandEntries):
+    (entries[i].locality === RiscvMemoryLocality.Default) & (entries[i].access === CacheOperation.Store)
+  def unfinished = (live.as_bits() & !completed.as_bits() & !vec(ordinary_stores).as_bits()).as_vec(Bool)
+  def choice :: CircularPriorityChoice(DemandEntries, DemandIndex.width) = circular_priority_onehot(unfinished, head)
+  def slot = choice.index
+  def age = slot - head
+  def load :: DemandDescriptor(address_width, Context) = entries[slot]
+  def aliases = for List (i in 0..DemandEntries):
+    def older = (DemandIndex(i) - head) < age
+    live[i] & older & ordinary_stores[i] & (entries[i].address[offset_width..address_width] === load.address[offset_width..address_width])
+  bypass_valid <== choice.valid & (load.access === CacheOperation.Load) & (load.locality === RiscvMemoryLocality.Default) & !vec(aliases).any()
+  bypass_id <== slot
+  bypass_offset <== age
+  bypass_at_head <== slot === head
+  bypass_load <== load
+  head_completed <== completed[head]
+  for (i in 0..DemandEntries):
+    when (bypass_complete & (slot === DemandIndex(i))): completed[i] <== Bool(#true)
+    elsewhen (dequeue & (head === DemandIndex(i))): completed[i] <== Bool(#false)
 
   when enqueue:
     tail <== wrap_increment(tail, DemandEntries)

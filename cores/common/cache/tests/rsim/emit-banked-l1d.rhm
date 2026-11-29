@@ -31,11 +31,13 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
   reg delay(~init: Bits(6)(0))
   reg selected(Bits(line_bits))
   reg stream(~init: Bool(#false))
+  reg same_set_stream(~init: Bool(#false))
   def Line = Bits(line_bits)
   def trigger = port.train.bits
-  when (port.train.valid & trigger.is_one_of(Line(0x1c00 div 64), Line(0x1c40 div 64), Line(0x1c80 div 64), Line(0x1cc0 div 64))):
+  when (port.train.valid & trigger.is_one_of(Line(0x1c00 div 64), Line(0x1c40 div 64), Line(0x1c80 div 64), Line(0x1cc0 div 64), Line(0x1d00 div 64))):
     delay <== Bits(6)(32)
     stream <== trigger === Line(0x1cc0 div 64)
+    same_set_stream <== trigger === Line(0x1d00 div 64)
     selected <== mux_lookup(trigger, ~default: Line(0x11c0 div 64)):
       0x1c40 div 64: Line(0x3000010c0 div 64)
       0x1c80 div 64: Line(0x1000010c0 div 64)
@@ -44,6 +46,7 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
   def offered_line = priority_mux(~default: Line(0x10c0 div 64)):
     delay === Bits(6)(1): selected
     stream & !delay.any(): Line(0x1180 div 64)
+    same_set_stream & !delay.any(): Line(0x12c0 div 64)
   def offer = inject_interface(Valid(Line), ~valid: Bool(#true), ~bits: offered_line)
   def Array(candidate, observe, early) = offer |> fork_valid(3)
   candidate |> port.candidate
@@ -63,8 +66,9 @@ sync_circuit TracedBankedL1D():
   interface chi(CHIRNChannels(test_cache_flit), ~role: node)
   fun line_allowed(address :: Bits(64)) :~ Bool:
     // Permit both spellings here so that only the full-width PMA check can reject the alias.
-    address.is_one_of(Bits(64)(0x11c0), Bits(64)(0x1180), Bits(64)(0x1000010c0), Bits(64)(0x3000010c0))
-  inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: TestLinePredictor, ~prefetch_line_allowed: line_allowed))
+    address.is_one_of(Bits(64)(0x11c0), Bits(64)(0x1180), Bits(64)(0x12c0), Bits(64)(0x1000010c0), Bits(64)(0x3000010c0))
+  inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16,
+                            ~prefetcher: TestLinePredictor, ~prefetch_line_allowed: line_allowed))
   cache.quiesce_prefetch <== Bool(#false)
   cache.node_id <== node_id
   virtual_lookup |> cache.virtual_lookup

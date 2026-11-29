@@ -76,8 +76,10 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
   for an ordinary, installing load miss. The ordered head and younger
   classifier share this allocation point. A hardware-prefetched line also
   trains once, on its first ordinary load (joining the acquisition or using
-  the installed line). The demand miss takes the train port first; first-use
-  feedback waits without stalling demand. SRAM retries, CHI retries, later
+  the installed line). If a load was already queued when tracking began,
+  count its hit when the reply enters the response FIFO, including ordered
+  replay, retained hits and hits bypassing stores. The demand miss takes the train
+  port first; first-use feedback waits without stalling demand. SRAM retries, CHI retries, later
   row waiters, software hints, ordinary hits, and ownership acquisitions do
   not generate extra samples.
   The port does not identify the instruction or distinguish load origins
@@ -123,6 +125,9 @@ engine still drains DAT and acknowledges normally, and waiters retry.
 and same-line waiters. Its scripted acquisition case withholds every prefetch
 DAT while a same-set resident load and a distinct-set demand miss retire.
 It then checks ordered same-line waiters with and without an intervening snoop.
+The first-use regression admits two loads before their prefetch, holds the
+reply sink stalled, and checks that one sample unlocks the next same-set
+prefetch for both ordered hits and hits bypassing an older store.
 Warm-set cases also exercise clean replacement alongside a dirty resident,
 store commit on the probe-return edge, and an all-dirty set. A repeated
 candidate checks the exact probe cycle on background publication and on
@@ -244,6 +249,19 @@ priority over the store's masked write. The write and ACK are one transfer.
 If no response credit remains for the hit, leave the lookup replayable rather
 than blocking probes behind the resolution slot. Atomics and ownership upgrades cannot retire this way.
 Held packets retain their own install set/way.
+
+For load bypass, the window selects the oldest unfinished descriptor
+that is not an ordinary store. Only an ordinary load is eligible; compare its
+physical line against every older store and the operation held outside the
+window in resolution or refill. A free demand-read port can probe that row.
+Revalidate the descriptor, hit, coherence hazards and reply credit on return;
+ordinary completions have priority. Use the selected descriptor to format
+the SRAM row (raw beat or scalar extraction) and echo its context without
+interpreting it. Only enqueueing a response marks a descriptor
+complete. The classifier skips it so younger misses can still acquire a slot;
+the head reclaims it without producing another reply. No row data is stored in
+the window. A bypass miss stays on the ordinary classification/replay path.
+
 The `cache-banked-l1d` fixture holds A and B outstanding while counting C's tag reads, then frees either slot and checks one fresh read and correct slot reuse. It checks
 ordered data and contexts under backpressure. For stores it also snoops B
 before mutation, invalidates it, and checks masked writes after reacquisition.

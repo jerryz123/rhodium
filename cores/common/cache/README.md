@@ -59,7 +59,9 @@ No speculative lookup allocates, mutates data, or starts a device transaction.
 one opaque `context` field. The cache preserves it through queues, retries,
 refills, mutations, and response backpressure. It never interprets it. Every
 authorized demand, including a store with no register destination, receives
-one ordered response. Prefetches carry no response ownership.
+one response. The simple L1D returns these in request order; the
+[banked L1D](banked-l1d/README.md) permits a load hit to pass disjoint
+ordinary stores. Prefetches carry no response ownership.
 
 A native `PhysicalMemoryReq` provides `native_lookup()` for the speculative
 port. It preserves the byte address, operation, width, signedness, byte mask,
