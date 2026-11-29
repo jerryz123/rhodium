@@ -27,9 +27,17 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
   interface port(L1DPrefetch(line_bits), ~role: predictor)
   port.train |> trace_valid_event("test/train", ~fields: line):
     line: line
-  // Continuously compete for set 3, including when demand uses that same bank.
-  port.candidate.valid <== Bool(#true)
-  port.candidate.bits <== Bits(line_bits)(0x10c0 div 64)
+  // Normally probe a denied line in set 3. A trigger miss offers one permitted line.
+  reg delay(~init: Bits(6)(0))
+  when (port.train.valid & (port.train.bits === Bits(line_bits)(0x1c00 div 64))):
+    delay <== Bits(6)(32)
+  elsewhen (delay.any()):
+    delay <== delay - Bits(6)(1)
+  def offer = inject_interface(Valid(Bits(line_bits)), ~valid: Bool(#true), ~bits: mux(delay === Bits(6)(1), Bits(line_bits)(0x11c0 div 64), Bits(line_bits)(0x10c0 div 64)))
+  def Array(candidate, observe) = offer |> fork_valid(2)
+  candidate |> port.candidate
+  observe |> filter_valid(_line => delay === Bits(6)(1)) |> trace_valid_event("test/candidate", ~fields: line):
+    line: line
 
 sync_circuit TracedBankedL1D():
   def xlen = XLen.X64
@@ -40,7 +48,9 @@ sync_circuit TracedBankedL1D():
   interface pipeline(CachePipelineAccess(xlen, 16), ~role: responder)
   interface prefetch(Valid(CachePrefetchReq(64)), ~role: consumer)
   interface chi(CHIRNChannels(test_cache_flit), ~role: node)
-  inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: TestLinePredictor))
+  fun line_allowed(address :: Bits(64)) :~ Bool:
+    address === Bits(64)(0x11c0)
+  inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: TestLinePredictor, ~prefetch_line_allowed: line_allowed))
   cache.node_id <== node_id
   virtual_lookup |> cache.virtual_lookup
   pipeline_lookup |> cache.pipeline_lookup
@@ -61,6 +71,7 @@ fun site_header(manifest):
   def constants = for List (site in manifest.sites, i in 0..manifest.sites.length()):
     match site.label
     | "test/train": "constexpr unsigned TrainSite = " ++ to_string(i) ++ ";\n"
+    | "test/candidate": "constexpr unsigned CandidateSite = " ++ to_string(i) ++ ";\n"
     | "test/reply": "constexpr unsigned ReplySite = " ++ to_string(i) ++ ";\n"
     | "dcache/refill.data": "constexpr unsigned FillSite = " ++ to_string(i) ++ ";\n"
     | "dcache/replay.hit": "constexpr unsigned ReplaySite = " ++ to_string(i) ++ ";\n"

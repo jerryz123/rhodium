@@ -68,21 +68,35 @@ candidate lookup, or predictor-specific state.
 
 - **Train (cache → predictor):** one sample on each accepted MSHR allocation
   for an ordinary, installing load miss. The ordered head and younger
-  classifier share this allocation point. SRAM retries, CHI retries, merged
-  waiters, software hints, hits, and ownership acquisitions are not samples.
+  classifier share this allocation point. A hardware-prefetched line also
+  trains once, on its first ordinary load (joining the acquisition or using
+  the installed line). The demand miss takes the train port first; first-use
+  feedback waits without stalling demand. SRAM retries, CHI retries, later
+  row waiters, software hints, ordinary hits, and ownership acquisitions do
+  not generate extra samples.
   The port does not identify the instruction or distinguish load origins
   that the cache request itself does not distinguish.
-- **Candidate (predictor → cache):** an expendable suggestion, distinct from
-  the externally qualified software prefetch port. For now a candidate can
-  only probe tags on an idle service edge. The cache discards the result;
-  it does not read data, touch replacement state, reserve a set or MSHR,
-  issue CHI traffic, or generate a core response. Never treat a suggestion
-  as authority to fetch. There are no hardware-prefetched lines to mark or
-  train on first use in this implementation.
+- **Candidate (predictor → cache):** probe tags only on an idle service edge.
+  A miss may acquire an invalid way only if the entire line is readable,
+  ordinary cacheable memory **and** the platform's `~prefetch_line_allowed`
+  predicate authorizes fetching that aligned physical line. Without this
+  predicate probes have no effect. Do not derive permission from a nearby
+  training address or wire the predictor into the software hint port.
 
-`cache-banked-l1d` uses a test predictor that always offers the same line.
-It checks actual idle tag reads versus same-bank demand hits, and samples
-training across a full MSHR bank, CHI retries, and same-line row waiters.
+The candidate must still win admission on the tag-return edge. Start only
+with an empty MSHR bank; an unordered `ReadClean` then owns one slot and
+leaves at least one for demand. Track at most one unused prediction per set;
+do not overwrite that line's feedback if a miss wins the train port. The
+acquisition never takes a demand descriptor or reply
+credit. A matching demand remains in the ordered window until the slot
+finishes; replay checks the installed permission (including for stores).
+A matching snoop before publication discards the tag installation. The CHI
+engine still drains DAT and acknowledges normally, and waiters retry.
+
+`cache-banked-l1d` checks tag-port competition and training across retries
+and same-line waiters. Its scripted acquisition case withholds every prefetch
+DAT while a same-set resident load and a distinct-set demand miss retire.
+It then checks ordered same-line waiters with and without an intervening snoop.
 
 ## Miss ownership and ordered replay
 

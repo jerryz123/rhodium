@@ -37,6 +37,13 @@ request order. A probe that revokes its ownership forces a fresh lookup.
 These are properties of the banked cache, not configuration options on the
 [simple L1D](../l1d/README.md).
 
+RV3Wide has no hardware prefetch predictor enabled. With a predictor and
+platform permission supplied, the banked L1D can issue one background
+`ReadClean` into an invalid way. While its data is outstanding, a hit in
+another way can return and a miss to another set can retire. A different
+miss to the reserved set may still wait. Same-line loads share the fill;
+a snoop before installation can force them to reacquire the line.
+
 Trace names describe actions. `dcache/demand.access` is the speculative hit
 decision. `dcache/service.lookup` is an authorized lookup (or prefetch), and
 an ordinary ordered load hit can return its SRAM data at `dcache/replay.hit`.

@@ -22,7 +22,7 @@ void check_candidate_priority(const Line &a) {
   CHECK(tags.size() == before+6);
   CHECK(std::all_of(tags.begin()+before, tags.end(), [](auto set){ return set==3; }));
   CHECK(samples(ReadSite, "index").empty() && samples(TrainSite, "line").empty());
-  // Idle candidate tag probes cannot install or acquire. Only the demand misses.
+  // The platform denies this line to the predictor. Only the demand misses.
   request(addr, load); refill(addr, 2, a); response(a[0]);
   until([] { return core_out.pdrained; });
   tick_model(); // A candidate is in flight when the fast demand arrives.
@@ -37,6 +37,101 @@ void check_candidate_priority(const Line &a) {
   until([] { return core_out.pdrained; });
   request(base, store, a[0]); refill(base, 7, a); response({});
   CHECK(samples(TrainSite, "line")==std::vector<std::uint64_t>{addr/64});
+}
+
+enum class PrefetchUse { Waiters, Discard, LateHit, Store };
+
+void check_drop_candidate(const Line &a, bool full_set) {
+  constexpr unsigned trigger = 0x1c00, demand = 0x1040;
+  if (full_set) {
+    for (auto addr : {0x10c0u, 0x12c0u}) {
+      request(addr, load); refill(addr, 2, a); response(a[0]);
+    }
+  }
+  request(trigger, load); refill(trigger, 2, a); response(a[0]);
+  until([] { return !samples(CandidateSite, "line").empty(); });
+  if (!full_set) {
+    // Authorized demand arrives on the candidate's tag-return edge.
+    request(demand, load); refill(demand, 2, a); response(a[0]);
+  }
+  for (unsigned i = 0; i < 12; ++i) {
+    eval(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid); tick_model();
+  }
+  if (full_set) {
+    hit(0x10c0, load, a[0]); hit(0x12c0, load, a[0]);
+  }
+}
+
+void check_background_acquisition(const Line &a, const Line &b, PrefetchUse use) {
+  constexpr unsigned predicted = 0x11c0, resident = 0x10c0, trigger = 0x1c00, other = 0x1040;
+  request(resident, load); refill(resident, 2, a); response(a[0]);
+  request(trigger, load); refill(trigger, 2, a); response(a[0]);
+  const auto bg = accept_request(predicted, 2);
+
+  // No prefetch DAT at all. Even a hit in the other way of its set can retire.
+  request(resident+16, load, {}, 0xffff, true, 1); response(a[1], 1);
+  request(other+32, load, {}, 0xffff, true, 2);
+  const auto demand = accept_request(other, 2);
+  CHECK(demand != bg);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, b[i]);
+  response(b[2], 2);
+  // A later read of a different row proves the demand installed, rather than
+  // merely forwarding its critical word while blocked behind the prefetch.
+  request(other+48, load, {}, 0xffff, true, 5); response(b[3], 5);
+  eval(); CHECK(!core_out.pdrained && !chi_out.prequests.pvalid);
+
+  const auto training = [&] {
+    const auto lines = samples(TrainSite, "line");
+    return std::count(lines.begin(), lines.end(), predicted/64);
+  };
+  CHECK(training() == 0);
+  if (use == PrefetchUse::LateHit || use == PrefetchUse::Store) {
+    if (use == PrefetchUse::Store) request(predicted, store, b[0]);
+    else {
+      request(other, load, {}, 0xffff, true, 6);
+      request(other+16, load, {}, 0xffff, true, 7);
+      for (unsigned i = 0; i < 8; ++i) tick_model();
+      eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 6);
+    }
+    for (unsigned i = 0; i < 4; ++i) refill_packet(bg, i, 1, a[i]); // SharedClean
+    if (use == PrefetchUse::Store) {
+      refill(predicted, 7, a); // The read acquisition is not write permission.
+      response({}); hit(predicted, load, b[0]);
+      CHECK(training() == 0);
+    } else {
+      until([] { return chi_out.prequester_uresponses.pvalid; });
+      CHECK(chi_out.prequester_uresponses.pbits.popcode == 2); // CompAck with core reply blocked.
+      tick_model();
+      response(b[0], 6); response(b[1], 7);
+      until([] { return core_out.pdrained; });
+      CHECK(training() == 0);
+      hit(predicted, load, a[0]); hit(predicted+16, load, a[1]);
+      CHECK(training() == 1);
+    }
+    return;
+  }
+  request(predicted+16, load, {}, 0xffff, true, 3);
+  request(predicted+48, load, {}, 0xffff, true, 4);
+  for (unsigned i = 0; i < 8; ++i) {
+    eval(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid); tick_model();
+  }
+  refill_packet(bg, 1, 1, a[1]);
+  CHECK(training() == 1);
+  if (use == PrefetchUse::Discard) {
+    auto &snp = chi_in.psnoops;
+    snp.pbits = {}; snp.pbits.paddress = predicted >> 3; snp.pbits.popcode = 9;
+    snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x53; snp.pvalid = 1;
+    until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+    until([] { return chi_out.prequester_uresponses.pvalid; });
+    CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x53);
+    tick_model();
+  }
+  for (unsigned i : {0u, 3u, 2u}) refill_packet(bg, i, 1, a[i]);
+  if (use == PrefetchUse::Discard) refill(predicted, 2, b); // Must reacquire, never publish stale DAT.
+  const auto &expected = use == PrefetchUse::Discard ? b : a;
+  response(expected[1], 3); response(expected[3], 4);
+  until([] { return core_out.pdrained; });
+  CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid && training() == 1);
 }
 
 void retry_response(unsigned opcode, unsigned txn, unsigned credit) {
@@ -809,7 +904,13 @@ int main() {
     reset = 1; tick_model(); reset = 0;
     check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;
+    for (auto use : {PrefetchUse::Waiters, PrefetchUse::Discard, PrefetchUse::LateHit, PrefetchUse::Store}) {
+      check_background_acquisition(a, b, use);
+      reset = 1; tick_model(); reset = 0;
+    }
     for (bool reverse : {true, false}) {
+      check_drop_candidate(a, reverse);
+      reset = 1; tick_model(); reset = 0;
       check_replay_load_credits(a, b, reverse);
       reset = 1; tick_model(); reset = 0;
       check_store_replay_permission(a, b, reverse);
