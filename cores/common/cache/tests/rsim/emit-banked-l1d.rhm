@@ -40,9 +40,11 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
   elsewhen (delay.any()):
     delay <== delay - Bits(6)(1)
   def offer = inject_interface(Valid(Line), ~valid: Bool(#true), ~bits: mux(delay === Bits(6)(1), selected, Line(0x10c0 div 64)))
-  def Array(candidate, observe) = offer |> fork_valid(2)
+  def Array(candidate, observe, early) = offer |> fork_valid(3)
   candidate |> port.candidate
   observe |> filter_valid(_line => delay === Bits(6)(1)) |> trace_valid_event("test/candidate", ~fields: line):
+    line: line
+  early |> filter_valid(_line => delay === Bits(6)(4)) |> trace_valid_event("test/before_candidate", ~fields: line):
     line: line
 
 sync_circuit TracedBankedL1D():
@@ -58,6 +60,7 @@ sync_circuit TracedBankedL1D():
     // Permit both spellings here so that only the full-width PMA check can reject the alias.
     address.is_one_of(Bits(64)(0x11c0), Bits(64)(0x1000010c0), Bits(64)(0x3000010c0))
   inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: TestLinePredictor, ~prefetch_line_allowed: line_allowed))
+  cache.quiesce_prefetch <== Bool(#false)
   cache.node_id <== node_id
   virtual_lookup |> cache.virtual_lookup
   pipeline_lookup |> cache.pipeline_lookup
@@ -79,12 +82,14 @@ fun site_header(manifest):
     match site.label
     | "test/train": "constexpr unsigned TrainSite = " ++ to_string(i) ++ ";\n"
     | "test/candidate": "constexpr unsigned CandidateSite = " ++ to_string(i) ++ ";\n"
+    | "test/before_candidate": "constexpr unsigned BeforeCandidateSite = " ++ to_string(i) ++ ";\n"
     | "test/reply": "constexpr unsigned ReplySite = " ++ to_string(i) ++ ";\n"
     | "dcache/refill.data": "constexpr unsigned FillSite = " ++ to_string(i) ++ ";\n"
     | "dcache/replay.hit": "constexpr unsigned ReplaySite = " ++ to_string(i) ++ ";\n"
     | "dcache/service.resolve": "constexpr unsigned ResolveSite = " ++ to_string(i) ++ ";\n"
     | "dcache/service.lookup": "constexpr unsigned LookupSite = " ++ to_string(i) ++ ";\n"
     | "dcache/arrays.tags": "constexpr unsigned TagSite = " ++ to_string(i) ++ ";\n"
+    | "dcache/prefetch.probe": "constexpr unsigned ProbeSite = " ++ to_string(i) ++ ";\n"
     | "dcache/arrays.data": "constexpr unsigned ReadSite = " ++ to_string(i) ++ ";\n"
     | ~else: ""
   String.join(constants, "")

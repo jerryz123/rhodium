@@ -59,5 +59,38 @@ int main() {
     CHECK(spec_result_out.pbits.ptags[0] == 0x123 && spec_result_out.pbits.pstates[0] == 4);
     drain_in.pvalid = 0; lookup(demand_in, 4);
     tick_model(); eval(); CHECK(spec_result_out.pbits.prows[0].words[0] == 0x157);
+    // Read two different tag banks at once. Check the tags, not just ready,
+    // to catch a return accidentally routed to the other reader.
+    demand_in.pvalid = 0;
+    publish_in.pvalid = 1; publish_in.pbits.pset = 0; publish_in.pbits.ptag = 0x456;
+    tick_model();
+    publish_in.pvalid = 0;
+    lookup(demand_in, 0);
+    prefetch_in.pvalid = 1; prefetch_in.pbits.pset = 1;
+    eval(); CHECK(demand_out.pready && prefetch_out.pready);
+    tick_model(); eval();
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0x456);
+    CHECK(spec_result_out.pbits.prows[0].words[0] == 0x100);
+    CHECK(prefetch_result_out.pvalid && prefetch_result_out.pbits.ptags[0] == 0x123);
+    // A same-bank collision grants demand alone. Retrying the candidate on
+    // a permission-only update can still use the independent tag SRAM.
+    prefetch_in.pbits.pset = 0;
+    eval(); CHECK(demand_out.pready && !prefetch_out.pready);
+    tick_model(); eval(); CHECK(spec_result_out.pvalid && !prefetch_result_out.pvalid);
+    demand_in.pvalid = 0; update_in.pvalid = 1; update_in.pbits.pset = 0; update_in.pbits.pstate = 2;
+    prefetch_in.pbits.pwith_ustate = 1;
+    eval(); CHECK(update_out.pready && !prefetch_out.pready);
+    prefetch_in.pbits.pwith_ustate = 0;
+    eval(); CHECK(update_out.pready && prefetch_out.pready);
+    tick_model(); eval();
+    CHECK(!spec_result_out.pvalid && prefetch_result_out.pvalid && prefetch_result_out.pbits.ptags[0] == 0x456);
+    CHECK(prefetch_result_out.pbits.pclean == 0);
+    update_in.pvalid = 0; prefetch_in.pbits.pwith_ustate = 1;
+    tick_model(); eval();
+    CHECK(prefetch_result_out.pvalid && (prefetch_result_out.pbits.pclean & 1));
+    // A store mark on the read edge must defeat the SRAM's old clean bit.
+    drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 0;
+    eval(); CHECK(drain_out.pready && prefetch_out.pready);
+    tick_model(); eval(); CHECK(prefetch_result_out.pvalid && !(prefetch_result_out.pbits.pclean & 1));
   });
 }

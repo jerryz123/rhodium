@@ -1,0 +1,106 @@
+#lang rhodium
+/* Learns region-local line offsets at three lookaheads and reoffers recent predictions. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "prefetch-port.rhdl".L1DPrefetch
+  lib("rhodium/std/bits.rhdl").wrap_increment
+  lib("rhodium/std/reduction.rhdl").tree_reduce
+
+/* A direct-mapped 4 KiB region and its most recent positions, newest first. */
+bundle AccessMap(tag_bits :: PosInt):
+  tag: Bits(tag_bits)
+  seen: Bits(64)
+  recent: Vec(3, Bits(6))
+
+/* A score including the last sample of the epoch, paired with its biased offset. */
+bundle OffsetScore():
+  score: Bits(9)
+  code: Bits(5)
+
+/* Extracts positions -8 through +8, zero-padding rather than wrapping at a region edge. */
+fun neighborhood(seen :: Bits(64), position :: Bits(6)) :~ Bits(17):
+  ((Bits(8)(0) ++ seen ++ Bits(8)(0)) >> position)[0..17]
+
+/* A stable maximum keeps the earlier offset on ties. */
+fun best_offset(left :: OffsetScore(), right :: OffsetScore()) :~ OffsetScore():
+  mux(left.score >= right.score, left, right)
+
+/* Trains at one physical line per cycle; no cache readiness or fill state is visible here. */
+sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
+  interface port(L1DPrefetch(line_bits), ~role: predictor)
+
+  def sample = port.train.bits
+  def position = sample[0..6]
+  def index = sample[6..10]
+  def tag = sample[10..line_bits]
+  reg valid(~init: Bits(16)(0).as_vec(Bool))
+  reg entries(Vec(16, AccessMap(line_bits - 10)))
+  def old :: AccessMap(line_bits - 10) = entries[index]
+  def same = valid[index] & (old.tag === tag)
+  def seen = mux(same, old.seen, Bits(64)(0))
+  def recent = old.recent
+  def here = Bits(64)(1) << position
+  when (port.train.valid):
+    valid[index] <== Bool(#true)
+    entries[index] <== AccessMap(line_bits - 10):
+      tag: tag
+      seen: seen ||| here
+      recent: vec([position, mux(same, recent[0], position), mux(same, recent[1], position)])
+
+
+  /* Score against the map before insertion. Level L masks the most recent L-1
+     regional accesses; an aliased entry contributes nothing at any level. */
+
+  def less_one = seen & !(Bits(64)(1) << recent[0])
+  def less_three = less_one & !(Bits(64)(1) << recent[1]) & !(Bits(64)(1) << recent[2])
+  def windows = [neighborhood(seen, position), neighborhood(less_one, position), neighborhood(less_three, position)]
+  reg epoch(~init: Bits(8)(0))
+  reg cold(~init: Bool(#true))
+  reg scores(~init: literal(Vec(3, Vec(16, Bits(8))), 0))
+  def none = Bits(5)(8)
+  reg winners(~init: vec([none, none, none]))
+  def cold_decision = cold & (epoch === Bits(8)(31))
+  def epoch_end = epoch.all()
+  when (port.train.valid):
+    epoch <== epoch + Bits(8)(1)
+    when cold_decision: cold <== Bool(#false)
+  for (level in 0..3):
+    def candidates = for List (i in 0..16):
+      def magnitude = 1 + (i div 2)
+      def delta = if i mod 2 == 0 | magnitude | -magnitude
+      def votes = scores[level][i] +& windows[level][8 - delta].as_bits().zext(8)
+      when (port.train.valid):
+        scores[level][i] <== mux(epoch_end, Bits(8)(0), votes[0..8])
+      OffsetScore():
+        score: votes
+        code: Bits(5)(8 + delta)
+    def best :: OffsetScore() = tree_reduce(candidates, best_offset)
+    when (port.train.valid & (cold_decision ||| epoch_end)):
+      def threshold = mux(cold_decision, Bits(9)(24), Bits(9)(64))
+      winners[level] <== mux(best.score >= threshold, best.code, none)
+
+
+  /* Newest sample owns the offer window. Rotate near-to-far for 64 cycles;
+     presenting a line neither consumes it nor marks it as fetched. */
+
+  reg base(Bits(line_bits))
+  reg observed(Bits(17))
+  reg level_index(~init: Bits(2)(0))
+  reg remaining(~init: Bits(7)(0))
+  when (port.train.valid):
+    base <== sample
+    observed <== windows[0]
+    remaining <== Bits(7)(64)
+    level_index <== Bits(2)(0)
+  elsewhen (remaining.any()):
+    remaining <== remaining - Bits(7)(1)
+    level_index <== wrap_increment(level_index, 3)
+
+  def code = winners[level_index]
+  def duplicate = ((level_index =/= Bits(2)(0)) & (code === winners[0])) ||| ((level_index === Bits(2)(2)) & (code === winners[1]))
+  def target = base[0..6].zext(7) + code.zext(7) - Bits(7)(8)
+  port.candidate.valid <== remaining.any() & (code =/= none) & !duplicate & !target[6].into(Bool) & !observed.as_vec(Bool)[code]
+  port.candidate.bits <== base[6..line_bits] ++ target[0..6]
+
+export MLOPPrefetcher

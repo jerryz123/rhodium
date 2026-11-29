@@ -26,6 +26,17 @@ bundle L1DReadResult(ways :: PosInt, tag_bits :: PosInt, row_bytes :: Pow2Int):
   rows: Vec(ways, Bits(row_bytes * 8))
   with_data: Bool
 
+/* Only a full set needs a state read alongside its tag probe. */
+bundle L1DPrefetchRead(set_bits :: PosInt):
+  set: Bits(set_bits)
+  with_state: Bool
+
+/* Clean candidates are certified by the same grant as the tags; a tag-only
+   return certifies no resident victim. */
+bundle L1DPrefetchResult(ways :: PosInt, tag_bits :: PosInt):
+  tags: Vec(ways, Bits(tag_bits))
+  clean: Bits(ways)
+
 /* Publishes the tag and permission of an installed way in one grant. */
 bundle L1DPublish(set_bits :: PosInt, way_bits :: PosInt, tag_bits :: PosInt):
   set: Bits(set_bits)
@@ -58,6 +69,8 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   interface service_result(Valid(Return), ~role: producer)
   interface probe_result(Valid(Return), ~role: producer)
   interface probe(Decoupled(Bits(set_bits)), ~role: consumer)
+  interface prefetch(Decoupled(L1DPrefetchRead(set_bits)), ~role: consumer)
+  interface prefetch_result(Valid(L1DPrefetchResult(ways, tag_width)), ~role: producer)
   interface update(Decoupled(L1DPermission(set_bits, way_bits)), ~role: consumer)
   interface publish(Decoupled(L1DPublish(set_bits, way_bits, tag_width)), ~role: consumer)
   interface gather(Decoupled(Bits(row_bits)), ~role: consumer)
@@ -126,6 +139,12 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   def meta_collision = same_meta(service.row[row_offset..row_bits], demand.bits.row[row_offset..row_bits])
   def row_collision = service.with_data & demand.bits.with_data & same_row_bank(service.row, demand.bits.row)
   demand.ready <== lookup_fits(demand.bits) & !(servicing & (meta_collision ||| row_collision))
+  // Observe grants, not offers. A denied compound lookup uses no tag bank.
+  def prefetch_set = prefetch.bits.set
+  def foreground_tag = (servicing & same_meta(service.row[row_offset..row_bits], prefetch_set)) ||| (demand.fire() & same_meta(demand.bits.row[row_offset..row_bits], prefetch_set))
+  def coherence_tag = (probe.fire() & same_meta(probe.bits, prefetch_set)) ||| (publish.fire() & same_meta(publish.bits.set, prefetch_set))
+  def state_conflict = prefetch.bits.with_state & update.fire() & same_meta(update.bits.set, prefetch_set)
+  prefetch.ready <== !(foreground_tag ||| coherence_tag ||| state_conflict)
 
   def Tag = ReadWriteRequest(set_bits, Bits(tag_width), ways)
   def State = ReadWriteRequest(set_bits, CHICacheState, ways)
@@ -159,6 +178,14 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   lookup(servicing, service, banks.tags, banks.states, banks.data, service_result, "dcache/arrays.tags", "dcache/arrays.data")
   lookup(demand.fire(), demand.bits, banks.demand_tags, banks.demand_states, banks.demand_data, spec_result, "dcache/demand.tags", "dcache/demand.data")
+  banks.prefetch_tags.request.valid <== prefetch.fire()
+  banks.prefetch_tags.request.bits <== tag_read.updated(~address: prefetch_set)
+  banks.prefetch_states.request.valid <== prefetch.fire() & prefetch.bits.with_state
+  banks.prefetch_states.request.bits <== state_read.updated(~address: prefetch_set)
+  def states = banks.prefetch_states.response
+  prefetch_result.valid <== banks.prefetch_tags.response.valid
+  prefetch_result.bits.tags <== banks.prefetch_tags.response.bits
+  prefetch_result.bits.clean <== vec(for List (w in 0..ways): states.valid & !states.bits[w].into(CHICacheState).is_dirty()).as_bits()
   (inject_interface(Valid(Tag), ~valid: probe.fire(), ~bits: tag_read.updated(~address: probe.bits))
     |> trace_valid_event("dcache/snoop.tags", ~fields: r):
          index: r.address

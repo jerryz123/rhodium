@@ -28,9 +28,10 @@ hardware_type PLRUState(ways :: PosInt):
 fun plru_initial_state(ways :: PosInt) :~ PLRUState(ways):
   Bits(plru_state_width(ways))(0).into(PLRUState(ways))
 
-/* Follows replacement bits to a real way, forcing branches that would otherwise lead only to padded leaves. */
+/* Follows replacement bits among eligible real ways. An empty mask has no meaningful victim. */
 fun plru_victim(ways :: PosInt,
-                state :: PLRUState(ways)) :: Bits(index_width(ways)):
+                state :: PLRUState(ways),
+                ~eligible: eligible :: Bits(ways) = !Bits(ways)(0)) :: Bits(index_width(ways)):
   def state_bits = state.as_bits()
   /* Elaborates a subtree selection, returning its leaf index and excluding branches beyond the real way count. */
   fun select(node :: Nat, first :: Nat, count :: PosInt):
@@ -41,16 +42,17 @@ fun plru_victim(ways :: PosInt,
         def split = first + half
         if split >= ways
         | select(node * 2 + 1, first, half)
-        | mux(state_bits[node].into(Bool),
+        | mux(eligible[split..math.min(first + count, ways)].any() & (!eligible[first..split].any() ||| state_bits[node].into(Bool)),
               select(node * 2 + 2, split, half),
               select(node * 2 + 1, first, half))
 
   select(0, 0, plru_leaf_count(ways))
 
-/* Returns updated tree state with ancestors pointing away from the touched way; the caller supplies a legal way index. */
+/* Points ancestors away from a touched way, or toward it for a cold insertion. */
 fun plru_touch(ways :: PosInt,
                state :: PLRUState(ways),
-               way :: Bits(index_width(ways))) :~ PLRUState(ways):
+               way :: Bits(index_width(ways)),
+               ~cold: cold :: Bool = Bool(#false)) :~ PLRUState(ways):
   def mutable updated :: Vec(plru_state_width(ways), Bool) = state.as_bits().as_vec(Bool)
   /* Updates selected ancestors toward the opposite subtree while preserving unrelated nodes and skipping padded-only branches. */
   fun update(node :: Nat, first :: Nat, count :: PosInt, selected :: Bool):
@@ -63,7 +65,7 @@ fun plru_touch(ways :: PosInt,
           | selected & !(way < Bits(index_width(ways))(split))
           | Bool(#false)
 
-        def replacement = mux(selected, !right_selected, updated[node])
+        def replacement = mux(selected, !right_selected ^ cold, updated[node])
         updated := vec(
           for List (index in 0..plru_state_width(ways)):
             if index == node | replacement | updated[index]
@@ -89,5 +91,6 @@ fun plru_replacement_way(ways :: PosInt,
 export:
   PLRUState
   plru_initial_state
+  plru_victim
   plru_touch
   plru_replacement_way

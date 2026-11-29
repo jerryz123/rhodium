@@ -27,7 +27,8 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
                               way_width :: PosInt,
                               depth :: Pow2Int = 4,
                               ~beat_bytes: beat_bytes :: Pow2Int,
-                              ~query_width: query_width :: PosInt = physical_width):
+                              ~query_width: query_width :: PosInt = physical_width,
+                              ~check_replacement: check_replacement :: Boolean = #false):
   def line_offset = alignment_bits(CacheLineBytes)
   unless query_width >= physical_width && physical_width > line_offset && beat_bytes <= CacheLineBytes
   | error(~who: #'CacheStoreBuffer, "query width must cover the physical address, which must include a line number; rows must fit a line")
@@ -80,6 +81,14 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
 
   queued_word_hazard <== vec(for List (index in 0..depth): occupied[index] & overlaps(entries[index])).as_bits().any()
   queued_line_hazard <== vec(for List (index in 0..depth): occupied[index] & same_line(entries[index])).as_bits().any()
+  // A speculatively selected victim must not strand a committed store behind
+  // its old way. This independent comparison never takes the snoop query port.
+  if check_replacement
+  | block:
+      input replacement_line: Bits(physical_width - line_offset)
+      output replacement_pending: Bool
+      replacement_pending <== vec(for List (i in 0..depth): occupied[i] & (entries[i].line_number() === replacement_line)).any()
+  | #void
   word_hazard <== queued_word_hazard ||| (enqueue.fire() & overlaps(enqueue.bits))
   line_hazard <== queued_line_hazard ||| (enqueue.fire() & same_line(enqueue.bits))
 

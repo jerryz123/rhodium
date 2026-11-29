@@ -19,6 +19,7 @@ import:
   "../../common/cache-prefetch.rhdl" open
   "../../common/cache/l1d/cache.rhdl" open
   "../../common/cache/banked-l1d/cache.rhdl".BankedL1DCache
+  "../../common/cache/banked-l1d/mlop.rhdl".MLOPPrefetcher
   "../../common/cache/ordered-service.rhdl" open
   "../../common/chi-hart.rhdl" open
   "../../common/load-store.rhdl" open
@@ -70,7 +71,9 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
 
   def storage_module:
     if banked_l1d
-    | BankedL1DCache(xlen, cache, ~chi: config, ~context: Tag, ~beat_bytes: beat_bytes, ~mshr_count: 8)
+    // RV3Wide permits every line that passes the cache's whole-line PMA read check.
+    | BankedL1DCache(xlen, cache, ~chi: config, ~context: Tag, ~beat_bytes: beat_bytes, ~mshr_count: 8,
+                     ~prefetcher: MLOPPrefetcher, ~prefetch_line_allowed: fun (_address): Bool(#true))
     | L1DCache(xlen, cache, ~chi: config, ~context: Tag, ~service_queue_depth: service_queue_depth, ~beat_bytes: beat_bytes)
   inst storage(storage_module)
   storage.node_id <== node_id
@@ -235,6 +238,9 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
   def Array(service, lookup) = cache_clients |> gate_flow(!ordered_busy) |> atomic_fork(2)
   lookup |> to_valid() |> map_valid(req => req.address) |> storage.virtual_lookup
   service |> ordering.cached
+  if banked_l1d
+  | storage.quiesce_prefetch <== ordered_busy ||| ordering.uncached.valid ||| ordering.management.valid
+  | #void
 
 
   /* Admission faults report the original address. Accepted cache service completes without a late fault. */

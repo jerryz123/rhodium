@@ -1,0 +1,18 @@
+#lang rhodium
+/* Defines the address-only boundary between the banked L1D and an optional predictor. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("flow/main.rhdl") open
+
+/* Both channels carry physical line numbers. A suggestion has no acknowledgement. */
+interface L1DPrefetch(line_bits :: PosInt):
+  role cache
+  role predictor
+  provider predictor
+  cache -> predictor:
+    train: Valid(Bits(line_bits))
+  predictor -> cache:
+    candidate: Valid(Bits(line_bits))
+
+export L1DPrefetch

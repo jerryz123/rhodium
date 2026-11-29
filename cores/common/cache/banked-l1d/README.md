@@ -37,12 +37,24 @@ request order. A probe that revokes its ownership forces a fresh lookup.
 These are properties of the banked cache, not configuration options on the
 [simple L1D](../l1d/README.md).
 
-RV3Wide has no hardware prefetch predictor enabled. With a predictor and
-platform permission supplied, the banked L1D can issue one background
-`ReadClean` into an invalid way. While its data is outstanding, a hit in
+RV3Wide always uses the address-only [MLOP predictor](mlop.rhdl). It learns
+signed line offsets from load misses and first uses of prefetched lines.
+For a readable, idempotent, data-cacheable physical line, the L1D can issue one background
+`ReadClean`. It prefers an invalid way; in a full set it may silently evict a
+clean, unreserved victim selected by tree PLRU. An all-dirty set is left alone.
+The fill enters cold and becomes recently used on a demand hit. While its data is outstanding, a hit in
 another way can return and a miss to another set can retire. A different
 miss to the reserved set may still wait. Same-line loads share the fill;
 a snoop before installation can force them to reacquire the line.
+
+MLOP can repeat a suggestion. Its probe uses tags alone when the set has a
+vacancy; a full set needs both tag and state banks. Demand wins conflicts on
+either resource. A background acquisition always leaves at least one miss
+slot available for demand and never initiates a dirty writeback. In a trace,
+`dcache/prefetch.offer` counts cycles presenting a candidate,
+`dcache/prefetch.probe` counts accepted tag lookups, and
+`dcache/prefetch.acquire` counts actual background miss-slot allocations;
+its `clean_victim` field distinguishes clean replacements from vacant-way fills.
 
 Trace names describe actions. `dcache/demand.access` is the speculative hit
 decision. `dcache/service.lookup` is an authorized lookup (or prefetch), and

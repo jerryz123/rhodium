@@ -13,14 +13,14 @@ std::vector<std::uint64_t> samples(unsigned site, const char* field) {
 
 void check_candidate_priority(const Line &a) {
   constexpr unsigned addr = base + 3*64; // Same line as the always-offered candidate.
-  const auto before = samples(TagSite, "index").size();
+  const auto before = samples(ProbeSite, "address").size();
   for (unsigned i = 0; i < 6; ++i) {
     tick_model(); eval();
     CHECK(core_out.pdrained && !core_out.presponse.pvalid && !chi_out.prequests.pvalid);
   }
-  const auto tags = samples(TagSite, "index");
+  const auto tags = samples(ProbeSite, "address");
   CHECK(tags.size() == before+6);
-  CHECK(std::all_of(tags.begin()+before, tags.end(), [](auto set){ return set==3; }));
+  CHECK(std::all_of(tags.begin()+before, tags.end(), [](auto address){ return address==addr; }));
   CHECK(samples(ReadSite, "index").empty() && samples(TrainSite, "line").empty());
   // The platform denies this line to the predictor. Only the demand misses.
   request(addr, load); refill(addr, 2, a); response(a[0]);
@@ -98,25 +98,97 @@ void check_high_resident_tag(const Line &line) {
   invalidate(ram); request(ram+32, load); refill(ram, 2, line); response(line[2]);
 }
 
+void check_last_slot_reserved(const Line &data) {
+  // A miss trains the scripted predictor. Hold DAT past its one-shot offer:
+  // probing is legal, but spending the only remaining MSHR is not.
+  request(0x1c00, load);
+  const auto demand = accept_request(0x1c00, 2);
+  for (unsigned i = 0; i < 40; ++i) {
+    eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
+  }
+  const auto probes = samples(ProbeSite, "address");
+  CHECK(std::find(probes.begin(), probes.end(), 0x11c0) != probes.end());
+  for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, data[i]);
+  response(data[0]);
+}
+
 void check_drop_candidate(const Line &a, bool full_set) {
-  constexpr unsigned trigger = 0x1c00, demand = 0x1040;
+  constexpr unsigned trigger = 0x1c00, demand = 0x12c0;
   if (full_set) {
     for (auto addr : {0x10c0u, 0x12c0u}) {
-      request(addr, load); refill(addr, 2, a); response(a[0]);
+      request(addr, store, a[0]); refill(addr, 7, a); response({});
     }
   }
   request(trigger, load); refill(trigger, 2, a); response(a[0]);
   until([] { return !samples(CandidateSite, "line").empty(); });
   if (!full_set) {
-    // Authorized demand arrives on the candidate's tag-return edge.
+    // Authorized same-set demand arrives on the candidate's tag-return edge.
     request(demand, load); refill(demand, 2, a); response(a[0]);
   }
   for (unsigned i = 0; i < 12; ++i) {
     eval(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid); tick_model();
   }
   if (full_set) {
+    const auto probes = samples(ProbeSite, "address");
+    CHECK(std::find(probes.begin(), probes.end(), 0x11c0) != probes.end());
     hit(0x10c0, load, a[0]); hit(0x12c0, load, a[0]);
   }
+}
+
+enum class VictimRace { None, Commit, Drain };
+
+void check_clean_victim(const Line &a, const Line &b, VictimRace race) {
+  constexpr unsigned dirty = 0x10c0, clean = 0x12c0, prediction = 0x11c0, trigger = 0x1c00;
+  request(dirty, store, b[0]); refill(dirty, 7, a); response({});
+  request(clean, load);
+  auto txn = accept_request(clean, 2);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 2, a[i]); // UniqueClean
+  response(a[0]);
+  request(trigger, load); refill(trigger, 2, a); response(a[0]);
+  if (race != VictimRace::None) {
+    // Put either WB commit or the subsequent FIFO drain on the tag-return
+    // edge. In both cases the sampled state still says the victim is clean.
+    until([] { return !samples(BeforeCandidateSite, "line").empty(); });
+    if (race == VictimRace::Commit) tick_model();
+    hit(clean, store, b[0], 0xffff, true, false);
+    pipeline_in.pcommit = 1; eval(); CHECK(pipeline_out.pcommit_uready);
+    tick_model(); pipeline_in.pcommit = 0;
+    const auto probes = samples(ProbeSite, "address");
+    CHECK(std::find(probes.begin(), probes.end(), prediction) != probes.end());
+    for (unsigned i = 0; i < 12; ++i) {
+      eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
+    }
+    hit(clean, load, b[0]);
+  } else {
+    // PLRU prefers the dirty line. Select the *other* way with no copyback.
+    txn = accept_request(prediction, 2);
+    refill_packet(txn, 1, 1, b[1]);
+    request(clean+16, load);
+    for (unsigned i = 0; i < 5; ++i) {
+      eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid); tick_model();
+    }
+    for (unsigned i : {0u, 2u, 3u}) refill_packet(txn, i, 1, b[i]);
+    // The evicted tag cannot hit partial DAT. Cold insertion makes the unused
+    // prediction, not the surviving dirty line, the next demand victim.
+    refill(clean, 2, a); response(a[1]);
+  }
+  hit(dirty, load, b[0]);
+}
+
+void check_reserved_victim(const Line &a, const Line &b) {
+  // Fill the set with two clean lines. PLRU points at the live reservation;
+  // the prefetch must replace the SharedClean sibling without disturbing SC.
+  constexpr unsigned reserved = 0x10c0, sibling = 0x12c0, trigger = 0x1c00, predicted = 0x11c0;
+  request(reserved, lr, {}, 0xff, false); refill(reserved, 7, a);
+  response(Row{{a[0].words[0], a[0].words[1], 0, 0}});
+  request(sibling, load); refill(sibling, 2, a); response(a[0]);
+  request(trigger, load); refill(trigger, 2, a); response(a[0]);
+  refill(predicted, 2, b);
+  until([] { return core_out.pdrained; });
+  hit(predicted+32, load, b[2]);
+  CHECK(core_out.preservation_uvalid);
+  request(reserved, sc, b[0], 0xff, false); response({});
+  hit(reserved, load, Row{{b[0].words[0], b[0].words[1], a[0].words[2], a[0].words[3]}});
 }
 
 void check_background_acquisition(const Line &a, const Line &b, PrefetchUse use) {
@@ -1016,6 +1088,14 @@ int main() {
     reset = 1; tick_model(); reset = 0;
     check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;
+    check_last_slot_reserved(a);
+    reset = 1; tick_model(); reset = 0;
+    check_reserved_victim(a, b);
+    reset = 1; tick_model(); reset = 0;
+    for (auto race : {VictimRace::None, VictimRace::Commit, VictimRace::Drain}) {
+      check_clean_victim(a, b, race);
+      reset = 1; tick_model(); reset = 0;
+    }
     for (auto use : {PrefetchUse::Waiters, PrefetchUse::Discard, PrefetchUse::LateHit, PrefetchUse::Store}) {
       check_background_acquisition(a, b, use);
       reset = 1; tick_model(); reset = 0;

@@ -1,0 +1,24 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import:
+  "../../banked-l1d/mlop.rhdl".MLOPPrefetcher
+  "../../banked-l1d/cache.rhdl" open
+  "../../geometry.rhdl".CacheConfig
+  "../params.rhdl".test_cache_chi_config
+  lib("riscv/isa/xlen.rhm").XLen
+  lib("rhodium/event/tests/rsim/trace-sites.rhm").traced_target
+  lib("rhodium/event/main.rhm").EventInstrumentationConfig
+
+def standalone = elaborate(MLOPPrefetcher(24))
+
+fun allow_test_line(address :: Bits(64)) :~ Bool:
+  address === Bits(64)(0x7f080)
+
+def integrated = elaborate(BankedL1DCache(XLen.X64, CacheConfig(4, 2), ~chi: test_cache_chi_config, ~mshr_count: 3, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: MLOPPrefetcher, ~prefetch_line_allowed: allow_test_line))
+fun binding(manifest):
+  def offers = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.offer")
+  def probes = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.probe")
+  def acquisitions = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.acquire")
+  "constexpr unsigned OfferSite = " ++ to_string(offers) ++ ";\nconstexpr unsigned ProbeSite = " ++ to_string(probes) ++ ";\nconstexpr unsigned AcquireSite = " ++ to_string(acquisitions) ++ ";\n"
+def target = traced_target(binding, EventInstrumentationConfig(~partial: #true))
+export standalone integrated target

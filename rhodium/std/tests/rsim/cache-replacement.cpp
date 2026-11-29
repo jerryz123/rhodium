@@ -70,5 +70,15 @@ int main() {
     touch_three(1);
     CHECK(victim_three == 2);
     CHECK(victim_three < 3);
+    insert_cold = 1;
+    for (unsigned way = 0; way < 3; ++way) {
+      touch_three(way);
+      CHECK(victim_three == way);
+      for (unsigned mask = 1; mask < 8; ++mask) {
+        eligible_three = mask; eval();
+        CHECK(eligible_victim_three < 3 && (mask & (1u << eligible_victim_three)));
+        if (mask & (1u << way)) CHECK(eligible_victim_three == way);
+      }
+    }
   });
 }

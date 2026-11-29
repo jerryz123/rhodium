@@ -38,12 +38,15 @@ files remain authoritative for complete exported-name lists.
 [`plru.rhdl`](plru.rhdl) exports a nominal `PLRUState(ways)` plus combinational
 initialization, touch, and replacement functions for any positive associativity.
 `plru_replacement_way` selects the lowest-index invalid way before consulting
-the tree. Non-power-of-two associativities use a padded power-of-two tree whose
+the tree. `plru_victim(ways, state, ~eligible: mask)` follows the same tree
+among enabled ways; only use its result if the mask is nonzero.
+Non-power-of-two associativities use a padded power-of-two tree whose
 padded leaves are never selected. Direct-mapped users retain one inert state bit
 because Rhodium hardware widths are positive.
 
 `plru_touch` returns updated state that makes the selected way most recently
-used; the way must be less than `ways`. Callers own state storage, reset, and the
+used, or next to replace with `~cold: Bool(#true)`; the way must be less than
+`ways`. Callers own state storage, reset, and the
 policy for which accesses count as touches. This keeps the reusable policy
 independent of cache protocols, pipelines, fill success, and maintenance rules.
 

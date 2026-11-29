@@ -47,6 +47,8 @@ GPR file is 4R3W. Pipeline payloads come from `cores/superscalar/bundles.rhdl`.
 RV3Wide's [row-banked L1D](../common/cache/banked-l1d/README.md) reads a double-XLEN row per way: 64 bits on RV32 and 128 bits on RV64.
 It has eight interchangeable miss slots: independent loads to distinct sets can
 fill out of order, while authorized load responses remain in request order.
+All RV3Wide configurations use MLOP to prefetch readable, cacheable data lines
+without a software hint.
 The LSU still issues one native word per request; a wider row does not issue
 two scalar loads together. Page-table reads, misaligned fragments, and
 device transactions keep their existing sizes.

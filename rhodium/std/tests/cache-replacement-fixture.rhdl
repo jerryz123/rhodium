@@ -16,6 +16,9 @@ sync_circuit CacheReplacementFixture():
   output victim_four: Bits(2)
   output state_four: Bits(3)
   input valid_three: Bits(3)
+  input eligible_three: Bits(3)
+  input insert_cold: Bool
+  output eligible_victim_three: Bits(2)
   input touch_three_valid: Bool
   input touch_three_way: Bits(2)
   output victim_three: Bits(2)
@@ -30,6 +33,7 @@ sync_circuit CacheReplacementFixture():
   victim_four <== plru_replacement_way(4, valid_four.as_vec(Bool), four_state)
   state_four <== four_state.as_bits()
   victim_three <== plru_replacement_way(3, valid_three.as_vec(Bool), three_state)
+  eligible_victim_three <== plru_victim(3, three_state, ~eligible: eligible_three)
   state_three <== three_state.as_bits()
 
   when touch_one_valid:
@@ -39,7 +43,7 @@ sync_circuit CacheReplacementFixture():
     four_state <== plru_touch(4, four_state, touch_four_way)
 
   when touch_three_valid:
-    three_state <== plru_touch(3, three_state, touch_three_way)
+    three_state <== plru_touch(3, three_state, touch_three_way, ~cold: insert_cold)
 
 export:
   CacheReplacementFixture

@@ -68,8 +68,9 @@ across the entire stalled run.
 `BankedL1DCache` takes an optional host factory, `~prefetcher`. Given the
 physical **line-number** width, it returns a circuit with `port` in the
 predictor role of `L1DPrefetch`. Both channels are Valid, without ready or
-completion. RV3Wide leaves the factory unset: there is no predictor instance,
-candidate lookup, or predictor-specific state.
+completion. RV3Wide's superscalar memory attachment selects MLOP on every
+profile and imposes no restriction beyond the cache's whole-line PMA check.
+Standalone cache users can leave the factory unset to omit predictor hardware.
 
 - **Train (cache → predictor):** one sample on each accepted MSHR allocation
   for an ordinary, installing load miss. The ordered head and younger
@@ -81,16 +82,27 @@ candidate lookup, or predictor-specific state.
   not generate extra samples.
   The port does not identify the instruction or distinguish load origins
   that the cache request itself does not distinguish.
-- **Candidate (predictor → cache):** probe tags only on an idle service edge.
-  A miss may acquire an invalid way only if the entire line is readable,
+- **Candidate (predictor → cache):** offer a metadata read to the resource
+  scheduler. If the set is full, request its state bank atomically with tags;
+  otherwise read only tags. All foreground clients have first claim on the
+  banks they actually use. A miss may acquire a way only if the entire line is readable,
   ordinary cacheable memory **and** the platform's `~prefetch_line_allowed`
   predicate authorizes fetching that aligned physical line. Without this
   predicate probes have no effect. Do not derive permission from a nearby
   training address or wire the predictor into the software hint port.
 
 The candidate must still win admission on the tag-return edge. Start only
-with an empty MSHR bank; an unordered `ReadClean` then owns one slot and
-leaves at least one for demand. Track at most one unused prediction per set;
+when ordered I/O and local management are neither offered nor outstanding:
+`quiesce_prefetch` vetoes new probes and allocations, not an accepted MSHR.
+The cache's drain status accounts for an eligible tag return independently
+of its same-cycle grant, so it cannot depend on I/O acceptance. Allocate only
+with no competing set owner and at least two free MSHRs. Prefer an invalid way,
+then walk PLRU among clean ways excluding the LR reservation. A race with a
+store resolving, awaiting commit, or in the committed FIFO vetoes eviction of
+its line. Only a granted allocation invalidates the victim, before any refill
+row can change. Insert background lines at the cold end of the PLRU tree.
+An unordered `ReadClean` may overlap distinct-set demand misses; at most
+one background acquisition is live. Track at most one unused prediction per set;
 do not overwrite that line's feedback if a miss wins the train port. The
 acquisition never takes a demand descriptor or reply
 credit. A matching demand remains in the ordered window until the slot
@@ -102,6 +114,35 @@ engine still drains DAT and acknowledges normally, and waiters retry.
 and same-line waiters. Its scripted acquisition case withholds every prefetch
 DAT while a same-set resident load and a distinct-set demand miss retire.
 It then checks ordered same-line waiters with and without an intervening snoop.
+Warm-set cases also exercise clean replacement alongside a dirty resident,
+store commit on the probe-return edge, and an all-dirty set.
+
+### MLOP
+
+[`mlop.rhdl`](mlop.rhdl) implements a small version of
+[Multi-Lookahead Offset Prefetching](https://dpc3.compas.cs.stonybrook.edu/pdfs/Multi_lookahead.pdf)
+behind [the shared port](prefetch-port.rhdl). Each of 16 direct-mapped
+entries tracks one tagged 64-line region, its accessed-line bitmap and the
+last three positions. Before recording a sample, score offsets ±1 through
+±8 against the map, excluding the last 0, 1 or 3 regional observations for
+lookaheads 1, 2 or 4. Scores are global across regions. Once after reset,
+the 32nd training sample selects an initial winner per level with at least
+24 votes, including that sample. This selection does not clear the scores
+or restart the epoch. On every 256th
+sample, include its vote, then select one offset per level with at least
+64 votes. Ties favor smaller magnitude, then positive offsets. Clear the
+scores, not the access maps.
+
+The latest sample replaces the previous prediction base. Starting the
+following cycle, rotate through the three winners for up to 64 cycles,
+without reissuing duplicate levels or suggesting already-observed lines
+or lines outside the region. A busy cache may miss every offer; the
+predictor has no acknowledgement, retry obligation, or residency state.
+
+Run `cache-mlop` for cycle-by-cycle comparison with a regional timestamp
+oracle. Run `cache-mlop-acquisition` for a trained predictor offering
+during a withheld demand fill, acquiring the line before that demand gets DAT,
+and serving it on a subsequent demand hit.
 
 ## Miss ownership and ordered replay
 
