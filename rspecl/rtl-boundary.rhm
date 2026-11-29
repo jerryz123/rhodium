@@ -16,7 +16,7 @@ import:
 
 export declared_ports interface_prefixes Endpoint
 export rv_transfers ready_valid_events bind_event_source event_reader read_physical
-export event_family history_family event_key history_key
+export indexed_key
 export transaction_view check_transaction_ports transaction_parts transaction_batch_model Presence Payload
 export attach_refinement refinement_parts child_transaction child_definition checked_leaf_hints
 export combine_transactions shared_contract shared_expectation check_shared_contract
@@ -137,40 +137,23 @@ fun endpoint_members(top :: Module, endpoint :: ReadyValidEndpoint):
 /* A passive event source: binding it to a module checks the pins but proves no protocol. */
 class PinEvents(top :: Module, sampler :: LeafModel)
 
-/* An indexed event denotes a public trace label, never a state projection. */
-class EventRef(name :: String)
+/* Cycle, monitor, and hierarchy IR share the same external spelling for a lane. */
+fun indexed_key(base :: String, lane :: Nat): base ++ "[" ++ to_string(lane) ++ "]"
 
-/* A history reference can declare or project a state cell but cannot sample a transfer. */
-class HistoryRef(name :: String)
-
-/* Validate aliases before an endpoint map or state declaration can collapse two lanes into one. */
-fun named_family(names :: List.of(String), wrap :: Function):
-  def seen = MutableSet{}
-  for List (name in names):
-    when name == "" || name in seen | error("empty or duplicate family name: " ++ name)
-    seen.add(name)
-    wrap(name)
-
-/* Construct indexable public event references in physical port order. */
-fun event_family(names :: List.of(String)): named_family(names, EventRef)
-
-/* Construct indexable history references in the declared state order. */
-fun history_family(names :: List.of(String)): named_family(names, HistoryRef)
-
-/* Lower an event reference to its existing replay and proof IR name. */
-fun event_key(ref :: String || EventRef): if ref is_a EventRef | ref.name | ref
-
-/* Lower a history reference only at a state declaration or projection boundary. */
-fun history_key(ref :: String || HistoryRef): if ref is_a HistoryRef | ref.name | ref
-
-/* Treat keyword labels as public event names; endpoint maps also accept indexed event references. */
-fun
-| rv_transfers(~& named :: Map):
-    transfer_source(for Map ((key, endpoint) in named): values(to_string(key), endpoint))
-| rv_transfers(endpoints :: Map):
-    def named = for Map ((ref, endpoint) in endpoints): values(event_key(ref), endpoint)
-    unless named.length() == endpoints.length() | error("duplicate transfer name")
-    transfer_source(named)
+/* Expand a list of endpoints under a keyword into independently sampled, ordered lanes. */
+fun rv_transfers(endpoints :: Map = {}, ~& extra :: Map):
+  def named = MutableMap{}
+  /* Check before insertion so a scalar map entry cannot hide an array lane. */
+  fun put(name :: String, port :: ReadyValidEndpoint):
+    when named.has_key(name) | error("duplicate transfer name: " ++ name)
+    named[name] := port
+  for ((name :: String, endpoint) in endpoints): put(name, endpoint)
+  for ((key, endpoint) in extra):
+    def base = to_string(key)
+    if endpoint is_a List
+    | for (port in endpoint, i in 0..endpoint.length()): put(indexed_key(base, i), port)
+    | put(base, endpoint)
+  transfer_source(named.snapshot())
 
 /* Sample each named endpoint independently on valid && ready. Infer physical direction and
    payload type from the elaboration; do not suppress reset edges or merge concurrent transfers. */

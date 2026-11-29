@@ -3,7 +3,7 @@
 
 (require rackunit racket/match "composition-checks.rkt" "stall-replay.rhm" "clear-both-broadcast.rhdl"
          (only-in "../../../examples/formal/broadcast.rspl" Broadcast)
-         (only-in "../../../rspecl/broadcast.rspl" broadcast_contract)
+         (only-in "../../../rspecl/contracts/broadcast.rspl" broadcast_contract)
          (only-in "../../../examples/formal/queued-fork.rspl" QueuedFork)
          (only-in "../../../examples/formal/atomic-fork.rspl" AtomicFork)
          (only-in "../../../examples/formal/shift-queue.rspl" ShiftQueue)
@@ -27,16 +27,16 @@
   (define z (bv 0 2))
   (define (edge state take incoming l lw r rw)
     (transaction-step seal view state
-      (hash "rst" #f "take" take "incoming" incoming "pop_l" l "out_l" lw "pop_r" r "out_r" rw)))
+      (hash "rst" #f "take" take "incoming" incoming "pop[0]" l "out[0]" lw "pop[1]" r "out[1]" rw)))
 
-  (test-case "left delivery clears owed_l and leaves owed_r live under the old public keys"
+  (test-case "lane zero delivery clears only owed[0] and leaves owed[1] live"
     (define word (bv 3 2))
     (define-values (accepted full) (edge empty #t word #f z #f z))
     (define-values (delivered split) (edge full #f z #t word #f z))
     (check-true (and accepted delivered))
-    (check-equal? (hash-ref split "owed_l") (hash-ref empty "owed_l"))
-    (check-equal? (hash-ref split "owed_r") (hash-ref full "owed_r"))
-    (check-not-equal? (hash-ref split "owed_r") (hash-ref empty "owed_r")))
+    (check-equal? (hash-ref split "owed[0]") (hash-ref empty "owed[0]"))
+    (check-equal? (hash-ref split "owed[1]") (hash-ref full "owed[1]"))
+    (check-not-equal? (hash-ref split "owed[1]") (hash-ref empty "owed[1]")))
 
   (for ([left-first? '(#t #f)])
     (test-case (format "recipient left-first=~a: no lost, duplicate, or overwritten word" left-first?)
@@ -110,8 +110,8 @@
       (define (step history take in recipients word)
         (define batch
           (for/fold ([batch (hash "rst" #f "take" take "incoming" in)]) ([i (in-range n)])
-            (hash-set (hash-set batch (string->immutable-string (format "pop_~a" i)) (and (member i recipients) #t))
-                      (string->immutable-string (format "out_~a" i)) word)))
+            (hash-set (hash-set batch (string->immutable-string (format "pop[~a]" i)) (and (member i recipients) #t))
+                      (string->immutable-string (format "out[~a]" i)) word)))
         (transaction-step s v history batch))
       (define-values (installed full) (step (spec-initial-state (spec_snapshot m)) #t a '() a))
       (for ([last-lane (in-range n)])
@@ -127,25 +127,25 @@
       (if (= n 1)
           (check-replay top v '((#t #f 0 #f) (#f #t 0 #f) (#f #t 1 #f) (#f #t 1 #t) (#f #f 0 #t))
                         (list (hash "reset" #t) (hash "accepted" 0) (hash)
-                              (hash "accepted" 1 "lane0" 0) (hash "lane0" 1)))
+                              (hash "accepted" 1 "delivery[0]" 0) (hash "delivery[0]" 1)))
           ;; Lane 2 drains first, then 0. Only 1 still owns A when B replaces it.
           (check-replay top v '((#t #f 0 #t #t #t) (#f #t 1 #f #f #f)
                                 (#f #t 129 #f #f #t) (#f #t 129 #t #f #t) (#f #t 129 #t #t #t)
                                 (#f #f 0 #f #t #t) (#f #f 0 #t #t #t) (#f #f 0 #t #t #t))
-                        (list (hash "reset" #t) (hash "accepted" 1) (hash "lane2" 1) (hash "lane0" 1)
-                              (hash "lane1" 1 "accepted" 129) (hash "lane1" 129 "lane2" 129)
-                              (hash "lane0" 129) (hash))))))
+                        (list (hash "reset" #t) (hash "accepted" 1) (hash "delivery[2]" 1) (hash "delivery[0]" 1)
+                              (hash "delivery[1]" 1 "accepted" 129) (hash "delivery[1]" 129 "delivery[2]" 129)
+                              (hash "delivery[0]" 129) (hash))))))
 
   (test-case "replay: stalled right retires A as B arrives; clear-both instead loses A"
     (define prefix '((#t #t 3 #t #t) (#f #t 1 #f #f) (#f #t 2 #f #f)
                      (#f #t 2 #t #f) (#f #t 2 #f #t)))
     (define trace (append prefix '((#f #f 0 #f #f) (#f #f 0 #f #t) (#f #f 0 #t #f))))
-    (define expected (list (hash "reset" #t) (hash "accepted" 1) (hash) (hash "left" 1)
-                           (hash "accepted" 2 "right" 1) (hash) (hash "right" 2) (hash "left" 2)))
+    (define expected (list (hash "reset" #t) (hash "accepted" 1) (hash) (hash "delivery[0]" 1)
+                           (hash "accepted" 2 "delivery[1]" 1) (hash) (hash "delivery[1]" 2) (hash "delivery[0]" 2)))
     (check-replay good_top view trace expected)
     (define bad (replay bad_top view prefix))
     (check-equal? (drop-right bad 1) (for/list ([events (take expected 4)]) (list events '())))
-    (check-equal? (last bad) (list (hash "accepted" 2) '("right-space"))))
+    (check-equal? (last bad) (list (hash "accepted" 2) '("space-1"))))
 
   (define queued-view (QueuedFork queued_top #:transaction_view #t))
   (for ([n '(1 3)] [w '(1 8)] [data '(1 129)])
@@ -157,7 +157,7 @@
                            (for/list ([i lanes]) (list* #f #f 0 (for/list ([j (in-range n)]) (= i j))))
                            (list (list* #f #f 0 (make-list n #t)))))
       (define events (append (list (hash "reset" #t) (hash "accepted" data))
-                             (for/list ([i lanes]) (hash (format "lane~a" i) data))
+                             (for/list ([i lanes]) (hash (format "delivery[~a]" i) data))
                              (list (hash))))
       (check-equal? (replay top (QueuedFork top #:transaction_view #t) rows)
                     (for/list ([e events]) (list e '())))))
@@ -172,8 +172,8 @@
 
   (for ([left-first? '(#t #f)])
     (test-case (format "same broadcast contract, different admission edge; left first: ~a" left-first?)
-      (define first (if left-first? "left" "right"))
-      (define last (if left-first? "right" "left"))
+      (define first (if left-first? "delivery[0]" "delivery[1]"))
+      (define last (if left-first? "delivery[1]" "delivery[0]"))
       ;; Offer B continuously through the final retirement of A and the following stalled edge.
       (define rows (list '(#t #f 0 #f #f) '(#f #t 0 #f #f)
                          (list #f #t 3 left-first? (not left-first?))

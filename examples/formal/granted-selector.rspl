@@ -26,7 +26,8 @@ spec for rtl.RoutedSelector:
 
 /* The selector captures whenever either enable is high; reset suppresses capture. */
 fun selector_events(read :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt = 2):
-  capture_sample(read, output, const(Bool, #true), "enable_a", "enable_b", w)
+  capture_sample(read, output, const(Bool, #true),
+                 sample_pin(read, enable_a, Bool), sample_pin(read, enable_b, Bool), w)
 
 spec for rtl.RegisteredLaneSelector:
   specialize w = word_a.type.width ~default: 2

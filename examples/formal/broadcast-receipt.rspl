@@ -3,30 +3,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "broadcast-receipt.rhdl" as rtl
-import lib("rspecl/broadcast.rspl") open
+import lib("rspecl/contracts/broadcast.rspl") open
 import lib("rhodium/formal/spec.rhm").Observed
 
 /* Sample the real receipt even during reset: masking it would hide a spurious pulse. */
 fun receipt_samples(transfers :: Function.of_arity(2)):
   def deliveries = broadcast_events(transfers)
   fun (read :: Function, output :: Function):
-    deliveries(read, output) ++ {"pulse": Observed(const(Bool, #true), output("receipt", Bool))}
+    deliveries(read, output) ++ event_map(~pulse: Observed(const(Bool, #true), sample_pin(output, receipt, Bool)))
 
 spec for rtl.BroadcastReceipt:
-  let lanes = BroadcastLanes(egress)
-  let due = history_family(lanes.names.map(fun (name): name ++ "_due"))
-  events transfers = lanes.transfers(ingress)
+  events transfers = rv_transfers(~accepted: ingress, ~delivery: egress)
   monitor:
     sample receipt_samples(transfers)
-    publish [reset, accepted, pulse] ++ lanes.delivery
+    publish [reset, accepted, pulse, delivery[0..n]]
     batch rst = present(reset)
     batch take = present(accepted)
     batch pulse = present(pulse)
-    state owed[due]: Bool initially #false
+    state owed[n]: Bool initially #false
     def mutable live = const(Bool, #false)
     def mutable finished = const(Bool, #true)
     for (i in 0..n):
-      batch pop(lanes.pop[i]) = present(lanes.delivery[i])
+      batch pop = present(delivery[i])
       live := live || owed[i]
       finished := finished && (!owed[i] || pop)
       next owed[i] = !rst && (take || (owed[i] && !pop))
@@ -35,7 +33,7 @@ spec for rtl.BroadcastReceipt:
     child fanout: broadcast_contract
     // Each physical bookkeeping bit describes one public child history.
     for (i in 0..n):
-      history pending from fanout[lanes.owed[i]]: Seq(ingress.bits.type, 1)
+      history pending from fanout.owed[i]: Seq(ingress.bits.type, 1)
       local bit(rtl.due_site(i)): Bool
-      relate (due[i]) = !empty(pending)
-      invariant (lanes.names[i] ++ "_matches") = bool_equal(bit, !empty(pending))
+      relate owed[i] = !empty(pending)
+      invariant ("matches-" ++ to_string(i)) = bool_equal(bit, !empty(pending))

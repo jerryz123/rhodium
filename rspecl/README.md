@@ -8,6 +8,8 @@ from a Rhodium circuit. A spec takes its ports and parameters from the RTL
 declaration but defines its own behavior. **Simulating** it tells you what
 the spec says about one input trace. **Proving** it checks the RTL against the
 contract and returns evidence another module can use. Only proof needs Rosette.
+Import reusable protocol monitors from [`rspecl/contracts/`](contracts/);
+the generic proof driver lives at [`rspecl/runner.rkt`](runner.rkt).
 For contributors, see [Developing the formal engine](../rhodium/formal/DEVELOPING.md).
 
 ## Write and run a leaf
@@ -95,7 +97,7 @@ Use `select` on sampled conditions, `bool_equal` on logical predicates (not
 `front`, `tail`, `append`, or `seq_concat` on sequences. Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `batch` / `guarantee` example, and the
-[ordinary FIFO helper](fifo.rspl) for a sequence monitor that different modules reuse.
+[ordinary FIFO helper](contracts/fifo.rspl) for a sequence monitor that different modules reuse.
 
 In a monitor, `sample` selects the pin sampler and `publish` names the events
 also exposed by the cycle model. `present(e)` tests for an event;
@@ -128,7 +130,7 @@ also samples stalled offers without publishing them as deliveries. This form
 requires an elaborated top, including when requesting a transaction view.
 
 Inside a sampler, a loop can bind an indexed event to an actual pin:
-`event (grants[i]) = #true when pin(ingress[i].ready)`. The index selects
+`event grant[i] = #true when pin(ingress[i].ready)`. The index selects
 both the event reference and the physical port at elaboration. Static and
 indexed events share one name space; duplicate labels are rejected.
 The [Arbiter spec](../examples/formal/arbiter.rspl) samples requests and
@@ -141,47 +143,58 @@ The reader supplies the direction and the last argument supplies the expected
 sort; binding the monitor checks both against the RTL. The
 [ordered-retirement monitor](../examples/formal/ordered-retirement.rspl) uses
 this form so the ROB and its logger share the same completion pin mapping.
+Return observations from ordinary helpers with `event_map(~retired: observation)`.
+The keyword names the event; its existing value and presence condition are unchanged.
+When a shared contract receives a map of elaborated endpoints instead of a
+reader, `port_ref(ports, ingress)` looks up the endpoint by its declared RTL
+name. It does not sample a value.
 
 For independent ready/valid handshakes, name the endpoints directly:
 
 ```rhombus
-events transfers = rv_transfers(~accepted: ingress, ~left: egress[0], ~right: egress[1])
+events transfers = rv_transfers(~accepted: ingress, ~delivery: egress)
 ```
 
-Use `sample transfers` and `publish [accepted, left, right]` inside the monitor.
+Use `sample transfers` and `publish [accepted, delivery[0..n]]` inside the monitor.
 The keywords name events; the endpoint expressions use ordinary lexical bindings.
 A list of identifiers in `publish` names sampler fields, not local variables.
 Unknown or duplicate names are rejected when the monitor binds its sampler.
 Helpers can still pass a string-keyed map to `rv_transfers` or a computed list
 of strings to `publish`. Both forms produce the same public event names.
+A computed endpoint map and static endpoints can be combined in one call:
+`rv_transfers(outputs, ~accepted: ingress)`. Duplicate names are rejected.
 
-For parameterized ports, declare trace labels once with `event_family(names)`
-and public state keys with `history_family(names)`. Both return lists in the
-supplied order and reject empty or duplicate labels. Use an event reference
-as an `rv_transfers` map key, in `present` or `payload`, or after a static
-publish list: `publish [reset, accepted] ++ lanes.delivery`. Use a history
-family to declare state (`state owed[lanes.owed]: ...`) and to read a sealed
-child's public cell (`history pending from fanout[lanes.owed[i]]: ...`).
-Event and history references are not interchangeable.
-The [broadcast contract](broadcast.rspl) binds both families to the elaborated
-egress array; the two-output specialization keeps the trace labels `left` and
-`right` without making consumers special-case lane count.
+For a port list, the keyword is the family name: the three-output form above
+samples `delivery[0]`, `delivery[1]`, and `delivery[2]`. There are no special
+two-lane aliases. The publication range `0..n` is end-exclusive and preserves
+numeric lane order. Both events and state use the same zero-based spelling:
+
+```rhombus
+state owed[n]: Seq(word, 1) initially []
+for (i in 0..n):
+  batch pop = present(delivery[i])
+  batch out: word = payload(delivery[i]) when pop
+```
+
+Here `pop` and `out` are lexical bindings within each iteration; their monitor
+input keys are `pop[i]` and `out[i]` with the same concrete index. Use
+`owed[i]` in expressions, `relate owed[i] = ...` in the refinement, and
+`history pending from fanout.owed[i]: ...` to read a sealed child's cell.
+All references are checked against the actual specialized schema.
 
 Each event carries its own endpoint's
 payload exactly when its valid and ready are both high. Pin direction and payload
-type come from the elaborated ports; use `rv_pins("valid", "ready", "data")`
-for three scalar pins. There is no implicit reset or choice of winner. Even a
+type come from the elaborated ports. For three scalar pins use
+`rv_ports(valid, ready, data)`, in that order. The descriptor is checked on
+each boundary where it is bound. There is no implicit reset or choice of winner. Even a
 one-sided transfer remains visible. The [atomic fork](../examples/formal/atomic-fork.rspl)
-uses [`DeliveryLanes(egress)`](delivery.rspl) to bind these events, then checks
+uses `rv_transfers(~accepted: ingress, ~delivery: egress)` to bind these events, then checks
 that they occur together and carry the accepted word. This sampler reads no
 reset pin and tracks no outstanding copies. For FIFO-style reset, accepted and retired events use
-`ready_valid_events`; add [`fifo_monitor`](fifo.rspl) to promise ordering and a bound.
-For a buffered broadcast, construct `lanes = BroadcastLanes(egress)` and bind
-`events transfers = lanes.transfers(ingress)` to sample the input and every
-output. Pass the same lanes and reader to
-[`broadcast_monitor(lanes, width, transfers)`](broadcast.rspl). It samples
-the `reset` input and tracks which recipients still need the old word.
-Outside the two-output specialization, delivery labels are `lane0`, `lane1`, and so on.
+`ready_valid_events`; add [`fifo_monitor`](contracts/fifo.rspl) to promise ordering and a bound.
+For a buffered broadcast, pass the same reader and output count to
+[`broadcast_monitor(n, width, transfers)`](contracts/broadcast.rspl). It samples
+the reset input and tracks which recipients still need the old word.
 The last recipient may take that word on the edge accepting its replacement;
 the monitor promises neither when a recipient is ready nor that it ever retires.
 Compare [Broadcast](../examples/formal/broadcast.rspl), which can accept on that
@@ -205,8 +218,9 @@ Proof hints say **how to check** the contract; they cannot grant it:
   steps, as in [QueuePair](../examples/formal/queue-pair.rspl). Use `forward`
   when the obligation is that a wrapper preserves a child's event batch.
   For a repeated child, `children (sites): ChildSpec` declares one checked
-  occurrence per name. Inside a refinement loop, `history h from (site, field): T`
-  reads that occurrence's public history; `local bit(name): Bool` reads a parent
+  occurrence per name. `history h from (site).q: T` reads public cell `q`
+  on the selected occurrence; inside a loop use `(site, field)` when the
+  history reference also varies. `local bit(name): Bool` reads a parent
   register. Neither construct grants access to a child's registers.
 - An alternate monitor can use `under` to retain a declaration's input
   **assumptions**, not its guarantees. See [GatedCapture](../examples/formal/gated-capture.rspl).
@@ -243,7 +257,7 @@ contract has no proof recipe, so its seal must be supplied.
 A parent can also name an implementation-independent contract, as in
 `child fanout: broadcast_contract` in [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).
 The caller supplies the seal for the RTL at `fanout`; the parent does not
-import the implementation's spec. [`shared_contract(build)`](broadcast.rspl)
+import the implementation's spec. [`shared_contract(build)`](contracts/broadcast.rspl)
 calls `build(groups, sample)` with the occurrence's ready/valid groups
 (including indexed arrays) and a function that binds an event source to its
 directional pins. The builder returns a public monitor, not a proof recipe.
@@ -254,7 +268,7 @@ sampling, initial history, verdicts and updates. Matching event names is not
 enough. It does not search for an implementation or prove monitor implication.
 
 The [series spec](../examples/formal/queue-pair-series.rspl) uses
-[`fifo_contract(capacity, width, source)`](fifo.rspl) to require capacities
+[`fifo_contract(capacity, width, source)`](contracts/fifo.rspl) to require capacities
 `2 * front_depth` and `2 * back_depth` (two and four words by default). It passes the ready/valid event
 *source*, not the parent's sampled events: the same pin names are read separately
 on each child. The parent joins the downstream history followed by the upstream

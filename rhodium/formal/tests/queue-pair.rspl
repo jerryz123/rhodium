@@ -3,13 +3,13 @@
 
 import "shift-queue-fixture.rhdl" as rtl
 import lib("examples/formal/queue-pair-series.rhdl") as series
-import lib("rspecl/fifo.rspl") open
+import lib("rspecl/contracts/fifo.rspl") open
 import lib("examples/formal/shift-queue.rspl").ShiftQueue
 import lib("examples/formal/queue-pair.rspl").QueuePair
 export QueuePair
 
 fun pair_events(reset):
-  ready_valid_events(reset, rv_pins("offer", "ready", "data"), rv_pins("valid", "consume", "head"))
+  ready_valid_events(reset, rv_ports(offer, ready, data), rv_ports(valid, consume, head))
 
 spec for rtl.FaultyQueuePair:
   events pair_events(reset)
@@ -39,7 +39,7 @@ export reversed_series wrong_capacity_series
 // A well-typed but false claim: the environment's consume is not an ingress offer.
 fun crossed_pair(top):
   spec for rtl.QueuePair:
-    events ready_valid_events(reset, rv_pins("consume", "ready", "data"), rv_pins("valid", "offer", "head"))
+    events ready_valid_events(reset, rv_ports(consume, ready, data), rv_ports(valid, offer, head))
   QueuePair(top, ~event_view: #true)
 export crossed_pair
 

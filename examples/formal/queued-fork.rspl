@@ -5,17 +5,16 @@
 import "queued-fork.rhdl" as rtl
 import "atomic-fork.rspl".AtomicFork
 import "shift-queue.rspl".ShiftQueue
-import lib("rspecl/broadcast.rspl") open
+import lib("rspecl/contracts/broadcast.rspl") open
 
 spec for rtl.QueuedFork:
-  let lanes = BroadcastLanes(egress)
-  events transfers = lanes.transfers(ingress)
+  events transfers = rv_transfers(~accepted: ingress, ~delivery: egress)
   let sites = for List (i in 0..n): rtl.queue_site(i)
-  transactions broadcast_monitor(lanes, width, transfers)
+  transactions broadcast_monitor(n, width, transfers)
   refinement:
     child fork: AtomicFork
     children (sites): ShiftQueue
     // A recipient owns the outstanding copy in its own queue, not a sibling's copy.
     for (site in sites, i in 0..n):
-      history copy from (site, "q"): Seq(ingress.bits.type, 1)
-      relate (lanes.owed[i]) = copy
+      history copy from (site).q: Seq(ingress.bits.type, 1)
+      relate owed[i] = copy

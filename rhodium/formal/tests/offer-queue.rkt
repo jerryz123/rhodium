@@ -17,6 +17,16 @@
 (module+ test
   (define view (OfferQueue good_top #:transaction_view #t))
   (define seal (prove-design good_top OfferQueue))
+  (test-case "event names and payloads distinguish handoff readiness from output retirement"
+    (define (events rst put handoff valid drain)
+      (define pins (hash "reset" rst "update.valid" put "update.bits" 0 "handoff_ready" handoff
+                         "egress.valid" valid "egress.ready" drain "egress.bits" 3))
+      (for/hash ([(k v) (sample_events view pins)]) (values k v)))
+    (check-equal? (events #f #t #t #t #f) (hash "install" 0 "ready" #t))
+    (check-equal? (events #f #f #f #t #t) (hash "retire" 3))
+    (check-equal? (events #f #f #f #f #t) (hash))
+    (check-equal? (events #f #t #t #t #t) (hash "install" 0 "ready" #t "retire" 3))
+    (check-equal? (events #t #t #t #t #t) (hash "reset" #t)))
   (test-case "handoff of A with installation of B: only A then B may retire without another update"
     (define-values (_ monitor _i _o) (transaction_parts view))
     (define-symbolic* a b first second (bitvector 2))

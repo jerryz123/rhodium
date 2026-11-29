@@ -23,40 +23,29 @@ def pair_top = elaborate(pairs.QueuePair(1)).top
 // A raw sampler neither hides reset cycles nor equates its input and output handshakes.
 def raw_pair = rv_transfers({"arrived": rv_pins("offer", "ready", "data"),
                              "departed": rv_pins("valid", "consume", "head")})(pair_top)
-def keyword_pair = rv_transfers(~arrived: rv_pins("offer", "ready", "data"),
-                                ~departed: rv_pins("valid", "consume", "head"))(pair_top)
-def deliveries = event_family(["arrived", "departed"])
-def histories = history_family(["arrived", "departed"])
-def offer_pins = rv_pins("offer", "ready", "data")
-def head_pins = rv_pins("valid", "consume", "head")
-def indexed_pair = rv_transfers({deliveries[0]: offer_pins, deliveries[1]: head_pins})(pair_top)
+def keyword_pair = rv_transfers(~arrived: rv_ports(offer, ready, data),
+                                ~departed: rv_ports(valid, consume, head))(pair_top)
+def offer_pins = rv_ports(offer, ready, data)
+def head_pins = rv_ports(valid, consume, head)
 check:
-  spec_snapshot(indexed_pair.sampler) ~is spec_snapshot(keyword_pair.sampler)
-  event_family(["left", "left"]) ~throws "duplicate family name"
-  history_family([""]) ~throws "empty or duplicate family name"
-  rv_transfers({deliveries[0]: offer_pins, "arrived": offer_pins}) ~throws "duplicate transfer name"
-  rv_transfers({histories[0]: offer_pins}) ~throws "EventRef"
-check:
-  block:
-    spec for sync.Echo:
-      state held[deliveries]: Bool initially #false
-      observe echo = payload
-    Echo(elaborate(sync.Echo(1)).top)
-  ~throws "HistoryRef"
+  spec_snapshot(rv_transfers({"arrived": offer_pins}, ~departed: head_pins)(pair_top).sampler) ~is spec_snapshot(raw_pair.sampler)
+  rv_transfers({"arrived": offer_pins}, ~arrived: head_pins) ~throws "duplicate transfer name"
+  rv_transfers({"delivery[0]": offer_pins}, ~delivery: [head_pins]) ~throws "duplicate transfer name"
+  rv_transfers(~delivery: [offer_pins, head_pins])(pair_top).sampler.events.keys().sort() ~is ["delivery[0]", "delivery[1]"]
 def one_sided = {"offer": #true, "ready": #false, "data": 3, "valid": #true, "consume": #true, "head": 0}
 check:
   spec_snapshot(keyword_pair.sampler) ~is spec_snapshot(raw_pair.sampler)
   step_spec(raw_pair.sampler, {}, one_sided).events ~is {"departed": 0}
   step_spec(raw_pair.sampler, {}, one_sided ++ {"ready": #true}).events ~is {"arrived": 3, "departed": 0}
-  rv_transfers({"wrong_direction": rv_pins("offer", "consume", "data")})(pair_top) ~throws "invalid valid/ready/payload"
-  rv_transfers({"wrong_control": rv_pins("data", "ready", "offer")})(pair_top) ~throws "invalid valid/ready/payload"
+  rv_transfers({"wrong_direction": rv_ports(offer, consume, data)})(pair_top) ~throws "invalid valid/ready/payload"
+  rv_transfers({"wrong_control": rv_ports(data, ready, offer)})(pair_top) ~throws "invalid valid/ready/payload"
 def tx = rob_specs.TwoTagROB(~transaction_view: #true)
 def values(_, ref_monitor, _, _) = transaction_parts(tx)
 
 // Agreement is on the event definition, not just the batch name and sort.
 fun misbound_retirement():
   monitor:
-    sample fun (read, _write): {"retired": Observed(read("retire.ready", Bool))}
+    sample fun (read, _write): {"retired": Observed(sample_pin(read, retire.ready, Bool))}
     publish []
     batch retire = present(retired)
     guarantee "other" = #true
@@ -70,7 +59,7 @@ check:
   block:
     spec for rtl.ParamProbe:
       monitor:
-        sample fun (_read, write): {"value": Observed(write("bad", Bool))}
+        sample fun (_read, write): {"value": Observed(sample_pin(write, bad, Bool))}
         publish []
         batch sampled = present(value)
         state flag: Bool initially #true
@@ -82,7 +71,23 @@ check:
     ParamProbe(~transaction_view: #true)
   ~throws "undeclared or mistyped spec reference: output.bad"
 
-fun one_event(_read, write): {"item": Observed(write("bad", Bool))}
+fun one_event(_read, write): {"item": Observed(sample_pin(write, bad, Bool))}
+
+// Publication is numeric (including lanes 10 and 11), not hash or lexical order.
+fun lane_view(n, selected):
+  spec for pairs.QueuePair:
+    def ports = for List (i in 0..12): head_pins
+    events transfers = rv_transfers(~item: ports)
+    monitor:
+      sample transfers
+      publish [item[0..n]]
+      batch picked = present(item[selected])
+      guarantee "ok" = #true
+  QueuePair(pair_top, ~transaction_view: #true)
+check:
+  lane_view(12, 11).cycle_names ~is for List (i in 0..12): "item[" ++ to_string(i) ++ "]"
+  lane_view(13, 0) ~throws "unknown published transaction event: item[12]"
+  lane_view(12, 12) ~throws "unknown sampled event: item[12]"
 
 // Even a never-present event must resolve its payload against the physical boundary.
 check:
@@ -126,23 +131,23 @@ check:
   block:
     spec for rtl.ParamProbe:
       events raw from pin:
-        event item = #true
-        for (ref in event_family(["item"])):
-          event (ref) = pin(bad)
+        event item[0] = #true
+        for (i in 0..1):
+          event item[i] = pin(bad)
       monitor:
         sample raw
         publish []
         guarantee "ok" = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
-  ~throws "duplicate spec declaration: item"
+  ~throws "duplicate spec declaration: item[0]"
 
 // A loop-only sampler must actually declare an event at this specialization.
 check:
   block:
     spec for rtl.ParamProbe:
       events raw from pin:
-        for (ref in event_family([])):
-          event (ref) = pin(bad)
+        for (i in 0..0):
+          event item[i] = pin(bad)
       monitor:
         sample raw
         publish []
@@ -172,18 +177,17 @@ fun repeated_goals(labels):
       guarantee (label) = #true
 
 // Indexed updates read the same old state, including when another lane is updated first.
-fun shifted_flags(keys):
+fun shifted_flags(n):
   monitor:
     sample one_event
     publish []
-    state flags[keys]: Bool initially #false
-    for (i in 0..keys.length()):
+    state flags[n]: Bool initially #false
+    for (i in 0..n):
       next flags[i] = if i == 0 | #true | flags[i - 1]
     guarantee "ok" = #true
-def values(_, shift, _, _) = transaction_parts(shifted_flags(["a", "b"]))
+def values(_, shift, _, _) = transaction_parts(shifted_flags(2))
 check:
-  shifted_flags(["same", "same"]) ~throws "duplicate spec declaration: same"
-  step_spec(shift, shift.initial, {}).next_state ~is {"a": #true, "b": #false}
+  step_spec(shift, shift.initial, {}).next_state ~is {"flags[0]": #true, "flags[1]": #false}
 check:
   repeated_goals([]) ~throws "expected nonempty guarantees"
   repeated_goals(["allowed"]) ~throws "allowed is reserved"
@@ -298,7 +302,7 @@ check:
 def probe_monitor:
   spec for rtl.ParamProbe:
     monitor:
-      sample fun (_read, write): {"sample": Observed(write("bad", Bool))}
+      sample fun (_read, write): {"sample": Observed(sample_pin(write, bad, Bool))}
       publish ["sample"]
       batch (take, value): Bool
       state q: Seq(Bool, 1) initially []
@@ -431,26 +435,26 @@ for (rst in flags):
 check:
   block:
     spec for pairs.QueuePair:
-      events ready_valid_events(reset, rv_pins("ready", "offer", "data"), rv_pins("valid", "consume", "head"))
+      events ready_valid_events(reset, rv_ports(ready, offer, data), rv_ports(valid, consume, head))
     QueuePair(pair_top, ~event_view: #true)
   ~throws "wrong FIFO pin name or direction"
 check:
   block:
     spec for pairs.QueuePair:
-      events ready_valid_events(reset, rv_pins("offer", "ready", "data"), rv_pins("valid", "offer", "head"))
+      events ready_valid_events(reset, rv_ports(offer, ready, data), rv_ports(valid, offer, head))
     QueuePair(pair_top, ~event_view: #true)
   ~throws "distinct scalar handshake pins"
 check:
   block:
     spec for pairs.QueuePair:
-      events ready_valid_events(reset, rv_pins("data", "ready", "offer"), rv_pins("valid", "consume", "head"))
+      events ready_valid_events(reset, rv_ports(data, ready, offer), rv_ports(valid, consume, head))
     QueuePair(pair_top, ~event_view: #true)
   ~throws "equal-width FIFO payload pins"
 check:
   block:
     spec for pairs.QueuePair:
       observe ready = offer
-      events ready_valid_events(reset, rv_pins("offer", "ready", "data"), rv_pins("valid", "consume", "head"))
+      events ready_valid_events(reset, rv_ports(offer, ready, data), rv_ports(valid, consume, head))
     QueuePair(pair_top, ~event_view: #true)
   ~throws "undeclared or mistyped spec reference"
 

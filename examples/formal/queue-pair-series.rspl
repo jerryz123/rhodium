@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "queue-pair-series.rhdl" as rtl
-import lib("rspecl/fifo.rspl") open
+import lib("rspecl/contracts/fifo.rspl") open
 
 spec for rtl.QueuePairSeries:
   // Each QueuePair contains two queues of its declared depth.
   def front_capacity = 2 * front_depth
   def back_capacity = 2 * back_depth
-  def handshakes = ready_valid_events(reset, rv_pins("offer", "ready", "data"), rv_pins("valid", "consume", "head"))
+  def handshakes = ready_valid_events(reset, rv_ports(offer, ready, data), rv_ports(valid, consume, head))
   events transfers = handshakes
   // Only the two outer handshakes count here. Moving a word between the pairs neither adds nor removes a word.
   transactions fifo_monitor(front_capacity + back_capacity, data.type.width, transfers)

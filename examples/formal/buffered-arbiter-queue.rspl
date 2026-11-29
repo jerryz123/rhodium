@@ -5,7 +5,7 @@
 import "buffered-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
 import "shift-queue.rspl".ShiftQueue
-import lib("rspecl/fifo.rspl").fifo_monitor
+import lib("rspecl/contracts/fifo.rspl").fifo_monitor
 
 spec for rtl.BufferedArbiterQueue:
   let word = ingress[0].bits.type

@@ -10,7 +10,7 @@ fun fifo_monitor(capacity :: PosInt, width :: PosInt, sampler :: Function.of_ari
   def word = Bits(width)
   monitor:
     sample sampler
-    publish ["reset", "accepted", "retired"]
+    publish [reset, accepted, retired]
     batch reset = present(reset)
     batch push = present(accepted)
     batch in: word = payload(accepted) when push

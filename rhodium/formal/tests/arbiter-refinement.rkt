@@ -21,8 +21,8 @@
   (define data (hash-ref ports "egress.bits"))
   (values (hash "egress.valid" (observation #t valid) "ingress[0].ready" (observation #t r0) "ingress[1].ready" (observation #t r1)
                 "egress.bits" (observation valid data) "chosen" (observation valid (hash-ref ports "chosen")))
-          (hash "in0" (observation (&& (hash-ref in "ingress[0].valid") r0) (hash-ref in "ingress[0].bits"))
-                "in1" (observation (&& (hash-ref in "ingress[1].valid") r1) (hash-ref in "ingress[1].bits"))
+          (hash "accepted[0]" (observation (&& (hash-ref in "ingress[0].valid") r0) (hash-ref in "ingress[0].bits"))
+                "accepted[1]" (observation (&& (hash-ref in "ingress[1].valid") r1) (hash-ref in "ingress[1].bits"))
                 "out" (observation (&& valid (hash-ref in "egress.ready")) data))))
 
 (define (observe rtl inputs) (views (unpack-pins out_layout (transition_step_outputs rtl)) inputs))
@@ -39,10 +39,10 @@
 (define verified-arbiter
   (begin
     (prove 'one-accepted-source
-           (&& (! (&& (transfer "in0") (transfer "in1")))
-               (equal? (transfer "out") (|| (transfer "in0") (transfer "in1")))
-               (=> (transfer "in0") (bveq (word "in0") (word "out")))
-               (=> (transfer "in1") (bveq (word "in1") (word "out")))))
+           (&& (! (&& (transfer "accepted[0]") (transfer "accepted[1]")))
+               (equal? (transfer "out") (|| (transfer "accepted[0]") (transfer "accepted[1]")))
+               (=> (transfer "accepted[0]") (bveq (word "accepted[0]") (word "out")))
+               (=> (transfer "accepted[1]") (bveq (word "accepted[1]") (word "out")))))
     (prove-leaf arbiter_definition arbiter_spec interface_prefixes views)))
 
 (module+ test
@@ -55,14 +55,14 @@
                        "ingress[1].valid" #t "ingress[1].ready" #f
                        "ingress[2].valid" #f "ingress[2].ready" #t))
     (define (events p) (for/hash ([(k v) (sample_events view p)]) (values k v)))
-    (check-equal? (events pins) (hash "ready" #t "a" #t "b" #t "ga" #t "grant2" #t))
+    (check-equal? (events pins) (hash "ready" #t "request[0]" #t "request[1]" #t "grant[0]" #t "grant[2]" #t))
     (define-values (_ verdict) (replay_sample view #f pins))
     (check-false (hash-ref verdict "grant-2"))
     (check-false (hash-ref verdict "exclusive"))
     (check-false (hash-ref verdict "allowed"))
     (check-equal? (events (hash-set* pins "ingress[0].valid" #f "ingress[0].ready" #f
                                      "ingress[1].ready" #t "ingress[2].valid" #t "ingress[2].ready" #f))
-                  (hash "ready" #t "b" #t "gb" #t "request2" #t)))
+                  (hash "ready" #t "request[1]" #t "grant[1]" #t "request[2]" #t)))
   (test-case "the generic runner rejects the reversed RTL, not just its different declaration name"
     ;; Bind the genuine spec once. The two DUTs have the same physical signature;
     ;; the runner must still sample the implementation it was asked to prove.
@@ -88,7 +88,7 @@
     (define v (flag "egress.valid"))
     (define o (hash "ingress[0].ready" (flag "ingress[0].ready") "ingress[1].ready" (flag "ingress[1].ready") "egress.valid" v))
     (list (if v (hash-set* o "egress.bits" (hash-ref p "egress.bits") "chosen" (hash-ref p "chosen")) o)
-          (for/hash ([k '("in0" "in1" "out")]
+          (for/hash ([k '("accepted[0]" "accepted[1]" "out")]
                      [fire (list (and (hash-ref s "ingress[0].valid") (flag "ingress[0].ready"))
                                  (and (hash-ref s "ingress[1].valid") (flag "ingress[1].ready")) (and v (hash-ref s "egress.ready")))]
                      [w (list (hash-ref s "ingress[0].bits") (hash-ref s "ingress[1].bits") (hash-ref p "egress.bits"))] #:when fire)
@@ -101,7 +101,7 @@
 
   (test-case "a stalled low-priority offer can be superseded before the first transfer"
     (for ([s (list (sample #f 2 #t 1 #f) (sample #t 2 #t 1 #f) (sample #t 2 #t 1 #t))]
-          [chosen '(1 0 0)] [data '(1 2 2)] [events (list (hash) (hash) (hash "in0" 2 "out" 2))])
+          [chosen '(1 0 0)] [data '(1 2 2)] [events (list (hash) (hash) (hash "accepted[0]" 2 "out" 2))])
       (match-define (list o ev) (concrete-rtl correct s))
       (check-equal? (list o ev) (concrete-spec s))
       (check-equal? (list (hash-ref o "chosen") (hash-ref o "egress.bits") ev) (list chosen data events))))
@@ -121,8 +121,8 @@
     (match-define (list wrong ew) (concrete-rtl faulty s))
     (check-equal? (concrete-rtl correct s) (list good eg))
     (check-equal? (list (hash-ref good "chosen") (hash-ref wrong "chosen")) '(0 1))
-    (check-equal? eg (hash "in0" (hash-ref s "ingress[0].bits") "out" (hash-ref s "ingress[0].bits")))
-    (check-equal? ew (hash "in1" (hash-ref s "ingress[1].bits") "out" (hash-ref s "ingress[1].bits")))
+    (check-equal? eg (hash "accepted[0]" (hash-ref s "ingress[0].bits") "out" (hash-ref s "ingress[0].bits")))
+    (check-equal? ew (hash "accepted[1]" (hash-ref s "ingress[1].bits") "out" (hash-ref s "ingress[1].bits")))
     (check-not-equal? (hash-ref eg "out") (hash-ref ew "out")))
 
   (test-case "clockless sample requires exact names and widths"

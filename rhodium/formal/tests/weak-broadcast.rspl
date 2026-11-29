@@ -8,7 +8,7 @@ import lib("rhodium/formal/spec.rhm") as ir
 // predicate wherever the monitor uses it, including its combined verdict and update guards.
 fun weaker_view(view):
   def model = view.monitor
-  def checked = model.outputs["left-delivery"].value
+  def checked = model.outputs["delivery-0"].value
   fun weaken(expr):
     if expr === checked | const(Bool, #true) | expr with (args = expr.args.map(weaken))
   def outputs = for Map ((key, field) in model.outputs):

@@ -9,12 +9,13 @@ import lib("rhodium/formal/spec.rhm").Observed
 
 /* Read only parent pins. The transferred word is checked at retirement, not copied from the handoff. */
 fun samples(read :: Function, output :: Function, w :: PosInt):
-  def rst = read("reset", Bool)
+  def rst = sample_pin(read, reset, Bool)
   def flag = const(Bool, #true)
-  {"reset": Observed(flag, rst),
-   "install": Observed(read("update.bits", Bits(w)), !rst && read("update.valid", Bool)),
-   "ready": Observed(flag, !rst && output("handoff_ready", Bool)),
-   "retire": Observed(output("egress.bits", Bits(w)), !rst && output("egress.valid", Bool) && read("egress.ready", Bool))}
+  def retiring = !rst && sample_pin(output, egress.valid, Bool) && sample_pin(read, egress.ready, Bool)
+  event_map(~reset: Observed(flag, rst),
+            ~install: Observed(sample_pin(read, update.bits, Bits(w)), !rst && sample_pin(read, update.valid, Bool)),
+            ~ready: Observed(flag, !rst && sample_pin(output, handoff_ready, Bool)),
+            ~retire: Observed(sample_pin(output, egress.bits, Bits(w)), retiring))
 
 spec for rtl.OfferQueue:
   specialize w = update.bits.type.width ~default: 2

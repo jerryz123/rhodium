@@ -32,7 +32,7 @@ procedure, evidence type, or knowledge of a grandchild to obtain a proof.
 
 | Finding in the current implementation | Destination |
 |---|---|
-| FIFO specs explicitly apply the [RSPECL monitor](../../rspecl/fifo.rspl) to a named event reader. The [passive view](fifo-view.rhm) samples pins for replay and the independent handwritten proofs; it contains no behavior or refinement relation. | Keep protocol semantics in ordinary helpers and relate child histories by name. The language does not infer a FIFO contract from a handshake. |
+| FIFO specs explicitly apply the [RSPECL monitor](../../rspecl/contracts/fifo.rspl) to a named event reader. The [passive view](fifo-view.rhm) samples pins for replay and the independent handwritten proofs; it contains no behavior or refinement relation. | Keep protocol semantics in ordinary helpers and relate child histories by name. The language does not infer a FIFO contract from a handshake. |
 | [QueuePair](../../examples/formal/queue-pair.rspl) and [QueuePairSeries](../../examples/formal/queue-pair-series.rspl) express ordering and transfer transport in RSPECL. The handwritten oracles call [FIFO-specific issuers](refinement.rkt) directly, outside generic certification. | The parent's private `refinement:` names child occurrences and projects their public histories. Use the actual RTL handoff in induction, not an assumed internal event. Keep exact-driver checks in independent structural tests. |
 | [ShiftQueue](../../examples/formal/shift-queue.rspl) owns both its RTL-to-cycle and cycle-to-monitor relations. Its [handwritten oracle](tests/shift-queue-induction.rkt) is independent. | Use this split when porting other leaves: register encodings and physical observation rules belong in checked spec hints, not the runner. Keep coverage, fault injection and replay in tests. |
 | [TwoTagROB](../../examples/formal/two-tag-rob.rspl) derives its tag order from typed child history; the [logged parent](../../examples/formal/logged-two-tag-rob.rspl) consumes public retirement history. The [stall spec](../../examples/formal/stalled-offer.rspl) declares its supplier and forwarding occurrence. | Keep implementation invariants and wiring roles in RSPECL. Use proofs on actual pins to discharge requirements; neither declaring a supplier nor matching a port shape is evidence. |
@@ -49,7 +49,7 @@ treat a matching batch schema as proof that two monitors agree.
 ### Migration order and exit tests
 
 1. **FIFO behavior in RSPECL (complete).** The
-   [ordinary helper](../../rspecl/fifo.rspl) accepts a capacity, word width
+   [ordinary helper](../../rspecl/contracts/fifo.rspl) accepts a capacity, word width
    and event sampler. Its [equivalence proof](tests/fifo-monitor-equivalence.rkt)
    compares arbitrary batches for two-bit words at capacities 2, 4 and 6:
    the verdicts agree, accepted batches produce equal live contents, and
@@ -116,7 +116,7 @@ treat a matching batch schema as proof that two monitors agree.
    Its [regression](tests/atomic-fork.rkt) distinguishes a one-sided transfer
    from a simultaneous transfer with only the third output's high bit corrupted.
    The [Broadcast proof](../../examples/formal/prove-broadcast.rhm) uses a
-   [parameterized monitor](../../rspecl/broadcast.rspl) that tracks one owed copy per
+   [parameterized monitor](../../rspecl/contracts/broadcast.rspl) that tracks one owed copy per
    recipient, checked at (1,1), (2,2), and (3,8). Only the leaf refinement reads the
    pending mask and payload. [QueuedFork](../../examples/formal/prove-queued-fork.rhm)
    proves the same monitor from AtomicFork and one queue contract per recipient. The two

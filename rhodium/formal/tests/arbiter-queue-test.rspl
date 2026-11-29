@@ -11,7 +11,7 @@ import:
   lib("flow/shift-queue.rhdl") as fifo_rtl
   lib("flow/arbiter.rhdl") as arb_rtl
   lib("rhodium/frontend/foundation.rhm").Bits as RtlBits
-  lib("rspecl/fifo.rspl").fifo_monitor
+  lib("rspecl/contracts/fifo.rspl").fifo_monitor
   "spec-helper.rhm".both as conjunction
   lib("rhodium/frontend/foundation.rhm").elaborate
   lib("rhodium/core/signature.rhm").signature_equal
@@ -44,11 +44,13 @@ check:
 def parent = ArbiterQueue(rtl.mixed)
 def wide_top = elaborate(design.ArbiterQueue(4, ~depth: 3)).top
 def wide = ArbiterQueue(wide_top)
+def lane_widths = for List (lane in 0..2): port_ref(wide.inputs, ingress[lane].bits).width
 check:
   signature_equal(module_signature(rtl.mixed), module_signature(rtl.wrong_lane)) ~is #true
   signature_equal(module_signature(wide_top), module_signature(rtl.mixed)) ~is #false
-  wide.inputs["ingress[0].bits"].width ~is 4
-  wide.outputs["egress.bits"].value.type.width ~is 4
+  lane_widths ~is [4, 4]
+  port_ref(wide.outputs, egress.bits).value.type.width ~is 4
+  port_ref(wide.inputs, ingress[2].bits) ~throws "ingress[2].bits"
   parent.inputs.has_key("clock") ~is #false
 
 // These are contracts of the library declarations, not of a same-shaped test wrapper.
@@ -152,7 +154,7 @@ check:
 check:
   block:
     spec for fifo_rtl.ShiftQueue:
-      events ready_valid_events(reset, ingress, rv_pins("egress.valid", "egress.ready", "mask"))
+      events ready_valid_events(reset, ingress, rv_ports(egress.valid, egress.ready, mask))
     ShiftQueue(tapped, ~event_view: #true)
   ~throws "expected a physical scalar port"
 check:

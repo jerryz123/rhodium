@@ -5,17 +5,8 @@
 import lib("rhodium/frontend/layers/memory.rhm").index_width
 import lib("flow/arbiter.rhdl") as rtl
 
-/* Keep the original public grant names for the two-lane interface. */
-fun request_name(i :: Nat): cond | i == 0: "a" | i == 1: "b" | ~else: "request" ++ to_string(i)
-
-/* Distinguish actual grant pins from corresponding requests in the public event batch. */
-fun grant_name(i :: Nat): cond | i == 0: "ga" | i == 1: "gb" | ~else: "grant" ++ to_string(i)
-
 spec for rtl.Arbiter:
   def count = ingress.length()
-  def requests = event_family(for List (i in 0..count): request_name(i))
-  def grants = event_family(for List (i in 0..count): grant_name(i))
-  def accepted = event_family(for List (i in 0..count): "in" ++ to_string(i))
   def mutable valid = const(Bool, #false)
   def mutable data = ingress[0].bits
   def index = Bits(index_width(count))
@@ -25,7 +16,7 @@ spec for rtl.Arbiter:
     def first = !valid && lane.valid
     def take = egress.ready && first
     observe ingress[i].ready = take
-    event (accepted[i]) = lane.bits when take
+    event accepted[i] = lane.bits when take
     data := select(first, lane.bits, data)
     winner := select(first, const(index, i), winner)
     valid := valid || lane.valid
@@ -38,8 +29,8 @@ spec for rtl.Arbiter:
   events samples from pin:
     event ready = #true when pin(egress.ready)
     for (i in 0..count):
-      event (requests[i]) = #true when pin(ingress[i].valid)
-      event (grants[i]) = #true when pin(ingress[i].ready)
+      event request[i] = #true when pin(ingress[i].valid)
+      event grant[i] = #true when pin(ingress[i].ready)
   monitor:
     sample samples
     publish []
@@ -48,8 +39,8 @@ spec for rtl.Arbiter:
     def mutable granted = const(Bool, #false)
     def mutable exclusive = const(Bool, #true)
     for (i in 0..count):
-      batch req(request_name(i)) = present(requests[i])
-      batch grant(grant_name(i)) = present(grants[i])
+      batch req = present(request[i])
+      batch grant = present(grant[i])
       def label = cond | i == 0: "first-grant" | i == 1: "second-grant" | ~else: "grant-" ++ to_string(i)
       guarantee (label) = bool_equal(grant, ready && !requested && req)
       exclusive := exclusive && !(granted && grant)
@@ -63,7 +54,7 @@ spec for rtl.Arbiter:
     for (i in 0..count):
       pin grant from ingress[i].ready
       care ingress[i].ready = #true
-      event (accepted[i]) = ingress[i].bits when ingress[i].valid && grant
+      event accepted[i] = ingress[i].bits when ingress[i].valid && grant
     care egress.valid = #true
     care egress.bits = offered
     care chosen = offered
@@ -73,20 +64,17 @@ spec for rtl.Arbiter:
 def transfer_contract:
   spec for rtl.Arbiter:
     let word = ingress[0].bits.type
-    def names = for List (i in 0..n): "lane" ++ to_string(i)
-    def transfers_by_lane = event_family(names)
-    def lanes = for Map (event in transfers_by_lane, port in ingress): values(event, port)
-    events transfers = rv_transfers(lanes ++ {"sent": egress})
+    events transfers = rv_transfers(~lane: ingress, ~sent: egress)
     monitor:
       sample transfers
       publish []
       batch send = present(sent)
       batch sent_word: word = payload(sent) when send
       def mutable admitted = const(Bool, #false)
-      for (name in names, i in 0..n):
-        batch take("take" ++ to_string(i)) = present(transfers_by_lane[i])
-        batch incoming(request_name(i) ++ "_word"): word = payload(transfers_by_lane[i]) when take
-        def label = cond | i == 0: "forward-lane-zero" | i == 1: "forward-lane-one" | ~else: "forward-" ++ name
+      for (i in 0..n):
+        batch take = present(lane[i])
+        batch incoming: word = payload(lane[i]) when take
+        def label = cond | i == 0: "forward-lane-zero" | i == 1: "forward-lane-one" | ~else: "forward-lane" ++ to_string(i)
         guarantee (label) = bits_equal(incoming, sent_word) when take
         admitted := admitted || take
       guarantee "conserve-transfer" = bool_equal(send, admitted)

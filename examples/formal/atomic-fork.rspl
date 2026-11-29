@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("flow/atomic-fork.rhdl") as rtl
-import lib("rspecl/delivery.rspl").DeliveryLanes
 
 /* An empty set of peers is ready: a one-output fork simply forwards valid. */
 fun all_ready_except(lanes :: List.of(Endpoint), excluded :: maybe(Nat)):
@@ -19,20 +18,19 @@ spec for rtl.AtomicFork:
     observe egress[i].valid = offered
     observe egress[i].bits = ingress.bits when offered
 
-  def lanes = DeliveryLanes(egress)
-  events transfers = lanes.transfers(ingress)
+  events transfers = rv_transfers(~accepted: ingress, ~delivery: egress)
   monitor:
     sample transfers
-    publish [accepted] ++ lanes.delivery
+    publish [accepted, delivery[0..n]]
     batch take = present(accepted)
     batch incoming: ingress.bits.type = payload(accepted) when take
     // Each handshake is sampled separately. Agreement is a guarantee, not an assumption.
     def mutable together = const(Bool, #true)
-    for (event in lanes.delivery, name in lanes.names):
-      batch sent("send_" ++ name) = present(event)
-      batch word(name ++ "_word"): ingress.bits.type = payload(event) when sent
+    for (i in 0..n):
+      batch sent = present(delivery[i])
+      batch word: ingress.bits.type = payload(delivery[i]) when sent
       together := together && bool_equal(take, sent)
-      guarantee (name ++ "-payload") = bits_equal(incoming, word) when take && sent
+      guarantee ("payload-" ++ to_string(i)) = bits_equal(incoming, word) when take && sent
     guarantee "atomic-transfer" = together
 
   rtl_refinement:

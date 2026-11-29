@@ -689,7 +689,7 @@ transfer. Retirement checks the **old** head, so a full FIFO can replace one
 word in a joint batch, but an empty FIFO cannot retire a new arrival. These
 are permitted observations, not predictions of ready, valid, or progress.
 
-For an RSPECL transaction view, [`rspecl/fifo.rspl`](../../rspecl/fifo.rspl)
+For an RSPECL transaction view, [`rspecl/contracts/fifo.rspl`](../../rspecl/contracts/fifo.rspl)
 exports `fifo_monitor(capacity, width, sampler)`. Supply an ordinary two-argument
 pin sampler that returns a `reset` event and word-valued `accepted` and
 `retired` events. Presence denotes the event, so a zero word still transfers.
@@ -711,7 +711,7 @@ spec for rtl.QueuePair:
     relate q = seq_concat(downstream, upstream)
 ```
 
-In the example, `pair_events` uses two `rv_pins(valid, ready, payload)`
+In the example, `pair_events` uses two `rv_ports(valid, ready, payload)`
 descriptors. Each names three physical scalar
 ports. Their directions and types are checked against the elaborated circuit.
 An unnamed `events` clause supplies sampled events without declaring a
@@ -727,7 +727,7 @@ both transfers; otherwise both can appear in the same batch, even with a
 zero payload. The view reads the actual ready and valid pins. It does not
 drive them, certify the FIFO, or replace a cycle model.
 
-Here `fifo_monitor` (from [rspecl/fifo.rspl](../../rspecl/fifo.rspl)) is the public
+Here `fifo_monitor` (from [rspecl/contracts/fifo.rspl](../../rspecl/contracts/fifo.rspl)) is the public
 promise: ordered words of the elaborated width with at most twice the child depth outstanding
 in each reset epoch. Only the private refinement names occurrences. The runner
 follows the elaborated RTL connections and checks shared clock and reset;

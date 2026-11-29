@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("flow/shift-queue.rhdl") as rtl
-import lib("rspecl/fifo.rspl").fifo_monitor
+import lib("rspecl/contracts/fifo.rspl").fifo_monitor
 
 /* Occupied bit i qualifies payload word i; stale words do not enter the abstraction. */
 fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: PosInt):

@@ -7,13 +7,12 @@ export capture_sample capture_monitor
 
 /* Read pre-edge data only on a non-reset capture with an enabled lane. */
 fun capture_sample(read :: Function.of_arity(2), output :: Function.of_arity(2),
-                   enabled :: SpecExpr, lane_a :: String, lane_b :: String, w :: PosInt = 2):
-  def rst = read("reset", Bool)
-  def a = read(lane_a, Bool)
-  def fire = !rst && enabled && (a || read(lane_b, Bool))
-  def winner = select(a, read("word_a", Bits(w)), read("word_b", Bits(w)))
-  {"reset": Observed(const(Bool, #true), rst),
-   "captured": Observed(winner, fire), "readback": Observed(output("selected", Bits(w)), fire)}
+                   enabled :: SpecExpr, a :: SpecExpr, b :: SpecExpr, w :: PosInt = 2):
+  def rst = sample_pin(read, reset, Bool)
+  def fire = !rst && enabled && (a || b)
+  def winner = select(a, sample_pin(read, word_a, Bits(w)), sample_pin(read, word_b, Bits(w)))
+  event_map(~reset: Observed(const(Bool, #true), rst),
+            ~captured: Observed(winner, fire), ~readback: Observed(sample_pin(output, selected, Bits(w)), fire))
 
 /* Reset forgets the old word; a capture reports it before committing the new winner. */
 fun capture_monitor(sampler :: Function.of_arity(2), w :: PosInt = 2):

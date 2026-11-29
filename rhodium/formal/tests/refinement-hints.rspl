@@ -11,7 +11,7 @@ export bad_hint
 fun bad_hint(invert :: Boolean, capacity :: PosInt = 2):
   spec for rtl.TwoTagROB:
     monitor:
-      sample fun (read, _write): {"rst": Observed(const(Bool, #true), read("reset", Bool))}
+      sample fun (read, _write): {"rst": Observed(const(Bool, #true), sample_pin(read, reset, Bool))}
       publish []
       batch rst = present(rst)
       state flag: Bool initially #true

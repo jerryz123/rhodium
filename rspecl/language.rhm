@@ -17,6 +17,9 @@ export:
     except operand
   spec
   sample_pin
+  port_ref
+  rv_ports
+  event_map
   extend_leaf_transactions
   rename: monitor_view as monitor
   rename: boundary.combine_transactions as combine_transactions
@@ -25,8 +28,6 @@ export:
     rename: boundary.Endpoint as Endpoint
   rename: boundary.ready_valid_events as ready_valid_events
   rename: boundary.rv_transfers as rv_transfers
-  rename: boundary.event_family as event_family
-  rename: boundary.history_family as history_family
   rename: boundary.rv_pins as rv_pins
   rename: boundary.transaction_view as transaction_view
 
@@ -94,8 +95,10 @@ meta:
   /* In a publish list a bare name refers to the sampler, even when a local has the same name. */
   fun published_name(entry :: Syntax):
     match entry
-    | '$(id :: Identifier)': '$(field_name(id))'
-    | ~else: entry
+    | '$(id :: Identifier)[0 .. $n ...]': 'family_keys($(field_name(id)), ($n ...))'
+    | '$(id :: Identifier)[$i ...]': '[boundary.indexed_key($(field_name(id)), ($i ...))]'
+    | '$(id :: Identifier)': '[$(field_name(id))]'
+    | ~else: '[$entry]'
 
   /* Split the optional care clause without inspecting either Rhombus expression. */
   fun observation(rhs :: Syntax):
@@ -146,8 +149,7 @@ meta:
       'def $id:
          def type = $sort
          def seed = $start
-         for List (ref in ($names :: List)):
-           def key = boundary.history_key(ref)
+         for List (key in family_keys($(field_name(id)), $names)):
            $(add_state('key', 'type'))
            $(add_initial('key', 'seed'))
            ir.state_ref(key, type)'
@@ -155,6 +157,10 @@ meta:
     fun update(ref :: Syntax, rhs :: Syntax):
       add_update('state_key($ref)', 'operand($rhs)')
     values(declare, update, states, initial, updates)
+
+/* Enumerate the canonical keys in lane order for declaration and publication. */
+fun family_keys(base :: String, count :: Nat):
+  for List (i in 0..count): boundary.indexed_key(base, i)
 
 /* Only references to declared state can name a simultaneous next-state assignment. */
 fun state_key(ref :: SpecExpr):
@@ -254,16 +260,37 @@ expr.macro 'monitor_view: $line; ...':
   def values(add_goal, all_goals) = iterated_fields("guarantees", model_clause)
   def values(declare_family, update, all_states, all_initial, all_updates) = state_families(model_clause)
   def mutable loop_goals = #false
+  /* Sample an index once; the local batch binding and the source event share that index, not a name. */
+  fun indexed_batch(id :: Syntax, event :: Syntax, index :: Syntax, sort :: Syntax,
+                    gate :: maybe(Syntax), repeated :: Boolean):
+    def key = Syntax.make_temp_id("batch_key")
+    def source = Syntax.make_temp_id("event_key")
+    def t = Syntax.make_temp_id("batch_sort")
+    def binding = if gate | 'boundary.Payload($source, $(gate) . datum)' | 'boundary.Presence($source)'
+    def i = Syntax.make_temp_id("lane")
+    def dest = if repeated | 'boundary.indexed_key($(field_name(id)), $i)' | '$(field_name(id))'
+    'def $id:
+       def $i :: Nat = $index
+       def $key = $dest
+       def $source = boundary.indexed_key($(field_name(event)), $i)
+       def $t = $sort
+       $(add_input(key, t))
+       $(add_binding(key, binding))
+       ir.input_ref($key, $t)'
   /* Give generated batch fields stable external names while keeping their expression bindings lexical. */
   fun monitor_line(line :: Syntax):
     match line
     | 'next $(id :: Identifier)[$i ...] = $rhs ...': update('$id[$i ...]', '($rhs ...)')
+    | 'batch $(id :: Identifier) = present($(event :: Identifier)[$i ...])':
+        indexed_batch(id, event, '($i ...)', 'Bool', #false, #true)
+    | 'batch $(id :: Identifier): $sort ... = payload($(event :: Identifier)[$i ...]) when $(gate :: Identifier)':
+        indexed_batch(id, event, '($i ...)', '($sort ...)', gate, #true)
     | 'batch $(id :: Identifier)($key ...) = present($event ...)':
         def k = Syntax.make_temp_id("batch_key")
         'def $id:
            def $k = ($key ...)
            $(add_input(k, 'Bool'))
-           $(add_binding(k, 'boundary.Presence(boundary.event_key($event ...))'))
+           $(add_binding(k, 'boundary.Presence(($event ...))'))
            ir.input_ref($k, Bool)'
     | 'batch $(id :: Identifier)($key ...): $sort ... = payload($event ...) when $(gate :: Identifier)':
         def k = Syntax.make_temp_id("batch_key")
@@ -272,7 +299,7 @@ expr.macro 'monitor_view: $line; ...':
            def $k = ($key ...)
            def $t = ($sort ...)
            $(add_input(k, t))
-           $(add_binding(k, 'boundary.Payload(boundary.event_key($event ...), $(gate) . datum)'))
+           $(add_binding(k, 'boundary.Payload(($event ...), $(gate) . datum)'))
            ir.input_ref($k, $t)'
     | 'guarantee ($label ...) = $rhs ...':
         loop_goals := #true
@@ -292,6 +319,10 @@ expr.macro 'monitor_view: $line; ...':
     | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
         model_clause(declare_family(id, '($names ...)', '($t ...)', '($v ...)'))
     | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, monitor_line))
+    | 'batch $(n :: Identifier) = present($(e :: Identifier)[$i ...])':
+        model_clause(indexed_batch(n, e, '($i ...)', 'Bool', #false, #false))
+    | 'batch $(n :: Identifier): $t ... = payload($(e :: Identifier)[$i ...]) when $(gate :: Identifier)':
+        model_clause(indexed_batch(n, e, '($i ...)', '($t ...)', gate, #false))
     | 'batch $(n :: Identifier) = present($(e :: Identifier))':
         batch(n, 'Bool', clause)
         bindings[field_name(n)] := 'boundary.Presence($(field_name(e)))'
@@ -314,10 +345,10 @@ expr.macro 'monitor_view: $line; ...':
     | 'sample $s ...': record(attachment, "sample", '($s ...)', clause)
     | 'publish [$(entry :: Group), ...] ++ $family ...':
         let [key, ...] = [entry, ...].map(published_name)
-        record(attachment, "publish", '[$key, ...] ++ ($family ...)', clause)
+        record(attachment, "publish", 'List.append(& [$key, ...]) ++ ($family ...)', clause)
     | 'publish [$(entry :: Group), ...]':
         let [key, ...] = [entry, ...].map(published_name)
-        record(attachment, "publish", '[$key, ...]', clause)
+        record(attachment, "publish", 'List.append(& [$key, ...])', clause)
     | 'publish $names ...': record(attachment, "publish", '($names ...)', clause)
     | 'assume $rest ...': syntax_meta.error("a monitor judges batches with guarantees, not assumptions", clause)
     | ~else: model_clause(clause)
@@ -331,7 +362,7 @@ expr.macro 'monitor_view: $line; ...':
      ...
      boundary.transaction_view(monitor_model($(all_inputs(inputs)), $(all_states(states)), $(all_initial(initial)),
                                              $(all_goals(guarantees)), $(all_updates(updates))),
-                               ($(attachment["publish"])).map(boundary.event_key), $(attachment["sample"]), ~bindings: $(all_bindings(bindings)))'
+                               $(attachment["publish"]), $(attachment["sample"]), ~bindings: $(all_bindings(bindings)))'
 
 /* Lower implementation-state hints and separate pin-dependent obligations to ordinary spec IR. */
 expr.macro 'refined_view($view, $parent, $defer): $line; ...':
@@ -353,12 +384,18 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
   /* Read named histories and local registers at the checked cut, not from a child's RTL. */
   fun projected(line :: Syntax):
     match line
+    | 'history $(id :: Identifier) from $(site :: Identifier) . $(field :: Identifier)[$i ...]: $t ...':
+        projected('history $id from $site[boundary.indexed_key($(field_name(field)), ($i ...))]: $t ...')
+    | 'relate $(field :: Identifier)[$i ...] = $rhs ...':
+        projected('relate (boundary.indexed_key($(field_name(field)), ($i ...))) = $rhs ...')
+    | 'history $(id :: Identifier) from ($site ...) . $(field :: Identifier): $t ...':
+        projected('history $id from ($site ..., $(field_name(field))): $t ...')
     | 'history $(id :: Identifier) from $(site :: Identifier)[$field ...]: $t ...':
         unless cuts.has_key(field_name(site)) | syntax_meta.error("history must name the declared child", site)
         projected('history $id from ($(field_name(site)), $field ...): $t ...')
     | 'history $(id :: Identifier) from ($site ..., $field ...): $t ...':
         'def $id:
-           def key = "history." ++ ($site ...) ++ "." ++ boundary.history_key($field ...)
+           def key = "history." ++ ($site ...) ++ "." ++ ($field ...)
            def sort = ($t ...)
            $(add_source('key', 'sort'))
            ir.input_ref(key, sort)'
@@ -368,7 +405,7 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
            def sort = ($t ...)
            $(add_source('field', 'sort'))
            ir.input_ref(field, sort)'
-    | 'relate ($key ...) = $rhs ...': add_relation('boundary.history_key($key ...)', observation('$rhs ...'))
+    | 'relate ($key ...) = $rhs ...': add_relation('($key ...)', observation('$rhs ...'))
     | 'invariant ($key ...) = $rhs ...': add_invariant('($key ...)', 'ir.Observed(operand($rhs ...))')
     | ~else: line
   /* Namespace IR references by provenance; author expressions use ordinary lexical bindings. */
@@ -392,12 +429,16 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
         unless cuts.has_key(site) | syntax_meta.error("forward_batch must name a declared child", child)
         when site in forwarded | syntax_meta.error("duplicate forwarded batch", child)
         forwarded := forwarded ++ [site]
+    | 'history $(n :: Identifier) from $(child :: Identifier) . $(field :: Identifier)[$i ...]: $t ...': emit(projected(clause))
+    | 'relate $(field :: Identifier)[$i ...] = $rhs ...': emit(projected(clause))
     | 'history $(n :: Identifier) from $(child :: Identifier) . $(field :: Identifier): $t ...':
         unless cuts.has_key(field_name(child)) | syntax_meta.error("history must name the declared child", child)
         def k = "history." ++ field_name(child) ++ "." ++ field_name(field)
         def t = record(sources, k, '($t ...)', clause)
         emit('def $n = ir.input_ref($k, $t)')
     | 'history $(n :: Identifier) from $(child :: Identifier)[$field ...]: $t ...':
+        emit(projected(clause))
+    | 'history $(n :: Identifier) from ($site ...) . $(field :: Identifier): $t ...':
         emit(projected(clause))
     | 'local ($(n :: Identifier), ...): $t ...':
         for (id in [n, ...]): source(id, '($t ...)', "local", sources, clause)
@@ -452,11 +493,13 @@ expr.macro 'cycle_relation($cycle): $line; ...':
   /* Project each named public field using the old cycle history. */
   fun project(line :: Syntax):
     match line
-    | 'relate ($key ...) = $rhs ...': add_relation('boundary.history_key($key ...)', observation('$rhs ...'))
+    | 'relate $(id :: Identifier)[$i ...] = $rhs ...': project('relate (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
+    | 'relate ($key ...) = $rhs ...': add_relation('($key ...)', observation('$rhs ...'))
     | ~else: line
   for (clause in [line, ...]):
     match clause
     | 'for ($(args :: Group), ...): $items; ...': emit(elaboration_loop(clause, project))
+    | 'relate $(id :: Identifier)[$i ...] = $rhs ...': emit(project(clause))
     | 'relate $(n :: Identifier) = $rhs ...': record(relations, field_name(n), observation('$rhs ...'), clause)
     | 'invariant $(n :: Identifier) = $rhs ...':
         record(invariants, field_name(n), 'ir.Observed(operand($rhs ...))', clause)
@@ -493,8 +536,10 @@ expr.macro 'rtl_relation($cycle, $ports, $sync): $line; ...':
   /* Repeated reads of the same physical pin are harmless; each read must resolve on this boundary. */
   fun physical_line(line :: Syntax):
     match line
-    | 'event ($key ...) = $rhs ...': add_transfer('boundary.event_key($key ...)', observation('$rhs ...'))
-    | 'relate ($key ...) = $rhs ...': add_relation('boundary.history_key($key ...)', 'ir.Observed(operand($rhs ...))')
+    | 'event $(id :: Identifier)[$i ...] = $rhs ...': physical_line('event (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
+    | 'relate $(id :: Identifier)[$i ...] = $rhs ...': physical_line('relate (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
+    | 'event ($key ...) = $rhs ...': add_transfer('($key ...)', observation('$rhs ...'))
+    | 'relate ($key ...) = $rhs ...': add_relation('($key ...)', 'ir.Observed(operand($rhs ...))')
     | 'pin $(id :: Identifier) from $path ...':
         unless reads
         | block:
@@ -508,6 +553,8 @@ expr.macro 'rtl_relation($cycle, $ports, $sync): $line; ...':
   for (line in [line, ...]):
     match line
     | 'for ($(args :: Group), ...): $items; ...': emit(elaboration_loop(line, physical_line))
+    | 'event $(id :: Identifier)[$i ...] = $rhs ...': emit(physical_line(line))
+    | 'relate $(id :: Identifier)[$i ...] = $rhs ...': emit(physical_line(line))
     | 'register $(n :: Identifier): $t ...':
         def key = field_name(n)
         def sort = record(regs, key, '($t ...)', line)
@@ -543,9 +590,10 @@ expr.macro 'physical_sampler($access): $line; ...':
   /* Preserve loop bindings and reject collisions even between a family and a static event. */
   fun physical_line(clause :: Syntax):
     match clause
+    | 'event $(id :: Identifier)[$i ...] = $rhs ...': physical_line('event (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
     | 'event ($key ...) = $rhs ...':
         generated := #true
-        add_event('boundary.event_key($key ...)', observation('$rhs ...'))
+        add_event('($key ...)', observation('$rhs ...'))
     | 'state $rest ...': syntax_meta.error("physical event samplers are stateless", clause)
     | 'next $rest ...': syntax_meta.error("physical event samplers are stateless", clause)
     | ~else: clause
@@ -581,6 +629,18 @@ defn.macro 'bind_physical_accessor $access($read)':
    the same directional reader used to check the contract against an elaborated boundary. */
 expr.macro 'sample_pin($reader, $path ..., $sort ...)':
   '$reader($(iterated_path('$path ...')), ($sort ...))'
+
+/* Look up a lexical port path in the supplied elaborated endpoint or sort map. */
+expr.macro 'port_ref($ports ..., $path ...)':
+  '($ports ...)[$(iterated_path('$path ...'))]'
+
+/* Declare a relocatable scalar handshake; binding checks the three pins on the actual boundary. */
+expr.macro 'rv_ports($valid ..., $ready ..., $payload ...)':
+  'boundary.rv_pins($(iterated_path('$valid ...')), $(iterated_path('$ready ...')), $(iterated_path('$payload ...')))'
+
+/* Give an ordinary detached sampler named observations, without modifying presence or payload. */
+fun event_map(~& fields :: Map):
+  for Map ((key, value :: ir.Observed) in fields): values(to_string(key), value)
 
 /* Compile a circuit-bound body to typed IR; evaluate each clause at its original lexical site. */
 defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ...) ($arr, ...): $line; ...':
@@ -624,9 +684,10 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   /* Ordinary expressions stay local; either emitted events or outputs require full cycle checking. */
   fun cycle_line(line :: Syntax):
     match line
+    | 'event $(id :: Identifier)[$i ...] = $rhs ...': cycle_line('event (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
     | 'event ($key ...) = $rhs ...':
         iterates_observations := #true
-        add_event('boundary.event_key($key ...)', observation('$rhs ...'))
+        add_event('($key ...)', observation('$rhs ...'))
     | 'next $(id :: Identifier)[$i ...] = $rhs ...': update('$id[$i ...]', '($rhs ...)')
     | 'observe $path ... = $rhs ...':
         iterates_observations := #true
@@ -660,6 +721,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
     | 'ignore $n ...': ignored := ignored ++ [field_name('$n ...')]
     | 'observe $n ... = $v ...': record(outputs, field_name('$n ...'), observation('$v ...'), clause)
     | 'output $n ... = $v ...': record(outputs, field_name('$n ...'), observation('$v ...'), clause)
+    | 'event $(id :: Identifier)[$i ...] = $rhs ...': model_clause(cycle_line(clause))
     | 'event $n ... = $v ...': record(events, field_name('$n ...'), observation('$v ...'), clause)
     | 'events $(reader :: Identifier) from $(access :: Identifier): $entry; ...':
         named_reader(reader, 'bound.pin_events(physical_sampler($access): $entry; ...)', clause)

@@ -7,8 +7,8 @@ import lib("rhodium/formal/spec.rhm").Observed
 fun presence(flag): Observed(const(Bool, #true), flag)
 fun same(a, b): select(a, b, !b)
 fun mark_events(input, output):
-  {"reset": presence(input("reset", Bool)),
-   "mark": presence(input("mark", Bool)), "marked": presence(output("marked", Bool))}
+  {"reset": presence(sample_pin(input, reset, Bool)),
+   "mark": presence(sample_pin(input, mark, Bool)), "marked": presence(sample_pin(output, marked, Bool))}
 
 fun mark_monitor(toggle :: Boolean):
   monitor:
@@ -51,9 +51,9 @@ spec for rtl.ToggleMark:
     relate seen = seen
 
 fun pair_events(input, output):
-  {"reset": presence(input("reset", Bool)),
-   "mark_a": presence(input("mark_a", Bool)), "marked_a": presence(output("marked_a", Bool)),
-   "mark_b": presence(input("mark_b", Bool)), "marked_b": presence(output("marked_b", Bool))}
+  {"reset": presence(sample_pin(input, reset, Bool)),
+   "mark_a": presence(sample_pin(input, mark_a, Bool)), "marked_a": presence(sample_pin(output, marked_a, Bool)),
+   "mark_b": presence(sample_pin(input, mark_b, Bool)), "marked_b": presence(sample_pin(output, marked_b, Bool))}
 
 spec for rtl.ParallelMarks:
   monitor:

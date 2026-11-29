@@ -10,11 +10,13 @@ export capture_events
 
 /* Sample the public requests at the unrestricted parent boundary. */
 fun capture_events(read :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt = 2):
-  capture_sample(read, output, read("capture", Bool), "request_a", "request_b", w)
+  capture_sample(read, output, sample_pin(read, capture, Bool),
+                 sample_pin(read, request_a, Bool), sample_pin(read, request_b, Bool), w)
 
 /* At the gate only the grant pins are visible; exclusivity is a pin premise, not a batch verdict. */
 fun grant_events(read :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt = 2):
-  capture_sample(read, output, read("capture", Bool), "grant_a", "grant_b", w)
+  capture_sample(read, output, sample_pin(read, capture, Bool),
+                 sample_pin(read, grant_a, Bool), sample_pin(read, grant_b, Bool), w)
 
 spec for rtl.GatedCapture:
   specialize w = word_a.type.width ~default: 2

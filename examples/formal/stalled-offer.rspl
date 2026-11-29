@@ -10,16 +10,24 @@ import lib("rhodium/formal/spec.rhm").Observed
 /* Payload is observable whenever valid, not just on retirement; reset starts a new epoch. */
 fun offer_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr):
   def one = const(Bool, #true)
-  {"reset": Observed(one, rst), "offer": Observed(word, !rst && valid), "ready": Observed(one, !rst && ready)}
+  event_map(~reset: Observed(one, rst), ~offer: Observed(word, !rst && valid), ~ready: Observed(one, !rst && ready))
 
 /* Read a producer's grouped egress pins, including samples before any transfer. */
 fun egress_sample(read :: Function, output :: Function, w :: PosInt = 2):
-  offer_events(read("reset", Bool), output("egress.valid", Bool), read("egress.ready", Bool), output("egress.bits", Bits(w)))
+  offer_events(sample_pin(read, reset, Bool), sample_pin(output, egress.valid, Bool),
+               sample_pin(read, egress.ready, Bool), sample_pin(output, egress.bits, Bits(w)))
+
+/* Select the sink's word at the recorder boundary. */
+fun recorder_word(read :: Function, w :: PosInt): sample_pin(read, word, Bits(w))
+
+/* The enclosing wrapper exposes the same data on its payload input. */
+fun wrapper_word(read :: Function, w :: PosInt): sample_pin(read, payload, Bits(w))
 
 /* The consumer assumption samples only inputs, never its remembered output. */
-fun input_sample(word_pin :: String, w :: PosInt = 2):
+fun input_sample(read_word :: Function.of_arity(2), w :: PosInt = 2):
   fun (read :: Function, output :: Function):
-    offer_events(read("reset", Bool), read("valid", Bool), read("ready", Bool), read(word_pin, Bits(w)))
+    offer_events(sample_pin(read, reset, Bool), sample_pin(read, valid, Bool),
+                 sample_pin(read, ready, Bool), read_word(read, w))
 
 /* A stalled offer remains visible and unchanged on the very next non-reset edge, even if accepted. */
 fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
@@ -50,26 +58,28 @@ spec for queues.ShiftQueue:
 
 /* Reuse the same public requirement at matching widths, including detached oracle calls. */
 def offers = MutableMap{}
-fun input_requirement(pin :: String, width :: PosInt):
-  def key = [pin, width]
-  unless offers.has_key(key) | offers[key] := stable_offer(input_sample(pin, width), width)
+fun input_requirement(read_word :: Function.of_arity(2), width :: PosInt):
+  def key = [read_word, width]
+  unless offers.has_key(key) | offers[key] := stable_offer(input_sample(read_word, width), width)
   offers[key]
-def required_offer = input_requirement("word", 2)
-def wrapper_offer = input_requirement("payload", 2)
+def required_offer = input_requirement(recorder_word, 2)
+def wrapper_offer = input_requirement(wrapper_word, 2)
 export required_offer wrapper_offer
 
 /* The recorder output is meaningful for this theorem only when the sink actually transfers. */
 fun receipt_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr, saved :: SpecExpr):
-  offer_events(rst, valid, ready, word) ++ {"receipt": Observed(saved, !rst && valid && ready)}
+  offer_events(rst, valid, ready, word) ++ event_map(~receipt: Observed(saved, !rst && valid && ready))
 
 /* Bind the same receipt to the word input exposed by either recorder boundary. */
-fun sink_receipt(word_pin :: String, w :: PosInt = 2):
+fun sink_receipt(read_word :: Function.of_arity(2), w :: PosInt = 2):
   fun (read :: Function, output :: Function):
-    receipt_events(read("reset", Bool), read("valid", Bool), read("ready", Bool), read(word_pin, Bits(w)), output("remembered", Bits(w)))
+    receipt_events(sample_pin(read, reset, Bool), sample_pin(read, valid, Bool),
+                   sample_pin(read, ready, Bool), read_word(read, w), sample_pin(output, remembered, Bits(w)))
 
 /* Bind that same receipt to the public wrapper; valid and word now come from outputs. */
 fun wrapper_receipt(read :: Function, output :: Function, w :: PosInt = 2):
-  receipt_events(read("reset", Bool), output("valid", Bool), read("consume", Bool), output("word", Bits(w)), output("remembered", Bits(w)))
+  receipt_events(sample_pin(read, reset, Bool), sample_pin(output, valid, Bool), sample_pin(read, consume, Bool),
+                 sample_pin(output, word, Bits(w)), sample_pin(output, remembered, Bits(w)))
 
 /* Check pre-edge readback on a handshake following a stall; do not require a handshake to occur. */
 fun receipt(sampler :: Function.of_arity(2), w :: PosInt = 2):
@@ -87,8 +97,8 @@ fun receipt(sampler :: Function.of_arity(2), w :: PosInt = 2):
 
 spec for rtl.StallConsumer:
   specialize w = word.type.width ~default: 2
-  requires input_requirement("word", w)
-  transactions receipt(sink_receipt("word", w), w)
+  requires input_requirement(recorder_word, w)
+  transactions receipt(sink_receipt(recorder_word, w), w)
   refinement:
     local (tracking): Bool
     local (saved): Bits(w)
@@ -101,8 +111,8 @@ spec for rtl.StallConsumer:
 
 spec for rtl.StallConsumerWrapper:
   specialize w = payload.type.width ~default: 2
-  requires input_requirement("payload", w)
-  transactions receipt(sink_receipt("payload", w), w)
+  requires input_requirement(wrapper_word, w)
+  transactions receipt(sink_receipt(wrapper_word, w), w)
   refinement:
     forward recorder: StallConsumer
 

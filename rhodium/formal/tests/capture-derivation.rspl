@@ -116,8 +116,8 @@ spec for flow.Arbiter:
   monitor:
     sample fixture.grant_events
     publish []
-    batch ga = present(ga)
-    batch gb = present(gb)
+    batch ga = present(grant[0])
+    batch gb = present(grant[1])
     guarantee "exclusive" = !(ga && gb)
 
 // Bind only the weak arbiter above; exclusivity cannot prove which lane's word was captured.
@@ -159,24 +159,24 @@ def bad_priority:
     monitor:
       sample fixture.grant_events
       publish []
-      batch a = present(a)
-      batch b = present(b)
+      batch a = present(request[0])
+      batch b = present(request[1])
       batch ready = present(ready)
-      batch gb = present(gb)
+      batch gb = present(grant[1])
       guarantee "b-wins-contest" = !(a && b && ready) || gb
   Arbiter(~transaction_view: #true)
 export bad_priority
 
 spec for raw.HighGrant:
   monitor:
-    sample fun (_, out): {"grant": ir.Observed(const(Bool, #true), out("grant", Bool))}
+    sample fun (_, out): {"grant": ir.Observed(const(Bool, #true), sample_pin(out, grant, Bool))}
     publish []
     batch grant = present(grant)
     guarantee "always-grants" = grant
 
 spec for raw.CircularGrants:
   monitor:
-    sample fun (_, out): {"grant": ir.Observed(const(Bool, #true), out("granted", Bool))}
+    sample fun (_, out): {"grant": ir.Observed(const(Bool, #true), sample_pin(out, granted, Bool))}
     publish []
     batch grant = present(grant)
     guarantee "always-grants" = grant
@@ -188,8 +188,8 @@ spec for raw.CircularGrants:
 fun crossed_payload():
   def view = public.ArbitratedCapture(~transaction_view: #true)
   fun crossed(read, output):
-    fun word(name, sort): read((if name == "word_a" | "word_b" | name), sort)
-    public.capture_events(word, output)
+    def events = public.capture_events(read, output)
+    events ++ {"captured": ir.Observed(sample_pin(read, word_b, Bits(2)), events["captured"].care)}
   transaction_view(view.monitor, [], crossed, ~bindings: view.bindings)
 export crossed_payload
 
@@ -198,7 +198,7 @@ fun reset_readback(top):
   spec for rtl.ArbitratedCapture:
     monitor:
       sample fun (read, output):
-        {"on_reset": ir.Observed(output("selected", Bits(2)), read("reset", Bool))}
+        {"on_reset": ir.Observed(sample_pin(output, selected, Bits(2)), sample_pin(read, reset, Bool))}
       publish []
       batch reset = present(on_reset)
       batch selected: Bits(2) = payload(on_reset) when reset
@@ -209,6 +209,6 @@ export reset_readback
 // Low-level view builders must not turn a packed zero into a truthy monitor verdict.
 fun packed_verdict():
   def raw = ir.make_spec({"rst": Bool}, {}, {}, {"allowed": ir.Observed(const(Bits(1), 0))}, {}, {})
-  transaction_view(raw, [], fun (read, _): {"on_reset": ir.Observed(const(Bool, #true), read("reset", Bool))},
+  transaction_view(raw, [], fun (read, _): {"on_reset": ir.Observed(const(Bool, #true), sample_pin(read, reset, Bool))},
                    ~bindings: {"rst": Presence("on_reset")})
 export packed_verdict

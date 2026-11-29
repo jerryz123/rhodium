@@ -4,11 +4,11 @@
 
 import "queue-pair.rhdl" as rtl
 import "shift-queue.rspl".ShiftQueue
-import lib("rspecl/fifo.rspl").fifo_monitor
+import lib("rspecl/contracts/fifo.rspl").fifo_monitor
 
 /* Bind the public handshake to its scalar pins; no child timing guarantee escapes. */
 fun pair_events(reset :: SpecExpr):
-  ready_valid_events(reset, rv_pins("offer", "ready", "data"), rv_pins("valid", "consume", "head"))
+  ready_valid_events(reset, rv_ports(offer, ready, data), rv_ports(valid, consume, head))
 
 spec for rtl.QueuePair:
   events transfers = pair_events(reset)

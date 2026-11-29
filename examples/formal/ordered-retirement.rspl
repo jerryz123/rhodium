@@ -9,9 +9,9 @@ export ordered_retirement retirement_events
 fun retirement_events(input :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt = 2):
   def rst = sample_pin(input, reset, Bool)
   def take = !rst && sample_pin(output, retire.valid, Bool) && sample_pin(input, retire.ready, Bool)
-  {"reset": ir.Observed(const(Bool, #true), rst),
-   "retired": ir.Observed(sample_pin(output, retire.bits, Bool), take),
-   "retired_value": ir.Observed(sample_pin(output, retire_result, Bits(w)), take)}
+  event_map(~reset: ir.Observed(const(Bool, #true), rst),
+            ~retired: ir.Observed(sample_pin(output, retire.bits, Bool), take),
+            ~retired_value: ir.Observed(sample_pin(output, retire_result, Bits(w)), take))
 
 /* Decode one joint pre-edge sample. Only the four issued/retired fields belong to the
    cycle API; the monitor also needs reset and the two independent completion pulses. */
@@ -30,9 +30,10 @@ fun ordered_events(input :: Function.of_arity(2), output :: Function.of_arity(2)
   def values(echo_b, data_b) = completion(sample_pin(input, complete_b, Bool),
                                           sample_pin(input, complete_gen_b, Bool),
                                           sample_pin(input, result_b, word))
-  retirement_events(input, output, w) ++ {
-    "issued": ir.Observed(grant_b, grant), "issued_gen": ir.Observed(sample_pin(output, issue_gen, Bool), grant),
-    "echo_a": echo_a, "data_a": data_a, "echo_b": echo_b, "data_b": data_b}
+  def issued = event_map(~issued: ir.Observed(grant_b, grant),
+                         ~issued_gen: ir.Observed(sample_pin(output, issue_gen, Bool), grant),
+                         ~echo_a: echo_a, ~data_a: data_a, ~echo_b: echo_b, ~data_b: data_b)
+  retirement_events(input, output, w) ++ issued
 
 /* False denotes A; true denotes B. Membership comes from the live issue history,
    not a copy of the implementation's busy bits. */

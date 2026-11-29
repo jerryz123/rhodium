@@ -4,7 +4,7 @@
 
 import "gated-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
-import lib("rspecl/fifo.rspl").fifo_monitor
+import lib("rspecl/contracts/fifo.rspl").fifo_monitor
 
 /* Record accepted external words, oldest first. A full queue cannot accept on its retirement edge. */
 spec for rtl.GatedArbiterQueue:
