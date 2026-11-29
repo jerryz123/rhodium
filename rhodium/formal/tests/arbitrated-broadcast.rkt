@@ -8,7 +8,7 @@
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts interface_prefixes)
          (only-in "../../../rspecl/runner.rkt" prove-design child_definition)
          (only-in "../../../rspecl/proof.rkt" transaction-for? transaction-step)
-         "../../../examples/formal/arbitrated-broadcast.rspl" "../../../examples/formal/prove-arbitrated-broadcast.rhm")
+         "../../../examples/formal/arbitrated-broadcast.rspl" "policy-fixtures.rhm")
 
 (define (key field i) (format "~a[~a]" field i))
 

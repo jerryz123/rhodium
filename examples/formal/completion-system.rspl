@@ -1,0 +1,120 @@
+#lang rspecl
+/* Accounts for reserved response slots independently of FIFO storage and producer timing. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/completion-queue.rhdl") as flow
+import lib("rhodium/formal/spec.rhm").Observed
+import "completion-system.rhdl" as rtl
+import "queue.rspl".Queue
+import rhombus.bits as bits
+
+/* Update a reservation count on unmatched events; simultaneous acquisition and release cancel. */
+fun balance(n :: SpecExpr, acquire :: SpecExpr, release :: SpecExpr):
+  def up = const(n.type, 1)
+  def down = const(n.type, (2 ** n.type.width) - 1)
+  select(acquire, select(release, n, bits_add(n, up)), select(release, bits_add(n, down), n))
+
+/* A completion spends a prior issue, or the issue on this edge. This is safety, not eventual return. */
+fun reservation(samples :: Function, depth :: PosInt):
+  def size = Bits(bits.length(depth))
+  monitor:
+    sample samples
+    publish []
+    batch rst = present(reset)
+    batch start = present(issue)
+    batch finish = present(completion)
+    state unpaid: size initially 0 as zero
+    guarantee "reserved-completion" = !bits_equal(unpaid, zero) || start when !rst && finish
+    // Saturation never grants an extra credit and does not constrain the bridge's own issue output.
+    let grow = start && (finish || !bits_equal(unpaid, const(size, depth)))
+    next unpaid = select(rst, zero, balance(unpaid, grow, finish))
+
+/* The bridge's premise depends on just these three pins, not on its predicted ready or response data. */
+fun bridge_exchange(read :: Function, out :: Function):
+  def yes = const(Bool, #true)
+  event_map(~reset: Observed(yes, sample_pin(read, reset, Bool)),
+            ~issue: Observed(yes, sample_pin(out, issue.valid, Bool)),
+            ~completion: Observed(yes, sample_pin(read, completion.valid, Bool)))
+
+spec for rtl.CompletionProducer:
+  events exchange from pin:
+    event reset = #true when pin(reset)
+    event issue = #true when pin(issued.valid)
+    event completion = pin(completed.bits) when pin(completed.valid)
+  transactions reservation(exchange, depth)
+  refinement:
+    local (pending): Bool
+    relate unpaid = select(pending, const(Bits(bits.length(depth)), 1), const(Bits(bits.length(depth)), 0))
+
+/* Track reservations separately from completed words: a stalled valid response still owns its slot. */
+fun bridge_monitor(samples :: Function, depth :: PosInt, pipe :: Boolean, rq :: Bits, rs :: Bits):
+  def size = Bits(bits.length(depth))
+  monitor:
+    sample samples
+    publish []
+    batch rst = present(reset)
+    batch offered = present(requested)
+    batch request_word: rq = payload(requested) when offered
+    batch ready = present(admission)
+    batch issued = present(issue)
+    batch issue_word: rq = payload(issue) when issued
+    batch complete = present(completion)
+    batch result: rs = payload(completion) when complete
+    batch valid = present(response)
+    batch word: rs = payload(response) when valid
+    batch consume = present(consume)
+    state reserved: size initially 0 as zero
+    state responses: Seq(rs, depth) initially [] as cleared
+    let retire = valid && consume
+    let accept = offered && ready
+    guarantee "admission" = bool_equal(ready, !bits_equal(reserved, const(size, depth)) || (pipe && retire)) when !rst
+    guarantee "one-issue-per-request" = bool_equal(issued, accept) when !rst
+    guarantee "issue-payload" = bits_equal(issue_word, request_word) when !rst && issued
+    guarantee "response-valid" = bool_equal(valid, !empty(responses)) when !rst
+    guarantee "response-payload" = bits_equal(word, front(responses)) when !rst && valid
+    guarantee "space-for-completion" = !full(responses) || retire when !rst && complete
+    next reserved = select(rst, zero, balance(reserved, accept, retire))
+    let rest = select(retire, tail(responses), responses)
+    next responses = select(rst, cleared, select(complete, append(rest, result), rest))
+
+spec for flow.CompletionQueue:
+  events samples from pin:
+    event reset = #true when pin(reset)
+    event requested = pin(request.bits) when pin(request.valid)
+    event admission = #true when pin(request.ready)
+    event issue = pin(issue.bits) when pin(issue.valid)
+    event completion = pin(completion.bits) when pin(completion.valid)
+    event response = pin(response.bits) when pin(response.valid)
+    event consume = #true when pin(response.ready)
+  requires exchange reservation(bridge_exchange, depth)
+  transactions bridge_monitor(samples, depth, pipe, request.bits.type, completion.bits.type)
+  refinement:
+    child completed: Queue
+    def size = Bits(bits.length(depth))
+    local (outstanding): size
+    required (unpaid): size
+    history words from completed.q: Seq(completion.bits.type, depth)
+    // The inequality rules out modular wrap in the accounting equality.
+    invariant accounted = bits_ule(unpaid, outstanding) && bits_equal(outstanding, bits_add(unpaid, seq_count(words)))
+    invariant bounded = bits_ule(outstanding, const(size, depth))
+    relate reserved = outstanding
+    relate responses = words
+
+spec for rtl.CompletionSystem:
+  events samples from pin:
+    event reset = #true when pin(reset)
+    event requested = pin(request.bits) when pin(request.valid)
+    event admission = #true when pin(request.ready)
+    event issue = pin(issue.bits) when pin(issue.valid)
+    event completion = pin(completion.bits) when pin(completion.valid)
+    event response = pin(response.bits) when pin(response.valid)
+    event consume = #true when pin(response.ready)
+  transactions bridge_monitor(samples, depth, pipe, Bits(width), Bits(response_width))
+  refinement:
+    child bridge: CompletionQueue
+    child producer: CompletionProducer
+    supply bridge from producer
+    history live from bridge.reserved: Bits(bits.length(depth))
+    history words from bridge.responses: Seq(Bits(response_width), depth)
+    relate reserved = live
+    relate responses = words

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Proves one RSPECL specialization with the worktree's Racket runtime and collections.
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PLTCOLLECTS="$repo_dir:${PLTCOLLECTS:-}"
+exec "$repo_dir/tools/run-racket.sh" "$repo_dir/rspecl/prove.rkt" "$@"

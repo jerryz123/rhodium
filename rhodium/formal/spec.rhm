@@ -4,6 +4,7 @@
 
 import:
   rhombus/meta.annot
+  rhombus.bits as bits
   rhombus.bits.(<<) as <<
 
 export:
@@ -13,7 +14,7 @@ export:
   rename: same_type as spec_type_equal
   SpecBool SpecBits SpecSeq
   literal input_ref state_ref choose_if bool_not bool_and bits_equal bits_slice guard_sample
-  seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat
+  seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_ule
   Observed make_spec include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
   cycle_state_projection input_premise_snapshot
 
@@ -96,6 +97,16 @@ fun bits_equal(left :: Expr, right :: Expr):
   unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
   Expr("bits-equal", SpecBool(), [left, right])
 
+/* Add two unsigned words modulo their common width. */
+fun bits_add(left :: Expr, right :: Expr):
+  unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
+  Expr("bits-add", left.type, [left, right])
+
+/* Compare unsigned words at their declared common width. */
+fun bits_ule(left :: Expr, right :: Expr):
+  unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
+  Expr("bits-ule", SpecBool(), [left, right])
+
 /* Read width bits starting at the least-significant-bit offset of a packed word. */
 fun bits_slice(word :: Expr, offset :: Nat, width :: PosInt):
   unless word.type is_a SpecBits && offset + width <= word.type.width | error("slice outside packed word")
@@ -116,6 +127,10 @@ fun seq_empty(seq :: Expr): bool_not(seq_at_least(seq, 1))
 
 /* A legal sequence is full when its live count reaches its declared capacity. */
 fun seq_full(seq :: Expr): seq_at_least(seq, sequence_type(seq).capacity)
+
+/* Expose the live length, using just enough bits to represent the declared capacity. */
+fun seq_count(seq :: Expr):
+  Expr("count", SpecBits(bits.length(sequence_type(seq).capacity)), [seq])
 
 /* Read the oldest element; the selected execution path must be nonempty. */
 fun seq_front(seq :: Expr): Expr("front", sequence_type(seq).element, [seq])
@@ -334,6 +349,9 @@ fun evaluate(expr :: Expr, state :: Map, inputs :: Map):
   | "not": !arg(0)
   | "and": arg(0) && arg(1)
   | "bits-equal": arg(0) == arg(1)
+  | "bits-add": (arg(0) + arg(1)) mod (1 << expr.type.width)
+  | "bits-ule": arg(0) <= arg(1)
+  | "count": arg(0).length()
   | "bits-slice": (arg(0) div (1 << expr.datum)) mod (1 << expr.type.width)
   | "at-least": arg(0).length() >= expr.datum
   | "sequence-concat": arg(0) ++ arg(1)

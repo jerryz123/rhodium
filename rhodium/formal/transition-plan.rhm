@@ -52,7 +52,7 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
     occurrences.add(occ)
     for (op in mod["operations"]):
       def code :: ReadableString.to_string = op["opcode"]
-      unless supported_opcode(code) || code in {"rtl.register", "rtl.register_reset", "verif.assert"}
+      unless supported_opcode(code) || code in {"rtl.register", "rtl.register_reset", "verif.assert", "rtl.memory", "rtl.memory_write", "rtl.memory_read_async"}
       | fail(occ, op, "register transitions do not support operation " ++ code)
       when code == "rtl.instance"
       | block:
@@ -115,7 +115,7 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
           | error("malformed register arity")
           sites.add([occ, op])
   def seen = MutableSet{}
-  def registers = for PairList ([occ, op] in sites, i in 0..):
+  def flops = for PairList ([occ, op] in sites, i in 0..):
     def q = op["results"][0]
     def t = packed(occ, row(occ, "values", q)["type"], op)
     def name = occ.path ++ "." ++ op["attributes"]["name"]
@@ -126,6 +126,39 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
     Map.by(is_now){
       "name": name, "input": input, "next": "n" ++ to_string(i), "type": t,
       "module_path": occ.path, "operation_id": op["id"], "location": op["location"], "origin": op["origin"]}
+  def cells = MutableList[]
+  def banks = MutableMap{}
+  def unknowns = MutableList[]
+  /* Allocate an independent unconstrained sample for unspecified memory behavior on this edge. */
+  fun unknown(occ :: Occurrence, t :: Map):
+    def name = "u" ++ to_string(unknowns.length())
+    unknowns.add(Map.by(is_now){"name": name, "type": t})
+    add_input(occ, name, t)
+  /* Emit a packed multiplexer over enumerated constant keys. */
+  fun lookup(occ :: Occurrence, op :: Map, t :: Map, addr :: Int, fallback :: Int, choices :: PairList, keys :: PairList):
+    def id = fresh()
+    def oid = fresh()
+    add_value(id, oid, #false, t)
+    ops.add(source_op(occ, op, oid, "rtl.mux_lookup", PairList[addr, fallback, & choices],
+                      PairList[id], PairList[], Map.by(is_now){"keys": keys}))
+    id
+  for (occ in occurrences):
+    for (op in occ.mod["operations"]):
+      keep_when op["opcode"] is_now "rtl.memory"
+      def attrs = op["attributes"]
+      def t = attrs["element"]
+      def key = [occ.path, attrs["memory"]]
+      def words = for PairList (i in 0..(attrs["depth"])):
+        def name = occ.path ++ "." ++ attrs["memory"] ++ "[" ++ to_string(i) ++ "]"
+        when name in seen | error("duplicate memory cell occurrence identity")
+        seen.add(name)
+        def idx = to_string(flops.length() + cells.length())
+        def slot = Map.by(is_now){
+          "name": name, "input": "s" ++ idx, "next": "n" ++ idx, "type": t,
+          "module_path": occ.path, "operation_id": op["id"], "location": op["location"], "origin": op["origin"]}
+        cells.add(slot)
+        [slot, add_input(occ, "s" ++ idx, t)]
+      banks[key] := words
   /* Follow only the demanded driver; preallocated Q values break legal inter-instance feedback. */
   fun resolve(occ :: Occurrence, id :: Int):
     def key = [occ.path, id]
@@ -143,6 +176,11 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
               let [parent, source] = occ.bindings[id]
               resolve(parent, source)
           | "rtl.wire": resolve(occ, driver(occ, op["places"][0]))
+          | "rtl.memory_read_async":
+              def a = op["attributes"]
+              def words = banks[[occ.path, a["memory"]]]
+              lookup(occ, op, a["element"], resolve(occ, op["operands"][0]), unknown(occ, a["element"]),
+                     (for PairList (w in words): w[1]), (for PairList (i in 0..(a["depth"])): i))
           | "rtl.instance":
               def child = occ.children[op["id"]]
               def outputs = child.mod["outputs"]
@@ -177,7 +215,30 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
       assertions.add(Map.by(is_now){
         "taps": taps, "label": op["attributes"]["label"],
         "diagnostic": diagnostic(occ.mod, op, "active clocked assertion must hold", occ.path)})
-  for ([occ, op] in sites, reg in registers):
+  for (occ in occurrences):
+    for (op in occ.mod["operations"]):
+      keep_when op["opcode"] is_now "rtl.memory"
+      def a = op["attributes"]
+      def words = banks[[occ.path, a["memory"]]]
+      def writes = for List (w in occ.mod["operations"]):
+        keep_when w["opcode"] is_now "rtl.memory_write" && w["attributes"]["memory"] is_now a["memory"]
+        w
+      when writes.length() > 1 | fail(occ, op, "multiple memory writers are not supported")
+      for ([slot, q] in words, i in 0..):
+        def t = a["element"]
+        def d:
+          if writes.length() == 0
+          | q
+          | block:
+              let PairList[address, data, clock_id, enable] = writes[0]["operands"]
+              unless resolve(occ, clock_id) == clk | fail(occ, op, "memory clock does not alias the selected clock")
+              def value = resolve(occ, data)
+              def write = lookup(occ, op, t, resolve(occ, address), unknown(occ, t),
+                                 (for PairList (j in 0..(a["depth"])): if i == j | value | q),
+                                 (for PairList (j in 0..(a["depth"])): j))
+              lookup(occ, op, t, resolve(occ, enable), q, PairList[write], PairList[1])
+        add_output(occ, op, slot["next"], t, d)
+  for ([occ, op] in sites, reg in flops):
     def args = op["operands"]
     unless resolve(occ, args[0]) == clk | fail(occ, op, "register clock does not alias the selected top clock")
     def d = resolve(occ, driver(occ, op["places"][0]))
@@ -204,5 +265,6 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
   def lowered = Map.by(is_now){"top": 0, "modules": PairList[flat]}
   validate_snapshot(lowered, reject)
   Map.by(is_now){
-    "snapshot": lowered, "clock": clock, "inputs": inputs, "registers": registers,
+    "snapshot": lowered, "clock": clock, "inputs": inputs, "registers": PairList[& flops, & cells],
+    "unknowns": PairList[& unknowns],
     "outputs": outputs, "assertions": PairList[& assertions]}

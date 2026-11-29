@@ -21,6 +21,7 @@ export transaction_view check_transaction_ports transaction_parts transaction_ba
 export attach_refinement refinement_parts child_transaction child_definition checked_leaf_hints
 export combine_transactions shared_contract shared_expectation check_shared_contract
 export projection_target
+export clocked_pin_schema
 export:
   only_space annot: TransactionView
   rename: ScalarPins as rv_pins
@@ -81,6 +82,13 @@ fun interface_prefixes(top :: Module):
 /* Split directional records using their real group bindings, not a physical-port naming convention. */
 fun declared_ports(top :: Module, family :: CircuitIdentity, synchronous :: Boolean):
   sampled_boundary(top, synchronous, checked_circuit_parameters(top, family))
+
+/* Describe the complete directional physical sample for a clocked RTL induction. */
+fun clocked_pin_schema(top :: Module):
+  def ports = sampled_boundary(top, #true, {}).ports
+  /* Use the same solver-neutral sort encoding as a transaction sampler. */
+  fun schema(fields :: Map): spec_snapshot(make_spec(fields, {}, {}, {}, {}, {}))["inputs"]
+  PairList[top.name, schema(ports.inputs), schema(ports.outputs)]
 
 /* Bind physical port groups independently of a family name; only a nominal declaration supplies parameters. */
 fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):

@@ -618,7 +618,8 @@
   (define state-inputs (packed-bindings (transition_registers plan) state "state"))
   (define data-inputs (packed-bindings (hash-ref plan "inputs") inputs "inputs"))
   (define all-inputs
-    (for/fold ([result state-inputs]) ([(key value) (in-hash data-inputs)])
+    (for/fold ([result (for/fold ([r state-inputs]) ([(k v) (symbolic-transition-bindings (hash-ref plan "unknowns" '()))])
+                         (hash-set r k v))]) ([(key value) (in-hash data-inputs)])
       (hash-set result key value)))
   (define obligations (box '()))
   (define observed (interpret-top-bv (hash-ref plan "snapshot") all-inputs obligations))

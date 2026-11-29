@@ -1,0 +1,49 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import lib("flow/main.rhdl") open
+import lib("examples/formal/completion-system.rhdl").CompletionProducer
+
+sync_circuit RequestDriven(width :: PosInt, pipe :: Boolean):
+  input defer: Bool
+  interface request(Decoupled(Bits(width)), ~role: consumer)
+  interface response(Irrevocable(Bits(width)), ~role: producer)
+  interface issue(Valid(Bits(width)), ~role: producer)
+  interface completion(Valid(Bits(width)), ~role: producer)
+  inst bridge(CompletionQueue(Bits(width), Bits(width), 1, ~pipe: pipe))
+  inst producer(CompletionProducer(width))
+  producer.defer <== defer
+  request |> bridge.request
+  bridge.response |> response
+  bridge.issue |> issue
+  producer.issued.valid <== request.valid
+  producer.issued.bits <== request.bits
+  producer.completed |> bridge.completion
+  producer.completed |> completion
+
+sync_circuit ValidRelease(width :: PosInt, pipe :: Boolean):
+  interface request(Decoupled(Bits(width)), ~role: consumer)
+  interface issue(Valid(Bits(width)), ~role: producer)
+  interface completion(Valid(Bits(width)), ~role: consumer)
+  interface response(Irrevocable(Bits(width)), ~role: producer)
+  inst completed(Queue(Bits(width), 1, ~pipe: pipe))
+  completed.egress |> response
+  completion |> to_decoupled() |> completed.ingress
+  reg outstanding(~init: Bits(1)(0))
+  def has_capacity = outstanding < Bits(1)(1)
+  def room = if pipe | has_capacity ||| response.fire() | has_capacity
+  request |> gate_flow(room) |> to_valid() |> issue
+  def accepted = request.fire()
+  def queued = completed.count.zext(2)
+  def arriving = completion.valid.as_bits().zext(2)
+  assert((queued + arriving) <= (outstanding.zext(2) + accepted.as_bits().zext(2)),
+         "completion_queue_completion_has_request")
+  when (completion.valid):
+    assert(completed.ingress.ready, "completion_queue_slot_reserved")
+  assert(outstanding <= Bits(1)(1), "completion_queue_reservations_in_range")
+  // The slot still belongs to the response while its consumer is stalled.
+  def release = response.valid
+  def next_outstanding = mux(accepted, outstanding + Bits(1)(1), outstanding - Bits(1)(1))
+  when (accepted ^ release):
+    outstanding <== next_outstanding
+
+export RequestDriven ValidRelease

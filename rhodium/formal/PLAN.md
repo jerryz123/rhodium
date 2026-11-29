@@ -49,9 +49,9 @@ treat a matching batch schema as proof that two monitors agree.
 ### Forward milestones
 
 The migration to spec-authored refinement is the baseline, not the backlog.
-[QueuePairSeries](../../examples/formal/prove-queue-pair-series.rhm) already
+[QueuePairSeries](../../examples/formal/queue-pair-series.rspl) already
 proves ordering from supplied child contracts;
-[BroadcastReceipt](../../examples/formal/prove-broadcast-receipt.rhm) already
+[BroadcastReceipt](../../examples/formal/broadcast-receipt.rspl) already
 uses either of two implementations without opening the child. The
 [delivery record](#delivery-milestones) and [formal contributor guide](DEVELOPING.md)
 describe the existing proofs and independent oracles.
@@ -78,7 +78,7 @@ example is work *within* a milestone, not a milestone of its own.
    Retain wrong-winner and wrong-payload negatives: the former must fail the
    policy proof even when the weaker transfer contract still holds.
 
-   Evidence: the [standalone proof](../../examples/formal/prove-arbiter-queue.rhm)
+   Evidence: the [standalone proof](../../examples/formal/arbiter-queue.rspl)
    binds the [shared contract](../../rspecl/contracts/arbitration.rspl) to both
    clockless and clocked arbitration; the [retirement observer regression](tests/arbiter-queue-transactions.rkt)
    uses the same theorem for each seal. The [capture replay](tests/selector-refinement.rkt)
@@ -102,8 +102,8 @@ example is work *within* a milestone, not a milestone of its own.
 
    Evidence: [ArbitratedBroadcast](../../examples/formal/arbitrated-broadcast.rspl)
    relates each recipient's outstanding suffix to its public fanout copy followed
-   by the queue's public history. The [standalone proof](../../examples/formal/prove-arbitrated-broadcast.rhm)
-   takes seals at the two actual occurrences. The [ordinal observer and mutant replays](tests/arbitrated-broadcast.rkt)
+   by the queue's public history, using seals at the two actual occurrences.
+   The [ordinal observer and mutant replays](tests/arbitrated-broadcast.rkt)
    count accepted words once and deliveries separately for each recipient. They
    do not infer eventual delivery from an idle or stalled trace.
 
@@ -123,20 +123,31 @@ example is work *within* a milestone, not a milestone of its own.
 
    Evidence: the [recorder spec](../../examples/formal/distribution-receipt.rspl)
    requests the [public distribution contract](../../rspecl/contracts/distribution.rspl)
-   at one occurrence. Its [proof](../../examples/formal/prove-distribution-receipt.rhm)
-   accepts that occurrence's seal. The [independent observer](tests/distribution-receipt.rkt)
+   at one occurrence and accepts that occurrence's seal. The [independent observer](tests/distribution-receipt.rkt)
    proves that the receipt count equals the minimum recipient delivery count
    in each reset epoch, and receipt *k* carries accepted word *k*. Run
    `moon run rhodium:formal-distribution-receipt-test` for proofs, replay and both negatives.
 
 4. **Derive client views from an existing seal (implemented).** The
-   [capture client](../../examples/formal/prove-arbitrated-capture.rhm)
+   [capture client](../../examples/formal/gated-capture.rspl)
    projects a gate's exact word to a zero bit without losing its exclusive-grant
-   premise. The [queue client](../../examples/formal/prove-arbiter-queue.rhm)
+   premise. The [queue client](../../examples/formal/arbiter-queue.rspl)
    projects combined fixed-priority arbiter evidence to the shared transfer
    contract at the same pins. Neither projection reopens the source RTL.
    The [negative tests](tests/selector-refinement.rkt) reject both reverse
    implications and replay why idle eager-ready pins cannot enable capture.
+
+5. **Discharge a real bridge's reservation premise (implemented per specialization).**
+   [CompletionSystem](../../examples/formal/completion-system.rspl)
+   uses separate producer and bridge seals. An accepted request reserves the
+   slot until response **transfer**, not merely response valid. The bridge uses
+   [Queue's public FIFO history](../../examples/formal/queue.rspl), not its storage.
+   The same proof takes the elaborated depth and both payload types. Only piped
+   admission can replace a full retiring slot. The [proof and replays](tests/completion-system.rkt)
+   exercise immediate and delayed completions and reject a producer driven by
+   raw requests and a valid-only reservation release. Coverage includes depths
+   1–3 in both modes. Each seal proves safety of its own specialization, not
+   eventual completion or a single theorem quantified over all parameters.
 
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
@@ -490,5 +501,5 @@ their first two-bit completion results, including stability under backpressure.
 One-bit issue tokens distinguish adjacent generations within a reset epoch.
 Rejection of old responses across token wrap or reset, and architectural squash,
 remain beyond that proof. Unbounded
-liveness, fairness, memory primitives, multiple clocks, parameter-universal
+liveness, fairness, general multiport memory, multiple clocks, parameter-universal
 proofs, and RTL generation from specifications are outside the first delivery.

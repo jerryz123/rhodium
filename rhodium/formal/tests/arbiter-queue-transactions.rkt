@@ -16,7 +16,7 @@
 
 (module+ test
   (require rackunit
-           (only-in "../../../examples/formal/prove-arbiter-queue.rhm" prove_queue_order)
+           (only-in "policy-fixtures.rhm" prove_queue_order)
            (only-in "../../../examples/formal/arbiter-queue.rspl" queue_order)
            (only-in "../refinement.rkt" fifo-transactions-for? fifo-transactions-capacity)
            (only-in "queue-pair-transaction-order.rkt" check-retirement-order check-ready-not-entailed)

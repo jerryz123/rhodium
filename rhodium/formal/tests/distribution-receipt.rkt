@@ -5,9 +5,8 @@
          (only-in "arbitrated-broadcast.rkt" replay-distribution)
          "simultaneous-distribution-receipt.rhdl" "weak-broadcast.rspl"
          "../../../examples/formal/distribution-receipt.rspl"
-         "../../../examples/formal/prove-distribution-receipt.rhm"
+         (only-in "policy-fixtures.rhm" prove_receipt receipt_case child_seals)
          "../../../examples/formal/arbitrated-broadcast.rspl"
-         (only-in "../../../examples/formal/prove-arbitrated-broadcast.rhm" child_seals)
          (only-in "../../../rspecl/runner.rkt" prove-design child_definition)
          (only-in "../../../rspecl/proof.rkt" transaction-for? transaction-step)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_batch_model transaction_parts)

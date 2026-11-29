@@ -302,36 +302,42 @@ hardware-preservation contracts.
 
 ### Formal verification
 
+Use the [shared proof command](../rspecl/README.md#prove-one-specialization)
+with the RTL file, constructor, and arguments. For example,
+`tools/rspecl-prove examples/formal/queue-pair.rhdl QueuePair 2` from the
+repository root uses the sibling spec.
+
 Payload-bearing specs specialize to the elaborated bit width. Arbiter and its queue wrappers also vary the number of inputs; the fork, broadcast, and receipt examples vary the number of recipients. The two-tag and A/B selector examples keep their named protocol roles. Each proof checks one concrete specialization, not all parameter values at once.
 
 | Example | RTL | Executable spec |
 |---|---|---|
-| Arbiter | [Flow arbiter](../flow/arbiter.rhdl) | [Fixed-priority selection and transfers](formal/arbiter.rspl); [prove the clockless grant contract](formal/prove-arbiter.rhm) |
-| AtomicFork | [Flow fork](../flow/atomic-fork.rhdl) | [Parameterized transfer spec](formal/atomic-fork.rspl); [prove every output takes the full input word on the same edge](formal/prove-atomic-fork.rhm) |
-| Broadcast | [Flow broadcast buffer](../flow/broadcast.rhdl) | [One outstanding copy per recipient](formal/broadcast.rspl); [prove independent delivery and same-edge replacement at three sizes](formal/prove-broadcast.rhm) |
-| QueuedFork | [AtomicFork feeding one ShiftQueue per output](formal/queued-fork.rhdl) | [Same broadcast monitor, different ready timing](formal/queued-fork.rspl); [prove from supplied child contracts](formal/prove-queued-fork.rhm) |
-| BroadcastReceipt | [Last-delivery pulse on either broadcast implementation](formal/broadcast-receipt.rhdl) | [One receipt spec](formal/broadcast-receipt.rspl); [prove against either child's seal](formal/prove-broadcast-receipt.rhm) |
-| ArbitratedBroadcast | [ArbiterQueue feeding Broadcast or QueuedFork](formal/arbitrated-broadcast.rhdl) | [Each recipient's undelivered suffix](formal/arbitrated-broadcast.rspl); [prove ordering with either fanout and all three arbitration policies](formal/prove-arbitrated-broadcast.rhm) |
-| DistributionReceipt | [Recorder on the subsystem's public handshakes](formal/distribution-receipt.rhdl) | [Receipt edge and payload](formal/distribution-receipt.rspl); [prove from one supplied distribution seal](formal/prove-distribution-receipt.rhm) |
-| GrantedSelector / RoutedSelector / RegisteredRoutedSelector | [Direct or routed grants with same-cycle or registered selection](formal/granted-selector.rhdl) | [Ordered input contracts, reset, capture, and hold](formal/granted-selector.rspl); [prove the conditional RegisteredLaneSelector leaf](formal/prove-registered-lane-selector.rhm) |
-| GatedCapture / ArbitratedCapture | [Gated capture behind an arbiter](formal/gated-capture.rhdl) | [Capture specs](formal/gated-capture.rspl); [prove conditional forwarding](formal/prove-gated-capture.rhm), then [prove exact-word and one-bit readback with arbiter grants](formal/prove-arbitrated-capture.rhm) |
-| BufferedStallConsumer | [A one-word queue feeding a wrapped recorder](formal/stalled-offer.rhdl) | [The spec declares the queue as the stable-offer supplier](formal/stalled-offer.rspl); [prove first-stalled-word readback](formal/prove-stalled-offer.rhm) |
-| OfferRegister | [Rewritable one-word Flow offer](../flow/offer-register.rhdl) | [Cycle and transaction spec](formal/offer-register.rspl); [prove old-word delivery with simultaneous replacement](formal/prove-offer-register.rhm) |
-| OfferQueue | [Replaceable offer feeding a one-word FIFO](formal/offer-queue.rhdl) | [Handoff and retirement spec](formal/offer-queue.rspl); [prove order of handed-off words from the two child contracts](formal/prove-offer-queue.rhm) |
+| Arbiter | [Flow arbiter](../flow/arbiter.rhdl) | [Fixed-priority selection and transfers](formal/arbiter.rspl); prove the clockless grant contract |
+| AtomicFork | [Flow fork](../flow/atomic-fork.rhdl) | [Parameterized transfer spec](formal/atomic-fork.rspl); prove every output takes the full input word on the same edge |
+| Broadcast | [Flow broadcast buffer](../flow/broadcast.rhdl) | [One outstanding copy per recipient](formal/broadcast.rspl); prove independent delivery and same-edge replacement at three sizes |
+| QueuedFork | [AtomicFork feeding one ShiftQueue per output](formal/queued-fork.rhdl) | [Same broadcast monitor, different ready timing](formal/queued-fork.rspl); prove from supplied child contracts |
+| BroadcastReceipt | [Last-delivery pulse on either broadcast implementation](formal/broadcast-receipt.rhdl) | [One receipt spec](formal/broadcast-receipt.rspl); prove against either child's seal |
+| ArbitratedBroadcast | [ArbiterQueue feeding Broadcast or QueuedFork](formal/arbitrated-broadcast.rhdl) | [Each recipient's undelivered suffix](formal/arbitrated-broadcast.rspl); prove ordering with either fanout and all three arbitration policies |
+| DistributionReceipt | [Recorder on the subsystem's public handshakes](formal/distribution-receipt.rhdl) | [Receipt edge and payload](formal/distribution-receipt.rspl); prove from one supplied distribution seal |
+| CompletionSystem | [Immediate or delayed producer feeding a configurable CompletionQueue](formal/completion-system.rhdl) | [Bridge accounting](formal/completion-system.rspl) uses [Queue's public FIFO history](formal/queue.rspl); prove both pipe modes with independent request and response widths. |
+| GrantedSelector / RoutedSelector / RegisteredRoutedSelector | [Direct or routed grants with same-cycle or registered selection](formal/granted-selector.rhdl) | [Ordered input contracts, reset, capture, and hold](formal/granted-selector.rspl); prove the conditional RegisteredLaneSelector leaf |
+| GatedCapture / ArbitratedCapture | [Gated capture behind an arbiter](formal/gated-capture.rhdl) | [Capture specs](formal/gated-capture.rspl); prove conditional forwarding, then prove exact-word and one-bit readback with arbiter grants |
+| BufferedStallConsumer | [A one-word queue feeding a wrapped recorder](formal/stalled-offer.rhdl) | [The spec declares the queue as the stable-offer supplier](formal/stalled-offer.rspl); prove first-stalled-word readback |
+| OfferRegister | [Rewritable one-word Flow offer](../flow/offer-register.rhdl) | [Cycle and transaction spec](formal/offer-register.rspl); prove old-word delivery with simultaneous replacement |
+| OfferQueue | [Replaceable offer feeding a one-word FIFO](formal/offer-queue.rhdl) | [Handoff and retirement spec](formal/offer-queue.rspl); prove order of handed-off words from the two child contracts |
 | ShiftQueue | [Flow queue](../flow/shift-queue.rhdl) | [Cycle model, RTL register relation, and ordered transfer contract](formal/shift-queue.rspl) |
-| QueuePair | [Two ShiftQueues in series](formal/queue-pair.rhdl) | [Direct handoff and ordered public history](formal/queue-pair.rspl); [run the four-word proof](formal/prove-queue-pair.rhm) |
-| QueuePairSeries | [Two independently sized QueuePairs in series](formal/queue-pair-series.rhdl) | [FIFO bound and order from the two public child histories](formal/queue-pair-series.rspl); [prove depths (1,1), (1,2), and (2,1)](formal/prove-queue-pair-series.rhm) |
-| TwoTagROB | [Two-tag reorder buffer](formal/two-tag-rob.rhdl) | [Cycle behavior and retirement contract](formal/two-tag-rob.rspl); [prove retirement order and payload from ArbiterQueue’s public history](formal/prove-two-tag-rob.rhm) |
-| LoggedTwoTagROB | [Last-commit recorder](formal/logged-two-tag-rob.rhdl) | [Prove the recorder spec from the sealed ROB](formal/prove-logged-two-tag-rob.rhm); the [ordinal observer](../rhodium/formal/tests/logged-ordinal.rkt) then uses only the recorder seal |
-| GatedArbiterQueue | [Registered admission wrapper](formal/gated-arbiter-queue.rhdl) | [Admission and ordered drain](formal/gated-arbiter-queue.rspl); [prove transfer preservation at depths 1–3](formal/prove-gated-arbiter-queue.rhm) |
-| ArbiterQueue | [Selectable arbiter feeding one FIFO](formal/arbiter-queue.rhdl) | [Default cycle model and policy-independent ordering contract](formal/arbiter-queue.rspl); [prove the same FIFO bound at depths 1–3 with default, eager-ready, and round-robin arbitration](formal/prove-arbiter-queue.rhm) |
+| QueuePair | [Two ShiftQueues in series](formal/queue-pair.rhdl) | [Direct handoff and ordered public history](formal/queue-pair.rspl); run the four-word proof |
+| QueuePairSeries | [Two independently sized QueuePairs in series](formal/queue-pair-series.rhdl) | [FIFO bound and order from the two public child histories](formal/queue-pair-series.rspl); prove depths (1,1), (1,2), and (2,1) |
+| TwoTagROB | [Two-tag reorder buffer](formal/two-tag-rob.rhdl) | [Cycle behavior and retirement contract](formal/two-tag-rob.rspl); prove retirement order and payload from ArbiterQueue’s public history |
+| LoggedTwoTagROB | [Last-commit recorder](formal/logged-two-tag-rob.rhdl) | [Prove the recorder spec from the sealed ROB](formal/logged-two-tag-rob.rspl); the [ordinal observer](../rhodium/formal/tests/logged-ordinal.rkt) then uses only the recorder seal |
+| GatedArbiterQueue | [Registered admission wrapper](formal/gated-arbiter-queue.rhdl) | [Admission and ordered drain](formal/gated-arbiter-queue.rspl); prove transfer preservation at depths 1–3 |
+| ArbiterQueue | [Selectable arbiter feeding one FIFO](formal/arbiter-queue.rhdl) | [Default cycle model and policy-independent ordering contract](formal/arbiter-queue.rspl); prove the same FIFO bound at depths 1–3 with default, eager-ready, and round-robin arbitration |
 
 The leaf specs import the Flow declarations directly. ArbiterQueue is example-owned,
 so its spec imports the sibling RTL. The parent spec keeps an independent history of
 accepted words; it does not instantiate either child. The [rspecsim quick start](../rhodium/formal/README.md#install-and-quick-start)
 shows how to run a concrete FIFO transfer. [BufferedArbiterQueue](formal/buffered-arbiter-queue.rhdl)
 places a one-entry ShiftQueue after ArbiterQueue. Its [spec](formal/buffered-arbiter-queue.rspl)
-puts the output buffer's word first in the pending history. The [standalone proof](formal/prove-buffered-arbiter-queue.rhm)
+puts the output buffer's word first in the pending history. The proof
 checks the RTL connections and proves FIFO ordering and capacities 2, 3, and 4 from the two child contracts.
 
 [`formal/equivalence.rhm`](formal/equivalence.rhm) uses the optional Rosette

@@ -9,6 +9,7 @@ import:
 export:
   formal_subject_top
   formal_snapshot
+  cut_snapshot
 
 /* Convert a Rhombus list to the list representation read by Racket. */
 fun to_pair_list(elements :: List):
@@ -119,6 +120,9 @@ fun operation_attributes_snapshot(operation :: Operation):
       rkt.hash("index", operation.attribute("index"))
   | "rtl.register" || "rtl.register_reset":
       rkt.hash("name", operation.attribute("name"))
+  | "rtl.memory" || "rtl.memory_read_async" || "rtl.memory_write":
+      def mem = operation.attribute("memory")
+      rkt.hash("memory", mem.name, "depth", mem.depth, "element", type_snapshot(mem.element_type))
   | "verif.assert":
       rkt.hash("label", operation.attribute("label", #false))
   | "rtl.instance":
@@ -173,3 +177,43 @@ fun formal_snapshot(subject :: DesignElaboration || Module || Design):
   verify_design(top.design)
   rkt.hash("top", top.id,
            "modules", to_pair_list(reachable_modules(top).map(module_snapshot)))
+
+/* Replace sealed direct occurrences with independent packed outputs and observed input drivers.
+   Clock and reset must be the parent's own domain. No child operations are read. */
+fun cut_snapshot(top :: Module, definitions :: Map):
+  verify_design(top.design)
+  def mod = module_snapshot(top)
+  def ins = MutableList[& mod["inputs"]]
+  def outs = MutableList[& mod["outputs"]]
+  def ops = MutableList[]
+  def producers = MutableMap{}
+  def mutable synthetic = 0
+  for (op in top.operations, row in mod["operations"]):
+    cond
+    | op.opcode != "rtl.instance": ops.add(row)
+    | ~else:
+        def child = op.attribute("module")
+        def site = op.attribute("name")
+        unless definitions.get(site, #false) === child | error("transaction evidence does not match the RTL occurrence: " ++ site)
+        for (p in child.outputs, v in op.results):
+          synthetic := synthetic - 1
+          def id = synthetic
+          def name = "@" ++ site ++ "." ++ p.name
+          when top.find_input(name) | error("duplicate cut input")
+          def t = type_snapshot(p.type)
+          ins.add(rkt.hash("name", name, "type", t, "direction", "input", "value", v.id))
+          ops.add(row.set("opcode", "rtl.input_port").set("id", id).set("results", PairList[v.id]).set("places", PairList[]))
+          producers[v.id] := id
+        for (p in child.inputs, place in op.places):
+          def name = "@" ++ site ++ "." ++ p.name
+          when top.find_output(name) | error("duplicate cut output")
+          when clock_type(p.type) || reset_type(p.type)
+          | unless top.find_input(p.name) && top.find_input(p.name).value === place.driver
+            | error("cut clock/reset must directly alias the parent domain")
+          unless clock_type(p.type)
+          | outs.add(rkt.hash("name", name, "type", type_snapshot(p.type), "direction", "output",
+                              "place", place.id, "driver", place.driver.id))
+  def vs = for PairList (v in mod["values"]):
+    if producers.has_key(v["id"]) | v.set("defining_operation", producers[v["id"]]) | v
+  def cut = mod.set("inputs", PairList[& ins]).set("outputs", PairList[& outs]).set("operations", PairList[& ops]).set("values", vs)
+  rkt.hash("top", top.id, "modules", PairList[cut])

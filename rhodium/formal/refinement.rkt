@@ -3,7 +3,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match (only-in racket/base [equal? host-equal?] [eq? host-eq?])
-         "engine.rkt" "spec-engine.rkt" "transaction-induction.rkt" (only-in "snapshot.rhm" formal_snapshot)
+         "engine.rkt" "spec-engine.rkt" "transaction-induction.rkt" (only-in "snapshot.rhm" formal_snapshot cut_snapshot)
          (only-in "spec.rhm" spec_snapshot monitor_projection)
          (only-in "fifo-monitor.rhm" fifo_monitor projected_fifo_capacity)
          (only-in "fifo-view.rhm" fifo_view_parts fifo_view_layout fifo_view_bool)
@@ -12,6 +12,7 @@
 (provide exn:fail:input-contract? exn:fail:input-contract-goal exn:fail:input-contract-inputs)
 (provide check-batch-total! check-cycle-monitor! (rename-out [check-phase check-refinement-phase!]))
 (provide certified-combinational-site)
+(provide check-rtl-exchange!)
 (provide symbolic-wrapper-cut symbolic-fifo-cut fifo-cut-inputs fifo-cut-outputs fifo-cut-locals fifo-cut-batch fifo-cut-domain)
 (provide derive-fifo-transactions prove-fifo-transactions compose-fifo-series prove-fifo-wrapper fifo-transactions-for? fifo-transactions-capacity fifo-transactions-width
          fresh-fifo-history fifo-allows? (struct-out fifo-history) (struct-out fifo-events))
@@ -149,6 +150,63 @@
      (check-phase 'combinational allowed
                   (cons (cons 'domain (edge-legal spec)) common))])
   (refinement-result definition model protocol layout spec-model))
+
+#| Induct directly over a clocked implementation and an independent exchange monitor.
+   Admission reads the actual output pins, never outputs predicted by the consumer spec.
+   All enabled assertions and partial-operation domains remain conclusions. |#
+(define (check-rtl-exchange! definition layout signature monitor sample relation checks environment sites signature-of)
+  (match-define (list root input-types output-types) signature)
+  (define defs (for/hash ([(k s) sites])
+                 (when (guarded-site? s) (error 'exchange "cut requires an unconditional child"))
+                 (values k (monitor-site-definition s))))
+  (define plan (prepare_transition_snapshot (if (zero? (hash-count defs)) (formal_snapshot definition)
+                                                (cut_snapshot definition defs)) "clock"))
+  (define old (symbolic_transition_state plan))
+  (define inputs (fresh-fields input-types))
+  (define opened (for/hash ([(k d) defs]) (values k (fresh-fields (third (signature-of d))))))
+  (define packed (for*/fold ([h (pack-pins (first layout) inputs)]) ([(k s) sites]
+                   [(pin v) (pack-pins (second (monitor-site-layout s)) (hash-ref opened k))])
+                   (hash-set h (format "@~a.~a" k pin) v)))
+  (define rtl (step_transition plan old packed))
+  (define pins (unpack-pins (second layout) (transition_step_outputs rtl)))
+  #| Convert a single physical bit only when the spec expects a logical Boolean. |#
+  (define (typed v sort)
+    (if (host-equal? sort '("bool"))
+        (begin (unless ((bitvector 1) v) (error 'exchange "expected one physical bit")) (bveq v (bv 1 1))) v))
+  (define outputs (for/hash ([(k sort) output-types]) (values k (typed (hash-ref pins k) sort))))
+  #| Resolve only the private register hints declared by this implementation's own spec. |#
+  (define (regs state)
+    (for*/hash ([model (list relation checks)] [(k sort) (hash-ref model "inputs")]
+                #:when (string-prefix? k "local."))
+      (define name (substring k 6))
+      (values name (typed (hash-ref state (string-append root "." name)) sort))))
+  (define-values (env init) (if environment (environment inputs outputs) (values #f #f)))
+  (define-values (domain prior later initial)
+    (for/fold ([dom #t] [prior (hash)] [later (hash)] [initial (hash)]) ([(k s) sites])
+      (define il (first (monitor-site-layout s)))
+      (define raw (unpack-pins il (for/hash ([p (hash-keys il)])
+                                    (values p (hash-ref (transition_step_outputs rtl) (format "@~a.~a" k p))))))
+      (define ci (for/hash ([(p sort) (second (signature-of (monitor-site-definition s)))])
+                   (values p (typed (hash-ref raw p) sort))))
+      (define-values (legal a pre b post c) ((monitor-site-advance s) ci (hash-ref opened k) inputs outputs))
+      (unless (and (host-equal? pre #t) (host-equal? post #t)) (error 'exchange "expected a sealed public history"))
+      (values (&& dom legal) (join-history prior a) (join-history later b) (join-history initial c))))
+  (define-values (batch ok) (sample inputs outputs))
+  (define before (regs old))
+  (define after (regs (transition_step_state rtl)))
+  (define pre (hint-edge relation prior before #:required (and env (edge-state env))))
+  (define post (hint-edge relation later after #:required (and env (edge-next env))))
+  (define side (hint-edge checks prior before inputs outputs batch #:required (and env (edge-state env))))
+  (check-monitor-edge! check-phase monitor batch (hash-ref inputs "reset") domain pre post
+    (hint-edge relation initial after #:required init)
+    (list (cons 'sampler ok) (cons 'rtl-domain (transition_step_validity rtl)))
+    #:side side #:require-edge env #:require-initial init))
+
+#| Histories are occurrence-qualified; duplicate names at a sealed cut are invalid. |#
+(define (join-history a b)
+  (for/fold ([h a]) ([(k v) b])
+    (when (hash-has-key? h k) (error 'exchange "duplicate child history: ~a" k))
+    (hash-set h k v)))
 
 #| A publicly steppable plan requires child contracts to hold without any caller assumptions. |#
 (define (prepare-proved-wiring cut results)

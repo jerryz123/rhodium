@@ -4,7 +4,7 @@
 
 (require racket/match (only-in racket/base [eq? same?] [equal? same-schema?])
          "rtl-boundary.rhm" "../rhodium/formal/spec-engine.rkt"
-         (only-in "../rhodium/formal/refinement.rkt" check-cycle-monitor! check-refinement-phase!
+         (only-in "../rhodium/formal/refinement.rkt" check-cycle-monitor! check-refinement-phase! check-rtl-exchange!
                   check-batch-total! symbolic-wrapper-cut certified-combinational-site)
          "../rhodium/formal/transaction-induction.rkt"
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot input_premise_snapshot monitor_projection)
@@ -17,7 +17,7 @@
 ;; Run-local evidence, constructed only at the end of the induction. Identity includes the
 ;; exact contract, not merely a family name or an equivalent-looking physical interface.
 (struct seal (top layout view sampler monitor ins outs premises requirement))
-(struct input-requirement (monitor sampler ins))
+(struct input-requirement (monitor sampler ins outs))
 
 #| Event-only use cannot discharge a current-input predicate or a history requirement. |#
 (define (unrestricted? s) (and (zero? (hash-count (seal-premises s))) (not (seal-requirement s))))
@@ -105,9 +105,11 @@
     (define-values (domain next) (advance-monitor child old inside))
     (values domain (history-fields site old) #t (history-fields site next) #t
             (history-fields site (spec-initial-state model))))
+  (define visible (remove-duplicates (append (seal-outs child)
+                        (if (seal-requirement child) (input-requirement-outs (seal-requirement child)) '()))))
   (if (zero? (hash-count (seal-premises child)))
-      (monitor-site (seal-top child) (seal-layout child) (seal-outs child) advance)
-      (guarded-site (seal-top child) (seal-layout child) (seal-outs child) advance (seal-premises child))))
+      (monitor-site (seal-top child) (seal-layout child) visible advance)
+      (guarded-site (seal-top child) (seal-layout child) visible advance (seal-premises child))))
 
 #| Only these issuers supply the proof procedure. Always seal exactly the monitor and dense
    public sampler used in the successful proof, irrespective of where its evidence came from. |#
@@ -201,6 +203,9 @@
   (define req (and required-view (input-history-requirement required-view)))
   (define binding (sealed-site site expected child #f (and req #t)))
   (define child-req (seal-requirement child))
+  (when (and req (or (pair? (input-requirement-outs req))
+                     (and child-req (pair? (input-requirement-outs child-req)))))
+    (error 'transaction "exchange requirements need a wired supplier, not input-only forwarding"))
   (when (and req (not (and child-req (same-schema? (input-requirement-monitor req)
                                                    (input-requirement-monitor child-req)))))
     (error 'transaction "expected matching temporal input monitors for forwarding"))
@@ -224,24 +229,28 @@
       premises)
     #:requirement req))
 
-#| Compile the total input sampler for the environment's independently initialized history. |#
-(define (input-history-requirement view)
+#| Ordinary assumptions sample inputs only. An explicit exchange can additionally
+   sample actual outputs and must be discharged by a separate unconditional supplier. |#
+(define (input-history-requirement declaration)
+  (define exchange? (match declaration [(list "exchange" _) #t] [_ #f]))
+  (define view (if exchange? (second declaration) declaration))
   (define-values (_ model ins outs) (transaction_parts view))
-  (unless (null? outs) (error 'transaction "expected an input-only history requirement"))
+  (unless (or exchange? (null? outs)) (error 'transaction "expected an input-only history requirement"))
+  (when (and exchange? (null? outs)) (error 'transaction "expected an exchange with an output pin"))
   (define sampler (spec_snapshot (transaction_batch_model view)))
   (define monitor (spec_snapshot model))
   (unless (zero? (hash-count (hash-ref monitor "assumptions"))) (error 'transaction "conditional input monitor"))
   (check-batch-total! sampler)
-  (input-requirement monitor sampler ins))
+  (input-requirement monitor sampler ins outs))
 
-#| Read a requirement exclusively from pins driven into this occurrence. |#
-(define (sample-required req inputs)
-  (sample (input-requirement-sampler req) (input-requirement-ins req) '() inputs (hash)))
+#| Sample a requirement using its certified pin directions, including exchange outputs if declared. |#
+(define (sample-required req inputs [outputs (hash)])
+  (sample (input-requirement-sampler req) (input-requirement-ins req) (input-requirement-outs req) inputs outputs))
 
 #| Step fresh environment state on actual consumer pins and supply its own declared reset state. |#
-(define ((input-history-at req) inputs)
+(define ((input-history-at req) inputs [outputs (hash)])
   (define monitor (input-requirement-monitor req))
-  (define batch (sample-required req inputs))
+  (define batch (sample-required req inputs outputs))
   (values (spec-edge-at monitor (symbolic-spec-state monitor) batch) (spec-initial-state monitor)))
 
 #| Match proof identities first. The returned checker proves equal batches on open pins,
@@ -258,9 +267,9 @@
       (define r (seal-requirement (hash-ref evidence sink)))
       (define p (hash-ref evidence source))
       (match-define (list pi po) (hash-ref pins source))
-      (define ci (first (hash-ref pins sink)))
+      (match-define (list ci co) (hash-ref pins sink))
       (check-refinement-phase! 'history-link #t
-        (batch-goals (sample-required r ci)
+        (batch-goals (sample-required r ci co)
                      (sample (seal-sampler p) (seal-ins p) (seal-outs p) pi po))))))
 
 #| Bind each sealed child monitor at its exact RTL occurrence and prove the parent projection
@@ -276,8 +285,8 @@
   (define evidence (if single-evidence? (hash (car sites) children) children))
   (unless (and (hash? evidence) (same-schema? (sort (hash-keys evidence) string<?) (sort sites string<?)))
     (error 'refinement "expected evidence for each declared occurrence"))
-  (when (and required-view (or (pair? sites) (positive? (hash-count drivers)) parent-spec))
-    (error 'transaction "expected an input-only history requirement on a leaf"))
+  (when (and required-view (or (positive? (hash-count links)) (positive? (hash-count drivers)) parent-spec))
+    (error 'transaction "a local temporal requirement cannot also discharge another premise"))
   (define req (and required-view (input-history-requirement required-view)))
   (when (and implementation-site (positive? (hash-count links))) (error 'transaction "history links require named occurrences"))
   (define check-links (temporal-link-checker links evidence))
@@ -288,9 +297,12 @@
                            (or single-evidence? (member site forwarded)) (hash-has-key? links site)))))
   (certify-view top view
     (lambda (_model monitor layout _ins _outs sample-parent)
-      (check-monitor-refinement! check-refinement-phase! top layout Bool bindings monitor sample-parent relation checks
+      (if (or req (and (null? sites) (zero? (hash-count drivers)) (not parent-spec)
+                       (equal? (leaf_protocol top) "single-clock-reset")))
+          (check-rtl-exchange! top layout (clocked_pin_schema top) monitor sample-parent relation checks
+                               (and req (input-history-at req)) bindings clocked_pin_schema)
+          (check-monitor-refinement! check-refinement-phase! top layout Bool bindings monitor sample-parent relation checks
                                 #:combinational (combinational-sites drivers) #:parent-premises premises
-                                #:check-links check-links
-                                #:input-history (and req (input-history-at req)))
+                                #:check-links check-links))
       premises)
     #:requirement req))

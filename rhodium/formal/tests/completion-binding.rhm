@@ -1,0 +1,24 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import lib("rhodium/frontend/foundation.rhm").elaborate
+import lib("rhodium/frontend/kernel.rhm").materialize_circuit
+import lib("examples/formal/completion-system.rhdl") as rtl
+import "completion-faults.rhdl" as bad
+
+// Share the two genuine child definitions across the good and miswired parents.
+def systems = MutableMap{}
+def raw = MutableMap{}
+def early = MutableMap{}
+fun inventory():
+  for (p in [#false, #true]):
+    systems[p] := materialize_circuit(rtl.CompletionSystem(2, p))
+    raw[p] := materialize_circuit(bad.RequestDriven(2, p))
+    early[p] := materialize_circuit(bad.ValidRelease(2, p))
+  rtl.CompletionSystem(2, #true)
+def design = elaborate(inventory())
+fun system(pipe :: Boolean): systems[pipe]
+fun raw_system(pipe :: Boolean): raw[pipe]
+fun early_bridge(pipe :: Boolean): early[pipe]
+fun specialized(depth :: PosInt, request_width :: PosInt, response_width :: PosInt, pipe :: Boolean):
+  elaborate(rtl.CompletionSystem(request_width, pipe, ~depth: depth, ~response_width: response_width)).top
+export system raw_system early_bridge specialized

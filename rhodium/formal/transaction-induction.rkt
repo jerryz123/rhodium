@@ -6,7 +6,7 @@
          "spec-engine.rkt" (only-in "wiring.rhm" wrapper_wiring leaf_protocol))
 (provide (struct-out monitor-site) (struct-out guarded-site) (struct-out combinational-site)
          open-monitor-sites check-monitor-refinement! check-monitor-edge! monitor-allowed? monitor-goals equivalent-value?
-         (rename-out [related? projection-related?]))
+         hint-edge (rename-out [related? projection-related?]))
 
 ;; A private proof strategy supplies these adapters from already checked evidence.
 ;; Neither a descriptor nor successful use of this low-level checker is reusable evidence.
@@ -148,8 +148,7 @@
 #| Check the projection against the public monitor for every legal combination of child steps.
    Each advance allocates independent abstract state, even when two sites use the same evidence. |#
 (define (check-monitor-refinement! check! top layout bool sites monitor sample relation checks #:combinational [comb (hash)]
-                                   #:parent-premises [premises (hash)] #:check-links [check-links void]
-                                   #:input-history [input-history #f])
+                                   #:parent-premises [premises (hash)] #:check-links [check-links void])
   (define-values (inputs outputs locals pin-pairs allowed)
     (open-monitor-sites top layout bool sites check! #:combinational comb #:parent-premises premises
                         #:check-links check-links))
@@ -171,15 +170,12 @@
   (define local-next (if local (edge-next local) (hash)))
   (define reset (hash-ref inputs "reset"))
   (define-values (batch sampler-ok) (sample inputs outputs))
-  (define-values (env env-initial) (if input-history (input-history inputs) (values #f #f)))
-  (define env-old (and env (edge-state env)))
-  (define pre (hint-edge relation before local-old #:required env-old))
-  (define post (hint-edge relation after local-next #:required (and env (edge-next env))))
-  (define side (hint-edge checks before local-old inputs outputs batch #:required env-old))
+  (define pre (hint-edge relation before local-old))
+  (define post (hint-edge relation after local-next))
+  (define side (hint-edge checks before local-old inputs outputs batch))
   (check-monitor-edge! check! monitor batch reset domain pre post
-                       (hint-edge relation child-initial local-next #:required env-initial)
-                       (list (cons 'sampler sampler-ok)) #:pre-ok ok #:post-ok next-ok #:side side
-                       #:require-edge env #:require-initial env-initial))
+                       (hint-edge relation child-initial local-next)
+                       (list (cons 'sampler sampler-ok)) #:pre-ok ok #:post-ok next-ok #:side side))
 
 #| Start reset from arbitrary legal, independent histories. Only active edges may assume the
    old relation and input verdict; the post-edge relation is a conclusion in both phases. |#

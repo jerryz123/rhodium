@@ -2,7 +2,25 @@
 ;; Checks concrete and symbolic register transitions against independent packed-state oracles.
 ;; SPDX-License-Identifier: Apache-2.0
 (require rackunit racket/list racket/string "../engine.rkt")
-(provide check-transitions transition-trace-lines)
+(provide check-transitions check-memory transition-trace-lines)
+
+;; Exercise the memory edge independently of FIFO semantics, including unspecified addresses.
+(define (check-memory snapshot multi)
+  (check-exn #rx"multiple memory writers" (lambda () (prepare_transition_snapshot multi "clock")))
+  (define plan (prepare_transition_snapshot snapshot "clock"))
+  (define state (for/hash ([reg (transition_registers plan)] [i (in-naturals)])
+                  (values (hash-ref reg "name") i)))
+  (define (step rd wr en)
+    (step_transition plan state (hash "read_address" rd "write_address" wr "write_data" 7 "write_enable" en)))
+  (define (observed s) (hash-ref (transition_step_outputs s) "read_data"))
+  (define replace (step 2 2 1))
+  (check-equal? (observed replace) (bv 2 3))
+  (check-equal? (naturals (transition_step_state replace)) (hash-set state "AsyncReadMemory.storage[2]" 7))
+  (check-equal? (naturals (transition_step_state (step 0 3 0))) state)
+  (define invalid (step 3 3 1))
+  (for ([value (cons (observed invalid) (hash-values (transition_step_state invalid)))])
+    (for ([expected '(0 7)])
+      (check-true (sat? (solve (assert (bveq value (bv expected 3)))))))))
 
 (define (naturals bindings)
   (for/hash ([(name value) (in-hash bindings)]) (values name (bitvector->natural value))))

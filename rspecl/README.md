@@ -48,7 +48,36 @@ The [proof-ready selector](../examples/formal/granted-selector.rspl) also
 declares a transaction monitor and a checked relation to the RTL register.
 With [Rosette installed](../rhodium/formal/README.md#install-and-quick-start),
 run its leaf proof with
-`PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-registered-lane-selector.rhm`.
+`tools/rspecl-prove examples/formal/granted-selector.rhdl RegisteredLaneSelector`.
+
+### Prove one specialization
+
+Run `tools/rspecl-prove [options] RTL-FILE CONSTRUCTOR [arguments ...]` from the
+repository root. By default it loads the sibling `.rspl` file and the spec
+export with the constructor's name. Arguments can be integers, `true`,
+`false`, or a hardware type such as `Bits:8`; use `name=value` for keywords.
+No third file is required. For example:
+
+```sh
+tools/rspecl-prove examples/formal/completion-system.rhdl CompletionSystem 2 true depth=3 response_width=8
+tools/rspecl-prove --spec examples/formal/arbiter.rspl --view arbitrated_transfers flow/arbiter.rhdl Arbiter Bits:8 3
+```
+
+The runner follows concrete child specs automatically. When a parent declares
+only a shared behavioral contract, choose its implementation with
+`--child OCCURRENCE SPEC-FILE EXPORT`. A slash separates nested occurrences.
+This selects **what to prove**, not a trusted assumption. The resulting seal
+must still match the parent’s declared contract and actual RTL occurrence:
+
+```sh
+tools/rspecl-prove --child fanout examples/formal/queued-fork.rspl QueuedFork \
+  examples/formal/broadcast-receipt.rhdl BroadcastReceipt 3 8 queued=true
+```
+
+Use `--help` for the options. A successful exit certifies that specialization
+for this run; it does not save a seal. Use `prove-design` directly to reuse a
+seal in the same process. Regression sweeps and mutant replays run under
+`moon run rhodium:formal-test`.
 
 ## Describe the contract
 
@@ -93,8 +122,9 @@ still cover each field with the correct type.
 
 Values include `Bool`, fixed-width `Bits(w)`, and bounded `Seq(element, capacity)`.
 Use `select` on sampled conditions, `bool_equal` on logical predicates (not
-`Bits(1)`), `bits_equal` on packed values, and
-`front`, `tail`, `append`, or `seq_concat` on sequences. Guard partial
+`Bits(1)`), and `bits_equal`, unsigned `bits_ule`, or modular `bits_add` on
+equal-width packed values. For sequences use `front`, `tail`, `append`,
+`seq_concat`, or `seq_count` (the live length, wide enough for capacity). Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `batch` / `guarantee` example, and the
 [ordinary FIFO helper](contracts/fifo.rspl) for a sequence monitor that different modules reuse.
@@ -225,6 +255,15 @@ Proof hints say **how to check** the contract; they cannot grant it:
 - An alternate monitor can use `under` to retain a declaration's input
   **assumptions**, not its guarantees. See [GatedCapture](../examples/formal/gated-capture.rspl).
   For an assumption spanning samples, see [stalled-offer requirements and suppliers](../examples/formal/stalled-offer.rspl).
+- Use `requires exchange monitor` when legality depends on **both directions**
+  of a clocked boundary. In [CompletionQueue](../examples/formal/completion-system.rspl)
+  a completion may spend an earlier issue or one on the same edge. The issue
+  is an actual RTL output, not an input assumption or the spec's prediction.
+  The seal remains conditional until `supply bridge from producer` proves the
+  same batches on the actual connected pins from an unconditional producer seal.
+  A conditional bridge may use unconditional child seals: its relation reads its
+  own registers, private requirement history, and declared public child histories.
+  Input-only `requires` and exact forwarding retain their original restrictions.
 
 The public proof driver is `lib("rspecl/runner.rkt")`. Here is a complete
 parent driver. Save it as `series.rhm` and run
@@ -252,7 +291,16 @@ instance name. `prove_design(top, spec)` takes the **constructor**, not
 `spec(top)`, and recursively obtains child evidence. With `~children:`
 (`#:children` in Racket's `prove-design`), the map must supply every declared
 child and no others. There is no fallback to recursive proof. A shared
-contract has no proof recipe, so its seal must be supplied.
+contract has no proof recipe. Either supply its seal or name the implementation
+to certify in recursive mode, e.g. in Racket:
+
+```racket
+(prove-design top BroadcastReceipt #:implementations (hash '("fanout") QueuedFork))
+```
+
+Keys are nonempty lists of occurrence names relative to the top. Unmentioned
+occurrences follow the spec. Misspelled or unused paths are errors. Do not
+combine these choices with `#:children` or `#:from`.
 
 A parent can also name an implementation-independent contract, as in
 `child fanout: broadcast_contract` in [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).

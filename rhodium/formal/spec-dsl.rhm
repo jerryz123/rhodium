@@ -8,7 +8,7 @@ import:
   "spec.rhm" open
 
 export:
-  SpecExpr Bool select append any all map contains seq_update seq_concat bool_equal bits_equal bits_slice ! && || operand
+  SpecExpr Bool select append any all map contains seq_update seq_concat seq_count bool_equal bits_equal bits_slice bits_add bits_ule ! && || operand
   rename:
     SpecBits as Bits
     SpecSeq as Seq

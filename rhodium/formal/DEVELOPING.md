@@ -131,6 +131,13 @@ implicit initialization, reset prefix, input forcing, or clock waveform: one
 call means one rising edge of the explicitly selected top-level Clock. Only
 structural clock aliases are admitted.
 
+Single-writer asynchronous-read memories follow the same pre-edge sampling rule:
+expose one unconstrained state word per address; commit an enabled write only
+in the successor. Reset does not initialize RAM. An out-of-range read yields
+a fresh unconstrained word, and an enabled out-of-range write leaves the bank
+unconstrained. Reject multiple writers, non-aliasing write clocks and synchronous
+RAM primitives. This is not a macro-specific read-during-write timing model.
+
 The step also returns obligations for partial operations and clocked assertions,
 including in outputless children. Each assertion must use the selected clock;
 it samples `!guard || reset || condition` before register updates, even when
@@ -231,7 +238,7 @@ an exact-receipt forwarding wrapper may retain the requirement: compare its
 external input batch to its child's actual input batch on unrestricted pins
 before admitting the child. Match the full requirement monitor (including
 initial state and updates), verify receipt forwarding separately, and seal the
-wrapper's sampler, not the child's. The [standalone runner example](../../examples/formal/prove-stalled-offer.rhm)
+wrapper's sampler, not the child's. The [shared proof command](../../tools/rspecl-prove)
 gets the cycle proof source, input requirements, forwarding occurrence and supplier
 link from [RSPECL](../../examples/formal/stalled-offer.rspl). The [regression](tests/stalled-offer.rkt)
 substitutes a real FIFO-only contract on the same queue, checks that it cannot
@@ -325,9 +332,9 @@ mathematical counts before they can wrap, ignores the predecessor count on
 reset, and compares only live successor slots.
 
 Keep the correct [QueuePair refinement](../../examples/formal/queue-pair.rspl)
-with its RTL. The [standalone entry](../../examples/formal/prove-queue-pair.rhm)
-only supplies the elaborated top and spec to the runner; its imports must stay
-outside tests. The [regression harness](tests/queue-pair-refinement.rkt) exercises
+with its RTL. The [shared proof command](../../tools/rspecl-prove) elaborates
+the requested specialization and supplies it and its spec to the runner.
+The [regression harness](tests/queue-pair-refinement.rkt) exercises
 depths one and two alongside the [handwritten series oracle](tests/queue-pair-grouped.rkt).
 At each depth the runner uses the
 matching ShiftQueue seal twice, specializing the expected child view at each
@@ -379,9 +386,8 @@ any cycle timing guarantee. It proves the joint external FIFO rule on the downst
 pending words followed by the upstream words; only the internal transfer is hidden.
 The [QueuePairSeries spec](../../examples/formal/queue-pair-series.rspl) uses the
 generic runner: it derives the two shared FIFO capacities from the RTL depth parameters,
-without importing either child's spec. The [standalone proof](../../examples/formal/prove-queue-pair-series.rhm)
-supplies seals for the actual QueuePair specializations and
-does not import the handwritten issuer's test harness. The [series regression](tests/queue-pair-series.rkt)
+without importing either child's spec. At the command line, use `--child` to
+select the QueuePair implementation for each occurrence. The [series regression](tests/queue-pair-series.rkt)
 feeds each of the three depth pairs to the same ordinal observer and keeps
 the handwritten six-word oracle for the default configuration.
 Run the observer with both seals supplied via `#:children`. Check that missing
@@ -404,7 +410,7 @@ an internal handoff, successful retry, and ordered drain. This replay runs in
 
 ### Two-input fixed-priority arbiter
 
-The [standalone Arbiter proof](../../examples/formal/prove-arbiter.rhm) compares the clockless Flow circuit
+The [standalone Arbiter proof](../../examples/formal/arbiter.rspl) compares the clockless Flow circuit
 `Arbiter(Bits(2), 2)` with its [stateless spec](../../examples/formal/arbiter.rspl).
 Use the same physical-pin observer as a clocked leaf, but call the combinational
 checker without a state relation. In `rtl_refinement:`, inputs are available
@@ -413,7 +419,7 @@ match every cycle event's name and payload sort; its values and presence are
 proof goals. Without such a map the runner samples the existing view as before.
 Only after this succeeds may the clockless cycle certificate establish the
 stateless public monitor. The [handwritten oracle and replay](tests/arbiter-refinement.rkt)
-remain independent. The [ArbitratedCapture proof](../../examples/formal/prove-arbitrated-capture.rhm)
+remain independent. The [ArbitratedCapture proof](../../examples/formal/gated-capture.rspl)
 uses the arbiter and gate transaction seals for exact-word and one-bit readback.
 It also proves one-bit readback from a gate that exports only that bit.
 The [regression](tests/selector-refinement.rkt) rejects exact readback from this weaker
@@ -493,6 +499,21 @@ no history. Carry the original current-input and temporal requirements
 unchanged. Do not substitute a target's private hints, replay its RTL, or
 relax the exact-match rule at a consumer.
 
+For a leaf with a temporal requirement, check the actual clocked RTL step
+(including active assertions), public monitor, and private requirement history
+in one reset/preservation induction. A leaf can name private implementation
+registers relative to its root; a parent's cut still cannot read through a
+sealed child. Ordinary `requires` may read only inputs. An explicit `requires
+exchange` also samples actual physical outputs; do not substitute the spec's
+predicted outputs into an assumption. At composition, prove batch equality
+on open wiring **before** using either child's verdict, and require an
+unconditional supplier. The [completion regression](tests/completion-system.rkt)
+checks depths 1–3 in both pipe modes, a miswired supplier and an early
+reservation release. In the bridge induction, replace each sealed occurrence
+by unconstrained output pins and the actual RTL input drivers. Apply its
+public monitor there. The FIFO relation alone opens the register or RAM bank;
+it proves that the write pointer follows the live prefix from the read pointer.
+
 ### Arbiter feeding a ShiftQueue
 
 The [example RTL](../../examples/formal/arbiter-queue.rhdl) owns the wiring and port
@@ -531,7 +552,7 @@ FIFO cannot admit while retiring; the larger specializations must exhibit
 such an edge. Prove reset from unrelated legal states, then check cared
 output pins, externally decoded transfer events, and successor agreement.
 
-The [standalone transaction proof](../../examples/formal/prove-arbiter-queue.rhm)
+The [standalone transaction proof](../../examples/formal/arbiter-queue.rspl)
 instead uses the two declared child contracts on the elaborated parent wiring.
 The spec relates its pending words to the FIFO child's public history; feeding
 the FIFO a losing lane's payload must fail that relation on the next edge. Keep
@@ -576,7 +597,7 @@ depth.
 
 The [BufferedArbiterQueue spec](../../examples/formal/buffered-arbiter-queue.rspl)
 projects the two child transaction histories, tail before front. The runner
-reads the handoff from the elaborated RTL. Run the [generic proof](../../examples/formal/prove-buffered-arbiter-queue.rhm)
+reads the handoff from the elaborated RTL. Run the [generic proof](../../examples/formal/buffered-arbiter-queue.rspl)
 without test fixtures. The [regression](tests/buffered-arbiter-queue-transactions.rkt)
 checks the same ordering observer and capacities (2, 3, 4) against its seal and
 the independent series oracle. Keep the failure modes distinct: on the generic
@@ -602,7 +623,7 @@ independent admission and history spec. Check reset and preservation at depths
 1–3. The leaky fixture fails preservation; a separate full-RTL replay shows
 an unacknowledged word retiring. That replay is not an input to certification.
 
-The [standalone transaction proof](../../examples/formal/prove-gated-arbiter-queue.rhm)
+The [standalone transaction proof](../../examples/formal/gated-arbiter-queue.rspl)
 uses exact forwarding rather than a cycle cut. The runner resolves the direct
 occurrence and delegates to `prove-forwarded-transaction`: the checked child
 monitor is opaque, while the wrapper's local RTL drives the pins sampled on
@@ -630,7 +651,7 @@ has the same effect as no pulse, leaving the other lane's traffic unrestricted.
 The ignore-generation mutant must fail preservation and retire stale A0 data
 during A1. A second reuse shows why the alternating bit cannot protect A2 from A0.
 
-The [standalone ROB proof](../../examples/formal/prove-two-tag-rob.rhm) uses
+The [standalone ROB proof](../../examples/formal/two-tag-rob.rspl) uses
 `prove-design` to seal the actual `order` occurrence. In the ROB induction,
 only the parent's RTL executes: its relation reads the child's public `q`,
 checks that each live word is 0 or 1, and maps those words to ordered tags.
@@ -698,7 +719,7 @@ from sampled Reset to Bits(1) used by `reset_active()`. Keep the full-RTL
 replay separate: stall the first completed B=3, then raise ready. A valid-only
 recorder exposes B's commit one edge early.
 
-Keep that handwritten proof independent of the [standalone recorder proof](../../examples/formal/prove-logged-two-tag-rob.rhm).
+Keep that handwritten proof independent of the [standalone recorder proof](../../examples/formal/logged-two-tag-rob.rspl).
 The generic runner proves the named ROB child first. At the recorder cut, match both
 the expected view and the actual RTL definition. For a declared `forward_batch`,
 prove equality of the entire forwarded batch on arbitrary
@@ -762,11 +783,17 @@ concrete differences at the paired outputs.
 
 ## Validation
 
+Keep parameter sweeps in the [specialization tests](tests/example-specializations.rkt)
+or alongside their ordering observers. Keep alternate-policy seal fixtures,
+mutants, and replays in tests; don't add a proof driver to each example.
+The `examples-formal` target smoke-tests the command, while `formal-test`
+runs the specialization and regression suites.
+
 For changes to ordered distribution or receipt accounting, run
 `moon run rhodium:formal-distribution-receipt-test` in a Rosette-enabled checkout.
 The [target's regression](tests/distribution-receipt.rkt) runs the public recorder
 proof, ordinal observer, RTL/rspecsim replays, and weaker-seal and recorder
-negatives. The caller's [standalone entry point](../../examples/formal/prove-distribution-receipt.rhm)
+negatives. The caller's [shared proof command](../../tools/rspecl-prove)
 has no test imports.
 
 For changes to rspecsim, run `moon run rhodium:formal-spec-test`.

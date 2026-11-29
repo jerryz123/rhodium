@@ -1,0 +1,45 @@
+#lang rhodium
+/* Connects a reserved response bridge to an immediate or one-cycle completion producer. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("rhodium/std/ready-valid.rhdl") open
+import lib("flow/completion-queue.rhdl").CompletionQueue
+
+/* Return one result per issue, optionally delayed a cycle. Depth selects the advertised
+   reservation budget for this supplier; it does not add delay stages to its datapath. */
+sync_circuit CompletionProducer(width :: PosInt, ~depth: depth :: PosInt = 1, ~response_width: response_width :: PosInt = width):
+  input defer: Bool
+  interface issued(Valid(Bits(width)), ~role: consumer)
+  interface completed(Valid(Bits(response_width)), ~role: producer)
+  reg pending(~init: Bool(#false))
+  reg word(Bits(response_width))
+  def result:
+    cond
+    | width < response_width: issued.bits.zext(response_width)
+    | width > response_width: issued.bits[0..response_width]
+    | ~else: issued.bits
+  def save = issued.valid & (pending ||| defer)
+  pending <== save
+  when save: word <== result
+  completed.valid <== pending ||| (issued.valid & !defer)
+  completed.bits <== mux(pending, word, result)
+
+/* The observation taps expose issues and completions, not the bridge's private reservation count. */
+sync_circuit CompletionSystem(width :: PosInt, pipe :: Boolean, ~depth: depth :: PosInt = 1,
+                              ~response_width: response_width :: PosInt = width):
+  input defer: Bool
+  interface request(Decoupled(Bits(width)), ~role: consumer)
+  interface response(Irrevocable(Bits(response_width)), ~role: producer)
+  interface issue(Valid(Bits(width)), ~role: producer)
+  interface completion(Valid(Bits(response_width)), ~role: producer)
+  inst bridge(CompletionQueue(Bits(width), Bits(response_width), depth, ~pipe: pipe))
+  inst producer(CompletionProducer(width, ~depth: depth, ~response_width: response_width))
+  producer.defer <== defer
+  request |> bridge.request
+  bridge.response |> response
+  bridge.issue |> producer.issued
+  bridge.issue |> issue
+  producer.completed |> bridge.completion
+  producer.completed |> completion
+
+export CompletionProducer CompletionSystem

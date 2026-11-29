@@ -52,30 +52,47 @@
 
 #| Prove the top using either an exact map of immediate child seals or recursive certification.
    Each cut still checks its RTL occurrences and allocates independent histories. |#
-(define (prove-design top specification #:children [supplied automatic-children] #:from [source automatic-children])
+(define (prove-design top specification #:children [supplied automatic-children] #:from [source automatic-children]
+                      #:implementations [implementations (hash)])
   (unless (or (eq? supplied automatic-children) (hash? supplied))
     (raise-argument-error 'prove-design "occurrence-to-contract hash for #:children" supplied))
   (define proved (make-hasheq))
+  (unless (and (hash? implementations)
+               (for/and ([(path spec) implementations])
+                 (and (list? path) (pair? path) (andmap string? path) (procedure? spec))))
+    (error 'prove-design "expected occurrence paths mapped to implementation specs"))
+  (when (and (positive? (hash-count implementations))
+             (not (and (eq? supplied automatic-children) (eq? source automatic-children))))
+    (error 'prove-design "implementation choices require automatic certification"))
   #| Dispatch on checked proof data, never the circuit name, depth, or endpoint protocol. |#
-  (define (visit definition spec [children automatic-children] [from automatic-children])
+  (define (visit definition spec [children automatic-children] [from automatic-children] [choices (hash)])
     #| In supplied mode even an empty map is authoritative: no missing site is proved on demand. |#
     (define (check-sites sites)
+      (for ([path (hash-keys choices)])
+        (unless (member (car path) sites)
+          (error 'prove-design "unknown implementation occurrence: ~a" path)))
       (unless (or (eq? children automatic-children)
                   (and (= (length sites) (hash-count children))
                        (andmap (lambda (site) (hash-has-key? children site)) sites)))
         (error 'prove-design "#:children expected occurrences ~a; received ~a" sites (hash-keys children))))
     #| Issuers below validate the seal's view, physical specialization and premises in both modes. |#
     (define (child-seal site child child-spec)
-      (if (eq? children automatic-children) (visit child child-spec) (hash-ref children site)))
-    (hash-ref! (hash-ref! proved definition make-hasheq) spec
+      (if (eq? children automatic-children)
+          (visit child (hash-ref choices (list site) (lambda () child-spec)) automatic-children automatic-children
+                 (for/hash ([(path impl) choices] #:when (and (equal? (car path) site) (pair? (cdr path))))
+                   (values (cdr path) impl)))
+          (hash-ref children site)))
+    ;; A different set of descendant choices must not hit another occurrence's cached result.
+    (hash-ref! (hash-ref! proved definition make-hash) (list spec choices)
       (lambda ()
         (define plan (spec definition #:proof_plan #t))
         (unless (or (eq? from automatic-children) (and (equal? (car plan) "project") (eq? children automatic-children)))
           (error 'prove-design "#:from requires a projected monitor and cannot be combined with #:children"))
         (match plan
           [(list "project" base target history)
-           (check-sites '())
-           (project-transaction definition (if (eq? from automatic-children) (visit definition base) from)
+           (unless (eq? children automatic-children) (check-sites '()))
+           (project-transaction definition (if (eq? from automatic-children)
+                                               (visit definition base automatic-children automatic-children choices) from)
                                 target history)]
           [(list "leaf" root cycle view projection hints)
            (check-sites '())
@@ -97,4 +114,4 @@
              (for/hash ([(site binding) bindings])
                (match-define (list child child-spec) binding)
                (values site (child-seal site child child-spec))) #:requires requirement #:suppliers suppliers #:under domain)]))))
-  (visit top specification supplied source))
+  (visit top specification supplied source implementations))

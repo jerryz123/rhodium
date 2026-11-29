@@ -565,26 +565,7 @@ tasks:
       set -e
       if ! env PLTCOLLECTS="$PWD": tools/run-racket.sh -e '(require rosette) (unless (sat? (solve (assert #t))) (error '\''examples-formal "Rosette solver probe failed"))'; then echo 'examples-formal requires Rosette 4.0 and its Z3 4.8.8 solver; see rhodium/formal/README.md' >&2; exit 1; fi
       tools/run-racket-tests.sh @files(examples-formal)
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-queue-pair.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-arbiter.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-atomic-fork.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-broadcast.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-queued-fork.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-broadcast-receipt.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-registered-lane-selector.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-gated-capture.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-arbitrated-capture.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-arbiter-queue.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-arbitrated-broadcast.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-distribution-receipt.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-buffered-arbiter-queue.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-gated-arbiter-queue.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-two-tag-rob.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-logged-two-tag-rob.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-stalled-offer.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-offer-register.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-offer-queue.rhm
-      env PLTCOLLECTS="$PWD": tools/run-racket.sh examples/formal/prove-queue-pair-series.rhm
+      tools/rspecl-prove examples/formal/queue-pair.rhdl QueuePair 2
     inputs: []
     deps: ["check-boundaries", "racket-cache"]
     env: *test-env

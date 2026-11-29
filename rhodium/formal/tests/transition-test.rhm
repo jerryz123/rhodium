@@ -4,5 +4,12 @@
 import:
   "transition-fixture.rhm" as fixture
   "transition-checks.rkt".#{check-transitions}
+  "transition-checks.rkt".#{check-memory}
+  lib("examples/rtl/async-read-memory.rhdl").AsyncReadMemory
+  lib("examples/rtl/multi-write-memory.rhdl").MultiWriteMemory
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  "../snapshot.rhm".formal_snapshot
 
 #{check-transitions}(fixture.snapshot, fixture.partial_snapshot, fixture.two_clock_snapshot)
+#{check-memory}(formal_snapshot(elaborate(AsyncReadMemory(3, 3))),
+                formal_snapshot(elaborate(MultiWriteMemory(3, 3))))

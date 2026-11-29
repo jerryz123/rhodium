@@ -460,6 +460,10 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
         emit(projected(clause))
     | 'local ($(n :: Identifier), ...): $t ...':
         for (id in [n, ...]): source(id, '($t ...)', "local", sources, clause)
+    | 'local $(id :: Identifier) from $path ...: $t ...':
+        def key = "local." ++ field_name('$path ...')
+        def sort = record(sources, key, '($t ...)', clause)
+        emit('def $id = ir.input_ref($key, $sort)')
     | 'required ($(n :: Identifier), ...): $t ...':
         for (id in [n, ...]): source(id, '($t ...)', "required", sources, clause)
     | 'input ($(n :: Identifier), ...): $t ...':
@@ -752,6 +756,10 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
     | 'monitor: $entry; ...':
         when transaction | syntax_meta.error("duplicate transaction view", clause)
         transaction := 'monitor_view: $entry; ...'
+    | 'requires exchange $v ...':
+        when requirement | syntax_meta.error("duplicate temporal requirement", clause)
+        requirement := Syntax.make_temp_id("exchange_requirement")
+        model_clause('def $requirement = PairList["exchange", boundary.check_transaction_ports(($v ...), bound.ports)]')
     | 'requires $v ...':
         when requirement | syntax_meta.error("duplicate temporal requirement", clause)
         requirement := Syntax.make_temp_id("input_requirement")
@@ -818,8 +826,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   | syntax_meta.error("exact forwarding requires a transaction monitor and no RTL leaf refinement", name)
   when adjacent_source && (!transaction || has_cycle || rtl_hint || requirement)
   | syntax_meta.error("adjacent_samples requires an unconditional monitor and a separate RTL cycle proof", name)
-  when requirement && (!transaction || !refinement || rtl_hint || projection
-                        || child_specs.length() > 0 || child_family)
+  when requirement && (!transaction || !refinement || rtl_hint || projection)
   | syntax_meta.error("requires needs a local monitor refinement or exact forwarding", name)
   when suppliers.length() > 0 && (!transaction || rtl_hint)
   | syntax_meta.error("supply requires a parent transaction refinement", name)
