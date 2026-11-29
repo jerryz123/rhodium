@@ -112,6 +112,50 @@ void check_last_slot_reserved(const Line &data) {
   response(data[0]);
 }
 
+void check_prefetch_probe_filters(const Line &a, const Line &b) {
+  constexpr unsigned trigger = 0x1cc0, first = 0x11c0, next = 0x1180;
+  auto cycles = [](unsigned site, const char *field, unsigned value) {
+    std::vector<std::uint64_t> result;
+    const auto &graph = rheg::graph();
+    for (const auto &[ref, node] : graph.nodes)
+      if (ref.site == site && graph.field(ref, field).unsigned_value() == value)
+        result.push_back(node.cycle);
+    return result;
+  };
+  request(trigger, load); refill(trigger, 2, a); response(a[0]);
+  const auto first_txn = accept_request(first, 2);
+  for (unsigned i = 0; i < 8; ++i) tick_model();
+  CHECK(cycles(ProbeSite, "address", next).empty()); // Includes first's allocation edge.
+  for (unsigned i = 0; i < 4; ++i) refill_packet(first_txn, i, 1, a[i]);
+  const auto next_txn = accept_request(next, 2);
+  const auto installs = cycles(InstallSite, "index", (first/64)%4);
+  CHECK(installs.size() == 2); // Trigger, then first prefetch.
+  CHECK(cycles(ProbeSite, "address", next) == std::vector<std::uint64_t>{installs.back()});
+  CHECK(cycles(AcquireSite, "address", next) == std::vector<std::uint64_t>{installs.back()+1});
+
+  for (unsigned i = 0; i < 4; ++i) refill_packet(next_txn, i, 1, a[i]);
+  until([] { return core_out.pdrained; });
+  hit(next, load, a[0]); // First use must not erase the residency proof.
+  request(0x1200, load); refill(0x1200, 2, a); response(a[0]); // Unrelated set changes.
+  for (unsigned i = 0; i < 8; ++i) tick_model();
+  CHECK(cycles(ProbeSite, "address", next).size() == 1);
+
+  auto &snp = chi_in.psnoops;
+  chi_in.prequester_uresponses.pready = 0;
+  snp.pbits = {}; snp.pbits.paddress = next >> 3; snp.pbits.popcode = 9;
+  snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x72; snp.pvalid = 1;
+  until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x72);
+  for (unsigned i = 0; i < 4; ++i) tick_model();
+  CHECK(cycles(ProbeSite, "address", next).size() == 1);
+  chi_in.prequester_uresponses.pready = 1; tick_model();
+  CHECK(cycles(ProbeSite, "address", next).size() == 2); // Reprobe on invalidation itself.
+  refill(next, 2, b);
+  until([] { return core_out.pdrained; });
+  hit(next, load, b[0]);
+}
+
 void check_drop_candidate(const Line &a, bool full_set) {
   constexpr unsigned trigger = 0x1c00, demand = 0x12c0;
   if (full_set) {
@@ -1089,6 +1133,8 @@ int main() {
     check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;
     check_last_slot_reserved(a);
+    reset = 1; tick_model(); reset = 0;
+    check_prefetch_probe_filters(a, b);
     reset = 1; tick_model(); reset = 0;
     check_reserved_victim(a, b);
     reset = 1; tick_model(); reset = 0;

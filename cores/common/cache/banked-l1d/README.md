@@ -47,8 +47,12 @@ another way can return and a miss to another set can retire. A different
 miss to the reserved set may still wait. Same-line loads share the fill;
 a snoop before installation can force them to reacquire the line.
 
-MLOP can repeat a suggestion. Its probe uses tags alone when the set has a
-vacancy; a full set needs both tag and state banks. Demand wins conflicts on
+MLOP can repeat a suggestion without reading the banks again. The L1D skips
+a probe if the background slot will still be busy when tags return, or if
+it already tracks that line in a valid way and the set is not changing.
+A new probe can launch on the previous fill's completion cycle. A granted
+probe uses tags alone when the set has a vacancy; a full set needs both tag
+and state banks. Demand wins conflicts on
 either resource. A background acquisition always leaves at least one miss
 slot available for demand and never initiates a dirty writeback. In a trace,
 `dcache/prefetch.offer` counts cycles presenting a candidate,

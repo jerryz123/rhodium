@@ -618,6 +618,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   def copyback_request = misses.reader.request
   def writeback_complete = copyback_request.valid & copyback_request.bits.release
+  def copyback_set = copyback_request.bits.address[offset_width..(offset_width + set_width)]
+  def snoop_invalidates = snoop.update.valid & snoop.update.bits.invalidate
+  def snoop_update_set = snoop.update.bits.address[offset_width..(offset_width + set_width)]
   misses.probe.valid <== snoop.lookup.valid & (snoop.lookup.bits === snoop.lookup.bits[0..width].zext(snoop_width))
   misses.probe.bits <== snoop.lookup.bits[0..width]
 
@@ -992,8 +995,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       def candidate :: Endpoint = port.candidate |> trace_valid_event("dcache/prefetch.offer", ~fields: line):
         address: (line ++ Bits(offset_width)(0)).zext(width)
       def address = (candidate.bits ++ Bits(offset_width)(0)).zext(width)
-      scheduler.prefetch.valid <== candidate.valid & allow_background
       def probe_set = candidate.bits[0..set_width]
+      wire skip_probe: Bool
+      scheduler.prefetch.valid <== candidate.valid & allow_background & !skip_probe
       scheduler.prefetch.bits.set <== probe_set
       scheduler.prefetch.bits.with_state <== if line_allowed | valid_lines[probe_set].as_bits().all() | Bool(#false)
       (candidate |> filter_valid(_ => scheduler.prefetch.fire())) |> trace_valid_event("dcache/prefetch.probe", ~fields: line):
@@ -1065,13 +1069,13 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           reg line(Bits(width))
           reg discarded(~init: Bool(#false))
           def discard = snoop.lookup.valid & probes_background
+          def release_background = misses.complete.fire() & background_done
+          def busy_on_return = background_admit ||| (active & !release_background)
+          active <== busy_on_return
           when background_admit:
-            active <== Bool(#true)
             line <== inspected_address
             discarded <== Bool(#false)
-          elsewhen (misses.complete.fire() & background_done):
-            active <== Bool(#false)
-          elsewhen discard:
+          elsewhen (discard & !release_background):
             discarded <== Bool(#true)
           background_active <== active
           background_address <== line
@@ -1080,6 +1084,14 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           def allocated = allocation.target
           def allocated_set = allocated.address[offset_width..(offset_width + set_width)]
           def allocated_tag = allocated.address[(offset_width + set_width)..physical_width]
+          // The result arrives next cycle. Trust the feedback tag only for an
+          // installed way, and only if this edge cannot change its set.
+          def acquiring_set = (misses.allocate.fire() & (allocated_set === probe_set)) ||| (install_line & (install_set === probe_set))
+          def invalidating_set = (snoop_invalidates & (snoop_update_set === probe_set)) ||| (writeback_complete & (copyback_set === probe_set))
+          def known_resident = tracked[probe_set] & (tags[probe_set] === candidate.bits[set_width..line_bits]) & valid_lines[probe_set][marked_way[probe_set]] & !(active & (background_set === probe_set))
+          def skip_resident = known_resident & !acquiring_set & !invalidating_set
+          skip_probe <== busy_on_return ||| skip_resident
+
           def reacquired = tracked[allocated_set] & used[allocated_set] & (tags[allocated_set] === allocated_tag)
           def train_miss = miss_sample.valid & !reacquired
           def report = priority_encoder_oh(pending)
@@ -1108,7 +1120,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
               pending[s] <== Bool(#true)
             elsewhen (!train_miss & report.valid & (report.index === index)):
               pending[s] <== Bool(#false)
-      | miss_sample |> port.train
+      | block:
+          skip_probe <== Bool(#false)
+          miss_sample |> port.train
   | block:
       scheduler.prefetch.valid <== Bool(#false)
       scheduler.prefetch.bits.set <== Bits(set_width)(0)
@@ -1416,8 +1430,6 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      Snoop retirement and copyback completion may invalidate different ways
      together; a victim stays visible until its entire data handoff finishes. */
 
-  def snoop_invalidates = snoop.update.valid & snoop.update.bits.invalidate
-  def snoop_update_set = snoop.update.bits.address[offset_width..(offset_width + set_width)]
   // An unordered background publication may coincide with a foreground
   // allocation in another set. Preserve both writes on that edge.
   def background_publish = install_line & background_done
@@ -1431,8 +1443,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def direct_install = head_acquisition.fire() & !resolved_dirty_victim & !resolved_bypass_refill
   def direct_way = mux(resolved_hit, resolution_slot.egress.bits.hit_way, resolution_slot.egress.bits.allocation_way)
   when writeback_complete:
-    def set = copyback_request.bits.address[offset_width..(offset_width + set_width)]
-    valid_lines <== snooped_valid_lines.updated(set, snooped_valid_lines[set].updated(copyback_request.bits.way, Bool(#false)))
+    valid_lines <== snooped_valid_lines.updated(copyback_set, snooped_valid_lines[copyback_set].updated(copyback_request.bits.way, Bool(#false)))
   elsewhen direct_install:
     valid_lines <== snooped_valid_lines.updated(retained_set, snooped_valid_lines[retained_set].updated(direct_way, Bool(#false)))
   elsewhen (younger & !younger_dirty):

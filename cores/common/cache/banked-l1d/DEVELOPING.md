@@ -91,6 +91,15 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
   predicate probes have no effect. Do not derive permission from a nearby
   training address or wire the predictor into the software hint port.
 
+Before requesting the banks, compute whether the background slot will be
+occupied when tags return: a grant this cycle closes the slot; an accepted
+background completion reopens it for a different-bank probe this cycle.
+Reuse the first-use tracker even after first use: a matching physical tag
+and valid marked way prove residency unless the set is still filling or its
+metadata can change on this edge (allocation, publication, copyback release,
+or snoop invalidation). In those cases allow a fresh lookup, subject to the
+normal bank arbitration. Do not suppress on the candidate address alone.
+
 The candidate must still win admission on the tag-return edge. Start only
 when ordered I/O and local management are neither offered nor outstanding:
 `quiesce_prefetch` vetoes new probes and allocations, not an accepted MSHR.
@@ -115,7 +124,9 @@ and same-line waiters. Its scripted acquisition case withholds every prefetch
 DAT while a same-set resident load and a distinct-set demand miss retire.
 It then checks ordered same-line waiters with and without an intervening snoop.
 Warm-set cases also exercise clean replacement alongside a dirty resident,
-store commit on the probe-return edge, and an all-dirty set.
+store commit on the probe-return edge, and an all-dirty set. A repeated
+candidate checks the exact probe cycle on background publication and on
+accepted snoop invalidation, including a stalled snoop response.
 
 ### MLOP
 

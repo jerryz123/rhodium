@@ -27,19 +27,24 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
   interface port(L1DPrefetch(line_bits), ~role: predictor)
   port.train |> trace_valid_event("test/train", ~fields: line):
     line: line
-  // Each trigger selects a one-shot candidate; otherwise probe a denied line in set 3.
+  // The stream trigger follows its one-shot with a repeated offer in a different bank.
   reg delay(~init: Bits(6)(0))
   reg selected(Bits(line_bits))
+  reg stream(~init: Bool(#false))
   def Line = Bits(line_bits)
   def trigger = port.train.bits
-  when (port.train.valid & trigger.is_one_of(Line(0x1c00 div 64), Line(0x1c40 div 64), Line(0x1c80 div 64))):
+  when (port.train.valid & trigger.is_one_of(Line(0x1c00 div 64), Line(0x1c40 div 64), Line(0x1c80 div 64), Line(0x1cc0 div 64))):
     delay <== Bits(6)(32)
+    stream <== trigger === Line(0x1cc0 div 64)
     selected <== mux_lookup(trigger, ~default: Line(0x11c0 div 64)):
       0x1c40 div 64: Line(0x3000010c0 div 64)
       0x1c80 div 64: Line(0x1000010c0 div 64)
   elsewhen (delay.any()):
     delay <== delay - Bits(6)(1)
-  def offer = inject_interface(Valid(Line), ~valid: Bool(#true), ~bits: mux(delay === Bits(6)(1), selected, Line(0x10c0 div 64)))
+  def offered_line = priority_mux(~default: Line(0x10c0 div 64)):
+    delay === Bits(6)(1): selected
+    stream & !delay.any(): Line(0x1180 div 64)
+  def offer = inject_interface(Valid(Line), ~valid: Bool(#true), ~bits: offered_line)
   def Array(candidate, observe, early) = offer |> fork_valid(3)
   candidate |> port.candidate
   observe |> filter_valid(_line => delay === Bits(6)(1)) |> trace_valid_event("test/candidate", ~fields: line):
@@ -58,7 +63,7 @@ sync_circuit TracedBankedL1D():
   interface chi(CHIRNChannels(test_cache_flit), ~role: node)
   fun line_allowed(address :: Bits(64)) :~ Bool:
     // Permit both spellings here so that only the full-width PMA check can reject the alias.
-    address.is_one_of(Bits(64)(0x11c0), Bits(64)(0x1000010c0), Bits(64)(0x3000010c0))
+    address.is_one_of(Bits(64)(0x11c0), Bits(64)(0x1180), Bits(64)(0x1000010c0), Bits(64)(0x3000010c0))
   inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: TestLinePredictor, ~prefetch_line_allowed: line_allowed))
   cache.quiesce_prefetch <== Bool(#false)
   cache.node_id <== node_id
@@ -90,6 +95,8 @@ fun site_header(manifest):
     | "dcache/service.lookup": "constexpr unsigned LookupSite = " ++ to_string(i) ++ ";\n"
     | "dcache/arrays.tags": "constexpr unsigned TagSite = " ++ to_string(i) ++ ";\n"
     | "dcache/prefetch.probe": "constexpr unsigned ProbeSite = " ++ to_string(i) ++ ";\n"
+    | "dcache/install.tags": "constexpr unsigned InstallSite = " ++ to_string(i) ++ ";\n"
+    | "dcache/prefetch.acquire": "constexpr unsigned AcquireSite = " ++ to_string(i) ++ ";\n"
     | "dcache/arrays.data": "constexpr unsigned ReadSite = " ++ to_string(i) ++ ";\n"
     | ~else: ""
   String.join(constants, "")
