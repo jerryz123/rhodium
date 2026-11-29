@@ -136,15 +136,15 @@ bundle CHIInclusiveHNFInputEvent(slot_width :: PosInt):
 fun chi_inclusive_cached_data(p :: CHIFlitParams,
                               home_node_id :: Bits(p.node_id_width),
                               request :: CHIReqFlit(p),
-                              coherent :: Bool,
+                              state :: CHIResponseState,
                               acknowledgement_dbid :: Bits(12),
                               data_id :: Bits(2),
                               data :: Bits(p.data_width)) :~ CHIDatFlit(p):
   def coherent_response = CHICoherentResponse():
     pass_dirty: Bool(#false)
-    state: mux(request.opcode === CHIReqOpcode.ReadUnique, CHIResponseState.Unique, CHIResponseState.SharedClean)
+    state: state
 
-  chi_sn_read_completion(p, home_node_id, request, data_id, data).updated(~dbid_or_mecid: acknowledgement_dbid.zext(16), ~trace_tag: request.trace_tag, ~resp: mux(coherent, coherent_response.as_bits(), Bits(3)(0)))
+  chi_sn_read_completion(p, home_node_id, request, data_id, data).updated(~dbid_or_mecid: acknowledgement_dbid.zext(16), ~trace_tag: request.trace_tag, ~resp: coherent_response.as_bits())
 
 /*
  * Execute bounded inclusive LLC transactions with per-set exclusion, tracked RN-F residents,
@@ -278,7 +278,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   reg comp_ack_slots(Vec(slots, Bits(comp_ack_slot_width)))
   reg pending_grant_sets(Vec(comp_ack_entries, Bits(set_width)))
   reg pending_grants(~init: vec(for List (_index in 0..comp_ack_entries): Bool(#false)))
-  reg requester_allocates(~init: empty_slots)
   reg requester_write_data(Vec(slots, Vec(line_packets, CHIDatFlit(p))))
   reg requester_write_line_valids(~init: vec(for List (_index in 0..slots): Bits(line_packets)(0)))
   reg received_requester_data_ids(~init: empty_data_ids)
@@ -810,10 +809,20 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
      The response-data selector advances independently of autonomous slot work. */
 
   def response_request = requests[response_data_slot]
+  def response_entry = directory_entries[response_data_slot]
+  def response_requester_mask = vec(
+    for List (endpoint in residents): response_request.src_id === Bits(p.node_id_width)(endpoint.node_id)
+  ).into(Mask(resident_count))
+  // Snoop results are final here; the slot still excludes other requests to this set.
+  def lone_reader = response_requester_mask.any() & !(response_entry.residents & !response_requester_mask).any()
+  def read_grant = mux_lookup(response_request.opcode, ~default: CHIResponseState.Invalid):
+    CHIReqOpcode.ReadClean: mux(lone_reader, CHIResponseState.Unique, CHIResponseState.SharedClean)
+    CHIReqOpcode.ReadUnique: CHIResponseState.Unique
   def response_comp_ack_slot = comp_ack_slots[response_data_slot]
   def response_selected_set = selected_sets[response_data_slot]
   def response_selected_line = line_buffers[response_data_slot]
   def response_completion_error = completion_errors[response_data_slot]
+  def response_state = mux(response_completion_error === CHIRespErr.OK, read_grant, CHIResponseState.Invalid)
   def response_remaining_ids = remaining_response_data_ids[response_data_slot]
   def selected_response_data_id = priority_encoder(response_remaining_ids)
   def final_response_data = response_remaining_ids === one_hot(selected_response_data_id).into(Mask(4))
@@ -823,12 +832,12 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
     p,
     home_id,
     response_request,
-    requester_allocates[response_data_slot],
+    response_state,
     mux(response_request.exp_comp_ack, response_comp_ack_slot.zext(12), Bits(12)(0)),
     selected_response_data_id,
     response_selected_line[response_line_packet]
   )
-  requester.response_data.bits <== cached_response.updated(~resp_err: response_completion_error, ~resp: mux(response_completion_error === CHIRespErr.OK, cached_response.resp, Bits(3)(0)))
+  requester.response_data.bits <== cached_response.updated(~resp_err: response_completion_error)
   def cached_data_fire = requester.response_data.fire()
   comp_acks.publish.valid <== cached_data_fire & final_response_data & response_request.exp_comp_ack
   comp_acks.publish.bits <== response_comp_ack_slot
@@ -1011,10 +1020,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
     for List (endpoint in residents): request.src_id === Bits(p.node_id_width)(endpoint.node_id)
   ).into(Mask(resident_count))
 
-  def response_requester_mask = vec(
-    for List (endpoint in residents): response_request.src_id === Bits(p.node_id_width)(endpoint.node_id)
-  ).into(Mask(resident_count))
-
   def absent_control = requester_response_fire & (requester_response_flit.resp_err === CHIRespErr.OK) & (requester_response_flit.resp.into(CHICoherentResponse()).state === CHIResponseState.Invalid)
   def absent_data = snoop_data_fire & final_snoop_data & (
     !snoop_retains_copies[work_slot][requester_data_snoop_target]
@@ -1024,8 +1029,8 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def shared_control = requester_response_fire & (requester_response_flit.resp_err === CHIRespErr.OK) & (requester_response_flit.resp.into(CHICoherentResponse()).state === CHIResponseState.SharedClean)
   def shared_data = snoop_data_fire & final_snoop_data & (completion_error === CHIRespErr.OK) & (requester_data.bits.resp_err === CHIRespErr.OK) & (requester_data.bits.resp.into(CHICoherentResponse()).state === CHIResponseState.SharedClean)
   def directory_line_valid = directory_entries[work_slot].valid & (!maintenance ||| maintenance_hits[work_slot])
-  def grant_copy = cached_data_fire & final_response_data & (response_completion_error === CHIRespErr.OK) & response_request.opcode.is_one_of(CHIReqOpcode.ReadClean, CHIReqOpcode.ReadUnique)
-  def grant_write_permission = grant_copy & (response_request.opcode === CHIReqOpcode.ReadUnique)
+  def grant_copy = cached_data_fire & final_response_data & (response_state =/= CHIResponseState.Invalid)
+  def grant_write_permission = grant_copy & (response_state === CHIResponseState.Unique)
 
 
   /* CompAck set reservations
@@ -1072,7 +1077,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
     ~may_write: writers_after_work
   )
 
-  def response_entry = directory_entries[response_data_slot]
   def entry_after_grant = response_entry.updated(~residents: response_entry.residents ||| response_requester_mask, ~may_write: mux(grant_write_permission, response_entry.may_write ||| response_requester_mask, response_entry.may_write))
   def entry_after_lookup = lookup_entry.updated(
     ~valid: lookup_entry.valid & !zero_snoop_clean_victim,
@@ -1132,7 +1136,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
       phases[index] <== mux(slot_incoming_write, CHIInclusiveHNFPhase.SendRequesterDBID, CHIInclusiveHNFPhase.IssueLookup)
       requests[index] <== incoming_request
       comp_ack_slots[index] <== comp_acks.allocation_slot
-      requester_allocates[index] <== chi_request_allocates_coherent(incoming_request.opcode)
       received_requester_data_ids[index] <== Mask(4)(0)
       requester_write_line_valids[index] <== Bits(line_packets)(0)
       completion_errors[index] <== CHIRespErr.OK

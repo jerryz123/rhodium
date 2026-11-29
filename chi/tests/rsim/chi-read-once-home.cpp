@@ -308,10 +308,12 @@ void run_case() {
   fill_read(LINE0, UINT64_C(16), UINT64_C(1), 0, 3, 3);
 
   send_read(LINE0, READ_CLEAN, OWNER_ID);
-  accept_line(UINT64_C(16), UINT64_C(1), 0, 0, 1);
+  accept_line(UINT64_C(16), UINT64_C(2), 0, 0, 1);
   delayed_comp_ack(OWNER_ID);
   for (unsigned repeat_index = 0; repeat_index < (2); ++repeat_index) {
     send_read(LINE0, READ_ONCE, READER_ID);
+    if (repeat_index == 0)
+      clean_snoop(2);
     accept_line(UINT64_C(16), UINT64_C(0), 0, 2, 1);
     delayed_comp_ack(READER_ID);
   }

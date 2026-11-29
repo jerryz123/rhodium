@@ -678,13 +678,16 @@ Advertising copyback requires full-line backing-write service.
 
 The inclusive Home tracks two conservative per-line bits for every configured
 RN-F: possible residency and possible silent write permission. Successful
-`ReadClean` and `ReadUnique` grants record residency; only `ReadUnique` grants
-write permission. A complete successful snoop reporting SharedClean removes
+`ReadClean` and `ReadUnique` grants record residency. A tracked RN-F's
+`ReadClean` receives UniqueClean if no other possible resident remains after
+snooping, and SharedClean otherwise. UniqueClean permits a silent store, so
+the Home records that reader as a possible writer just as for `ReadUnique`.
+A complete successful snoop reporting SharedClean removes
 write permission but retains possible residency, while Invalid removes both.
 `ReadOnce`, RN-I reads, and `WriteUniquePtl` do not create residency. Silent
 clean evictions may leave stale bits; errored or incomplete responses remain
 conservatively tracked. `ReadClean` and `ReadOnce` snoop only possible writers,
-since the LLC holds current data when none exists. Unique grants, invalidating
+since the LLC holds current data when none exists. `ReadUnique`, invalidating
 writes, maintenance, and replacement still consider every possible resident.
 Replacement cannot reuse the entry until tracked copies have been invalidated
 and dirty data obligations completed; failed snoop invalidation grants no new copy.

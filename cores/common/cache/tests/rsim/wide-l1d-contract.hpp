@@ -117,16 +117,17 @@ void check_consecutive_hits(unsigned address, const Line &line) {
     response(line[i], 0x30+i);
 }
 
-void snoop_dirty_line(unsigned address, const Line &expected, unsigned txn) {
+void snoop_dirty_line(unsigned address, const Line &expected, unsigned txn, unsigned opcode = 9) {
   auto &snp = chi_in.psnoops;
   snp.pbits = {};
-  snp.pbits.paddress = address >> 3; snp.pbits.popcode = 9; snp.pbits.psrc_uid = 1;
+  snp.pbits.paddress = address >> 3; snp.pbits.popcode = opcode; snp.pbits.psrc_uid = 1;
   snp.pbits.ptxn_uid = txn; snp.pvalid = 1;
   until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
   for (unsigned i = 0; i < 4; ++i) {
     until([] { return chi_out.prequest_udata.pvalid; });
     const auto &dat = chi_out.prequest_udata.pbits;
     CHECK(dat.popcode == 1 && dat.ptxn_uid == txn && dat.pdata_uid == i);
+    CHECK(dat.presp == 4); // Invalid, PassDirty.
     CHECK(dat.pbyte_uenable == 0xffff && dat.pdata == expected[i]);
     chi_in.prequest_udata.pready = 1; tick_model(); chi_in.prequest_udata.pready = 0;
   }
@@ -494,6 +495,18 @@ int run_wide_l1d(Extra extra) {
       check_store_stream(a, b, stall);
       reset = 1; tick_model(); reset = 0;
     }
+    // A lone ReadClean can grant UC. No more CHI REQs are accepted: the store
+    // must hit, and a later reader's SnpClean must recover the modified row.
+    request(base, load);
+    const auto sole = accept_request(base, 2);
+    for (unsigned i = 0; i < 4; ++i) refill_packet(sole, i, 2, a[i]);
+    response(a[0]);
+    hit(base + 16, store, b[1]);
+    CHECK(!chi_out.prequests.pvalid);
+    auto modified = a;
+    modified[1] = b[1];
+    snoop_dirty_line(base, modified, 0x34, 2);
+    reset = 1; tick_model(); reset = 0;
     // Read a whole row on a miss. Retain the result under backpressure.
     request(base + 256 + 48, load);
     refill(base + 256, 2, b); response(b[3]);

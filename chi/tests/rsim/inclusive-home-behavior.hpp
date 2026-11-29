@@ -54,6 +54,7 @@ int line1_packets{};
 int INVALID_CASE = 0;
 constexpr std::uint8_t READ_NO_SNP = UINT64_C(4);
 constexpr std::uint8_t READ_ONCE = UINT64_C(3);
+constexpr std::uint8_t SHARED_CLEAN = 1, UNIQUE_CLEAN = 2;
 constexpr std::uint8_t WRITE_NO_SNP_FULL = UINT64_C(29);
 constexpr std::uint8_t WRITE_NO_SNP_PTL = UINT64_C(28);
 constexpr std::uint8_t WRITE_UNIQUE_PTL = UINT64_C(24);
@@ -272,7 +273,7 @@ void accept_routed_packet(std::uint16_t transaction, std::uint8_t packet_id,
 }
 
 void accept_cached_packet(std::uint8_t packet_id, unsigned __int128 payload,
-                          std::uint8_t error = 0) {
+                          std::uint8_t error = 0, std::uint8_t clean_grant = UNIQUE_CLEAN) {
   CHIDatFlit expected_packet;
   {
     while (!port_out.prequester.presponse_udata.pvalid)
@@ -310,7 +311,7 @@ void accept_cached_packet(std::uint8_t packet_id, unsigned __int128 payload,
     if (error == 0 && (active_request.popcode == UINT64_C(2) ||
                        active_request.popcode == UINT64_C(7)))
       expected_packet.presp =
-          active_request.popcode == UINT64_C(7) ? UINT64_C(2) : UINT64_C(1);
+          active_request.popcode == UINT64_C(7) ? UNIQUE_CLEAN : clean_grant;
     response_data_ready_in.pready = UINT64_C(1);
     eval();
     CHECK(
@@ -498,14 +499,14 @@ void clean_snoops_back_to_back(std::uint8_t first_target,
   }
 }
 
-void finish_cached(std::uint8_t error = 0) {
+void finish_cached(std::uint8_t error = 0, std::uint8_t clean_grant = UNIQUE_CLEAN) {
   while (!port_out.prequester.presponse_udata.pvalid) {
     CHECK(!port_out.prequester.psnoops.pvalid &&
           !port_out.psubordinate.preq.pvalid);
     home_tick();
   }
   for (int packet = 0; packet < 4; packet++)
-    accept_cached_packet(((packet)&low_mask(2)), expected_line[packet], error);
+    accept_cached_packet(((packet)&low_mask(2)), expected_line[packet], error, clean_grant);
 }
 
 void finish_maintenance() {
@@ -969,6 +970,7 @@ void run_case() {
   finish_cached();
 
   send_request(LINE0, READ_ONCE);
+  clean_snoop(DATA_ID, 3, SHARED_CLEAN);
   finish_cached();
 
   send_request(LINE3, READ_ONCE);
@@ -1344,7 +1346,8 @@ void run_case() {
   finish_cached();
 
   send_request(LINE0, UINT64_C(2), UINT64_C(6), DATA_ID);
-  finish_cached();
+  clean_snoop(INSTRUCTION_ID, 2, SHARED_CLEAN);
+  finish_cached(0, SHARED_CLEAN);
   for (unsigned repeat_index = 0; repeat_index < (2); ++repeat_index) {
     send_request(LINE0, READ_ONCE);
     finish_cached();
@@ -1359,7 +1362,7 @@ void run_case() {
 
   send_request(LINE0, UINT64_C(2), UINT64_C(6), INSTRUCTION_ID);
   clean_snoop(DATA_ID, UINT64_C(2), UINT64_C(1));
-  finish_cached();
+  finish_cached(0, SHARED_CLEAN);
   send_request(LINE0, READ_ONCE);
   finish_cached();
   send_request(LINE0, UINT64_C(7), UINT64_C(6), INSTRUCTION_ID);
@@ -1557,7 +1560,8 @@ void run_case() {
   send_request(LINE0, UINT64_C(2), UINT64_C(6), INSTRUCTION_ID);
   finish_cached();
   send_request(LINE0, UINT64_C(2), UINT64_C(6), DATA_ID);
-  finish_cached();
+  clean_snoop(INSTRUCTION_ID, 2, SHARED_CLEAN);
+  finish_cached(0, SHARED_CLEAN);
   send_request(LINE0, UINT64_C(8), UINT64_C(6), HTIF_ID);
   clean_snoops_back_to_back(INSTRUCTION_ID, DATA_ID, UINT64_C(8), UINT64_C(1));
   finish_maintenance();
@@ -1578,7 +1582,7 @@ void run_case() {
       if (((SNOOP_MASKS >> (packet * 16 + byte_index)) & 1))
         set_byte(expected_line[packet], (byte_index * 8) / 8,
                  UINT64_C(224) + ((packet)&low_mask(8)));
-  finish_cached();
+  finish_cached(0, SHARED_CLEAN);
   send_request(LINE0, READ_ONCE);
   finish_cached();
 

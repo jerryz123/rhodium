@@ -15,6 +15,7 @@ Data write_data{};
 struct Environment {
   int cycles = 0, writes = 0, reads = 0, snoops = 0;
   uint128 ram[256]{}, cache_data[4][4]{}, observed[4]{};
+  unsigned observed_resp[4]{};
   bool cached[4]{}, dirty[4]{};
   std::uint64_t cache_address[4]{};
   bool snp_active = false, snp_data = false, snp_hit = false,
@@ -67,7 +68,7 @@ void settle() {
       r.psrc_uid = e.snp_target;
       r.ptgt_uid = 5;
       r.ptxn_uid = e.snp_txn;
-      r.presp = e.snp_hit && e.snp_opcode == 8 ? 1 : 0;
+      r.presp = e.snp_hit && (e.snp_opcode == 2 || e.snp_opcode == 8) ? 1 : 0;
     }
   }
   sn.preq.pready = e.mem_phase == 0 && e.cycles % 3 != 0;
@@ -162,7 +163,7 @@ void maintenance_tick() {
         next.snp_active = false;
         if (e.snp_hit) {
           next.dirty[e.snp_target] = false;
-          if (e.snp_opcode != 8)
+          if (e.snp_opcode != 8 && !(e.snp_opcode == 2 && !e.snp_data))
             next.cached[e.snp_target] = false;
         }
       } else
@@ -211,6 +212,7 @@ void maintenance_tick() {
         next.mem_packet = e.mem_packet + 1;
     }
     if (rn.presponse_udata.pvalid && ri.presponse_udata.pready) {
+      next.observed_resp[rn.presponse_udata.pbits.pdata_uid] = rn.presponse_udata.pbits.presp;
       next.observed[rn.presponse_udata.pbits.pdata_uid] =
           wide_value(rn.presponse_udata.pbits.pdata);
       next.observed_count = e.observed_count + 1;
@@ -303,6 +305,36 @@ void write_line(std::uint64_t address, std::uint8_t value) {
   finish(0);
 }
 
+void check_lone_read_clean() {
+  constexpr auto line = C;
+  auto read_clean = [&](unsigned reader, unsigned grant, unsigned byte) {
+    environment.observed_count = 0;
+    send(reader, 2, line, 0);
+    while (environment.observed_count < 4) maintenance_tick();
+    for (unsigned i = 0; i < 4; ++i) {
+      CHECK(environment.observed_resp[i] == grant);
+      CHECK(environment.observed[i] == repeated_byte(byte));
+      environment.cache_data[reader][i] = environment.observed[i];
+    }
+    environment.cache_address[reader] = line;
+    environment.cached[reader] = true;
+    environment.dirty[reader] = false;
+  };
+  const int prior_snoops = environment.snoops;
+  read_clean(2, 2, 17); // Cold read grants UC on every beat.
+  CHECK(environment.snoops == prior_snoops);
+  for (auto &beat : environment.cache_data[2]) beat = repeated_byte(0xa5);
+  environment.dirty[2] = true; // Silent store: no upgrade request.
+  read_clean(3, 2, 0xa5); // Dirty owner returned data and invalidated itself.
+  CHECK(!environment.cached[2] && environment.snoops == prior_snoops + 1);
+  check_ram(line, 17); // The new bytes did not come from backing memory.
+  read_clean(2, 1, 0xa5); // Clean peer retained its copy, so SC, not UC.
+  CHECK(environment.cached[3] && environment.snoops == prior_snoops + 2);
+  environment.cached[2] = false; // Silent clean eviction, then reread.
+  read_clean(2, 1, 0xa5); // No possible writer, but another reader still exists.
+  CHECK(environment.snoops == prior_snoops + 2);
+}
+
 void run_case() {
   reset = 1;
   issue = {};
@@ -319,6 +351,7 @@ void run_case() {
   reset = 0;
   maintenance_tick();
 
+  if (INCLUSIVE) check_lone_read_clean();
   for (int accept_first = 0; accept_first < 2; accept_first++) {
     if (INCLUSIVE) {
       install(2, A, 0, UINT64_C(17));
