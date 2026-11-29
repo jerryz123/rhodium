@@ -129,6 +129,15 @@ example is work *within* a milestone, not a milestone of its own.
    in each reset epoch, and receipt *k* carries accepted word *k*. Run
    `moon run rhodium:formal-distribution-receipt-test` for proofs, replay and both negatives.
 
+4. **Derive client views from an existing seal (implemented).** The
+   [capture client](../../examples/formal/prove-arbitrated-capture.rhm)
+   projects a gate's exact word to a zero bit without losing its exclusive-grant
+   premise. The [queue client](../../examples/formal/prove-arbiter-queue.rhm)
+   projects combined fixed-priority arbiter evidence to the shared transfer
+   contract at the same pins. Neither projection reopens the source RTL.
+   The [negative tests](tests/selector-refinement.rkt) reject both reverse
+   implications and replay why idle eager-ready pins cannot enable capture.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

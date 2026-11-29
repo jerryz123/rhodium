@@ -12,5 +12,5 @@ module main:
   def top = elaborate(rtl.GatedCapture()).top
   def seal = prove_design(top, spec.GatedCapture)
   println("Proved GatedCapture from the selector contract: off-reset captures require exclusive grants")
-  def bit_seal = prove_design(top, spec.zero_gate)
+  def bit_seal = prove_design(top, spec.zero_gate, ~from: seal)
   println("Proved one-bit GatedCapture readback under capture_exclusive")

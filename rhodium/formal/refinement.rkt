@@ -390,15 +390,8 @@
      (unless (and (zero? (hash-count (hash-ref monitor "state"))) (zero? (hash-count (hash-ref projection "events"))))
        (error 'cycle-view "a clockless monitor must be stateless with no projection invariants"))
      (define step (spec-edge-at monitor (hash) batch))
-     (define outputs (edge-outputs step))
-     (for ([(name obs) outputs])
-       (unless (boolean? (observation-value obs)) (error 'cycle-view "expected Boolean verdict: ~a" name)))
      (check-phase 'cycle-view-combinational domain
-       (append obligations
-               (for/list ([name (sort (hash-keys outputs) string<?)] #:unless (host-equal? name "allowed"))
-                 (define obs (hash-ref outputs name))
-                 (cons name (&& (observation-care obs) (observation-value obs))))
-               (list (cons 'allowed (monitor-allowed? step)))))]
+       (append obligations (monitor-goals step)))]
     [else
      (check-monitor-edge! (lambda (phase premise goals) (check-phase (format "cycle-view-~a" phase) premise goals))
                           monitor batch (hash-ref inputs "reset") domain

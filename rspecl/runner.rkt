@@ -52,12 +52,12 @@
 
 #| Prove the top using either an exact map of immediate child seals or recursive certification.
    Each cut still checks its RTL occurrences and allocates independent histories. |#
-(define (prove-design top specification #:children [supplied automatic-children])
+(define (prove-design top specification #:children [supplied automatic-children] #:from [source automatic-children])
   (unless (or (eq? supplied automatic-children) (hash? supplied))
     (raise-argument-error 'prove-design "occurrence-to-contract hash for #:children" supplied))
   (define proved (make-hasheq))
   #| Dispatch on checked proof data, never the circuit name, depth, or endpoint protocol. |#
-  (define (visit definition spec [children automatic-children])
+  (define (visit definition spec [children automatic-children] [from automatic-children])
     #| In supplied mode even an empty map is authoritative: no missing site is proved on demand. |#
     (define (check-sites sites)
       (unless (or (eq? children automatic-children)
@@ -69,7 +69,14 @@
       (if (eq? children automatic-children) (visit child child-spec) (hash-ref children site)))
     (hash-ref! (hash-ref! proved definition make-hasheq) spec
       (lambda ()
-        (match (spec definition #:proof_plan #t)
+        (define plan (spec definition #:proof_plan #t))
+        (unless (or (eq? from automatic-children) (and (equal? (car plan) "project") (eq? children automatic-children)))
+          (error 'prove-design "#:from requires a projected monitor and cannot be combined with #:children"))
+        (match plan
+          [(list "project" base target history)
+           (check-sites '())
+           (project-transaction definition (if (eq? from automatic-children) (visit definition base) from)
+                                target history)]
           [(list "leaf" root cycle view projection hints)
            (check-sites '())
            (derive-transaction (prove-rtl-cycle definition root cycle view hints) definition view projection)]
@@ -90,4 +97,4 @@
              (for/hash ([(site binding) bindings])
                (match-define (list child child-spec) binding)
                (values site (child-seal site child child-spec))) #:requires requirement #:suppliers suppliers #:under domain)]))))
-  (visit top specification supplied))
+  (visit top specification supplied source))

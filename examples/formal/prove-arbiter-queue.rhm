@@ -8,7 +8,8 @@ import:
   lib("rspecl/runner.rkt") as proof
   "arbiter-queue.rhdl" as rtl
   "arbiter-queue.rspl" as spec
-  "arbiter.rspl".fixed_transfers
+  "arbiter.rspl".arbitrated_transfers
+  "arbiter.rspl".queue_transfers
   "rr-arbiter.rspl".RRArbiter
   "shift-queue.rspl".ShiftQueue
 
@@ -22,7 +23,11 @@ fun prove_queue_order(depth :: PosInt, lanes :: PosInt, width :: PosInt, policy 
 
 /* Build evidence for this exact occurrence, also when the queue is a child of a larger design. */
 fun certify_queue_order(top :: Module, rotating :: Boolean):
-  def arb = proof.prove_design(proof.child_definition(top, "arbiter_stage"), if rotating | RRArbiter | fixed_transfers)
+  def stage = proof.child_definition(top, "arbiter_stage")
+  def arb:
+    if rotating
+    | proof.prove_design(stage, RRArbiter)
+    | proof.prove_design(stage, queue_transfers, ~from: proof.prove_design(stage, arbitrated_transfers))
   def fifo = proof.prove_design(proof.child_definition(top, "shift_queue_stage"), ShiftQueue)
   proof.prove_design(top, spec.queue_order, ~children: {"arbiter_stage": arb, "shift_queue_stage": fifo})
 

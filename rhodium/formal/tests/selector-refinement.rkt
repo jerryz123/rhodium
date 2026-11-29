@@ -11,7 +11,7 @@
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts)
          (only-in "../spec.rhm" spec_snapshot step_spec)
          (only-in "composition-binding.rhm" arbitrated_capture capture_gate raw_capture duplicate_capture arbiter_definition circular_grants)
-         (only-in "../../../examples/formal/arbiter.rspl" Arbiter)
+         (only-in "../../../examples/formal/arbiter.rspl" Arbiter queue_transfers arbitrated_transfers)
          (only-in "../../../examples/formal/granted-selector.rspl" RegisteredLaneSelector)
          (only-in "../../../examples/formal/gated-capture.rspl" GatedCapture ArbitratedCapture
                   arbitrated_capture_zero zero_gate arbitrated_capture_from_bit)
@@ -328,21 +328,29 @@
   (check-exn #rx"combinational/transfers not proved"
              (lambda () (prove-design arbiter_definition (faulty:grant_with_transfer #t)))))
 (define gate-bit-view (zero_gate capture_gate #:transaction_view #t))
+(define (without-source-proof specification)
+  (lambda (top #:proof_plan requested?)
+    (match-define (list "project" _ target history) (specification top #:proof_plan requested?))
+    (list "project" (lambda (_top #:proof_plan _requested?) (error 'projection "reopened the sealed source"))
+          target history)))
 (define (prove-gate-bit view under)
   (prove-transaction capture_gate view (hash "lanes" selector-contract) #:under under))
-(define gate-bit-contract (prove-gate-bit gate-bit-view GatedCapture))
+(define gate-bit-contract (prove-design capture_gate (without-source-proof zero_gate) #:from gate-contract))
+(define direct-bit-view (faulty:direct_gate capture_gate #:transaction_view #t))
 (define bit-children (hash "gate" gate-bit-contract "arb" strong-grants))
 (define (prove-from-bit top view)
   (prove-transaction top view (hash "gate" gate-bit-contract "arb" strong-grants)))
 
 (test-case "general induction seals only the declared gate premise and the outer proof discharges it"
-  (for ([gate (list (prove-design capture_gate zero_gate) gate-bit-contract)])
-    (define premises (transaction-input-premises gate gate-bit-view))
+  (for ([gate (list (prove-design capture_gate zero_gate) gate-bit-contract
+                    (prove-gate-bit direct-bit-view GatedCapture))]
+        [v (list gate-bit-view gate-bit-view direct-bit-view)])
+    (define premises (transaction-input-premises gate v))
     (check-equal? (hash-keys premises) '("capture_exclusive"))
     (check-equal? premises (transaction-input-premises gate-contract gate-events))
-    (check-false (transaction-for? gate capture_gate gate-bit-view))
+    (check-false (transaction-for? gate capture_gate v))
     (check-exn #rx"requires discharge on RTL input pins"
-               (lambda () (transaction-step gate gate-bit-view (hash) (hash)))))
+               (lambda () (transaction-step gate v (hash) (hash)))))
   (define cut (without-child-proofs arbitrated_capture_from_bit arbitrated_capture))
   (check-zero-contract (prove-design arbitrated_capture cut #:children bit-children) zero_from_bit_view)
   (check-exn #rx"expected certified evidence for this transaction view"
@@ -350,7 +358,7 @@
   (check-zero-contract (prove-from-bit arbitrated_capture zero_from_bit_view) zero_from_bit_view))
 
 (test-case "conditional induction separates missing admission, false relation and infeasible coverage"
-  (check-exn #rx"lanes/exclusive not proved" (lambda () (prove-gate-bit gate-bit-view #f)))
+  (check-exn #rx"lanes/exclusive not proved" (lambda () (prove-gate-bit direct-bit-view #f)))
   (for ([invert? '(#t #f)] [failure (list #rx"reset/initial not proved" #rx"double_capture: infeasible")])
     (define candidate (faulty:bad_gate_spec invert? GatedCapture))
     (check-exn failure (lambda () (prove-design capture_gate candidate)))
@@ -359,6 +367,10 @@
              (lambda () (prove-design capture_gate (faulty:bad_gate_spec #f RegisteredLaneSelector)))))
 
 (test-case "the one-bit child contract cannot establish exact nonzero readback"
+  (check-exn #rx"project-reset/initial not proved"
+             (lambda () (prove-design capture_gate faulty:wrong_reset_projection #:from gate-contract)))
+  (check-exn #rx"project-step/previous-on-capture not proved"
+             (lambda () (prove-design capture_gate faulty:reverse_gate #:from gate-bit-contract)))
   (check-exn #rx"step/previous-on-capture not proved"
              (lambda () (prove-design arbitrated_capture faulty:exact_from_bit #:children bit-children)))
   (check-exn #rx"step/previous-on-capture not proved"
@@ -395,6 +407,12 @@
              (lambda () (duplicate_capture_trace (list (hash-set pins "reset" #t) pins)))))
 
 (test-case "eager ready is legal arbitration, not an exclusive capture enable"
+  (define combined (prove-design arbiter_definition arbitrated_transfers))
+  (define transfers (prove-design arbiter_definition (without-source-proof queue_transfers) #:from combined))
+  (check-exn #rx"project-combinational/exclusive not proved"
+             (lambda () (prove-design arbiter_definition faulty:reverse_grants #:from transfers)))
+  (check-exn #rx"same RTL occurrence"
+             (lambda () (prove-design arbiter_definition queue_transfers #:from gate-bit-contract)))
   (define failure (with-handlers ([exn:fail:input-contract? values])
                     (prove-design eager_capture ArbitratedCapture)))
   (check-equal? (exn:fail:input-contract-goal failure) "gate/capture_exclusive")

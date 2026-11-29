@@ -7,10 +7,11 @@
          (only-in "../rhodium/formal/refinement.rkt" check-cycle-monitor! check-refinement-phase!
                   check-batch-total! symbolic-wrapper-cut certified-combinational-site)
          "../rhodium/formal/transaction-induction.rkt"
-         (only-in "../rhodium/formal/spec.rhm" spec_snapshot input_premise_snapshot)
+         (only-in "../rhodium/formal/spec.rhm" spec_snapshot input_premise_snapshot monitor_projection)
+         (only-in "../rhodium/formal/wiring.rhm" leaf_protocol)
          (only-in "../rhodium/formal/port-types.rhm" leaf_layout)
          (only-in "../rhodium/frontend/layers/bool.rhm" Bool))
-(provide prove-transaction derive-transaction prove-forwarded-transaction transaction-for? transaction-input-premises
+(provide prove-transaction derive-transaction project-transaction prove-forwarded-transaction transaction-for? transaction-input-premises
          transaction-step transaction-cut sample-transaction)
 
 ;; Run-local evidence, constructed only at the end of the induction. Identity includes the
@@ -130,6 +131,53 @@
      (certify-view top view
        (lambda (model _monitor layout ins outs sample)
          (check-cycle-monitor! cycle top layout model projection ins outs sample #:retain-premises? #t)))]))
+
+#| Prove monitor implication on fresh public pins of this exact specialization. No cycle model,
+   RTL transition, child, or target guarantee restricts the source traces. Keep all source premises. |#
+(define (project-transaction top source target history)
+  (unless (and (seal? source) (same? top (seal-top source)))
+    (error 'project-transaction "expected sealed source for the same RTL occurrence"))
+  (define view (projection_target top target))
+  (define-values (_ public _ins _outs) (transaction_parts (seal-view source)))
+  (define source-model (seal-monitor source))
+  (define sorts (hash-ref (seal-sampler source) "inputs"))
+  (define clocked? (same-schema? (leaf_protocol top) "single-clock-reset"))
+  (certify-view top view
+    (lambda (target-model monitor _layout ins outs sample-target)
+      ;; Restrict the new surface to already certified physical pins, in their original directions.
+      (define target-sorts (hash-ref (spec_snapshot (transaction_batch_model view)) "inputs"))
+      (for ([wanted (list ins outs)] [available (list (seal-ins source) (seal-outs source))])
+        (for ([k wanted])
+          (unless (and (member k available) (same-schema? (hash-ref target-sorts k) (hash-ref sorts k)))
+            (error 'project-transaction "unknown or mistyped source pin: ~a" k))))
+      (define projection (monitor_projection target-model (history public)))
+      (for ([(k sort) (hash-ref projection "inputs")])
+        (unless (same-schema? sort (hash-ref (hash-ref source-model "state") k #f))
+          (error 'project-transaction "unknown or mistyped public source history: ~a" k)))
+      #| Evaluate the checked relation on public history only, independently of all batch samples. |#
+      (define (project state)
+        (spec-edge-at projection (hash)
+          (for/hash ([k (hash-keys (hash-ref projection "inputs"))]) (values k (hash-ref state k)))))
+      (define pins (fresh-fields (if clocked? (hash-set sorts "reset" '("bool")) sorts)))
+      (define inside (sample (seal-sampler source) (seal-ins source) (seal-outs source) pins pins))
+      (define old (symbolic-spec-state source-model))
+      (define-values (allowed next) (advance-monitor source old inside))
+      (define-values (batch ok) (sample-target pins pins))
+      (cond
+        [clocked?
+         (check-monitor-edge! (lambda (phase domain goals)
+                                (check-refinement-phase! (format "project-~a" phase) domain goals))
+           monitor batch (hash-ref pins "reset") allowed (project old) (project next)
+           (project (spec-initial-state source-model)) (list (cons 'sampler ok)))]
+        [else
+         (unless (and (zero? (hash-count old)) (zero? (hash-count (hash-ref monitor "state")))
+                      (zero? (hash-count (hash-ref projection "events"))))
+           (error 'project-transaction "a clockless projection must be stateless"))
+         (define step (spec-edge-at monitor (hash) batch))
+         (check-refinement-phase! 'project-combinational allowed
+           (cons (cons 'sampler ok) (monitor-goals step)))])
+      (seal-premises source))
+    #:requirement (seal-requirement source)))
 
 #| Admit only unconditional, stateless cycle evidence as a driver for each named RTL occurrence. |#
 (define (combinational-sites drivers)

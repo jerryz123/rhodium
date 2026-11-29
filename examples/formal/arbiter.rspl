@@ -5,6 +5,7 @@
 import lib("rhodium/frontend/layers/memory.rhm").index_width
 import lib("flow/arbiter.rhdl") as rtl
 import lib("rspecl/contracts/arbitration.rspl").arbitration_monitor
+import lib("rspecl/contracts/arbitration.rspl").arbitration_contract
 
 /* Raw ready pins matter to capture logic even when a lane has no valid word. */
 fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
@@ -85,4 +86,6 @@ def fixed_transfers = fixed_policy(#true)
 
 /* Existing fixed-priority clients may request both views, certified together. */
 def arbitrated_transfers = extend_leaf_transactions(Arbiter, fixed_transfers)
-export Arbiter fixed_transfers arbitrated_transfers
+/* The queue needs the actual transferred word, not raw grants or priority. */
+def queue_transfers = project_transactions(arbitrated_transfers, arbitration_contract)
+export Arbiter fixed_transfers arbitrated_transfers queue_transfers

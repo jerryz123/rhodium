@@ -20,6 +20,7 @@ export indexed_key
 export transaction_view check_transaction_ports transaction_parts transaction_batch_model Presence Payload
 export attach_refinement refinement_parts child_transaction child_definition checked_leaf_hints
 export combine_transactions shared_contract shared_expectation check_shared_contract
+export projection_target
 export:
   only_space annot: TransactionView
   rename: ScalarPins as rv_pins
@@ -266,6 +267,14 @@ class SharedExpectation(top :: Module, view :: TransactionView)
 
 /* Recognize an explicit public-contract request at a proof cut; normal spec cuts remain nominal. */
 fun shared_expectation(v :~ matching(_)): v is_a SharedExpectation
+
+/* Select the executable monitor without interpreting a shared request as proof evidence. */
+fun projection_target(top :: Module, target :: SharedExpectation || TransactionView):
+  cond
+  | target is_a SharedExpectation:
+      unless target.top === top | error("shared view belongs to another occurrence")
+      target.view
+  | ~else: target
 
 /* Bind an ordinary monitor builder to the occurrence's checked endpoint groups and directional sampler.
    A public declaration has no implementation relation; its caller must supply a separately proved seal. */

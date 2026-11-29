@@ -111,6 +111,28 @@ def exact_from_bit:
   ArbitratedCapture
 export exact_from_bit
 
+// Try reconstructing a full word, or raw grants, using only a weaker public monitor.
+def guess_word = history_projection(previous_was_zero):
+  relate previous = select(previous_was_zero, const(Bits(2), 0), const(Bits(2), 1))
+def reverse_gate = project_transactions(public.zero_gate, public.GatedCapture, ~history: guess_word)
+def reverse_grants = project_transactions(grants.queue_transfers, grants.Arbiter)
+def inverted = history_projection(previous):
+  relate previous_was_zero = !bits_equal(previous, const(previous.type, 0))
+def wrong_reset_projection = project_transactions(public.GatedCapture, public.zero_gate, ~history: inverted)
+export reverse_gate reverse_grants wrong_reset_projection
+
+// An independent child-based oracle for the same gate monitor and admission condition.
+def direct_gate:
+  spec for rtl.GatedCapture:
+    transactions public.gate_zero_monitor
+    refinement:
+      under public.GatedCapture
+      child lanes: selectors.RegisteredLaneSelector
+      history word from lanes.previous: Bits(2)
+      relate previous_was_zero = bits_equal(word, const(Bits(2), 0))
+  GatedCapture
+export direct_gate
+
 // This real, weaker theorem permits either lane or no grant regardless of requests.
 spec for flow.Arbiter:
   monitor:

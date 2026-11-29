@@ -5,7 +5,7 @@
 (require racket/match (only-in racket/base [equal? same-schema?] [eq? same?])
          "spec-engine.rkt" (only-in "wiring.rhm" wrapper_wiring leaf_protocol))
 (provide (struct-out monitor-site) (struct-out guarded-site) (struct-out combinational-site)
-         open-monitor-sites check-monitor-refinement! check-monitor-edge! monitor-allowed? equivalent-value?
+         open-monitor-sites check-monitor-refinement! check-monitor-edge! monitor-allowed? monitor-goals equivalent-value?
          (rename-out [related? projection-related?]))
 
 ;; A private proof strategy supplies these adapters from already checked evidence.
@@ -102,6 +102,16 @@
   (&& (edge-legal e) (edge-defined e) (spec-state-legal? (edge-next e))
       (observation-care obs) (observation-value obs)))
 
+#| Each named verdict is a Boolean obligation, not an assumption about sampled pins. |#
+(define (monitor-goals step #:before-allowed [obligations '()])
+  (define outputs (edge-outputs step))
+  (unless (and (hash-has-key? outputs "allowed")
+               (andmap (lambda (obs) (boolean? (observation-value obs))) (hash-values outputs)))
+    (error 'refinement "expected Boolean monitor verdicts including allowed"))
+  (append (for/list ([k (sort (hash-keys outputs) string<?)] #:unless (same-schema? k "allowed"))
+            (cons k (holds (hash-ref outputs k))))
+          obligations (list (cons 'allowed (monitor-allowed? step)))))
+
 #| Sequence padding is not observable even if different concrete or symbolic slots encode it. |#
 (define (equivalent-value? x y)
   (if (sequence-value? x)
@@ -176,10 +186,6 @@
 (define (check-monitor-edge! check! monitor batch reset domain pre post initial-projection obligations
                              #:pre-ok [ok #t] #:post-ok [next-ok #t] #:side [side #f]
                              #:require-edge [env #f] #:require-initial [env-initial #f])
-  (define verdicts (hash-ref monitor "outputs"))
-  (unless (and (hash-has-key? verdicts "allowed")
-               (for/and ([field (in-hash-values verdicts)]) (same-schema? (second (second field)) '("bool"))))
-    (error 'refinement "expected Boolean monitor verdicts including allowed"))
   (define old (symbolic-spec-state monitor))
   (define step (spec-edge-at monitor old batch))
   (define admitted (if env (monitor-allowed? env) #t))
@@ -187,13 +193,11 @@
   (define base (&& reset legal))
   (define active (&& (! reset) legal admitted (related? pre ok old)))
   (define goals
-    (append (for/list ([k (sort (hash-keys (edge-outputs step)) string<?)] #:unless (same-schema? k "allowed"))
-              (cons k (holds (hash-ref (edge-outputs step) k))))
-            (if side (append (for/list ([(k v) (edge-outputs side)]) (cons k (holds v)))
-                             (list (cons 'checks-defined (edge-defined side)))) '())
-            obligations
-            (list (cons 'allowed (monitor-allowed? step))
-                  (cons 'successor (related? post next-ok (edge-next step))))))
+    (append (monitor-goals step #:before-allowed
+                (append (if side (append (for/list ([(k v) (edge-outputs side)]) (cons k (holds v)))
+                                         (list (cons 'checks-defined (edge-defined side)))) '())
+                        obligations))
+            (list (cons 'successor (related? post next-ok (edge-next step))))))
   (define initial (spec-initial-state monitor))
   (check! 'reset base
     (append (if env

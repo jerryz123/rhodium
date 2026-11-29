@@ -21,6 +21,8 @@ export:
   rv_ports
   event_map
   extend_leaf_transactions
+  project_transactions
+  history_projection
   rename: monitor_view as monitor
   rename: boundary.combine_transactions as combine_transactions
   rename: boundary.shared_contract as shared_contract
@@ -56,6 +58,22 @@ fun extend_leaf_transactions(spec :: Function, extension :: Function.of_arity(1)
     | tx:
         if views.has_key(top) | views[top] | specialize(top, spec(top), spec(top, ~transaction_view: #true))
     | ~else: spec(top)
+
+/* Describe a weaker public monitor. Only a proof request needs the source recipe;
+   viewing the target never traverses the source's implementation hierarchy. */
+fun project_transactions(source :: Function, target :: Function, ~history: history :: Function = fun (_): {}):
+  fun (top = #false, ~transaction_view: tx :: Boolean = #false, ~proof_plan: plan :: Boolean = #false):
+    unless tx || plan | error("a projected monitor has no cycle model")
+    def view = if top | target(top, ~transaction_view: #true) | target(~transaction_view: #true)
+    if plan | PairList["project", source, view, history] | view
+
+/* Bind only named public source fields; ordinary RSPECL expressions compute the target history. */
+expr.macro 'history_projection($(id :: Identifier), ...): $line; ...':
+  let [key, ...] = for List (n in [id, ...]): n.to_source_string()
+  'fun (source :: ir.LeafModel):
+     def $id = ir.state_ref($key, source.state[$key])
+     ...
+     cycle_relation(source): $line; ...'
 
 meta:
   import lib("racket/base.rkt").#{syntax-local-context} as expansion_context

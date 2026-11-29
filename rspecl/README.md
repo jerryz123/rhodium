@@ -267,6 +267,27 @@ identical executable public IR: published events, pin directions, batch
 sampling, initial history, verdicts and updates. Matching event names is not
 enough. It does not search for an implementation or prove monitor implication.
 
+To use a stronger seal at such a cut, derive the weaker view **before** passing
+it to the parent. For example, the [gate spec](../examples/formal/gated-capture.rspl)
+forgets which nonzero word was captured:
+
+```rhombus
+def zero_from_word = history_projection(previous):
+  relate previous_was_zero = bits_equal(previous, const(previous.type, 0))
+def zero_gate = project_transactions(GatedCapture, bit_view, ~history: zero_from_word)
+// In the proof driver, with the already proved full-word gate:
+def bit_seal = proof.prove_design(gate, zero_gate, ~from: full_gate_seal)
+```
+
+`~from:` (`#:from` in Racket) uses only the supplied seal for that same
+elaborated definition. It never falls back to a proof of the source. Without
+it the runner first proves the named source. Both monitors sample the same
+physical pins; the target may omit pins or interpret their handshakes
+differently, but cannot introduce an unsampled pin or change its direction or
+sort. For a stateless target omit `~history:`. For a stateful target relate
+every field to public source history. Input and history requirements stay
+attached to the result: weakening a guarantee does not discharge its premises.
+
 The [series spec](../examples/formal/queue-pair-series.rspl) uses
 [`fifo_contract(capacity, width, source)`](contracts/fifo.rspl) to require capacities
 `2 * front_depth` and `2 * back_depth` (two and four words by default). It passes the ready/valid event

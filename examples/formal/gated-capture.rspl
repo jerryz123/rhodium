@@ -69,19 +69,16 @@ def previous_zero_monitor = zero_monitor(capture_events)
 def gate_zero_monitor = zero_monitor(grant_events)
 export previous_zero_monitor gate_zero_monitor
 
-/* Project the selector's public word to one bit under the gate's declared pin assumptions. */
-fun gate_zero_spec(input_contract :: Function):
+/* Forget the exact nonzero value using only the gate's sealed history, never its selector. */
+def bit_view:
   spec for rtl.GatedCapture:
     specialize w = word_a.type.width ~default: 2
     transactions zero_monitor(fun (read, output): grant_events(read, output, w),
                               w)
-    refinement:
-      under input_contract
-      child lanes: selectors.RegisteredLaneSelector
-      history word from lanes.previous: Bits(w)
-      relate previous_was_zero = bits_equal(word, const(Bits(w), 0))
   GatedCapture
-def zero_gate = gate_zero_spec(GatedCapture)
+def zero_from_word = history_projection(previous):
+  relate previous_was_zero = bits_equal(previous, const(previous.type, 0))
+def zero_gate = project_transactions(GatedCapture, bit_view, ~history: zero_from_word)
 export zero_gate
 
 /* Use Arbiter grants and the gate's public word to prove zero/nonzero readback. */

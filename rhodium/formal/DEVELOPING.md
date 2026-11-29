@@ -483,6 +483,16 @@ wrapper spec with the original evidence fails matching. The raw-request
 fixture reports `gate/capture_exclusive` on the bad edge and replays the same
 two requests with capture disabled and with reset asserted.
 
+For an explicit public-view projection, `project-transaction` in
+[`rspecl/proof.rkt`](../../rspecl/proof.rkt) accepts only an issued seal on
+the same definition. Sample both total pin-to-batch functions on one fresh
+pin record. Assume only the source's admitted step; check the target's named
+verdicts, definedness and successor. Clocked projections reuse the ordinary
+reset/step induction on source public history; clockless projections have
+no history. Carry the original current-input and temporal requirements
+unchanged. Do not substitute a target's private hints, replay its RTL, or
+relax the exact-match rule at a consumer.
+
 ### Arbiter feeding a ShiftQueue
 
 The [example RTL](../../examples/formal/arbiter-queue.rhdl) owns the wiring and port

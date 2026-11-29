@@ -401,20 +401,18 @@ The raw-ready capture client is deliberately different: with capture enabled
 and neither input valid, eager mode asserts both readies. No word transfers,
 but those pins violate the gate's exclusive-enable premise.
 
-To export **only the zero bit** from the gate itself, its monitor-only
-`refinement:` uses `under input_contract`, where `input_contract` is the
-original GatedCapture spec. The standalone proofs use:
+To export **only the zero bit**, the standalone proofs project the full gate
+seal rather than reopening the gate's selector:
 
 ```racket
-(define gate-bit (prove-design gate-top zero_gate))
+(define gate-word (prove-design gate-top GatedCapture))
+(define gate-bit (prove-design gate-top zero_gate #:from gate-word))
 (define grant-proof (prove-design arbiter-top Arbiter))
 (prove-design top arbitrated_capture_from_bit #:children (hash "arb" grant-proof "gate" gate-bit))
 ```
 
-`under` imports only the declaration's named input predicates on the same RTL
-specialization, not its cycle behavior, history or proof. Omitting it on a
-monitor-only refinement requests an unconditional proof. The gate result
-retains `capture_exclusive`; the outer arbiter discharges it and exports an
+The checked relation is `previous_was_zero = (previous == 0)`. The derived
+seal retains `capture_exclusive`; the outer arbiter discharges it and exports an
 unconditional result. On a capture following a winner of 1, a readback of 3
 satisfies this contract just as 1 does. This is a limit of the one-bit
 guarantee, not a behavior claimed for the RTL. The direct FIFO series proof
