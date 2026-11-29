@@ -1,14 +1,18 @@
 #lang rhodium
-/* Connects a fixed-priority arbiter to a FIFO whose capacity is public configuration. */
+/* Connects a selectable library arbiter to the same fixed-capacity FIFO. */
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("flow/main.rhdl") open
 
-/* Arbitrate lane zero first and buffer each accepted word until the output accepts it. */
-sync_circuit ArbiterQueue(width :: PosInt, ~depth: depth :: PosInt = 2, ~lanes: lanes :: PosInt = 2):
+/* Only winner selection and idle ready timing vary; every accepted word goes through the FIFO. */
+sync_circuit ArbiterQueue(width :: PosInt, ~depth: depth :: PosInt = 2, ~lanes: lanes :: PosInt = 2,
+                          ~round_robin: round_robin :: Boolean = #false, ~eager_ready: eager_ready :: Boolean = #false):
   interface ingress[lanes](Decoupled(Bits(width)), ~role: consumer)
   interface egress(Irrevocable(Bits(width)), ~role: producer)
 
-  ingress |> arbiter() |> shift_queue(depth) |> egress
+  unless !(round_robin && eager_ready) | error("eager_ready is a fixed-priority policy")
+  inst arbiter_stage(if round_robin | RRArbiter(Bits(width), lanes) | Arbiter(Bits(width), lanes, ~eager_ready: eager_ready))
+  for (i in 0..lanes): ingress[i] |> arbiter_stage.ingress[i]
+  arbiter_stage.egress |> shift_queue(depth) |> egress
 
 export ArbiterQueue

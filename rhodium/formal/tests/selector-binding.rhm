@@ -4,6 +4,9 @@
 import:
   lib("examples/formal/granted-selector.rspl") open
   lib("examples/formal/gated-capture.rspl") open
+  lib("examples/formal/gated-capture.rhdl") as rtl
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rspecl/rtl-boundary.rhm").child_definition
   lib("examples/formal/arbiter.rspl").Arbiter
   lib("rhodium/frontend/layers/bool.rhm").Bool
   "composition-binding.rhm" open
@@ -16,6 +19,13 @@ export high_grant conditional circular_cut
 export router router_spec routed_parent routed_cut replay_routed
 export registered_lane registered_spec registered_key registered_parent registered_cut registered_variant registered_trace
 export gate_spec capture_spec gate_cut capture_cut gate_variant capture_trace duplicate_capture_trace
+export eager_capture eager_trace
+def eager_capture = elaborate(rtl.ArbitratedCapture(~eager_ready: #true)).top
+fun eager_trace(samples):
+  def arb = child_definition(eager_capture, "arb")
+  def gate = child_definition(eager_capture, "gate")
+  def models = Map.by(===){arb: Arbiter(arb), gate: GatedCapture(gate)}
+  selected_trace(bind_wiring(eager_capture, models, Bool, interface_prefixes), samples)
 def leaf = LaneSelector(selector)
 def parent = GrantedSelector(granted_selector)
 def router_spec = LaneRouter(router)

@@ -381,13 +381,25 @@ offering at once. It then derives the existing public grant monitor, which sampl
 both grant pins independently and does not expose the transfer payloads.
 For a consumer that needs the word, the same spec exports `arbitrated_transfers`.
 `extend_leaf_transactions` conjoins the grant monitor with stateless guarantees
-from a monitor-only spec bound to the same elaborated leaf (or a helper over
+from a transaction view bound to the same elaborated leaf (or a helper over
 its input types). The runner proves the whole conjunction:
 one output handshake per accepted input, carrying that lane's actual word.
 Exclusivity is enough to use the gate contract, but not enough to say which
 word the parent captured. The lane-priority guarantees supply that second fact.
 Only already-admitted source contracts may justify another child's pin premise;
 circular same-edge justifications are rejected.
+
+If the client needs only **which word transferred**, it can bind the
+[shared arbitration contract](../../rspecl/contracts/arbitration.rspl).
+On a non-reset sample an output handshake matches exactly one input handshake,
+with identical payload. The contract says nothing about idle ready or which
+contending lane must win. The [queue proof](../../examples/formal/prove-arbiter-queue.rhm)
+supplies fixed-priority, eager-ready, or [rotating-priority](../../examples/formal/rr-arbiter.rspl)
+evidence to the same `queue_order` declaration. The default `ArbiterQueue`
+cycle model remains specific to the non-eager fixed-priority implementation.
+The raw-ready capture client is deliberately different: with capture enabled
+and neither input valid, eager mode asserts both readies. No word transfers,
+but those pins violate the gate's exclusive-enable premise.
 
 To export **only the zero bit** from the gate itself, its monitor-only
 `refinement:` uses `under input_contract`, where `input_contract` is the

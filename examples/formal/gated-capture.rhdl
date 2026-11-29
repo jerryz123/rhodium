@@ -19,11 +19,11 @@ sync_circuit GatedCapture(width :: PosInt = 2):
   selected <== lanes.selected
 
 /* Capture the highest-priority request's word, allowing both lanes to request together. */
-sync_circuit ArbitratedCapture(width :: PosInt = 2):
+sync_circuit ArbitratedCapture(width :: PosInt = 2, ~eager_ready: eager_ready :: Boolean = #false):
   input (request_a, request_b, capture): Bool
   input (word_a, word_b): Bits(width)
   output selected: Bits(width)
-  inst arb(Arbiter(Bits(width), 2))
+  inst arb(Arbiter(Bits(width), 2, ~eager_ready: eager_ready))
   arb.ingress[0].valid <== request_a
   arb.ingress[1].valid <== request_b
   arb.ingress[0].bits <== word_a

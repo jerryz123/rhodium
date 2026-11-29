@@ -322,7 +322,7 @@ Payload-bearing specs specialize to the elaborated bit width. Arbiter and its qu
 | TwoTagROB | [Two-tag reorder buffer](formal/two-tag-rob.rhdl) | [Cycle behavior and retirement contract](formal/two-tag-rob.rspl); [prove retirement order and payload from ArbiterQueue’s public history](formal/prove-two-tag-rob.rhm) |
 | LoggedTwoTagROB | [Last-commit recorder](formal/logged-two-tag-rob.rhdl) | [Prove the recorder spec from the sealed ROB](formal/prove-logged-two-tag-rob.rhm); the [ordinal observer](../rhodium/formal/tests/logged-ordinal.rkt) then uses only the recorder seal |
 | GatedArbiterQueue | [Registered admission wrapper](formal/gated-arbiter-queue.rhdl) | [Admission and ordered drain](formal/gated-arbiter-queue.rspl); [prove transfer preservation at depths 1–3](formal/prove-gated-arbiter-queue.rhm) |
-| ArbiterQueue | [Parent wiring](formal/arbiter-queue.rhdl) connecting the Flow leaves | [Cycle model and transaction refinement](formal/arbiter-queue.rspl); [prove accepted-winner ordering at depths 1–3](formal/prove-arbiter-queue.rhm) |
+| ArbiterQueue | [Selectable arbiter feeding one FIFO](formal/arbiter-queue.rhdl) | [Default cycle model and policy-independent ordering contract](formal/arbiter-queue.rspl); [prove the same FIFO bound at depths 1–3 with default, eager-ready, and round-robin arbitration](formal/prove-arbiter-queue.rhm) |
 
 The leaf specs import the Flow declarations directly. ArbiterQueue is example-owned,
 so its spec imports the sibling RTL. The parent spec keeps an independent history of

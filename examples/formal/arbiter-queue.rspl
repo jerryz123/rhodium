@@ -6,9 +6,11 @@ import "arbiter-queue.rhdl" as rtl
 import "arbiter.rspl".arbitrated_transfers
 import "shift-queue.rspl".ShiftQueue
 import lib("rspecl/contracts/fifo.rspl").fifo_monitor
+import lib("rspecl/contracts/arbitration.rspl").arbitration_contract
 
 /* Record accepted external words, oldest first. A full queue cannot accept on its retirement edge. */
 spec for rtl.ArbiterQueue:
+  when round_robin || eager_ready | error("the default cycle model requires fixed priority and non-eager ready; use queue_order for ordering")
   state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
   let room = !full(pending)
@@ -37,3 +39,17 @@ spec for rtl.ArbiterQueue:
     // The arbiter stores nothing: every accepted word still owed at the output must be in the child's queue.
     history buffered from shift_queue_stage.q: Seq(ingress[0].bits.type, depth)
     relate q = buffered
+
+/* The ordering client observes handshakes, not which ready pins were advertised.
+   Its proof is identical for every arbiter: only the FIFO can own accepted words. */
+def queue_order:
+  spec for rtl.ArbiterQueue:
+    events transfers = ready_valid_events(reset, ingress, egress)
+    transactions fifo_monitor(depth, width, transfers)
+    refinement:
+      child arbiter_stage: arbitration_contract
+      child shift_queue_stage: ShiftQueue
+      history buffered from shift_queue_stage.q: Seq(ingress[0].bits.type, depth)
+      relate q = buffered
+  ArbiterQueue
+export queue_order

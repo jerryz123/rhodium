@@ -1,0 +1,40 @@
+#lang rspecl
+/* Specifies lossless one-winner arbitration without prescribing priority or idle ready pins. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("rhodium/formal/spec.rhm").Observed
+import lib("rhodium/formal/wiring.rhm").leaf_protocol
+export arbitration_monitor arbitration_contract
+
+/* Count actual handshakes, not asserted readies. A synchronous reset starts a new epoch. */
+fun arbitration_monitor(n :: PosInt, width :: PosInt, transfers :: Function, clocked :: Boolean):
+  def word = Bits(width)
+  fun sample_edge(read :: Function, output :: Function):
+    def events = transfers(read, output)
+    if !clocked
+    | events
+    | for Map ((k, e) in events): values(k, Observed(e.value, !sample_pin(read, reset, Bool) && e.care))
+  monitor:
+    sample sample_edge
+    publish []
+    batch send = present(sent)
+    batch out: word = payload(sent) when send
+    def mutable admitted = const(Bool, #false)
+    for (i in 0..n):
+      batch take = present(lane[i])
+      batch incoming: word = payload(lane[i]) when take
+      guarantee ("one-winner-" ++ to_string(i)) = !admitted when take
+      guarantee ("forward-" ++ to_string(i)) = bits_equal(incoming, out) when take
+      admitted := admitted || take
+    guarantee "conserve-transfer" = bool_equal(send, admitted)
+
+/* Select only the sampling epoch from the physical signature, never an implementation or winner policy. */
+fun arbitration_contract(top :~ matching(_), ~transaction_view: view :: Boolean = #false, ~proof_plan: plan :: Boolean = #false):
+  def clocked = leaf_protocol(top) == "single-clock-reset"
+  def contract = shared_contract(fun (ports :: Map, sample :: Function):
+                                   def lanes = port_ref(ports, ingress)
+                                   def source = rv_transfers(~lane: lanes, ~sent: port_ref(ports, egress))
+                                   def first :: Endpoint = lanes[0]
+                                   arbitration_monitor(lanes.length(), first.bits.type.width, sample(source), clocked),
+                                 ~synchronous: clocked)
+  contract(top, ~transaction_view: view, ~proof_plan: plan)

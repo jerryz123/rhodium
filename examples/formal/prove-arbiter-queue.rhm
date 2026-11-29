@@ -1,15 +1,32 @@
 #lang rhombus
-/* Proves accepted-winner FIFO ordering at three depths from the two declared child contracts. */
+/* Proves one queue monitor from separately certified arbiters with different winner and ready policies. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
   lib("rhodium/frontend/foundation.rhm").elaborate
-  lib("rspecl/runner.rkt").prove_design
+  lib("rspecl/runner.rkt") as proof
   "arbiter-queue.rhdl" as rtl
   "arbiter-queue.rspl" as spec
+  "arbiter.rspl".fixed_transfers
+  "rr-arbiter.rspl".RRArbiter
+  "shift-queue.rspl".ShiftQueue
+
+/* Select implementation evidence outside the parent. Its cut never reopens either child. */
+fun prove_queue_order(depth :: PosInt, lanes :: PosInt, width :: PosInt, policy :: Symbol):
+  unless policy in {#'default, #'eager, #'rotating} | error("unknown arbiter policy")
+  def rotating = policy == #'rotating
+  def top = elaborate(rtl.ArbiterQueue(width, ~depth: depth, ~lanes: lanes,
+                                       ~round_robin: rotating, ~eager_ready: policy == #'eager)).top
+  def arb = proof.prove_design(proof.child_definition(top, "arbiter_stage"), if rotating | RRArbiter | fixed_transfers)
+  def fifo = proof.prove_design(proof.child_definition(top, "shift_queue_stage"), ShiftQueue)
+  def parent = proof.prove_design(top, spec.queue_order, ~children: {"arbiter_stage": arb, "shift_queue_stage": fifo})
+  values(top, parent)
+
+export prove_queue_order
 
 module main:
-  for ([depth, lanes, width] in [[1, 2, 2], [2, 2, 2], [3, 2, 2], [1, 1, 1], [2, 3, 8]]):
-    def top = elaborate(rtl.ArbiterQueue(width, ~depth: depth, ~lanes: lanes)).top
-    def seal = prove_design(top, spec.ArbiterQueue)
-    println("Proved ArbiterQueue accepted-winner FIFO ordering, capacity " ++ to_string(depth) ++ " at " ++ to_string([lanes, width]))
+  for (policy in [#'default, #'eager, #'rotating]):
+    for (depth in [1, 2, 3]):
+      for ([lanes, width] in [[1, 1], [2, 2], [3, 8]]):
+        def values(top, seal) = prove_queue_order(depth, lanes, width, policy)
+        println("Proved " ++ to_string(policy) ++ " arbitration into FIFO at " ++ to_string([depth, lanes, width]))

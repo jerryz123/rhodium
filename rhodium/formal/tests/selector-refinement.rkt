@@ -2,6 +2,9 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "selector-binding.rhm" "arbiter-refinement.rkt" "../refinement.rkt" "../spec-engine.rkt"
+         (only-in "../snapshot.rhm" formal_snapshot)
+         (only-in "../engine.rkt" prepare_transition_snapshot transition_registers step_transition
+                  transition_step_validity transition_step_state transition_step_outputs)
          "../../../rspecl/proof.rkt"
          (only-in "../../../rspecl/runner.rkt" prove-design)
          (only-in "composition-checks.rkt" without-child-proofs)
@@ -390,6 +393,32 @@
   (define pins (for/hash ([k '("request_a" "request_b" "word_a" "word_b" "capture" "reset")]) (values k (hash-ref w k))))
   (check-exn #rx"violated spec input assumption: capture_exclusive"
              (lambda () (duplicate_capture_trace (list (hash-set pins "reset" #t) pins)))))
+
+(test-case "eager ready is legal arbitration, not an exclusive capture enable"
+  (define failure (with-handlers ([exn:fail:input-contract? values])
+                    (prove-design eager_capture ArbitratedCapture)))
+  (check-equal? (exn:fail:input-contract-goal failure) "gate/capture_exclusive")
+  (define w (exn:fail:input-contract-inputs failure))
+  (for ([k '("gate.grant_a" "gate.grant_b" "gate.capture")]) (check-true (hash-ref w k)))
+  (define witness (for/hash ([k '("reset" "request_a" "request_b" "capture" "word_a" "word_b")])
+                    (values k (hash-ref w k))))
+  (check-exn #rx"violated spec input assumption: capture_exclusive"
+             (lambda () (eager_trace (list (hash-set witness "reset" #t) witness))))
+  ;; A deterministic idle witness makes the externally visible consequence reproducible.
+  (define idle (hash "reset" #f "request_a" #f "request_b" #f "capture" #t "word_a" 1 "word_b" 2))
+  (define samples (list (hash-set idle "reset" #t) idle (hash-set idle "capture" #f)))
+  (check-equal? (capture_trace #f samples) '(#f 0 0))
+  (check-exn #rx"violated spec input assumption: capture_exclusive" (lambda () (eager_trace samples)))
+  (for ([top (list arbitrated_capture eager_capture)] [expected '(0 3)])
+    (define plan (prepare_transition_snapshot (formal_snapshot top) "clock"))
+    (define last-out
+      (for/fold ([regs (for/hash ([r (transition_registers plan)]) (values (hash-ref r "name") 0))]
+                 [out #f] #:result out) ([s samples])
+        (define pins (for/hash ([(k v) s]) (values k (if (boolean? v) (if v 1 0) v))))
+        (define edge (step_transition plan regs pins))
+        (check-true (transition_step_validity edge))
+        (values (transition_step_state edge) (bitvector->natural (hash-ref (transition_step_outputs edge) "selected")))))
+    (check-equal? last-out expected)))
 
 (test-case "duplicating an actual arbiter grant fails before either gate contract can restrict the edge"
   ;; Same two children as the correct design: even proved arbiter exclusivity does not

@@ -47,8 +47,18 @@
 
 (module+ test
   (require (only-in "../../../rspecl/runner.rkt" prove-design)
+           (only-in "../../../rspecl/proof.rkt" sample-transaction transaction-step)
            (only-in "stall-replay.rhm" sample_events replay_sample)
-           (only-in "../../../examples/formal/arbiter.rspl" Arbiter))
+           (only-in "../../../examples/formal/arbiter.rspl" Arbiter fixed_transfers))
+  (test-case "reversed priority still conserves the actual winning transfer"
+    ;; Run the shared monitor over the mutant's physical pins for arbitrary requests/data.
+    ;; This theorem does not issue an implementation seal for the reversed circuit.
+    (define seal (prove-design arbiter_definition fixed_transfers))
+    (define view (fixed_transfers arbiter_definition #:transaction_view #t))
+    (define sampled (for/hash ([(k obs) bad-out]) (values k (observation-value obs))))
+    (define batch (sample-transaction seal view in sampled))
+    (define-values (allowed _) (transaction-step seal view (hash) batch))
+    (prove 'reversed-winner-still-transports (&& (transition_step_validity bad) allowed)))
   (test-case "the sampled third grant follows the physical output, even without a request"
     (define view (grant_view_for 3 8))
     (define pins (hash "egress.ready" #t "ingress[0].valid" #t "ingress[0].ready" #t

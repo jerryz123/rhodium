@@ -1,4 +1,4 @@
-<!-- Plans the migration from demonstrated hierarchical refinement to reusable, spec-authored proofs. -->
+<!-- Defines Rhodium's executable refinement model and milestones for composing reusable subsystem proofs. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 # Rhodium formal plan: executable specifications and hierarchical refinement
@@ -22,8 +22,8 @@ it does not prove refinement. Rosette stays optional and outside elaboration.
 ## Active roadmap: reusable refinement
 
 The [three original milestones](#delivery-milestones) are delivered for the
-stated FIFO specializations. The next delivery is about **who has to write
-proof code**: for a supported block, an author supplies RTL and an RSPECL spec,
+stated FIFO specializations. Keep the existing division of proof work:
+for a supported block, an author supplies RTL and an RSPECL spec,
 including any private refinement hints. A caller selects a specialization and
 supplies evidence for its immediate children. It should not need a new Rosette
 procedure, evidence type, or knowledge of a grandchild to obtain a proof.
@@ -46,96 +46,78 @@ Keep adjacent-sample induction and exact forwarding as generic rules. Do
 not put solver callbacks in specs, infer guarantees from a module name, or
 treat a matching batch schema as proof that two monitors agree.
 
-### Migration order and exit tests
+### Forward milestones
 
-1. **FIFO behavior in RSPECL (complete).** The
-   [ordinary helper](../../rspecl/contracts/fifo.rspl) accepts a capacity, word width
-   and event sampler. Its [equivalence proof](tests/fifo-monitor-equivalence.rkt)
-   compares arbitrary batches for two-bit words at capacities 2, 4 and 6:
-   the verdicts agree, accepted batches produce equal live contents, and
-   rejected batches hold each monitor's own history.
-2. **Remove FIFO dispatch from generic proof issuance (complete).**
-   ShiftQueue's ordering observer reads its generic seal at depths 1–3.
-   QueuePair(1) and QueuePair(2) now prove their two- and four-word bounds
-   from generic ShiftQueue seals using `child`, `history`, and `relate` on
-   the elaborated wiring. QueuePairSeries derives both shared FIFO capacities
-   from its depths; the same spec proves (1,1), (1,2), and (2,1). Only its caller names QueuePair.
-   [ArbiterQueue](../../examples/formal/prove-arbiter-queue.rhm) now proves
-   depths 1–3 from the Arbiter transfer and ShiftQueue FIFO contracts; two-lane
-   exclusivity is a checked guarantee, not an environment assumption.
-   [BufferedArbiterQueue](../../examples/formal/prove-buffered-arbiter-queue.rhm)
-   reuses that seal and a one-word ShiftQueue for the 2-, 3-, and 4-word bounds.
-   [GatedArbiterQueue](../../examples/formal/prove-gated-arbiter-queue.rhm)
-   forwards the child monitor at depths 1–3 after checking exact transfer
-   equality on the wrapper RTL. [TwoTagROB](../../examples/formal/prove-two-tag-rob.rhm)
-   proves retirement order and payload from the depth-two ArbiterQueue's public
-   word history and its own registers, without a FIFO-specific cut.
-   Keep the ordering observer's theorem unchanged, the 2/4/6-word bounds,
-   fill/drain replay, and the crossed-ready, wrong-payload, reversed-history
-   and ready-when-space negatives. The [generic issuer](../../rspecl/proof.rkt)
-   derives leaves and binds child seals without inspecting the protocol.
-   An observer may read generic evidence but must not mint it.
-3. **Make proof setup declarative.** ShiftQueue and QueuePair now have a
-   [standalone proof](../../examples/formal/prove-queue-pair.rhm). The same entry point
-   now proves the [combinational Arbiter](../../examples/formal/prove-arbiter.rhm);
-   its grant monitor is reusable by ArbitratedCapture. The
-   [registered selector leaf](../../examples/formal/prove-registered-lane-selector.rhm)
-   retains its off-reset enable-exclusivity premise. The
-   [GatedCapture proof](../../examples/formal/prove-gated-capture.rhm) discharges
-   that premise on the gated enables and retains the wrapper's own
-   `capture_exclusive`. The [ArbitratedCapture proof](../../examples/formal/prove-arbitrated-capture.rhm)
-   discharges that premise on the gate's RTL pins with the Arbiter grant contract;
-   the outer capture contract has no input premise. The same runner separately
-   proves the one-bit zero/nonzero readback monitor from those two child contracts.
-   GatedCapture can export just the bit under the same input premise; with that
-   child contract, ArbitratedCapture can prove zero/nonzero but not exact readback.
-   ArbitratedCapture and QueuePairSeries also run from a supplied map of
-   immediate-child seals. The parent checks its cut without invoking any child proof.
-   Keep the handwritten harnesses as
-   differential oracles. For parents, drive the
-   existing generic obligations from the spec's declared child views and
-   supplier roles. [LoggedTwoTagROB](../../examples/formal/prove-logged-two-tag-rob.rhm)
-   now proves its forwarded batch and recorder state using just the sealed ROB.
-   The [wrapped stalled receipt](../../examples/formal/prove-stalled-offer.rhm)
-   now discharges its declared requirement with ShiftQueue's stable-offer seal.
-   Wrong occurrence, missing supplier, FIFO-only evidence
-   for stability, swapped bank and valid-only capture must still fail.
-4. **Prove reuse on an independent design.** Use the library
-   [OfferRegister](../../flow/offer-register.rhdl), whose occupied word may be
-   replaced *during a stall*. Its [two-bit leaf proof](../../examples/formal/prove-offer-register.rhm)
-   certifies old-word delivery and new-word retention on a simultaneous update;
-   the [regression](tests/offer-register.rkt) rejects the stable-offer claim and
-   replays stalled replacement in RTL and rspecsim. The
-   [OfferQueue parent](../../examples/formal/prove-offer-queue.rhm) reuses
-   that seal and ShiftQueue's FIFO seal to prove order after handoff, without
-   reopening either child or changing the engine. Its [regression](tests/offer-queue.rkt)
-   distinguishes allowed replacement from a bypass that commits the incoming
-   update instead of the old offer.
-   The [AtomicFork proof](../../examples/formal/prove-atomic-fork.rhm) checks
-   (outputs, word width) = (1,1), (2,2), and (3,8) with the same spec and runner.
-   Its [regression](tests/atomic-fork.rkt) distinguishes a one-sided transfer
-   from a simultaneous transfer with only the third output's high bit corrupted.
-   The [Broadcast proof](../../examples/formal/prove-broadcast.rhm) uses a
-   [parameterized monitor](../../rspecl/contracts/broadcast.rspl) that tracks one owed copy per
-   recipient, checked at (1,1), (2,2), and (3,8). Only the leaf refinement reads the
-   pending mask and payload. [QueuedFork](../../examples/formal/prove-queued-fork.rhm)
-   proves the same monitor from AtomicFork and one queue contract per recipient. The two
-   implementations need not agree on ingress readiness when the last recipient drains.
-   [BroadcastReceipt](../../examples/formal/prove-broadcast-receipt.rhm) uses either
-   seal at the same occurrence to prove one pulse exactly on the last delivery at all three sizes.
-   Its [split-delivery regression](tests/broadcast-receipt.rkt) distinguishes a
-   completed old word from its simultaneous replacement and rejects a both-fire-only recorder.
-   Its `fanout` binding now names the public broadcast contract, not either
-   implementation. Supplied evidence must certify the exact pin sampler and
-   monitor on the actual child; a weaker guarantee on identical events fails.
-   A missing general capability is a separate proposal with two clients and
-   a failing negative test, not an exception for OfferRegister.
+The migration to spec-authored refinement is the baseline, not the backlog.
+[QueuePairSeries](../../examples/formal/prove-queue-pair-series.rhm) already
+proves ordering from supplied child contracts;
+[BroadcastReceipt](../../examples/formal/prove-broadcast-receipt.rhm) already
+uses either of two implementations without opening the child. The
+[delivery record](#delivery-milestones) and [formal contributor guide](DEVELOPING.md)
+describe the existing proofs and independent oracles.
 
-Done means one supported proof path for FIFO and non-FIFO monitors, at least
-one independent library adoption, and no new required companion proof file
-per module. Keep the existing finite, single-clock safety scope. Stronger
-monitor implication, persistent proof caching, fairness and additional RTL
-semantics are not prerequisites for this migration.
+The following milestones are ordered. Each delivers a capability
+a parent can use. A new sampler, one passing specialization, or one ported
+example is work *within* a milestone, not a milestone of its own.
+
+1. **Interchangeable arbitration, from library RTL to consumers (implemented).** Give the
+   [fixed-priority Arbiter](../../flow/arbiter.rhdl) (default and eager-ready)
+   and [RRArbiter](../../flow/rr-arbiter.rhdl) one shared transfer contract:
+   an output handshake corresponds to exactly one input handshake with the
+   same word, and no input transfers alone. Keep winner selection and raw
+   ready-pin guarantees in the implementation-specific specs. Rotation after
+   a transfer is a finite safety property; eventual service is not required.
+
+   **Done when:** the same queue-ordering observer passes from each arbiter's
+   transfer contract and a FIFO child contract, with no parent proof branch
+   on arbiter policy. Check leaves at (lanes, width) = (1,1), (2,2), (3,8)
+   and the queue parent at depths 1–3. Separately, keep the stronger
+   [raw-ready capture client](../../examples/formal/granted-selector.rhdl)
+   working with default grants and reject the eager substitution. Replay the
+   two-idle-input case where both ready pins are high but neither lane fires.
+   Retain wrong-winner and wrong-payload negatives: the former must fail the
+   policy proof even when the weaker transfer contract still holds.
+
+   Evidence: the [standalone proof](../../examples/formal/prove-arbiter-queue.rhm)
+   binds the [shared contract](../../rspecl/contracts/arbitration.rspl) to both
+   clockless and clocked arbitration; the [retirement observer regression](tests/arbiter-queue-transactions.rkt)
+   uses the same theorem for each seal. The [capture replay](tests/selector-refinement.rkt)
+   checks the raw-ready counterexample at the gate and at the parent's output.
+
+2. **Compose a subsystem with independent backpressure end to end.** Connect
+   the arbitrated FIFO to a broadcast stage. Specify the subsystem in terms
+   of accepted input words and deliveries per recipient: after reset, each
+   recipient's observed stream must be an ordered prefix of the accepted
+   stream, and its unconsumed suffix must match its outstanding words. This
+   accounts for loss and duplication without promising delivery to a stalled
+   recipient. Use only immediate child contracts, including the shared
+   [broadcast monitor](../../rspecl/contracts/broadcast.rspl).
+
+   **Done when:** one parent spec and observer work with both Broadcast and
+   QueuedFork and with different arbitration policies. Exercise concurrent
+   inputs, independent stalls, simultaneous last delivery and replacement,
+   and reset with words outstanding. Reject and replay a crossed handoff
+   payload and a dropped recipient. The parent proof may inspect its wiring,
+   not the arbiter's priority state, FIFO registers, or fanout pending bits.
+
+3. **Make the subsystem proof reusable by its caller.** Export the subsystem
+   contract from milestone 2 and use it at a second hierarchy level. Prove a
+   recorder emits one receipt per fully delivered word, in accepted order,
+   even when recipients finish on different edges. The caller should name
+   only the subsystem occurrence and the public contract; selecting the
+   implementation and supplying its seal belong outside the caller's spec.
+
+   **Done when:** the same standalone proof accepts seals for two different
+   subsystem compositions without reproving their descendants. Reject a
+   same-shaped contract missing per-recipient accounting and a recorder that
+   counts only simultaneous deliveries. Provide one repeatable validation
+   target covering the supported configurations, proofs, RTL/rspecsim replays
+   and negatives, with no test-oracle imports in the proof entry points.
+
+Keep these milestones within finite, single-clock safety and checked
+specializations. Use the existing generic runner first. If a milestone
+exposes a missing rule, demonstrate it with two clients and a failing
+negative before extending the engine; do not add per-module proof dispatch.
 
 ## Delivery milestones
 

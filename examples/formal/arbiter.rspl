@@ -4,33 +4,10 @@
 
 import lib("rhodium/frontend/layers/memory.rhm").index_width
 import lib("flow/arbiter.rhdl") as rtl
+import lib("rspecl/contracts/arbitration.rspl").arbitration_monitor
 
-spec for rtl.Arbiter:
-  def count = ingress.length()
-  def mutable valid = const(Bool, #false)
-  def mutable data = ingress[0].bits
-  def index = Bits(index_width(count))
-  def mutable winner = const(index, 0)
-  for (i in 0..count):
-    def lane = ingress[i]
-    def first = !valid && lane.valid
-    def take = egress.ready && first
-    observe ingress[i].ready = take
-    event accepted[i] = lane.bits when take
-    data := select(first, lane.bits, data)
-    winner := select(first, const(index, i), winner)
-    valid := valid || lane.valid
-  observe egress.valid = valid
-  observe egress.bits = data when valid
-  observe chosen = winner when valid
-  event out = data when egress.ready && valid
-
-  // Do not infer grants from requests or gate them on valid: a spurious ready must be observable.
-  events samples from pin:
-    event ready = #true when pin(egress.ready)
-    for (i in 0..count):
-      event request[i] = #true when pin(ingress[i].valid)
-      event grant[i] = #true when pin(ingress[i].ready)
+/* Raw ready pins matter to capture logic even when a lane has no valid word. */
+fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
   monitor:
     sample samples
     publish []
@@ -42,43 +19,70 @@ spec for rtl.Arbiter:
       batch req = present(request[i])
       batch grant = present(grant[i])
       def label = cond | i == 0: "first-grant" | i == 1: "second-grant" | ~else: "grant-" ++ to_string(i)
-      guarantee (label) = bool_equal(grant, ready && !requested && req)
-      exclusive := exclusive && !(granted && grant)
-      granted := granted || grant
+      guarantee (label) = bool_equal(grant, ready && !requested && (if eager | #true | req))
+      // Only a non-eager ready is itself a grant. In eager mode test handshake exclusivity.
+      def counted = if eager | req && grant | grant
+      exclusive := exclusive && !(granted && counted)
+      granted := granted || counted
       requested := requested || req
     guarantee "exclusive" = exclusive
 
-  rtl_refinement:
-    pin offered from egress.valid
-    pin word from egress.bits
-    for (i in 0..count):
-      pin grant from ingress[i].ready
-      care ingress[i].ready = #true
-      event accepted[i] = ingress[i].bits when ingress[i].valid && grant
-    care egress.valid = #true
-    care egress.bits = offered
-    care chosen = offered
-    event out = word when offered && egress.ready
-
-/* The output carries precisely the input word transferred on the winning lane. */
-def transfer_contract:
+/* Bind the raw sampler once to the actual pins, independently of the expected ready equations. */
+def raw_view:
   spec for rtl.Arbiter:
-    let word = ingress[0].bits.type
-    events transfers = rv_transfers(~lane: ingress, ~sent: egress)
-    monitor:
-      sample transfers
-      publish []
-      batch send = present(sent)
-      batch sent_word: word = payload(sent) when send
-      def mutable admitted = const(Bool, #false)
-      for (i in 0..n):
-        batch take = present(lane[i])
-        batch incoming: word = payload(lane[i]) when take
-        def label = cond | i == 0: "forward-lane-zero" | i == 1: "forward-lane-one" | ~else: "forward-lane" ++ to_string(i)
-        guarantee (label) = bits_equal(incoming, sent_word) when take
-        admitted := admitted || take
-      guarantee "conserve-transfer" = bool_equal(send, admitted)
+    def count = ingress.length()
+    events samples from pin:
+      event ready = #true when pin(egress.ready)
+      for (i in 0..count):
+        event request[i] = #true when pin(ingress[i].valid)
+        event grant[i] = #true when pin(ingress[i].ready)
+    transactions raw_grants(samples, count, eager_ready)
   Arbiter
 
-def arbitrated_transfers = extend_leaf_transactions(Arbiter, transfer_contract)
-export arbitrated_transfers
+/* Both public views are independently proved from the same fixed-priority cycle model. */
+fun fixed_policy(only_transfers :: Boolean):
+  spec for rtl.Arbiter:
+    def count = ingress.length()
+    def mutable valid = const(Bool, #false)
+    def mutable data = ingress[0].bits
+    def index = Bits(index_width(count))
+    def mutable winner = const(index, 0)
+    for (i in 0..count):
+      def lane = ingress[i]
+      def first = !valid && lane.valid
+      def take = egress.ready && first
+      observe ingress[i].ready = egress.ready && !valid && (if eager_ready | #true | lane.valid)
+      event accepted[i] = lane.bits when take
+      data := select(first, lane.bits, data)
+      winner := select(first, const(index, i), winner)
+      valid := valid || lane.valid
+    observe egress.valid = valid
+    observe egress.bits = data when valid
+    observe chosen = winner when valid
+    event out = data when egress.ready && valid
+    events samples = (if only_transfers
+                      | rv_transfers(~lane: ingress, ~sent: egress)
+                      | fun (top): raw_view(top, ~event_view: #true))
+    transactions (if only_transfers
+                  | arbitration_monitor(count, ingress[0].bits.type.width, samples, #false)
+                  | raw_grants(samples, count, eager_ready))
+
+    rtl_refinement:
+      pin offered from egress.valid
+      pin word from egress.bits
+      for (i in 0..count):
+        pin grant from ingress[i].ready
+        care ingress[i].ready = #true
+        event accepted[i] = ingress[i].bits when ingress[i].valid && grant
+      care egress.valid = #true
+      care egress.bits = offered
+      care chosen = offered
+      event out = word when offered && egress.ready
+  Arbiter
+
+def Arbiter = fixed_policy(#false)
+def fixed_transfers = fixed_policy(#true)
+
+/* Existing fixed-priority clients may request both views, certified together. */
+def arbitrated_transfers = extend_leaf_transactions(Arbiter, fixed_transfers)
+export Arbiter fixed_transfers arbitrated_transfers

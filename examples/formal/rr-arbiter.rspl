@@ -1,0 +1,54 @@
+#lang rspecl
+/* Specifies rotating priority as a circular search and exports only actual winner transfers. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/rr-arbiter.rhdl") as rtl
+import lib("rhodium/frontend/layers/memory.rhm").index_width
+import lib("rspecl/contracts/arbitration.rspl").arbitration_monitor
+
+/* Enumerate legal priority positions rather than copying the RTL's mask and encoder. */
+fun legal_position(p :: SpecExpr, n :: PosInt):
+  def mutable legal = const(Bool, #false)
+  for (i in 0..n): legal := legal || bits_equal(p, const(p.type, i))
+  legal
+
+spec for rtl.RRArbiter:
+  def index = Bits(index_width(n))
+  state priority: index initially 0 as first
+  def mutable valid = const(Bool, #false)
+  def mutable winner = first
+  for (start in 0..n):
+    def mutable seen = const(Bool, #false)
+    for (offset in 0..n):
+      def i = (start + offset) mod n
+      def request = ingress[i].valid
+      winner := select(bits_equal(priority, const(index, start)) && !seen && request, const(index, i), winner)
+      seen := seen || request
+    valid := seen
+  def mutable data = ingress[0].bits
+  def mutable successor = first
+  for (i in 0..n):
+    def selected = bits_equal(winner, const(index, i))
+    observe ingress[i].ready = valid && egress.ready && selected when !reset
+    data := select(selected, ingress[i].bits, data)
+    successor := select(selected, const(index, (i + 1) mod n), successor)
+  observe egress.valid = valid when !reset
+  observe chosen = winner when !reset && valid
+  observe egress.bits = data when !reset && valid
+  next priority = select(reset, first, select(valid && egress.ready, successor, priority))
+
+  events transfers = rv_transfers(~lane: ingress, ~sent: egress)
+  transactions arbitration_monitor(n, ingress[0].bits.type.width, transfers, #true)
+  refinement:
+    invariant legal_priority = legal_position(priority, n)
+  rtl_refinement:
+    register next_priority: index
+    relate priority = next_priority
+    invariant legal_priority = legal_position(next_priority, n)
+    pin rst from reset
+    pin offered from egress.valid
+    for (i in 0..n):
+      care ingress[i].ready = !rst
+    care egress.valid = !rst
+    care egress.bits = !rst && offered
+    care chosen = !rst && offered
