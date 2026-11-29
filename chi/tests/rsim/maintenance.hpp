@@ -60,7 +60,7 @@ void settle() {
       d.pdata_uid = e.snp_packet;
       d.pbyte_uenable = 65535;
       d.pdata = wide(e.cache_data[e.snp_target][e.snp_packet]);
-      d.presp = e.snp_opcode == 8 ? 5 : 4;
+      d.presp = (e.snp_opcode == 2 || e.snp_opcode == 8) ? 5 : 4;
     } else {
       rn.prequester_uresponses.pvalid = 1;
       auto &r = rn.prequester_uresponses.pbits;
@@ -163,7 +163,7 @@ void maintenance_tick() {
         next.snp_active = false;
         if (e.snp_hit) {
           next.dirty[e.snp_target] = false;
-          if (e.snp_opcode != 8 && !(e.snp_opcode == 2 && !e.snp_data))
+          if (e.snp_opcode != 8 && e.snp_opcode != 2)
             next.cached[e.snp_target] = false;
         }
       } else
@@ -325,14 +325,24 @@ void check_lone_read_clean() {
   CHECK(environment.snoops == prior_snoops);
   for (auto &beat : environment.cache_data[2]) beat = repeated_byte(0xa5);
   environment.dirty[2] = true; // Silent store: no upgrade request.
-  read_clean(3, 2, 0xa5); // Dirty owner returned data and invalidated itself.
-  CHECK(!environment.cached[2] && environment.snoops == prior_snoops + 1);
+  read_clean(3, 1, 0xa5); // Dirty owner handed off data but retained SC.
+  CHECK(environment.cached[2] && !environment.dirty[2] && environment.snoops == prior_snoops + 1);
   check_ram(line, 17); // The new bytes did not come from backing memory.
-  read_clean(2, 1, 0xa5); // Clean peer retained its copy, so SC, not UC.
-  CHECK(environment.cached[3] && environment.snoops == prior_snoops + 2);
   environment.cached[2] = false; // Silent clean eviction, then reread.
   read_clean(2, 1, 0xa5); // No possible writer, but another reader still exists.
-  CHECK(environment.snoops == prior_snoops + 2);
+  CHECK(environment.snoops == prior_snoops + 1);
+  // Each reader in turn upgrades; Home must invalidate the other (not just
+  // trust its current LLC data). A peer read between upgrades reestablishes SC.
+  for (unsigned writer : {2u, 3u}) {
+    unsigned peer = 5 - writer;
+    int before = environment.snoops;
+    CHECK(environment.cached[writer] && environment.cached[peer]);
+    install(writer, line, true, 0x80 + writer);
+    CHECK(environment.snoops == before + 1 && !environment.cached[peer]);
+    for (auto resp : environment.observed_resp) CHECK(resp == 2);
+    read_clean(peer, 1, 0x80 + writer);
+    CHECK(environment.cached[writer] && !environment.dirty[writer]);
+  }
 }
 
 void run_case() {

@@ -44,7 +44,7 @@ unsigned accept_request(std::uint64_t address, unsigned opcode) {
   const auto txn = chi_out.prequests.pbits.ptxn_uid;
   if (opcode == 2 || opcode == 7) {
     CHECK(chi_out.prequests.pbits.preturn_utxn_uid_uor_ustash_ulpid == txn);
-    CHECK(chi_out.prequests.pbits.preturn_unid_uor_ustash_unid_uor_udata_utarget == 3);
+    CHECK(chi_out.prequests.pbits.preturn_unid_uor_ustash_unid_uor_udata_utarget == node_id);
   }
   chi_in.prequests.pready = 1; tick_model(); chi_in.prequests.pready = 0;
   return txn;
@@ -59,7 +59,7 @@ void offer_packet(unsigned txn, unsigned i, unsigned resp, Row row) {
   dat.pbits.ptxn_uid = txn;
   dat.pbits.phome_unid_uor_upbha_uor_umismatched_umecid = 1;
   dat.pbits.psrc_uid = 1;
-  dat.pbits.ptgt_uid = 3;
+  dat.pbits.ptgt_uid = node_id;
   dat.pbits.pbyte_uenable = 0xffff;
   dat.pbits.pdata = row;
   dat.pvalid = 1;
@@ -117,7 +117,8 @@ void check_consecutive_hits(unsigned address, const Line &line) {
     response(line[i], 0x30+i);
 }
 
-void snoop_dirty_line(unsigned address, const Line &expected, unsigned txn, unsigned opcode = 9) {
+Line snoop_dirty_line(unsigned address, const Line &expected, unsigned txn, unsigned opcode = 9) {
+  Line received{};
   auto &snp = chi_in.psnoops;
   snp.pbits = {};
   snp.pbits.paddress = address >> 3; snp.pbits.popcode = opcode; snp.pbits.psrc_uid = 1;
@@ -126,11 +127,17 @@ void snoop_dirty_line(unsigned address, const Line &expected, unsigned txn, unsi
   for (unsigned i = 0; i < 4; ++i) {
     until([] { return chi_out.prequest_udata.pvalid; });
     const auto &dat = chi_out.prequest_udata.pbits;
-    CHECK(dat.popcode == 1 && dat.ptxn_uid == txn && dat.pdata_uid == i);
-    CHECK(dat.presp == 4); // Invalid, PassDirty.
-    CHECK(dat.pbyte_uenable == 0xffff && dat.pdata == expected[i]);
+    unsigned stalls = opcode == 2 && i == 3 ? 3 : 0;
+    for (unsigned cycle = 0; cycle <= stalls; ++cycle) {
+      CHECK(chi_out.prequest_udata.pvalid && dat.popcode == 1 && dat.ptxn_uid == txn && dat.pdata_uid == i);
+      CHECK(dat.presp == (opcode == 2 ? 5 : 4)); // PassDirty with SC or I.
+      CHECK(dat.pbyte_uenable == 0xffff && dat.pdata == expected[i]);
+      if (cycle < stalls) { tick_model(); eval(); }
+    }
+    received[i] = dat.pdata;
     chi_in.prequest_udata.pready = 1; tick_model(); chi_in.prequest_udata.pready = 0;
   }
+  return received;
 }
 
 void check_store_stream(const Line &a, const Line &b, bool backpressure) {
@@ -479,6 +486,41 @@ void check_high_store_rows(const Line &low, const Line &high) {
   hit(ram + 48, load, high[2]);
 }
 
+void check_clean_retention(Line original, const Row &patch) {
+  auto check_shared = [&] {
+    hit(base + 16, load, patch);
+    request(base + 16, store, original[0]);
+    auto upgrade = accept_request(base, 7); // ReadUnique must precede completion.
+    for (unsigned i = 0; i < 4; ++i) {
+      tick_model(); eval(); CHECK(!core_out.presponse.pvalid);
+    }
+    for (unsigned i = 0; i < 4; ++i) refill_packet(upgrade, i, 2, original[i]);
+    response({});
+    hit(base + 16, load, original[0]);
+  };
+  // Exercise the former dirty owner first; retain its actual intervention DAT
+  // to deliver to the requesting reader in a fresh cache epoch.
+  request(base, load);
+  auto sole = accept_request(base, 2);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(sole, i, 2, original[i]);
+  response(original[0]);
+  hit(base + 16, store, patch);
+  CHECK(!chi_out.prequests.pvalid);
+  original[1] = patch;
+
+  auto shared = snoop_dirty_line(base, original, 0x34, 2);
+  check_shared();
+
+  reset = 1; tick_model(); reset = 0; node_id = 2;
+  request(base + 16, load);
+  auto read = accept_request(base, 2);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(read, i, 1, shared[i]);
+  response(patch);
+
+  check_shared();
+  node_id = 3;
+}
+
 template<class Extra>
 int run_wide_l1d(Extra extra) {
   return run_test([&] {
@@ -495,17 +537,7 @@ int run_wide_l1d(Extra extra) {
       check_store_stream(a, b, stall);
       reset = 1; tick_model(); reset = 0;
     }
-    // A lone ReadClean can grant UC. No more CHI REQs are accepted: the store
-    // must hit, and a later reader's SnpClean must recover the modified row.
-    request(base, load);
-    const auto sole = accept_request(base, 2);
-    for (unsigned i = 0; i < 4; ++i) refill_packet(sole, i, 2, a[i]);
-    response(a[0]);
-    hit(base + 16, store, b[1]);
-    CHECK(!chi_out.prequests.pvalid);
-    auto modified = a;
-    modified[1] = b[1];
-    snoop_dirty_line(base, modified, 0x34, 2);
+    check_clean_retention(a, b[1]);
     reset = 1; tick_model(); reset = 0;
     // Read a whole row on a miss. Retain the result under backpressure.
     request(base + 256 + 48, load);

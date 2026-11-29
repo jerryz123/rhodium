@@ -398,7 +398,8 @@ deferred from CompAck through publication.
 | Miss | `SnpResp` reporting Invalid | None |
 | Clean hit, retained | `SnpResp` with the stored or requested shared state | Retain or downgrade to SharedClean |
 | Clean hit, invalidating or `RetToSrc` | `SnpResp` reporting Invalid | Invalidate |
-| Dirty hit, data-preserving snoop | Complete-line `SnpRespData` with `PassDirty` and Invalid | Invalidate after the final data packet |
+| Dirty hit, peer `SnpClean` | Complete-line `SnpRespData` with `PassDirty` and SharedClean | Retain SharedClean after the final packet transfers; a later store needs an upgrade |
+| Dirty hit, other data-preserving snoop | Complete-line `SnpRespData` with `PassDirty` and Invalid | Invalidate after the final data packet |
 | Make-invalid hit | `SnpResp` reporting Invalid, no data | Discard the copy, including dirty data |
 | Two-packet `SnpDVMOp` | One `SnpResp` after the second packet | No array access |
 

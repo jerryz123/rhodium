@@ -23,8 +23,8 @@ bundle CacheDataSnoopUpdate(address_width :: PosInt):
   state: CHICacheState
 
 /* Services one ordinary snoop or a paired DVM operation independently of demand transactions.
-   Dirty hits return all data before invalidation; clean responses update state only at final
-   handoff. */
+   Dirty hits return all data before changing permissions; a peer SnpClean retains a
+   SharedClean copy. */
 sync_circuit CacheDataSnoop(address_width :: PosInt, config :: RiscvHartCHIConfig):
   def p = config.flit
   def packet_count :: PosInt = CacheLineBytes / p.data_bytes
@@ -105,12 +105,14 @@ sync_circuit CacheDataSnoop(address_width :: PosInt, config :: RiscvHartCHIConfi
 
 
   /* Dirty packet stream and final cache update.
-     Hand off every dirty packet before invalidation; clean state changes also wait for transfer. */
+     SnpClean passes dirty responsibility to Home but keeps a readable copy.
+     The final accepted packet commits the state advertised on every beat. */
 
+  def retain_dirty_as_clean = request.opcode === CHISnpOpcode.SnpClean
   def dirty_response:
     CHICoherentResponse():
       pass_dirty: Bool(#true)
-      state: CHIResponseState.Invalid
+      state: mux(retain_dirty_as_clean, CHIResponseState.SharedClean, CHIResponseState.Invalid)
 
   def inactive_data :: CHIDatFlit(p) = literal(CHIDatFlit(p), 0)
   def sending = active_state & lookup_complete & dirty_hit
@@ -142,7 +144,7 @@ sync_circuit CacheDataSnoop(address_width :: PosInt, config :: RiscvHartCHIConfi
   update.valid <== snoop_complete & uses_lookup & line_hit & cache_state_changes
   update.bits <== CacheDataSnoopUpdate(address_width):
     address: cache_chi_snoop_address(p, address_width, request.address)
-    invalidate: dirty_hit ||| discards_clean_line
+    invalidate: mux(dirty_hit, !retain_dirty_as_clean, discards_clean_line)
     state: CHICacheState.SharedClean
 
   pending <== (snoops.valid & ordinary_snoop) ||| active_state ||| dvm_first_pending
