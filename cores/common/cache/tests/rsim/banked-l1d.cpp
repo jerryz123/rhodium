@@ -752,6 +752,59 @@ void check_two_dirty_misses(const Line &a, const Line &b, bool probe_waiting_vic
   request(base+576, load); response(a[1]);
 }
 
+void check_victim_tag_retry_and_snoop(const Line &a, const Line &b) {
+  reset = 1; tick_model(); reset = 0;
+  constexpr auto peer = base + 64u, replacement = peer + 256u;
+  constexpr auto victim = (UINT64_C(1) << 32) | peer;
+  constexpr auto alias = (UINT64_C(1) << 33) | victim; // Outside cacheable RAM, inside CHI.
+  request(victim, store, a[0]); refill(victim, 7, a); response({});
+  request(peer, store, b[0]); refill(peer, 7, b); response({});
+  request(replacement, store, b[1]);
+  const auto wb = accept_request(victim, 0x1b);
+  retry_response(3, wb, 5);
+  core_in.prequest.pbits.paddress = base; // A different set on the live input.
+  for (unsigned cycle = 0; cycle < 4; ++cycle) {
+    eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
+  }
+  retry_response(7, 0, 5);
+  until([] { return chi_out.prequests.pvalid; });
+  for (unsigned cycle = 0; cycle < 4; ++cycle) {
+    eval();
+    const auto &req = chi_out.prequests;
+    CHECK(req.pvalid && req.pbits.paddress == victim && req.pbits.ptxn_uid == wb);
+    CHECK(!req.pbits.pallow_uretry && req.pbits.ppcrd_utype == 5);
+    tick_model();
+  }
+  CHECK(accept_request(victim, 0x1b) == wb);
+  grant_copyback(wb, 0x51);
+  const auto fill = accept_request(replacement, 7);
+  until([] { return chi_out.prequest_udata.pvalid; });
+
+  // A granted copyback pins its real line, but cannot block an aliased probe.
+  // Keep DAT stalled throughout the probe so it cannot pass merely by waiting for release.
+  auto &snp = chi_in.psnoops;
+  snp.pbits = {}; snp.pbits.paddress = alias >> 3; snp.pbits.popcode = 9;
+  snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x59; snp.pvalid = 1;
+  until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  const auto &rsp = chi_out.prequester_uresponses.pbits;
+  CHECK(rsp.ptxn_uid == 0x59 && rsp.popcode == 1 && rsp.presp == 0);
+  tick_model();
+  snp.pbits.paddress = victim >> 3; snp.pbits.ptxn_uid = 0x5a; snp.pvalid = 1;
+  for (unsigned cycle = 0; cycle < 4; ++cycle) {
+    eval(); CHECK(!chi_out.psnoops.pready && chi_out.prequest_udata.pvalid); tick_model();
+  }
+  drain_copyback(0x51, a, true);
+  until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  CHECK(rsp.ptxn_uid == 0x5a && rsp.popcode == 1 && rsp.presp == 0);
+  tick_model();
+  for (unsigned i = 0; i < 4; ++i) refill_packet(fill, i, 2, a[i]);
+  response({});
+  hit(replacement, load, b[1]);
+  hit(peer, load, b[0]);
+}
+
 void check_early_refill_retry(const Line &a, const Line &b) {
   const auto wa = prepare_dirty_pair(a, b);
   constexpr unsigned replacement = base + 576, next = base + 128;
@@ -901,6 +954,7 @@ int main() {
   rheg::graph().bind_manifest(rheg_generated::manifest());
   return run_wide_l1d([](const Line& a, const Line& b) {
     check_early_refill_retry(a, b);
+    check_victim_tag_retry_and_snoop(a, b);
     reset = 1; tick_model(); reset = 0;
     check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;

@@ -178,7 +178,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   inst refill_store_gen(StoreGen(xlen, beat_bytes))
   inst refill_atomic_alu(RiscvAtomicALU(xlen))
   inst victim_gather(L1DVictimGather(width, ways, beat_bytes, p.data_bytes))
-  inst misses(L1DMSHRs(mshr_count, width, ways, config))
+  inst misses(L1DMSHRs(mshr_count, width, retained_width, cache, config))
   misses.reader <=> victim_gather.owner
   misses.node_id <== node_id
   def miss_busy = misses.occupied.any()

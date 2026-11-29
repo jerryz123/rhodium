@@ -50,8 +50,9 @@ interface L1DVictimReader(width :: PosInt, ways :: PosInt, data_bytes :: PosInt)
     packet: Decoupled(Bits(data_bytes * 8))
 
 /* Owns one miss's replacement, dirty victim, and the trace scope shared by both engines. */
-sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: PosInt, config :: RiscvHartCHIConfig):
+sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, retained_width :: PosInt, cache :: CacheConfig, config :: RiscvHartCHIConfig):
   def p = config.flit
+  def ways = cache.ways
   def Target = L1DMissTarget(width, ways)
   def Result = CacheLineRefillResult(Target, width)
   trace_instance("mshr", Bits(12)(i), ~under: "dcache")
@@ -79,7 +80,7 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: Pos
   reg pending(~init: Bool(#false))
   reg replacement(Target)
   reg deferred_opcode(CHIReqOpcode)
-  reg victim_line(L1DLineState(width))
+  reg victim_state(CHICacheState)
   wire early_ready: Bool
   wire resume_ready: Bool
 
@@ -100,9 +101,21 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: Pos
     CacheLineWritebackCommand(Bits(index_width(count))):
       context: id
   copyback |> wb.command
+  // The evicted way is in the replacement set. Small maps entirely covered
+  // by the set and offset have no independent tag to retain.
+  def offset_width = alignment_bits(CacheLineBytes)
+  def tag_start = offset_width + cache.set_width
+  def set_base = replacement.address[offset_width..tag_start] ++ Bits(offset_width)(0)
+  def victim_address = if retained_width > tag_start
+  | block:
+      reg victim_tag(Bits(retained_width - tag_start))
+      when (victim.fire()):
+        victim_tag <== victim.bits.victim.address[tag_start..retained_width]
+      (victim_tag ++ set_base).zext(width)
+  | set_base.zext(width)
   wb.node_id <== node_id
-  wb.line_address <== mux(active, victim_line.address, command.bits.victim.address)
-  wb.victim_state <== victim_line.state
+  wb.line_address <== mux(active, victim_address, command.bits.victim.address)
+  wb.victim_state <== victim_state
   wb.snoop_pending <== snoop_pending
   copy_response |> wb.responses
   wb.requests |> copy_request
@@ -111,13 +124,13 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: Pos
   wb.completion.ready <== Bool(#true)
   reader.request.valid <== wb.packet_needed ||| wb.completion.valid
   reader.request.bits <== L1DVictimRead(width, ways, cache_line_rows(p.data_bytes)):
-    address: victim_line.address
+    address: victim_address
     way: replacement.way
     index: wb.packet_index
     release: wb.completion.valid
 
   protected_line.valid <== wb.granted
-  protected_line.bits <== victim_line.address
+  protected_line.bits <== victim_address
 
   def early = inject_interface(Decoupled(CHIReqOpcode), ~valid: pending & allow_early_acquire, ~bits: deferred_opcode, ~ready: early_ready)
   def early_name = "buffered-replacement-" ++ to_string(i)
@@ -145,9 +158,9 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: Pos
   elsewhen (resumed.fire() ||| early.fire()):
     pending <== Bool(#false)
   when (victim.fire()):
-    victim_line <== victim.bits.victim
-  elsewhen (snoop_update.valid & active & (victim_line.address === snoop_update.bits.address)):
-    victim_line <== snoop_update.bits
+    victim_state <== victim.bits.victim.state
+  elsewhen (snoop_update.valid & active & (victim_address === snoop_update.bits.address)):
+    victim_state <== snoop_update.bits.state
   read_data |> engine.response_data
   read_response |> engine.responses
   engine.requests |> read_request
@@ -163,8 +176,9 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, ways :: Pos
 
 /* Each allocated entry owns its destination until all rows install and its
    completion transfers. The request window, not this file, owns response order. */
-sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, ways :: PosInt, config :: RiscvHartCHIConfig):
+sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_width :: PosInt, cache :: CacheConfig, config :: RiscvHartCHIConfig):
   def p = config.flit
+  def ways = cache.ways
   def Target = L1DMissTarget(width, ways)
   def Allocation = L1DMissAllocation(width, ways)
   def Row = L1DVictimRead(width, ways, cache_line_rows(p.data_bytes))
@@ -259,7 +273,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, ways :: PosI
 
   def snoop_updates = snoop_update |> fork_valid(count)
   def slot_packets :: Array.later_of(Endpoint) = for Array (i in 0..count):
-    inst slot(L1DMissSlot(i, count, width, ways, config))
+    inst slot(L1DMissSlot(i, count, width, retained_width, cache, config))
     def id = Bits(index_width(count))(i)
     def staged = buffered & (buffer_slot === id)
     slot.node_id <== node_id

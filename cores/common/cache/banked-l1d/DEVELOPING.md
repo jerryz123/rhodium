@@ -106,8 +106,12 @@ and its victim; an invalid victim state means no copyback. The bank arbitrates
 whole allocations and rotates among free entries. Capture the replacement target
 once, on allocation. A direct refill uses the incoming line for its home lookup
 on that edge; deferred launch, retry, installation and stalled completion use
-the slot's held target. The victim address remains independent until copyback
-releases it. RV3Wide uses CHI IDs
+the slot's held target. Both allocators evict from that target's set. Retain
+only the victim's cacheable physical tag until copyback releases it; combine
+it with the held set and zero line offset for retries, row reads and protection.
+A matching snoop changes only coherence state. Compare the full snoop line
+against the reconstructed address so high physical aliases cannot match.
+RV3Wide uses CHI IDs
 0 and 3–9 for refills and 1 and 10–16 for copybacks; ID 2 stays reserved
 for maintenance. The two-slot fixture uses refill IDs 0 and 3 and copyback IDs 1 and 4. DAT and
 tagged responses identify their transaction; untagged PCrdGrant matches one
@@ -194,3 +198,6 @@ replacement DAT and CompAck. It probes either the dirty victim or the staged
 clean replacement, checks every returned row, and verifies older-first responses.
 The early-retry case holds victim DAT while the replacement retries and receives
 CompAck; a third miss must wait for publication before reusing that slot.
+The victim-tag case stalls a same-set copyback retry above 4 GiB. While DAT
+is held, a high-address alias must get a snoop miss and the real victim must
+remain protected until release.
