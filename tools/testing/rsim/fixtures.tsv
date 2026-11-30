@@ -411,6 +411,7 @@ event-vector	cores-vector-functional-1	rhodium/event/tests/rsim/emit-event-vecto
 cache-dat-trace	cores-cache	cores/common/cache/tests/dat-trace-fixture.rhdl	program	cores/common/cache/tests/rsim/cache-dat-trace.cpp	target	rheg/runtime/rheg.cc
 cache-compack	cores-cache	cores/common/cache/tests/rsim/emit-cache-compack.rhm	program	cores/common/cache/tests/rsim/cache-compack.cpp	target	cores/common/cache/tests/rsim/cache-compack-oracle.cpp rheg/runtime/rheg.cc
 cache-wide-l1d	cores-cache	cores/common/cache/tests/rsim/emit-wide-l1d.rhm	program	cores/common/cache/tests/rsim/wide-l1d.cpp
+cache-snoop-gather	cores-cache	cores/common/cache/tests/rsim/emit-wide-l1d.rhm	gather	cores/common/cache/tests/rsim/snoop-gather.cpp
 cache-eager-writeback	cores-cache	cores/common/cache/tests/rsim/emit-eager-l1d.rhm	program	cores/common/cache/tests/rsim/eager-writeback.cpp	target	rheg/runtime/rheg.cc
 cache-banked-l1d	cores-cache	cores/common/cache/tests/rsim/emit-banked-l1d.rhm	program	cores/common/cache/tests/rsim/banked-l1d.cpp	target	rheg/runtime/rheg.cc
 cache-banked-l1d-rv32	cores-cache	cores/common/cache/tests/rsim/emit-banked-l1d.rhm	rv32	cores/common/cache/tests/rsim/banked-l1d-rv32.cpp

@@ -202,6 +202,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       occupied.any() & (!background_active ||| multiple)
   | work_slots.any()
   inst snoop(CacheDataSnoop(snoop_width, config))
+  inst gather(CacheSnoopGather(beat_bytes, p.data_bytes))
   inst maintenance(CHICacheMaintenance(p, Bool))
   maintenance.node_id <== node_id
   maintenance.txn_id <== Bits(12)(2)
@@ -270,13 +271,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def retained_set = retained_address[offset_width..(offset_width + set_width)]
   def retained_line_address = retained_address.align_down(CacheLineBytes)
   def victim_line_address = concat(retained_victim_tag, retained_set, Bits(offset_width)(0)).zext(width)
-  reg snoop_reading(~init: Bool(#false))
-  reg gather_issue_index(~init: Bits(word_index_width)(0))
-  reg gather_response_pending(~init: Bool(#false))
-  reg gather_response_index(~init: Bits(word_index_width)(0))
-  reg gather_last_issued(~init: Bool(#false))
-  reg snoop_packet_rows(Vec(rows_per_packet, Bits(beat_width)))
-  reg snoop_packet_held(~init: Bool(#false))
+  def snoop_reading = gather.busy
   reg snoop_metadata_pending(~init: Bool(#false))
 
 
@@ -597,18 +592,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      installing. LR, mutations, and prefetches retain their independent allocation policy. */
   def resolved_bypass_refill = !resolved_prefetch & !resolved_hit & (resolved_access === CacheOperation.Load) & (retained_request.locality =/= RiscvMemoryLocality.Default)
   def resolved_dirty_victim = resolved_needs_refill & !resolved_bypass_refill & !resolved_prefetch & !resolved_hit & resolved_victim_valid & resolved_victim_state.is_dirty()
-  // A read cannot be recalled. Issue beyond a packet boundary only on its
-  // transfer, so next cycle's SRAM result always has a free destination.
-  def snoop_row_valid = snoop_reading & gather_response_pending
-  def packet_last_row = if rows_per_packet == 1 | Bool(#true) | gather_response_index[0..packet_offset_bits].all()
-  def snoop_packet_arriving = snoop_row_valid & packet_last_row
-  def snoop_packet_valid = snoop_packet_arriving ||| snoop_packet_held
-  scheduler.gather.valid <== snoop_reading & !gather_last_issued & (!snoop_packet_valid ||| snoop.packet.ready)
-  // The accepted probe owns the line through the final DAT transfer.
-  scheduler.gather.bits <== snoop.held_address[offset_width..tag_start] ++ gather_issue_index
-  def gather_issue = scheduler.gather.fire()
-  def gather_issue_final = gather_issue_index === Bits(word_index_width)(words_per_line - 1)
-  def gather_response_final = gather_response_index === Bits(word_index_width)(words_per_line - 1)
+  gather.read |> map_flow(row => snoop.held_address[offset_width..tag_start] ++ row) |> scheduler.gather
 
   // Each branch uses the resolved metadata and its matching retained request
   // until the consumer accepts the event.
@@ -798,7 +782,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     hit: snoop_line_hit
     state: snoop_lookup_state
 
-  def snoop_gather_start = snoop.gather_required
+  gather.start <== snoop.gather_required
 
 
   /* Classify this cycle's bank result or send an ordered hit to its sink.
@@ -1406,30 +1390,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   elsewhen (miss_active & matching_probe & snoop_lookup_start):
     miss_probed <== Bool(#true)
 
-  /* Word-at-a-time snoop gathering. The retained read owner selects its
-     way from the synchronous response independently of subsequent requests. */
-
-  def gathered_response_words = scheduler.snoop_data.bits
-  def word = CacheLineChunk(beat_bytes):
-    index: gather_response_index
-    data: gathered_response_words[snoop_way]
-
-  /* Assemble only the current snoop packet. Bypass the final returning row
-     to DAT; if stalled, its captured copy drives the same offer until transfer. */
-
-  def row_in_packet = if rows_per_packet == 1 | Bits(1)(0) | gather_response_index[0..packet_offset_bits]
-  when snoop_row_valid:
-    snoop_packet_rows[row_in_packet] <== word.data
-
-  def last_row = rows_per_packet - 1
-  def last_data = mux(snoop_packet_arriving, word.data, snoop_packet_rows[last_row])
-  snoop.packet.valid <== snoop_packet_valid
-  snoop.packet.bits <== CacheLineChunk(p.data_bytes):
-    index: (gather_response_index >> packet_offset_bits)[0..index_width(cache_line_rows(p.data_bytes))]
-    data: vec(for List (row in 0..rows_per_packet): if row == last_row | last_data | snoop_packet_rows[row]).as_bits()
-
-  when snoop_packet_valid:
-    snoop_packet_held <== !snoop.packet.ready
+  scheduler.snoop_data |> map_valid(rows => rows[snoop_way]) |> gather.returned
+  gather.packet |> snoop.packet
 
 
   /* Capture the requested old row even for bypass or an AMO. Only allocating
@@ -1461,27 +1423,6 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   elsewhen refill_install_word:
     refill_packet_live <== !refill_packet_last
     refill_row <== refill_row + Bits(word_index_width)(1)
-
-
-  /* Release the snoop reader only after its final DAT transfer. */
-
-  when snoop_gather_start:
-    snoop_reading <== Bool(#true)
-    gather_issue_index <== Bits(word_index_width)(0)
-    gather_response_pending <== Bool(#false)
-    gather_last_issued <== Bool(#false)
-  elsewhen snoop_reading:
-    gather_response_pending <== gather_issue
-    when gather_issue:
-      gather_response_index <== gather_issue_index
-      gather_issue_index <== mux(gather_issue_final, gather_issue_index, gather_issue_index + Bits(word_index_width)(1))
-      gather_last_issued <== gather_issue_final
-
-    when gather_response_pending:
-      assert(scheduler.snoop_data.valid, "l1d_gather_read_response_valid")
-
-    when (snoop.packet.fire() & gather_response_final):
-      snoop_reading <== Bool(#false)
 
 
   /* LR/SC reservation and bounded probe protection.

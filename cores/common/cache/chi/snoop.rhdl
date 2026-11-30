@@ -22,6 +22,58 @@ bundle CacheDataSnoopUpdate(address_width :: PosInt):
   invalidate: Bool
   state: CHICacheState
 
+/* Gathers one dirty line from a one-cycle SRAM. The next read row is
+   registered; its modulo predecessor identifies the last granted read,
+   including while its assembled packet is stalled. */
+sync_circuit CacheSnoopGather(row_bytes :: Pow2Int, packet_bytes :: Pow2Int):
+  unless row_bytes <= packet_bytes && packet_bytes <= CacheLineBytes
+  | error(~who: #'CacheSnoopGather, "row and packet must tile the cache line")
+  def rows = cache_line_rows(row_bytes)
+  def per_packet = packet_bytes / row_bytes
+  def offset_bits = alignment_bits(per_packet)
+  def Index = Bits(index_width(rows))
+  def Word = Bits(8 * row_bytes)
+  input start: Bool
+  output busy: Bool
+  interface read(Decoupled(Index), ~role: producer)
+  interface returned(Valid(Word), ~role: consumer)
+  interface packet(Decoupled(CacheLineChunk(packet_bytes)), ~role: producer)
+
+  reg active(~init: Bool(#false))
+  reg cursor(~init: Index(0))
+  reg last_issued(~init: Bool(#false))
+  reg pending(~init: Bool(#false))
+  reg held(~init: Bool(#false))
+  reg words(Vec(per_packet, Word))
+
+  def previous = if rows == 1 | Index(0) | cursor - Index(1)
+  def offset = if per_packet == 1 | Bits(1)(0) | previous[0..offset_bits]
+  def last = per_packet - 1
+  def arriving = pending & (offset === Bits(index_width(per_packet))(last))
+  busy <== active
+  read.bits <== cursor
+  packet.valid <== arriving ||| held
+  packet.bits <== CacheLineChunk(packet_bytes):
+    index: (previous >> offset_bits)[0..index_width(cache_line_rows(packet_bytes))]
+    data: vec(for List (i in 0..per_packet): if i == last | mux(arriving, returned.bits, words[i]) | words[i]).as_bits()
+  read.valid <== active & !last_issued & (!packet.valid ||| packet.ready)
+
+  pending <== read.fire()
+  when start:
+    active <== Bool(#true)
+    cursor <== Index(0)
+    last_issued <== Bool(#false)
+  elsewhen (read.fire()):
+    cursor <== wrap_increment(cursor, rows)
+    last_issued <== cursor === Index(rows - 1)
+  elsewhen (packet.fire() & last_issued):
+    active <== Bool(#false)
+  when pending:
+    assert(returned.valid, "l1d_gather_read_response_valid")
+    words[offset] <== returned.bits
+  when (packet.valid):
+    held <== !packet.ready
+
 /* Services one ordinary snoop or a paired DVM operation independently of demand transactions.
    Dirty hits return all data before changing permissions; a peer SnpClean retains a
    SharedClean copy. */
@@ -177,6 +229,7 @@ sync_circuit CacheDataSnoop(address_width :: PosInt, config :: RiscvHartCHIConfi
     dvm_first_pending <== Bool(#false)
 
 export:
+  CacheSnoopGather
   CacheDataSnoopLookupResult
   CacheDataSnoopUpdate
   CacheDataSnoop

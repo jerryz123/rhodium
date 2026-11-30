@@ -4,6 +4,7 @@ import:
   lib("riscv/isa/xlen.rhm").XLen
   "../../geometry.rhdl".CacheConfig
   "../../l1d/cache.rhdl".L1DCache
+  "../../chi/snoop.rhdl".CacheSnoopGather
   "../params.rhdl" open
   "../../../chi-hart.rhdl" open
   lib("riscv/rtl/pma.rhdl") open
@@ -16,4 +17,7 @@ def config = RiscvHartCHIConfig(test_cache_flit, 64, test_cache_uncached_config.
 ])
 
 def program = elaborate(L1DCache(XLen.X64, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16))
-export program
+def gather = elaborate(CacheSnoopGather(4, 16))
+export:
+  program
+  gather
