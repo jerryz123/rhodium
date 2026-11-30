@@ -74,7 +74,9 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
 
 - **Train (cache → predictor):** one sample on each accepted MSHR allocation
   for an ordinary, installing load miss. The ordered head and younger
-  classifier share this allocation point. A hardware-prefetched line also
+  classifier share this allocation point. Zero-extend the admitted cacheable
+  address when forming the demand training line; candidate probes still use
+  the full physical line-number width. A hardware-prefetched line also
   trains once, on its first ordinary load (joining the acquisition or using
   the installed line). If a load was already queued when tracking began,
   count its hit when the reply enters the response FIFO, including ordered
@@ -164,7 +166,9 @@ predictor has no acknowledgement, retry obligation, or residency state.
 Run `cache-mlop` for cycle-by-cycle comparison with a regional timestamp
 oracle. Run `cache-mlop-acquisition` for a trained predictor offering
 during a withheld demand fill, acquiring the line before that demand gets DAT,
-and serving it on a subsequent demand hit.
+and serving it on a subsequent demand hit. Its two cacheable regions differ
+only in PA bit 32: first use in the low region must not suppress the prediction
+at the same offset in the high region.
 
 ## Miss ownership and ordered replay
 

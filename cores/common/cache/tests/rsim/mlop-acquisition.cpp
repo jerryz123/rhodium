@@ -63,5 +63,24 @@ int main() {
       ++acquisitions;
     }
     CHECK(acquisitions == 1);
+
+    // The next +1 offer proves first use trained the low candidate as seen.
+    // Its history must not suppress a +1 at the same offset in high RAM.
+    until([&] {
+      for (const auto &[ref, node] : graph.nodes)
+        if (ref.site == OfferSite && graph.field(ref, "address").unsigned_value() == candidate + 64) return true;
+      return false;
+    });
+    constexpr auto high = UINT64_C(1) << 32;
+    request(high + trigger, load);
+    const auto high_demand = accept_request(high + trigger, 2);
+    Line high_data = speculative;
+    high_data[1].words[1] = 0xbeef;
+    refill(high + candidate, 2, high_data);
+    for (unsigned i = 0; i < 4; ++i) refill_packet(high_demand, i, 1, data[i]);
+    response(data[0]);
+    until([] { return core_out.pdrained; });
+    hit(high + candidate + 16, load, high_data[1]);
+    hit(candidate + 16, load, speculative[1]);
   });
 }

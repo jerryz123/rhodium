@@ -4,7 +4,10 @@ import:
   "../../banked-l1d/mlop.rhdl".MLOPPrefetcher
   "../../banked-l1d/cache.rhdl" open
   "../../geometry.rhdl".CacheConfig
-  "../params.rhdl".test_cache_chi_config
+  "../params.rhdl" open
+  "../../../chi-hart.rhdl" open
+  lib("riscv/rtl/pma.rhdl").RiscvPhysicalMemoryRegion
+  lib("rhodium/std/interconnect.rhdl").AddressSet
   lib("riscv/isa/xlen.rhm").XLen
   lib("rhodium/event/tests/rsim/trace-sites.rhm").traced_target
   lib("rhodium/event/main.rhm").EventInstrumentationConfig
@@ -12,9 +15,12 @@ import:
 def standalone = elaborate(MLOPPrefetcher(24))
 
 fun allow_test_line(address :: Bits(64)) :~ Bool:
-  address === Bits(64)(0x7f080)
+  address.is_one_of(Bits(64)(0x7f080), Bits(64)(0x10007f080))
 
-def integrated = elaborate(BankedL1DCache(XLen.X64, CacheConfig(4, 2), ~chi: test_cache_chi_config, ~mshr_count: 3, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: MLOPPrefetcher, ~prefetch_line_allowed: allow_test_line))
+def regions = for List (base in [0, 0x100000000]):
+  RiscvHartCHIRegion(RiscvPhysicalMemoryRegion(AddressSet(base, 0x7ffff), test_cache_memory_attributes), test_cache_home)
+def config = RiscvHartCHIConfig(test_cache_flit, 64, regions)
+def integrated = elaborate(BankedL1DCache(XLen.X64, CacheConfig(4, 2), ~chi: config, ~mshr_count: 3, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: MLOPPrefetcher, ~prefetch_line_allowed: allow_test_line))
 fun binding(manifest):
   def offers = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.offer")
   def probes = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.probe")

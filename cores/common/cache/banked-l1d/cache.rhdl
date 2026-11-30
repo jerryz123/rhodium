@@ -1000,7 +1000,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       def ordinary = mux(allocation.target.ordered,
                          !resolved_prefetch & (resolved_access === CacheOperation.Load),
                          lookup_request.access === CacheOperation.Load)
-      def miss_sample = observe_transfer(misses.allocate) |> filter_valid(a => !background_admit & a.target.install & ordinary) |> map_valid(a => a.target.address[offset_width..physical_width])
+      // Only admitted demands train here; a predictor's candidate has no such width guarantee.
+      def miss_sample = observe_transfer(misses.allocate) |> filter_valid(a => !background_admit & a.target.install & ordinary) |> map_valid(a):
+        a.target.address[0..retained_width].zext(physical_width)[offset_width..physical_width]
       def candidate :: Endpoint = port.candidate |> trace_valid_event("dcache/prefetch.offer", ~fields: line):
         address: (line ++ Bits(offset_width)(0)).zext(width)
       def address = (candidate.bits ++ Bits(offset_width)(0)).zext(width)
