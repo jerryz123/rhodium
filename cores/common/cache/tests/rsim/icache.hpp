@@ -386,6 +386,45 @@ void check_refill_fault_replay() {
   rom_phase = false;
 }
 
+// A redirect discards the pending hint but admits the new VA on that edge.
+// The following hint overlaps the translated demand without borrowing its PA.
+void check_redirect_to_high_rom(std::uint64_t rom) {
+  constexpr unsigned offset = FETCH_BITS == 32 ? 20 : 24;
+  constexpr auto upper_va = UINT64_C(0xffffffc000005000) + offset;
+  lookup_override = true;
+  chi_in.preq.pready = 0;
+  send_prefetch(THIRD_ADDRESS);
+  core_in.pflush = 1;
+  staged_lookup = {.pvalid = 1, .pbits = upper_va};
+  prefetch_in = {1, {THIRD_ADDRESS, 1}};
+  settle();
+  CHECK(virtual_lookup_out.pready);
+  cache_tick();
+  CHECK(!core_out.presponse.pvalid && !chi_out.preq.pvalid);
+
+  core_in.pflush = 0;
+  staged_lookup = {};
+  core_in.prequest = {1, {rom + offset}};
+  send_prefetch(SECOND_ADDRESS);
+  const auto &result = core_out.presponse;
+  CHECK(result.pvalid && !result.pbits.preplay && !result.pbits.paccess_ufault &&
+        result.pbits.pdata == line_slice(LINE_B, offset * 8, FETCH_BITS));
+  core_in.prequest = {};
+  cache_tick();
+  CHECK(!core_out.presponse.pvalid);
+  lookup_override = false;
+  forbid_core_response = true;
+  grant_req_credit();
+  accept_read_request(SECOND_ADDRESS);
+  return_line(SECOND_ADDRESS, LINE_C);
+  accept_comp_ack();
+  forbid_core_response = false;
+  send_core_request(SECOND_ADDRESS);
+  CHECK(result.pvalid && !result.pbits.preplay && !result.pbits.paccess_ufault &&
+        result.pbits.pdata == line_slice(LINE_C, 0, FETCH_BITS));
+  cache_tick();
+}
+
 // A real prefetch hit touches PLRU; an alias must leave the high ROM line LRU.
 void check_resident_rom_aliases() {
   constexpr auto rom = ADDRESS | (UINT64_C(1) << 37);
@@ -400,7 +439,9 @@ void check_resident_rom_aliases() {
     expect_block(line_slice(LINE_B, 0, FETCH_BITS));
     rom_phase = false;
 
-    if (extra) {
+    if (!extra) {
+      check_redirect_to_high_rom(rom);
+    } else {
       send_core_request(rom | extra);
       const auto &response = core_out.presponse;
       CHECK(response.pvalid && response.pbits.preplay == (extra == above_map) &&
@@ -421,10 +462,18 @@ void check_resident_rom_aliases() {
     forbid_core_response = true;
     send_prefetch(rom | extra);
     cache_tick(); // Resolve the hint in S1, including any PLRU touch.
-    core_in.pflush = 1; // Cancel S2 refill, not residency or PLRU.
+    // The within-CHI miss is outside the fixture PMA, so squash its refill.
+    // An above-CHI hint must not refill even if S2 runs to completion.
+    core_in.pflush = extra == above_map;
     cache_tick();
     core_in.pflush = 0;
     CHECK(!chi_out.preq.pvalid);
+    if (extra == above_chi) {
+      for (int c = 0; c < 4; ++c) {
+        cache_tick();
+        CHECK(!chi_out.preq.pvalid);
+      }
+    }
     forbid_core_response = false;
 
     send_core_request(COLLIDE_C_ADDRESS);

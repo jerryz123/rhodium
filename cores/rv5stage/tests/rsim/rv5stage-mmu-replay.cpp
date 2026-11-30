@@ -1750,6 +1750,9 @@ void stimulus() {
     constexpr auto upper = UINT64_C(0xffffffc000000000) | PHYSICAL_ADDRESS;
     reply_to_fetch_root(0x1800, 0x4b, upper);
     tick();
+    const int upper_fetches = instruction_requests_seen, upper_ptes = manual_pte_requests;
+    fetch_word(upper); // The warmed ITLB sends PHYSICAL_ADDRESS, not the high S0 VA.
+    CHECK(instruction_requests_seen == upper_fetches + 1 && manual_pte_requests == upper_ptes);
     check_isolated_hint(upper + 7, 1, true, PHYSICAL_ADDRESS);
     check_isolated_hint(upper ^ (UINT64_C(1) << 53), 1, false);
 

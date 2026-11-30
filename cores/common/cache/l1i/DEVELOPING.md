@@ -38,7 +38,11 @@ separation.
 1. Preserve fixed-latency S1-to-S2 Valid outcomes. Response storage and replay
    belong to the frontend, not the cache. Keep S0 virtual SRAM admission
    independent of S1 physical resolution. Pair a surviving physical request
-   with the preceding read; kill younger S1 reads on frontend replay.
+   with the preceding read; kill younger S1 reads on frontend replay. S0
+   retains the 12-bit offset for demand pairing, never the virtual page.
+   For a physical hint, carry the offset, its CHI-width page number, and
+   the fit check made on the original XLEN address. Demand instead uses
+   the live, full-width S1 PA and its own fit check.
    Common geometry rejection belongs to `../config.rhm`; fetch width is checked here.
 2. S1 compares the returned tags with the translated address; S2 always captures
    the selected word, outcome, physical line number, and replacement way. Check

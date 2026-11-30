@@ -30,9 +30,12 @@ hardware_enum L1ILookupOutcome:
   AddressFault
   RefillFault
 
-/* Pairs a virtual SRAM index with demand or response-free prefetch intent. */
-bundle L1ILookup(address_width :: PosInt):
-  address: Bits(address_width)
+/* Both S0 sources index by page offset. Only a physical hint needs a page
+   number and its original CHI-width check after the SRAM read. */
+bundle L1ILookup(physical_width :: PosInt):
+  page_offset: Bits(12)
+  hint_page: Bits(physical_width - 12)
+  hint_fits: Bool
   prefetch: Bool
 
 /* Carries the fixed-cycle lookup outcome and the physical line and way needed to start a miss. */
@@ -92,7 +95,7 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   inst refill(CacheLineRead(Bits(way_width), width, config))
   refill.node_id <== node_id
   def cache_flush = core.flush ||| core.invalidate_all
-  inst array_read(ValidPipeAlwaysCapture(L1ILookup(width), 1, ~flushable: #true))
+  inst array_read(ValidPipeAlwaysCapture(L1ILookup(physical_width), 1, ~flushable: #true))
   inst lookup(ValidPipeAlwaysCapture(L1IResolved(line_number_width, way_width, fetch_bits), 1, ~flushable: #true))
   lookup.flush <== cache_flush
 
@@ -129,24 +132,29 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   /* Demand and prefetch lookup intent
      S0 arbitration gives demand priority; prefetch never produces a core response. */
 
-  def demand_lookup = virtual_lookup |> map_flow(address => L1ILookup(width)):
-    address: address
+  def demand_lookup = virtual_lookup |> map_flow(address => L1ILookup(physical_width)):
+    page_offset: address[0..12]
+    hint_page: dont_care(Bits(physical_width - 12))
+    hint_fits: dont_care(Bool)
     prefetch: Bool(#false)
 
   def hinted_lookup:
     (prefetch |> filter_valid(request => !cache_flush & (request.into(CachePrefetchReq(width)).operation === CachePrefetchOperation.Instruction))
-      |> map_valid(request => L1ILookup(width)):
-           address: request.address
+      |> map_valid(request => L1ILookup(physical_width)):
+           page_offset: request.address[0..12]
+           hint_page: request.address[12..physical_width]
+           hint_fits: cache_chi_address_fits(request.address, p)
            prefetch: Bool(#true)
     ) |> offer_decoupled()
 
 
   /* S1 returned arrays and physical tag selection */
 
-  def array_context = array_read.egress.bits.into(L1ILookup(width))
-  def lookup_address = mux(array_context.prefetch, array_context.address, core.request.bits.address)
+  def array_context = array_read.egress.bits.into(L1ILookup(physical_width))
+  def hint_address = array_context.hint_page ++ array_context.page_offset
+  def lookup_address = mux(array_context.prefetch, hint_address.zext(width), core.request.bits.address)
   def lookup_set = lookup_address[offset_width..(offset_width + set_width)]
-  def lookup_fits = cache_chi_address_fits(lookup_address, p)
+  def lookup_fits = mux(array_context.prefetch, array_context.hint_fits, cache_chi_address_fits(core.request.bits.address, p))
   def lookup_line = lookup_address[offset_width..physical_width]
   def lookup_tag = lookup_address[tag_start..physical_width]
   def lookup_valids = valid_lines[lookup_set]
@@ -239,7 +247,7 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   when request_fire:
     assert(core.request.bits.address.is_aligned(fetch_bytes), "l1i_fetch_block_aligned")
     assert(array_read.egress.valid & !array_context.prefetch, "l1i_physical_request_has_virtual_lookup")
-    assert(array_context.address[0..12] === core.request.bits.address[0..12], "l1i_vipt_page_offset_matches")
+    assert(array_context.page_offset === core.request.bits.address[0..12], "l1i_vipt_page_offset_matches")
 
   when lookup_issue:
     assert(tags.port.response.valid & lines.port.response.valid, "l1i_resolution_has_array_read")
@@ -285,7 +293,7 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
      Lookup and installation must remain mutually exclusive on each single read/write port. */
 
   def tag_read_commands = tag_reads |> map_valid(request => ReadWriteRequest(set_width, Bits(tag_width), ways)):
-    address: request.address[offset_width..(offset_width + set_width)]
+    address: request.page_offset[offset_width..(offset_width + set_width)]
     write: Bool(#false)
     data: dont_care(Vec(ways, Bits(tag_width)))
     mask: dont_care(Mask(ways))
@@ -301,7 +309,7 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   Array(tag_write_commands, tag_read_commands) |> valid_arbiter() |> tags.port.request
 
   def line_read_commands = line_reads |> map_valid(request => ReadWriteRequest(data_address_width, Bits(8), data_lanes)):
-    address: request.address[word_offset_width..(offset_width + set_width)]
+    address: request.page_offset[word_offset_width..(offset_width + set_width)]
     write: Bool(#false)
     data: dont_care(Vec(data_lanes, Bits(8)))
     mask: dont_care(Mask(data_lanes))
