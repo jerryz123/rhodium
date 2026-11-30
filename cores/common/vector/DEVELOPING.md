@@ -224,7 +224,7 @@ page can have different PMAs. Issue the first device access only after the
 remaining fields have passed their checks.
 
 The VLSU has sixteen load metadata entries and buffers five returned load beats.
-Store acknowledgements use a separate five-entry FIFO of owners and element-boundary
+Store acknowledgements use a separate sixteen-entry FIFO of owners and element-boundary
 bits so an ACK still belongs to its instruction after the store cursor advances. Replies
 echo the request kind and are ordered within that kind: a cached load hit can precede
 an older disjoint vector store's ACK. Check each cursor's capacity before arbitrating;

@@ -780,19 +780,21 @@ void oldest_eligible(bool hold_store) {
 // younger load can use all five reserved data slots with writeback stopped;
 // the remaining stores and their ACKs must subsequently pass those held rows.
 void independent_row_credits() {
+  constexpr unsigned ack_slots=16, store_beats=ack_slots+1, load_beats=5;
   launch_0_in={}; launch_1_in={}; prepare_in={}; chain_in={}; read_result_in={};
   memory_in={}; write_in={}; read_in.pready=memory_in.prequest.pready=1;
   oldest_owner=3;
   auto& s=launch_1_in.pbits.pissue;
   s.powner=3; s.pdescriptor.pcontrol.pstore=1; s.pdescriptor.pinstruction=8u<<7;
-  s.pdescriptor.pstate.pvl=128; s.pdescriptor.pstate.pvtype=2; // e8,m4: eight rows
+  s.pdescriptor.pscalar=8; // A displaced e8,m8 group spans 17 physical beats.
+  s.pdescriptor.pstate.pvl=256; s.pdescriptor.pstate.pvtype=3;
   launch_1_in.pbits.ppages[0]=0x60;
   auto& l=launch_0_in.pbits.pissue;
   l.powner=0; l.pdescriptor.pinstruction=16u<<7;
   l.pdescriptor.pstate.pvl=80; l.pdescriptor.pstate.pvtype=2;
   launch_0_in.pbits.ppages[0]=0x70;
   unsigned stores=0, loads=0, acks=0, returns=0, writes=0, finished=0;
-  std::array<bool,13> kinds{};
+  std::array<bool,store_beats+load_beats> kinds{};
   bool respond=false;
   auto edge=[&] {
     const auto head=acks+returns;
@@ -804,8 +806,11 @@ void independent_row_credits() {
       const auto& req=memory_out.prequest.pbits;
       CHECK(stores+loads<kinds.size());
       kinds[stores+loads]=req.pstore;
-      if (req.pstore) { CHECK(stores<8 && req.paddress==0x60000+16*stores); ++stores; }
-      else { CHECK(loads<5 && req.paddress==0x70000+16*loads); ++loads; }
+      if (req.pstore) {
+        CHECK(stores<store_beats && req.paddress==0x60000+16*stores);
+        CHECK(req.pbyte_umask==(stores==0 ? 0xff00 : stores==store_beats-1 ? 0x00ff : 0xffff));
+        ++stores;
+      } else { CHECK(loads<load_beats && req.paddress==0x70000+16*loads); ++loads; }
     }
     if (memory_in.presponse.pvalid) {
       CHECK(memory_out.presponse.pready);
@@ -816,7 +821,7 @@ void independent_row_credits() {
     }
     if (finished_out.pvalid) {
       const auto owner=finished_out.pbits.powner;
-      CHECK(owner==3 ? acks==8 : owner==0 && writes==5);
+      CHECK(owner==3 ? acks==store_beats : owner==0 && writes==load_beats);
       finished|=1u<<owner;
     }
     const bool read=read_out.pvalid && read_in.pready;
@@ -825,20 +830,22 @@ void independent_row_credits() {
   launch_1_in.pvalid=1; offer_operands(true);
   eval(); CHECK(launch_1_out.pready && prepare_out.pready); edge();
   launch_1_in.pvalid=prepare_in.pvalid=0;
-  for (unsigned n=0;n<30;++n) edge();
-  CHECK(stores==5 && !acks);
+  for (unsigned n=0;n<80;++n) edge();
+  CHECK(stores==ack_slots && !acks);
   launch_0_in.pvalid=1; offer_operands(false);
   eval(); CHECK(launch_0_out.pready && prepare_out.pready); edge();
   launch_0_in.pvalid=prepare_in.pvalid=0;
   for (unsigned n=0;n<25;++n) edge();
-  CHECK(stores==5 && loads==5 && !acks && !writes);
+  CHECK(stores==ack_slots && loads==load_beats && !acks && !writes);
   respond=true;
+  edge(); CHECK(acks==1 && stores==ack_slots); // No same-cycle credit reuse.
+  edge(); CHECK(stores==store_beats);
   for (unsigned n=0;n<60 && !(finished&(1u<<3));++n) edge();
-  CHECK(stores==8 && acks==8 && returns==5 && !writes && finished==(1u<<3));
+  CHECK(stores==store_beats && acks==store_beats && returns==load_beats && !writes && finished==(1u<<3));
   write_in.pready=1;
-  for (unsigned n=0;n<30 && writes<5;++n) edge();
+  for (unsigned n=0;n<30 && writes<load_beats;++n) edge();
   for (unsigned n=0;n<4;++n) edge();
-  CHECK(writes==5 && finished==((1u<<3)|1u));
+  CHECK(writes==load_beats && finished==((1u<<3)|1u));
 }
 
 // A valid offer to an occupied start port must not hide its eligible peer.

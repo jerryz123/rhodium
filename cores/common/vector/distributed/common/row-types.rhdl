@@ -69,9 +69,9 @@ interface VectorPredicateTap(dlen :: PosInt):
   shadow -> reader:
     data: Bits(dlen)
 
-// Separate load-data and store-ACK windows cover L1 hits through registered credit reuse.
+// Load credits reserve data slots; store ACK entries retain only owner and element-end.
 def MemoryRowCredits = 5
-def MemoryStoreAckEntries = 5
+def MemoryStoreAckEntries = 16
 def MemoryCreditCount = Bits(index_width(MemoryRowCredits + 1))
 def MemoryRequestEntries = 16
 // Pending load work includes requests still at L1D and rows buffered at the VLSU.

@@ -137,7 +137,7 @@ VLAQ and VSAQ each hold four physical memory instructions and advance separate
 address cursors over one L1D port. VLSeq holds one active destination through VRF writeback. A younger unmasked,
 single-field contiguous load can issue requests and buffer replies without taking
 that destination. Loads normally
-reserve one of five return slots; stores independently track up to five outstanding
+reserve one of five return slots; stores independently track up to sixteen outstanding
 ACKs. The older eligible cursor wins; an already offered request keeps its grant
 under backpressure. An oldest, direct, unmasked, single-field contiguous
 cached load can use the sixteen-entry request metadata FIFO without reserving
