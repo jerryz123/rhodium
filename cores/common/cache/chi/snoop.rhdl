@@ -35,6 +35,7 @@ sync_circuit CacheDataSnoop(address_width :: PosInt, config :: RiscvHartCHIConfi
   output pending: Bool
   output completed: Bool
   output address: Bits(address_width)
+  output held_address: Bits(address_width)
   interface snoops(Decoupled(CHISnpFlit(p)), ~role: consumer)
   interface responses(Decoupled(CHIRspFlit(p)), ~role: producer)
   interface data(Decoupled(CHIDatFlit(p)), ~role: producer)
@@ -73,9 +74,8 @@ sync_circuit CacheDataSnoop(address_width :: PosInt, config :: RiscvHartCHIConfi
      Expose the address before readiness so matching committed stores can drain
      without feeding readiness back into the address. */
 
-  address <== mux(active_state,
-                  cache_chi_snoop_address(p, address_width, request.address),
-                  cache_chi_snoop_address(p, address_width, incoming_snoop.address))
+  held_address <== cache_chi_snoop_address(p, address_width, request.address)
+  address <== mux(active_state, held_address, cache_chi_snoop_address(p, address_width, incoming_snoop.address))
   lookup.valid <== lookup_start
   lookup.bits <== address
   def lookup_result_fire = active_state & uses_lookup & !lookup_complete & lookup_result.valid
@@ -143,7 +143,7 @@ sync_circuit CacheDataSnoop(address_width :: PosInt, config :: RiscvHartCHIConfi
   def cache_state_changes = dirty_hit ||| discards_clean_line ||| shares_state
   update.valid <== snoop_complete & uses_lookup & line_hit & cache_state_changes
   update.bits <== CacheDataSnoopUpdate(address_width):
-    address: cache_chi_snoop_address(p, address_width, request.address)
+    address: held_address
     invalidate: mux(dirty_hit, !retain_dirty_as_clean, discards_clean_line)
     state: CHICacheState.SharedClean
 

@@ -238,8 +238,6 @@ sync_circuit L1DCache(xlen :: XLen,
   reg gather_response_pending(~init: Bool(#false))
   reg gather_response_index(~init: Bits(word_index_width)(0))
   reg gather_last_issued(~init: Bool(#false))
-  reg gather_set(Bits(set_width))
-  reg gather_way(Bits(way_width))
   reg eviction_state(~init: CHICacheState.Invalid)
   reg snoop_packet_rows(Vec(rows_per_packet, Bits(beat_width)))
   reg snoop_packet_held(~init: Bool(#false))
@@ -896,7 +894,8 @@ sync_circuit L1DCache(xlen :: XLen,
 
   def local_mutation_address = mux(pending_zero, retained_set ++ pending_zero_index, retained_address[row_offset_width..(offset_width + set_width)])
   def refill_install_address = retained_set ++ refill_row
-  def gather_address = gather_set ++ gather_issue_index
+  // The accepted probe owns the line through the final DAT transfer.
+  def gather_address = snoop.held_address[offset_width..(offset_width + set_width)] ++ gather_issue_index
   // An unrelated snoop takes priority over new victim reads. Its storage
   // is independent, including when a complete victim packet is stalled.
   def copy_last_return = copy_response_pending & (copy_response_offset === Bits(index_width(rows_per_packet))(rows_per_packet - 1))
@@ -988,7 +987,7 @@ sync_circuit L1DCache(xlen :: XLen,
   def gathered_response_words = arrays.data.response.bits.as_bits().as_vec(Bits(beat_width))
   def word = CacheLineChunk(beat_bytes):
     index: gather_response_index
-    data: gathered_response_words[gather_way]
+    data: gathered_response_words[snoop_way]
 
   /* Assemble only the current snoop packet. Bypass the final returning row
      to DAT; if stalled, its captured copy drives the same offer until transfer. */
@@ -1057,8 +1056,6 @@ sync_circuit L1DCache(xlen :: XLen,
     gather_issue_index <== Bits(word_index_width)(0)
     gather_response_pending <== Bool(#false)
     gather_last_issued <== Bool(#false)
-    gather_set <== snoop_set
-    gather_way <== snoop_selection.index
   elsewhen snoop_reading:
     gather_response_pending <== gather_issue
     when gather_issue:

@@ -52,6 +52,10 @@ after all words are installed. Coherence and committed response ownership are
 never canceled by pipeline flush. Preserve the bounded LR probe-protection
 window independently of reservation validity and drain accepted probes.
 
+For dirty snoop data reads, both L1Ds use the set from the accepted CHI
+request and the way from its tag hit. Those owners stay fixed through the
+last DAT transfer; a waiting snoop's address is only for admission.
+
 Run `rv5stage-speculative-access` and `rv2wide-mmu` together after changing
 speculative physical permission checks. They drive the same offers through EX
 and check the MEM outcome and physical lookup on the following cycle.

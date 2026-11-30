@@ -275,8 +275,6 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   reg gather_response_pending(~init: Bool(#false))
   reg gather_response_index(~init: Bits(word_index_width)(0))
   reg gather_last_issued(~init: Bool(#false))
-  reg gather_set(Bits(set_width))
-  reg gather_way(Bits(way_width))
   reg snoop_packet_rows(Vec(rows_per_packet, Bits(beat_width)))
   reg snoop_packet_held(~init: Bool(#false))
   reg snoop_metadata_pending(~init: Bool(#false))
@@ -606,7 +604,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def snoop_packet_arriving = snoop_row_valid & packet_last_row
   def snoop_packet_valid = snoop_packet_arriving ||| snoop_packet_held
   scheduler.gather.valid <== snoop_reading & !gather_last_issued & (!snoop_packet_valid ||| snoop.packet.ready)
-  scheduler.gather.bits <== gather_set ++ gather_issue_index
+  // The accepted probe owns the line through the final DAT transfer.
+  scheduler.gather.bits <== snoop.held_address[offset_width..tag_start] ++ gather_issue_index
   def gather_issue = scheduler.gather.fire()
   def gather_issue_final = gather_issue_index === Bits(word_index_width)(words_per_line - 1)
   def gather_response_final = gather_response_index === Bits(word_index_width)(words_per_line - 1)
@@ -1413,7 +1412,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def gathered_response_words = scheduler.snoop_data.bits
   def word = CacheLineChunk(beat_bytes):
     index: gather_response_index
-    data: gathered_response_words[gather_way]
+    data: gathered_response_words[snoop_way]
 
   /* Assemble only the current snoop packet. Bypass the final returning row
      to DAT; if stalled, its captured copy drives the same offer until transfer. */
@@ -1471,8 +1470,6 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     gather_issue_index <== Bits(word_index_width)(0)
     gather_response_pending <== Bool(#false)
     gather_last_issued <== Bool(#false)
-    gather_set <== snoop_set
-    gather_way <== snoop_selection.index
   elsewhen snoop_reading:
     gather_response_pending <== gather_issue
     when gather_issue:

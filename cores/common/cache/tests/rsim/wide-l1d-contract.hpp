@@ -117,18 +117,28 @@ void check_consecutive_hits(unsigned address, const Line &line) {
     response(line[i], 0x30+i);
 }
 
-Line snoop_dirty_line(unsigned address, const Line &expected, unsigned txn, unsigned opcode = 9) {
-  Line received{};
+void offer_snoop(std::uint64_t address, unsigned txn, unsigned opcode) {
   auto &snp = chi_in.psnoops;
   snp.pbits = {};
   snp.pbits.paddress = address >> 3; snp.pbits.popcode = opcode; snp.pbits.psrc_uid = 1;
   snp.pbits.ptxn_uid = txn; snp.pvalid = 1;
-  until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+}
+
+void accept_snoop() {
+  until([] { return chi_out.psnoops.pready; }); tick_model(); chi_in.psnoops.pvalid = 0;
+}
+
+Line receive_dirty_line(const Line &expected, unsigned txn, unsigned opcode) {
+  Line received{};
   for (unsigned i = 0; i < 4; ++i) {
-    until([] { return chi_out.prequest_udata.pvalid; });
+    until([] {
+      CHECK(!chi_in.psnoops.pvalid || !chi_out.psnoops.pready);
+      return chi_out.prequest_udata.pvalid;
+    });
     const auto &dat = chi_out.prequest_udata.pbits;
-    unsigned stalls = opcode == 2 && i == 3 ? 3 : 0;
+    unsigned stalls = chi_in.psnoops.pvalid || (opcode == 2 && i == 3) ? 3 : 0;
     for (unsigned cycle = 0; cycle <= stalls; ++cycle) {
+      CHECK(!chi_in.psnoops.pvalid || !chi_out.psnoops.pready);
       CHECK(chi_out.prequest_udata.pvalid && dat.popcode == 1 && dat.ptxn_uid == txn && dat.pdata_uid == i);
       CHECK(dat.presp == (opcode == 2 ? 5 : 4)); // PassDirty with SC or I.
       CHECK(dat.pbyte_uenable == 0xffff && dat.pdata == expected[i]);
@@ -138,6 +148,47 @@ Line snoop_dirty_line(unsigned address, const Line &expected, unsigned txn, unsi
     chi_in.prequest_udata.pready = 1; tick_model(); chi_in.prequest_udata.pready = 0;
   }
   return received;
+}
+
+Line snoop_dirty_line(std::uint64_t address, const Line &expected, unsigned txn, unsigned opcode = 9) {
+  offer_snoop(address, txn, opcode);
+  accept_snoop();
+  return receive_dirty_line(expected, txn, opcode);
+}
+
+void check_gather_owner(const Line &a, const Line &b) {
+  constexpr auto high = (UINT64_C(1) << 32) | base;
+  constexpr auto other_set = base + 64;
+  Line c = a;
+  for (auto &row : c) row.words[0] ^= 0xc0decafe;
+  const auto dirty = [](std::uint64_t address, const Line &line) {
+    request(address, store, line[0]); refill(address, 7, line); response({});
+  };
+  dirty(base, a);
+  dirty(high, b); // Same set, different resident way.
+  dirty(other_set, c);
+  until([] { return core_out.pdrained; });
+
+  const auto clean_reply = [](std::uint64_t address, unsigned txn, unsigned state) {
+    offer_snoop(address, txn, 3); // SnpOnce observes a clean line's state without downgrading it.
+    accept_snoop();
+    until([] { CHECK(!chi_out.prequest_udata.pvalid); return chi_out.prequester_uresponses.pvalid; });
+    const auto &rsp = chi_out.prequester_uresponses.pbits;
+    CHECK(rsp.popcode == 1 && rsp.ptxn_uid == txn && rsp.presp == state);
+    tick_model();
+  };
+  clean_reply(high | (UINT64_C(1) << 39), 0x41, 0); // Same low bits, not resident.
+
+  offer_snoop(high, 0x42, 2);
+  accept_snoop();
+  offer_snoop(other_set, 0x43, 9); // Stable unaccepted offer throughout the first gather.
+  receive_dirty_line(b, 0x42, 2);
+  accept_snoop();
+  receive_dirty_line(c, 0x43, 9);
+
+  clean_reply(high, 0x44, 1); // SharedClean after the last DAT handshake.
+  clean_reply(other_set, 0x45, 0); // Invalidated by SnpCleanInvalid.
+  snoop_dirty_line(base, a, 0x46); // Its dirty sibling in the other way survived.
 }
 
 void check_store_stream(const Line &a, const Line &b, bool backpressure) {
@@ -538,6 +589,8 @@ int run_wide_l1d(Extra extra) {
       reset = 1; tick_model(); reset = 0;
     }
     check_clean_retention(a, b[1]);
+    reset = 1; tick_model(); reset = 0;
+    check_gather_owner(a, b);
     reset = 1; tick_model(); reset = 0;
     // Read a whole row on a miss. Retain the result under backpressure.
     request(base + 256 + 48, load);
