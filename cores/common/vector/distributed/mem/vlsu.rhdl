@@ -73,7 +73,6 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   reg suffix(~init: Bits(MemoryPaths.length())(0).as_vec(Bool))
   // Admitted fragments touch at most two adjacent virtual pages; VPN bit 0 distinguishes them.
   reg first_page_parity(Vec(MemoryPaths.length(), Bits(1)))
-  reg pages(Vec(MemoryPaths.length(), Vec(2, Bits(ppn_width))))
   def older_store = (owners[StorePath] - oldest_owner) < (owners[LoadPath] - oldest_owner)
   def RequestCount = Bits(index_width(MemoryRequestEntries + 1))
   reg awaiting(~init: literal(Vec(MemoryPaths.length(), RequestCount), 0))
@@ -112,7 +111,6 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
       steps[i] <== mux_lookup(kind, ~default: Bits(xlen.width)(0), [[MemoryIssueKind.Stride, command.stride], [MemoryIssueKind.Contiguous, Bits(xlen.width)(row_bytes)]])
       owners[i] <== launch.bits.issue.owner
       first_page_parity[i] <== command.address[VectorPageOffsetBits]
-      pages[i] <== launch.bits.pages
     mux(by_element, command.address, command.address.align_down(row_bytes))
   def load_start = start[LoadPath]
   when (load_start.fire()):
@@ -243,7 +241,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def memory_lane = mux(second, StoreLane(0), first_lane)
   def enabled = mux(second, spill, prepared.bits.enabled << first_lane)
   def payload = mux(second, prepared.bits.data >> (cut ++ Bits(3)(0)), prepared.bits.data << (first_lane ++ Bits(3)(0)))
-  def selected_pages = pages[selected]
+  def selected_pages = mux(store, vsaq.cursor_pages, vlaq.cursor_pages)
   def ppn = mux(address[VectorPageOffsetBits] === first_page_parity[selected], selected_pages[0], selected_pages[1])
   def physical = (ppn ++ address[0..VectorPageOffsetBits]).zext(64)
   // Each physical fragment has a separate grant and credit. Keep the logical

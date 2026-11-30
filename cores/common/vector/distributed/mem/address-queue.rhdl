@@ -59,6 +59,7 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   input peer_release: EntryMask
   output(live_mask, release_mask): EntryMask
   output spans: Vec(AddressQueueEntries, RowFootprint())
+  output cursor_pages: Vec(2, Bits(ppn_width))
   output room: Bool
   input(request, response, last, continuation, stream_live): Bool
   input(response_owner, cursor_owner): Owner
@@ -111,6 +112,12 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   def saved = inject_interface(Valid(Stored), ~valid: waiting[head] & !peers[head].any() & !predecessors[head].any(), ~bits: entries[head])
   def incoming = physical_bypass |> filter_valid(_entry => bypass & !peer_hits.any() & (!self_hits.any() ||| reuse))
   Array(saved, incoming) |> valid_arbiter() |> offer_decoupled() |> issue
+  // Saved and bypass offers are mutually exclusive. A bypass installs its
+  // entry on this same edge; its mapping is needed only after cursor launch.
+  def issued_slot = mux(saved.valid, head, index)
+  reg cursor_slot(Entry)
+  when (issue.fire()): cursor_slot <== issued_slot
+  cursor_pages <== entries[cursor_slot].pages
   describe_interface_retained_bank(
     for List (i in 0..AddressQueueEntries): push & (index === Entry(i)) & !(bypass & issue.fire()),
     for List (i in 0..AddressQueueEntries): waiting[i] & issue.fire() & (head === Entry(i)),

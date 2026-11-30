@@ -208,7 +208,7 @@ Inside `distributed/`, `frontend/` owns precise checks and admission,
 `mem/` owns physical requests and response alignment, and `exu/` owns arithmetic.
 After admission, a VLSU cursor can issue within one virtual page or across two
 adjacent virtual pages. Keep the first VPN's parity with each load/store cursor
-to select its captured PPNs, which need not be adjacent. The fault checker's
+to select between the issued queue entry's PPNs, which need not be adjacent. The fault checker's
 single-page ownership bit qualifies comparison against the MMU window's
 registered first VPN. Do not capture a second tag or compare the live offer.
 
@@ -240,9 +240,11 @@ At ordered dispatch a direct memory operation takes one VXDQ entry and the
 one-entry pipelined VMDQ on the same edge. VMDQ captures the translation;
 include its footprint in scalar alias probes until VLAQ/VSAQ accepts it.
 Each four-entry AQ holds its envelope until all requests have returned or ACKed.
-Keep admission and physical alias probes full-width. After MMU checks, both
-the address queues and the active cursors store PPNs sized for the highest
-mapped address, including devices, independently of XLEN.
+Keep admission and physical alias probes full-width. After MMU checks, each
+address queue stores PPNs sized for the highest mapped address, including devices,
+independently of XLEN. Latch the granted slot on cursor launch, not the live
+head or drain pointer. A checked stream can replace its closed slot's mapping
+after the last fragment transfers; older replies use their own response metadata.
 Only the head of the four-entry VXDQ can install register work, including any
 paired VPS reader. Thus younger VRF operations cannot overtake a queued
 descriptor; once installed, the row scoreboards enforce cross-sequencer hazards.

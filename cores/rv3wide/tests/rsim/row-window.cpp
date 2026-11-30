@@ -232,13 +232,15 @@ void load_handoff(bool stalled_launch) {
   auto offer=[&](unsigned owner,unsigned addr,unsigned length) {
     auto& issue=launch_0_in.pbits.pissue;
     issue.powner=owner; issue.pdescriptor.pscalar=addr;
+    launch_0_in.pbits.ppages[0]=owner==3 ? 0x60 : 0x43;
+    launch_0_in.pbits.ppages[1]=0x90;
     issue.pdescriptor.pstate.pvl=length; issue.pdescriptor.pinstruction=8<<7;
     launch_0_in.pvalid=1; offer_operands(false);
   };
   unsigned requests=0, returns=0, writes=0, finished=0, delivered=0;
-  const std::array<unsigned,4> addresses{0,16,64,80};
+  const std::array<unsigned,4> addresses{0x60ff0,0x90000,0x43040,0x43050};
   const std::array<unsigned,2> owners{3,0}; // Wrap owner IDs at the handoff.
-  offer(3,8,16);
+  offer(3,0x3ff8,16);
   for(unsigned t=0;t<80 && finished<2;++t) {
     const unsigned launch_b=stalled_launch ? 20 : 1;
     if(t==launch_b) offer(0,64,32); // Reserve B before A has issued even its first beat.
@@ -253,10 +255,10 @@ void load_handoff(bool stalled_launch) {
     if(t==launch_b) CHECK(!prepared && launched);
     if(stalled_launch && t==launch_b) CHECK(write_out.pvalid && !write_in.pready && returns==2);
     if(!stalled_launch && t==1) CHECK(!requests && !returns);
-    if(memory_out.prequest.pvalid && memory_in.prequest.pready) {
+    if(memory_out.prequest.pvalid) {
       CHECK(requests<4 && memory_out.prequest.pbits.paddress==addresses[requests]);
       if(stalled_launch && requests==2) CHECK(write_out.pvalid && !write_in.pready && !prepare_out.pready);
-      ++requests;
+      if(memory_in.prequest.pready) ++requests;
     }
     if(memory_in.presponse.pvalid && memory_out.presponse.pready) ++returns;
     if(delivered_out.pvalid) { CHECK(delivered<2 && delivered_out.pbits.powner==owners[delivered]); ++delivered; }
@@ -312,27 +314,35 @@ void physical_queue_depth(bool store) {
   for (unsigned i=0;i<=4;++i) {
     select(probe,!store,i); eval(); CHECK(bool(probe_conflict)==(i<4));
   }
-  for (unsigned i=0;i<4;++i) {
+  for (unsigned i=0;i<=4;++i) {
     select(launch,store,i); select(probe,!store,i); offer_operands(store);
     eval(); CHECK(prepare_out.pready && probe_conflict); tick_model(); prepare_in.pvalid=0;
-    bool sent=false,replied=false,delivered=false,finished=false;
+    bool sent=false,replied=false,delivered=false,finished=false,held=false,wrapped=false;
     for (unsigned t=0;t<40 && !(finished && delivered);++t) {
-      memory_in.presponse.pvalid=sent && !replied && t>=8;
+      // Wrap allocation into the first released slot while the second entry
+      // still owns a stalled request. Its cursor must not follow allocation.
+      const bool wrap=i==1 && held && !wrapped;
+      if (wrap) { select(launch,store,4); launch.pvalid=1; }
+      memory_in.prequest.pready=i!=1 || wrapped;
+      memory_in.presponse.pvalid=sent && !replied && t>=10;
       memory_in.presponse.pbits.pstore=store;
       eval(); CHECK(bool(probe_conflict)==!delivered);
+      if (wrap) CHECK(ready.pready && memory_out.prequest.pvalid);
       if (memory_out.prequest.pvalid) {
         CHECK(!sent && memory_out.prequest.pbits.paddress==page(i)*4096+64*i);
-        sent=true;
+        sent=memory_in.prequest.pready;
+        held=!sent;
       }
       if (memory_in.presponse.pvalid && memory_out.presponse.pready) replied=true;
       if (delivered_out.pvalid) {
-        CHECK(replied && !delivered && delivered_out.pbits.powner==i); delivered=true;
+        CHECK(replied && !delivered && delivered_out.pbits.powner==i%4); delivered=true;
       }
-      if (finished_out.pvalid) { CHECK(!finished && finished_out.pbits.powner==i); finished=true; }
+      if (finished_out.pvalid) { CHECK(!finished && finished_out.pbits.powner==i%4); finished=true; }
       const bool read=read_out.pvalid;
-      tick_model(); read_result_in.pvalid=read;
+      tick_model(); read_result_in.pvalid=read; launch.pvalid=0;
+      wrapped |= wrap;
     }
-    eval(); CHECK(sent && delivered && finished && !probe_conflict);
+    eval(); CHECK(sent && delivered && finished && !probe_conflict && (i!=1 || wrapped));
     memory_in.presponse.pvalid=0;
   }
 }
