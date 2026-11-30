@@ -70,7 +70,6 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   reg eews(Vec(MemoryPaths.length(), Bits(2)))
   def streaming = vec(for List (i in MemoryPaths): kinds[i] === MemoryIssueKind.ResolvedStream)
   reg suffix(~init: Bits(MemoryPaths.length())(0).as_vec(Bool))
-  def older_store = (owners[StorePath] - oldest_owner) < (owners[LoadPath] - oldest_owner)
   def RequestCount = Bits(index_width(MemoryRequestEntries + 1))
   reg awaiting(~init: literal(Vec(MemoryPaths.length(), RequestCount), 0))
   reg independent_load(Bool)
@@ -214,11 +213,13 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def admitted_store = grant_merge(vec([!scattering, scattering]).into(MaybeOneHot(2)),
                                    Array(store_merger.beat, scatter_beat))
   def store_rows = admitted_store |> gate_flow(store_acks.ingress.ready ||| !admitted_store.bits.enabled.any())
-  // Prefer the older eligible cursor. Never replace a stalled offer.
-  reg locked(~init: Bool(#false))
-  reg locked_store(Bool)
-  def store = mux(locked, locked_store, store_rows.valid & (older_store ||| !load_rows.valid))
-  def selected = store.as_bits()
+  // The address queues enforce ordering. Arbitrate eligible cursors before
+  // the shared address datapath; only an accepted physical fragment rotates priority.
+  inst port_arb(CtrlRRArbiter(MemoryPaths.length()))
+  port_arb.ingress[LoadPath].valid <== load_rows.valid
+  port_arb.ingress[StorePath].valid <== store_rows.valid
+  def selected = port_arb.chosen
+  def store = selected === Bits(1)(StorePath)
   def grants = vec([!store, store]).into(MaybeOneHot(2))
   def prepared = grant_merge(grants, Array(load_rows, store_rows))
   // VS2 advances one byte per element; the data cursor advances by SEW.
@@ -260,7 +261,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
     byte_mask: enabled
     data: payload
 
-  // The VLSU has already chosen and locked the issuing cursor. Split the
+  // The VLSU has already chosen this cycle's cursor. Split the
   // observation by that grant, then rejoin without arbitration or storage.
   def offers = physical_request |> demux_flow(2, req => req.store)
   def traced_offers = for Array (i in MemoryPaths):
@@ -310,10 +311,8 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
      byte_mask: reply.credit.enabled
   ) |> load_return.returned
   ack.ready <== Bool(#true)
-  when (prepared.valid):
-    locked <== !fragments.left.ready
-    locked_store <== store
   def accepted = memory.request.fire()
+  port_arb.egress.ready <== accepted
   load_return.reserve <== accepted & !store
   load_return.issue_owner <== owners[LoadPath]
   indices.ready <== prepared.fire() & inline_index & ((lane === !StoreLane(0)) ||| prepared.bits.last)

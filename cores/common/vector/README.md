@@ -205,6 +205,8 @@ has two. Each store request links to the sequence events that supplied its
 enabled bytes. A displaced beat can have two row parents. Split element
 requests and subsequent scatter elements can share one captured row. AGEN
 stalls begin when the VLSU offers the selected request and L1D withholds ready.
+If the other cursor wins arbitration before acceptance, the displaced request
+remains pending. Count AGEN transfers, not stall spans, to count issued beats.
 
 `vector/load.return` shows a physical response fragment accepted into the VLSU's
 load-return queue, tagged with the original request owner and byte mask.

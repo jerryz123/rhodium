@@ -138,8 +138,10 @@ address cursors over one L1D port. VLSeq holds one active destination through VR
 single-field contiguous load can issue requests and buffer replies without taking
 that destination. Loads normally
 reserve one of five return slots; stores independently track up to sixteen outstanding
-ACKs. The older eligible cursor wins; an already offered request keeps its grant
-under backpressure. An oldest, direct, unmasked, single-field contiguous
+ACKs. Eligible load and store cursors share the port round-robin. Priority
+rotates on an accepted physical request, not on a stalled offer or a masked
+skip. A newly eligible cursor can therefore displace an unaccepted offer.
+An oldest, direct, unmasked, single-field contiguous
 cached load can use the sixteen-entry request metadata FIFO without reserving
 return slots. A maximum-size group spans 16 rows, or 17 physical beats if
 displaced. The VLSU still buffers only five returned beats. Admission uses registered

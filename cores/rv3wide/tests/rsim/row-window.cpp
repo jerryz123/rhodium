@@ -715,10 +715,10 @@ void physical_ranges(bool older_store, bool alias, bool odd_start) {
   }
 }
 
-// Stall L1D with either kind offered first. That grant is irrevocable;
-// the older store gets subsequent contested grants.
-// The older store must finish even with load writeback still blocked.
-void oldest_eligible(bool hold_store) {
+// Both cursors eventually contend. In the store-first case its original
+// unaccepted beat must survive displacement, with one transfer and one ACK.
+void round_robin_rows(bool hold_store) {
+  reset=1; tick_model(); reset=0;
   oldest_owner=3;
   const auto stalled_before = stalled_results, granted_before = granted_results;
   launch_1_in={}; prepare_in={}; memory_in={}; write_in={}; chain_in={}; read_result_in={};
@@ -730,21 +730,26 @@ void oldest_eligible(bool hold_store) {
   prepare_in.pbits=launch_1_in.pbits.pissue;
   eval(); CHECK(launch_1_out.pready && prepare_out.pready); tick_model();
   prepare_in.pvalid=launch_1_in.pvalid=0;
+  Row displaced{};
   if (hold_store) {
     read_in.pready=1;
+    read_result_in.pbits.words=data(42);
     for (unsigned n=0;n<10;++n) {
       eval(); const bool capture=read_out.pvalid;
       tick_model(); read_result_in.pvalid=capture;
     }
-    eval(); CHECK(memory_out.prequest.pvalid && memory_out.prequest.pbits.pstore);
+    eval();
+    const auto& req=memory_out.prequest.pbits;
+    CHECK(memory_out.prequest.pvalid && !memory_in.prequest.pready && req.pstore);
+    CHECK(req.paddress==0x60000 && req.pbyte_umask==0xffff);
+    displaced=req.pdata.words;
+    CHECK(displaced==data(42));
   }
   launch_0_in=launch_1_in; launch_0_in.pbits.pissue.powner=0; launch_0_in.pvalid=1; launch_0_in.pbits.pissue.pdescriptor.pcontrol.pstore=0;
   launch_0_in.pbits.pissue.pdescriptor.pscalar=0x7010; launch_0_in.pbits.pissue.pdescriptor.pinstruction=12<<7; launch_0_in.pbits.ppages[0]=0x70;
   offer_operands(false); eval(); CHECK(launch_0_out.pready && prepare_out.pready); tick_model(); prepare_in.pvalid=launch_0_in.pvalid=0;
   unsigned sent=0,received=0,written=0,finished=0;
-  const std::array<unsigned,4> addresses = hold_store
-    ? std::array<unsigned,4>{0x60000,0x60010,0x70010,0x70020}
-    : std::array<unsigned,4>{0x70010,0x60000,0x60010,0x70020};
+  const std::array<unsigned,4> addresses{0x70010,0x60000,0x70020,0x60010};
   const auto is_store=[&](unsigned i) { return addresses.at(i)<0x70000; };
   for (unsigned t=0;t<100 && finished!=3;++t) {
     read_in.pready=hold_store || t>=3;
@@ -754,19 +759,20 @@ void oldest_eligible(bool hold_store) {
     memory_in.presponse.pbits.pdata.words=data(received);
     write_in.pready=(finished&2)!=0 && stalled_results>stalled_before;
     eval();
-    if (memory_out.prequest.pvalid) {
-      CHECK(sent<4 && memory_out.prequest.pbits.paddress==addresses[sent]);
-      CHECK(bool(memory_out.prequest.pbits.pstore)==is_store(sent));
-      sent+=memory_in.prequest.pready;
+    if (memory_out.prequest.pvalid && memory_in.prequest.pready) {
+      const auto& req=memory_out.prequest.pbits;
+      CHECK(sent<4 && req.paddress==addresses[sent] && bool(req.pstore)==is_store(sent));
+      if (hold_store && sent==1) CHECK(req.pdata.words==displaced && req.pbyte_umask==0xffff);
+      ++sent;
     }
     received+=memory_in.presponse.pvalid && memory_out.presponse.pready;
     if (write_out.pvalid) {
       CHECK(chain_out.powner==0 && write_out.pbits.paddress==24+written);
-      CHECK(write_out.pbits.pdata.words==data(written ? 3 : hold_store ? 2 : 0));
+      CHECK(write_out.pbits.pdata.words==data(2*written));
       written+=bool(write_in.pready);
     }
     if (finished_out.pvalid) {
-      if (finished_out.pbits.powner==3) { CHECK(!written && received>=(hold_store ? 2u : 3u)); finished|=2; }
+      if (finished_out.pbits.powner==3) { CHECK(!written && received==4); finished|=2; }
       else { CHECK(finished_out.pbits.powner==0 && written==2); finished|=1; }
     }
     const bool capture=read_in.pready && read_out.pvalid;
@@ -909,7 +915,7 @@ int main() {
       writeback_window(scenario);
     for (bool store : {false,true}) for (bool alias : {false,true})
       for (bool odd_start : {false,true}) physical_ranges(store,alias,odd_start);
-    for (bool hold_store : {false,true}) oldest_eligible(hold_store);
+    for (bool hold_store : {false,true}) round_robin_rows(hold_store);
     independent_row_credits();
     for (bool store : {false,true}) independent_starts(store);
     splat_lineage();
