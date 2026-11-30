@@ -250,8 +250,8 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   reg walk_instruction_discarded(~init: Bool(#false))
   reg fault_valid(~init: Bool(#false))
   reg fault_is_data(~init: Bool(#false))
-  reg fault_is_access(~init: Bool(#false))
-  reg fault_mapping(RiscvTlbMapping())
+  reg fault_kind(RiscvTranslationFault)
+  def fault_is_access = fault_kind === RiscvTranslationFault.AccessFault
 
 
   /* MEM pipeline translation and local replay
@@ -373,18 +373,23 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   def data_page_fault = !data_pinned & data_translation_enabled & ((dtlb.hit & dtlb_result.fault) ||| (latched_data_fault & !fault_is_access))
   def instruction_walk_access_fault = (latched_instruction_fault & fault_is_access) ||| (itlb.hit & itlb_result.access_fault)
   def data_walk_access_fault = !data_pinned & ((latched_data_fault & fault_is_access) ||| (dtlb.hit & dtlb_result.access_fault))
-  def request_fault_mapping = mux(latched_data_fault, fault_mapping, dtlb.translation)
+  /* Project the transient owner without recapturing the walker's GPA or
+     implicit-read marker. Only its fault class needs to outlive completion. */
+  fun transient_exception(guest :: Bool) :~ RiscvGuestException():
+    RiscvGuestException():
+      page_fault: fault_kind === RiscvTranslationFault.GuestPageFault
+      details: walker.held_fault_details.updated(~guest_virtual_address: guest)
 
-  def instruction_exception_mapping = priority_mux(~default: itlb.translation):
-    instruction_fault_cache_hit: instruction_failure.mapping()
-    latched_instruction_fault: fault_mapping
-
-  def instruction_guest_exception = riscv_guest_exception(instruction_exception_mapping, instruction_guest)
+  def data_guest = normal.virtualized ||| (request_mode =/= RiscvGuestMemoryAccess.Normal)
+  def data_guest_exception = mux(latched_data_fault, transient_exception(data_guest), riscv_guest_exception(dtlb.translation, data_guest))
+  def instruction_guest_exception = priority_mux(~default: riscv_guest_exception(itlb.translation, instruction_guest)):
+    instruction_fault_cache_hit: riscv_guest_exception(instruction_failure.mapping(), instruction_guest)
+    latched_instruction_fault: transient_exception(instruction_guest)
   if hypervisor
   | block:
       output request_guest_fault: RiscvGuestException()
       output pipeline_guest_fault: RiscvGuestException()
-      request_guest_fault <== riscv_guest_exception(request_fault_mapping, normal.virtualized ||| (request_mode =/= RiscvGuestMemoryAccess.Normal))
+      request_guest_fault <== data_guest_exception
       pipeline_guest_fault <== riscv_guest_exception(dtlb.translation, normal.virtualized ||| (load_mode.bits =/= RiscvGuestMemoryAccess.Normal))
   | #void
 
@@ -486,7 +491,7 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   data.request_access_fault <== data.request.valid & !split_busy & !split_candidate & !data_page_fault & (local_access_fault ||| (core_data_request.valid & core_memory.request_access_fault))
   misaligned.request_fault <== data_page_fault
   misaligned.request_access_fault <== !data_page_fault & (local_access_fault ||| (core_data_request.valid & core_memory.request_access_fault))
-  misaligned.request_guest <== riscv_guest_exception(request_fault_mapping, normal.virtualized ||| (request_mode =/= RiscvGuestMemoryAccess.Normal))
+  misaligned.request_guest <== data_guest_exception
 
 
   /* PTE physical requests and response routing */
@@ -547,8 +552,7 @@ sync_circuit RV5StageMmu(xlen :: XLen,
 
   when capture_walker_fault:
     fault_is_data <== walk_is_data
-    fault_is_access <== walker.completion.bits.fault === RiscvTranslationFault.AccessFault
-    fault_mapping <== walker.completion.bits
+    fault_kind <== walker.completion.bits.fault
 
   when walker_request_fire:
     walk_instruction_discarded <== Bool(#false)

@@ -50,6 +50,9 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
                                     ~prechecked_va: prechecked_va :: Boolean = #false):
   interface request(Decoupled(RiscvTlbLookup()), ~role: consumer)
   output accepted_lookup: RiscvTlbLookup()
+  // After completion, provenance remains available until the next request
+  // transfer. Unlike completion.bits.fault, it does not depend on the idle frame.
+  output held_fault_details: RiscvGuestFault()
   interface completion(Irrevocable(RiscvTlbMapping()), ~role: producer)
   interface memory(RiscvTranslationMemory(), ~role: requester)
   input cancel: Bool
@@ -99,7 +102,7 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
   def physical_address = mux(result.fault === RiscvTranslationFault.None,
                              sv39_physical_address(operation.virtual_address, base_ppn, result.page_size), Bits(56)(0))
 
-  def details = RiscvGuestFault():
+  held_fault_details <== RiscvGuestFault():
     guest_virtual_address: operation.virtualized
     guest_physical_address: mux(virtual_stage, Bits(64)(0), walk_address)
     access: mux(implicit_access, RiscvGuestFaultAccess.PageTableRead, RiscvGuestFaultAccess.Explicit)
@@ -112,7 +115,7 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
     vs_leaf: result.vs_leaf
     g_leaf: result.g_leaf
     fault: result.fault
-    fault_details: details
+    fault_details: held_fault_details
 
   memory.request.valid <== (state === RiscvPageWalkState.Request) & !cancel
   def request_fire = request.fire()

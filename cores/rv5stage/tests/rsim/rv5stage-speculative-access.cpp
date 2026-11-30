@@ -1,9 +1,91 @@
-// Checks prefetch, fetch-block, speculative MEM, and committed HLVX permissions in the RV5Stage MMU.
+// Checks retained guest faults and fetch, prefetch, speculative MEM, and HLVX permissions in the RV5Stage MMU.
 // SPDX-License-Identifier: Apache-2.0
 #include "test.hpp"
 #include "../../../common/cache/tests/rsim/committed-hlvx.hpp"
 #include "../../../common/cache/tests/rsim/speculative-access.hpp"
 #include "../../../common/mmu/tests/rsim/guest-bare-prefetch.hpp"
+
+static void check_transient_guest_faults() {
+  constexpr auto paged = UINT64_C(8) << 60;
+  constexpr auto explicit_gpa = (UINT64_C(1) << 63) | 0x3218;
+  constexpr auto va = (UINT64_C(13) << 30) | 0x678;
+  constexpr auto root_ppn = UINT64_C(0x4a0) << 18;
+  auto &req = data_in.prequest;
+  req.pbits.pmemory.paccess = speculative_access::load;
+  req.pbits.pmemory.pbyte_umask = 1;
+  state.pguest.phgatp = paged;
+  walker_memory_in.prequest.pready = 0;
+
+  // Do not retry the owner on a clock edge until the end of the stall.
+  // A competing VA is allowed to miss, but cannot replace the held walk.
+  const auto check_held = [&](std::uint64_t owner, std::uint64_t gpa, bool implicit, bool access_fault) {
+    req.pvalid = 1;
+    for (unsigned i = 0; i < 5; ++i) {
+      req.pbits.pmemory.paddress = owner;
+      eval();
+      CHECK(data_out.prequest_ufault == !access_fault && data_out.prequest_uaccess_ufault == access_fault);
+      CHECK(request_fault_address == owner && request_guest_fault.ppage_ufault == !access_fault);
+      const auto &details = request_guest_fault.pdetails;
+      CHECK(details.pguest_uvirtual_uaddress && details.pguest_uphysical_uaddress == gpa && details.paccess == implicit);
+      req.pbits.pmemory.paddress = 0x8000 + 8 * i;
+      walker_memory_in.presponse.pbits.pdata = UINT64_C(0xfedcba98000000ff) ^ i;
+      eval();
+      CHECK(!data_out.prequest_ufault && !data_out.prequest_uaccess_ufault);
+      CHECK(!walker_memory_out.prequest.pvalid && !core_memory_out.prequest.pvalid);
+      tick_model();
+    }
+    req.pvalid = 0;
+  };
+  const auto admit = [&](std::uint64_t owner) {
+    req.pbits.pmemory.paddress = owner;
+    req.pvalid = 1;
+    eval();
+    CHECK(!data_out.prequest_ufault && !data_out.prequest_uaccess_ufault && !core_memory_out.prequest.pvalid);
+    tick_model();
+    req.pvalid = 0;
+  };
+
+  admit(explicit_gpa); // VS Bare, malformed G-only GPA; no PTE is read.
+  for (unsigned i = 0; i < 6; ++i) {
+    tick_model();
+    CHECK(!walker_memory_out.prequest.pvalid);
+  }
+  check_held(explicit_gpa, explicit_gpa, false, false);
+  req.pbits.pmemory.paddress = explicit_gpa;
+  req.pvalid = 1;
+  tick_model(); // Consume rather than invalidate.
+  req.pvalid = 0;
+
+  for (unsigned attempt = 0; attempt < 2; ++attempt) {
+    const auto root = root_ppn + attempt;
+    state.pguest.pvsatp = paged | root;
+    admit(va);
+    for (unsigned i = 0; i < 16 && !walker_memory_out.prequest.pvalid; ++i)
+      tick_model();
+    CHECK(walker_memory_out.prequest.pvalid && walker_memory_out.prequest.pbits.pmemory.paddress == 0x2500);
+    if (!attempt) {
+      walker_memory_in.prequest.pready = 1;
+      tick_model();
+      walker_memory_in.prequest.pready = 0;
+      walker_memory_in.presponse.pvalid = 1;
+      walker_memory_in.presponse.pbits.pdata = 0; // Invalid G PTE.
+      tick_model();
+      walker_memory_in.presponse.pvalid = 0;
+    } else {
+      walker_memory_in.prequest_uaccess_ufault = 1; // PTE access fault, not a guest page fault.
+      tick_model();
+      walker_memory_in.prequest_uaccess_ufault = 0;
+    }
+    tick_model(); // Transfer completion; the walker returns to Idle.
+    check_held(va, (root << 12) + 13 * 8, true, attempt != 0);
+    invalidate_all = 1;
+    tick_model();
+    invalidate_all = 0;
+    tick_model(); // Release the registered walker cancellation.
+  }
+  state.pguest.pvsatp = 0;
+  state.pguest.phgatp = 0;
+}
 
 int main() {
   return run_test([] {
@@ -13,6 +95,7 @@ int main() {
     state.pprivilege = 1;
     state.pguest.pvirtualized = 1;
     tick_model();
+    check_transient_guest_faults();
     check_guest_bare_prefetch([] {
       CHECK(!walker_memory_out.prequest.pvalid && !core_memory_out.prequest.pvalid &&
             !data_out.prequest_ufault && !data_out.prequest_uaccess_ufault);

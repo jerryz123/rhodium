@@ -83,6 +83,9 @@ invalidate translations or cancel accepted page-table response ownership.
    state in `cores/common/mmu`, and RV5Stage arbitration and integration here.
 2. Match a transient fault against the full VA in the admitted walk lookup.
    No instruction, data, or probe walk may replace it while the fault is pending.
+   Latch the fault class on completion, but use the walker's held fault details
+   for the GPA and explicit/implicit access. The completion payload itself is
+   no longer valid once accepted.
    Compute Sv39 canonicality on the S1 fetch VA, active data/fragment VA, and
    registered vector probe VA independently. Select the bit with the walk
    grant, not from the already-multiplexed DTLB or walker request. It is used

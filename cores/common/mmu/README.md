@@ -96,6 +96,12 @@ width preserves all 56 physical address bits.
 `walker.accepted_lookup` exposes the last request that transferred into the
 walker. It holds through completion, cancellation, and drain until another
 request transfers. It is not a validity signal: use it only with a known owner.
+After a fault completes, `walker.held_fault_details` keeps the same full GPA
+and explicit-access or page-table-read indication until another request
+transfers. A caller that prevents new walks while replay is pending need only
+capture the fault class. A failure cached across subsequent walks must keep
+its own details.
+
 `route_tlb_fill` pairs a qualified walker completion with that lookup
 and sends it to the selected instruction or data bank in the same cycle.
 The caller selects the owner, controls completion acceptance, and can use the

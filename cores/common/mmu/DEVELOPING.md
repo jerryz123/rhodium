@@ -72,6 +72,9 @@ Preserve these invariants when extending the components:
   preserves the full walk address even when the completion PA is zero. The
   active frame holds the final PPN through completion; do not duplicate it
   in the result record or use the live PTE bus to reconstruct it.
+   After completion, `held_fault_details` remains valid for that owner until
+   the next request transfers: it uses the accepted lookup, phase, and saved
+   VS continuation, not the active root or result class prewritten in Idle.
   Use the walker's lookup for fill and fault correlation rather than recapturing
   its request on the same edge. Use
   `RiscvTlbLookup.same_request` to identify a retained failure or an active
