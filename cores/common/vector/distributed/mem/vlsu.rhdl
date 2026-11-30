@@ -218,8 +218,15 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   // The address queues enforce ordering. Arbitrate eligible cursors before
   // the shared address datapath; only an accepted physical fragment rotates priority.
   inst port_arb(CtrlRRArbiter(MemoryPaths.length()))
-  port_arb.ingress[LoadPath].valid <== load_rows.valid
-  port_arb.ingress[StorePath].valid <== store_rows.valid
+  // Consider only admissible contenders when possible. With no alternative,
+  // keep offering normally so backpressure is visible at the real handshake.
+  /* Only a live cached request needs the L1D's kind-specific admission credit. */
+  fun admissible(rows :: Endpoint, path :: Nat, blocked :: Bool) :~ Bool:
+    rows.valid & !(blocked & (services[path] === VectorMemoryService.Cached) & rows.bits.enabled.any())
+  def load_admissible = admissible(load_rows, LoadPath, memory.cached_load_blocked)
+  def store_admissible = admissible(store_rows, StorePath, memory.cached_store_blocked)
+  port_arb.ingress[LoadPath].valid <== load_admissible ||| (load_rows.valid & !store_admissible)
+  port_arb.ingress[StorePath].valid <== store_admissible ||| (store_rows.valid & !load_admissible)
   def selected = port_arb.chosen
   def store = selected === Bits(1)(StorePath)
   def grants = vec([!store, store]).into(MaybeOneHot(2))

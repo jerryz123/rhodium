@@ -275,6 +275,10 @@ interface VectorRowMemory(dlen :: PosInt):
     request: Decoupled(VectorRowRequest(dlen))
   responder -> requester:
     response: Decoupled(VectorRowResponse(dlen))
+    // Cached ingress capacity by kind, before shared-port arbitration.
+    // Neither signal qualifies a transfer; request.ready remains authoritative.
+    cached_load_blocked: Bool
+    cached_store_blocked: Bool
 
 /* Pairs scalar instruction context with an immutable admitted vector descriptor. */
 bundle VectorInstruction(xlen :: XLen, Context :: DataType):

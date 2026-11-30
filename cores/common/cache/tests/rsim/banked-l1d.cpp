@@ -460,9 +460,11 @@ void check_demand_window(const Line &a, Line b) {
     req.pvalid = virtual_lookup_in.pvalid = 0;
   };
   check_full(store); // Operand ring full; seven descriptor slots still free.
+  eval(); CHECK(!cached_load_blocked && cached_store_blocked);
   for (unsigned i = 0; i < 7; ++i)
     request(dst + 16*(i%4), load, {}, 0xffff, true, 10+i);
   check_full(load); // Sixteen descriptors, across both physical ends of the ring.
+  eval(); CHECK(cached_load_blocked && cached_store_blocked);
   for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 1, a[i]);
   response(a[0], 0); response(a[1], 1);
   for (unsigned i = 0; i < 8; ++i) response({}, 2+i);
@@ -1288,6 +1290,7 @@ void check_lookup_before_full_window(const Line& a, const Line& b) {
   // With DAT still withheld and the window full, resident hits can transfer
   // repeatedly. response() stalls each reply and checks its data and identity.
   for (unsigned i = 0; i < 5; ++i) {
+    eval(); CHECK(!cached_load_blocked && cached_store_blocked);
     request(src + 16*(i%4), load, {}, 0xffff, true, 0x80+i);
     response(a[i%4], 0x80+i);
   }
@@ -1297,7 +1300,8 @@ void check_lookup_before_full_window(const Line& a, const Line& b) {
   req.pvalid = virtual_lookup_in.pvalid = 1;
   virtual_lookup_in.pbits = req.pbits.paddress;
   for (unsigned i = 0; i < 8; ++i) {
-    eval(); CHECK(!core_out.prequest.pready && !core_out.presponse.pvalid);
+    eval(); CHECK(cached_load_blocked && cached_store_blocked);
+    CHECK(!core_out.prequest.pready && !core_out.presponse.pvalid);
     tick_model();
   }
   req.pvalid = virtual_lookup_in.pvalid = 0;

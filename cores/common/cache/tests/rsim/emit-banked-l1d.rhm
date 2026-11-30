@@ -71,6 +71,9 @@ sync_circuit TracedBankedL1D():
   inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16,
                             ~prefetcher: TestLinePredictor, ~prefetch_line_allowed: line_allowed))
   cache.quiesce_prefetch <== Bool(#false)
+  output (cached_load_blocked, cached_store_blocked): Bool
+  cached_load_blocked <== cache.cached_load_blocked
+  cached_store_blocked <== cache.cached_store_blocked
   cache.node_id <== node_id
   virtual_lookup |> cache.virtual_lookup
   pipeline_lookup |> cache.pipeline_lookup

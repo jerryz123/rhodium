@@ -138,7 +138,10 @@ address cursors over one L1D port. VLSeq holds one active destination through VR
 single-field contiguous load can issue requests and buffer replies without taking
 that destination. Loads normally
 reserve one of five return slots; stores independently track up to sixteen outstanding
-ACKs. Eligible load and store cursors share the port round-robin. Priority
+ACKs. The banked L1D reports ingress capacity separately for cached loads and
+stores. When both cursors have work but only one can enter, it gets the port;
+otherwise they arbitrate round-robin. These hints do not predict a cache hit or
+reserve a bank, and uncached requests and masked skips do not need them. Priority
 rotates on an accepted physical request, not on a stalled offer or a masked
 skip. A newly eligible cursor can therefore displace an unaccepted offer.
 An oldest, direct, unmasked, single-field contiguous

@@ -187,6 +187,8 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
     if row_bits
     | block:
         interface row_memory(VectorRowMemory(row_bits), ~role: responder)
+        row_memory.cached_load_blocked <== if banked_l1d | storage.cached_load_blocked | Bool(#false)
+        row_memory.cached_store_blocked <== if banked_l1d | storage.cached_store_blocked | Bool(#false)
         def Array(cached_rows, io_rows) = row_memory.request |> demux_flow(2, row => row.service =/= VectorMemoryService.Cached)
         def wide_request = cached_rows |> map_flow(row):
           def base :: PhysicalMemoryBeatReq(xlen, Tag, beat_bytes) = literal(PhysicalMemoryBeatReq(xlen, Tag, beat_bytes), 0)

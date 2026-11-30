@@ -67,6 +67,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   input bypass_complete: Bool
   input incoming_line: Bits(address_width - offset_width)
   output (only_stores, incoming_disjoint): Bool
+  output (read_room, write_room): Bool
 
   reg head(~init: DemandIndex(0))
   reg tail(~init: DemandIndex(0))
@@ -86,7 +87,9 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
 
   def request :: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, address_width) = ingress.bits
   def writing = has_operand(request.access)
-  ingress.ready <== (occupancy < Count(DemandEntries)) & (!writing ||| (write_count < WriteCount(WriteEntries)))
+  read_room <== occupancy < Count(DemandEntries)
+  write_room <== read_room & (write_count < WriteCount(WriteEntries))
+  ingress.ready <== mux(writing, write_room, read_room)
   egress.valid <== occupancy.any()
   count <== occupancy
   def enqueue = ingress.fire()

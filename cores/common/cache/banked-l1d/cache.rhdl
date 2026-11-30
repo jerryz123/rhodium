@@ -481,11 +481,19 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   wire front_done: Bool
   def front_load = demand.bits.access === CacheOperation.Load
   def front_store = demand.bits.access === CacheOperation.Store
-  def front_candidate = (demand.bits.locality === RiscvMemoryLocality.Default) & ((front_load & service_requests.only_stores) ||| (front_store & !service_requests.egress.valid))
+  def load_first = service_requests.only_stores
+  def store_first = !service_requests.egress.valid
+  def front_candidate = (demand.bits.locality === RiscvMemoryLocality.Default) & ((front_load & load_first) ||| (front_store & store_first))
+  // A registered first lookup may need to spill. Its reserved path depends on
+  // the resident operation, never on which new request wins arbitration.
+  def first_room = !front_valid ||| mux(front_req.access === CacheOperation.Store, service_requests.write_room, service_requests.read_room)
+  output (cached_load_blocked, cached_store_blocked): Bool
+  cached_load_blocked <== !mux(load_first, first_room, !front_valid & service_requests.read_room)
+  cached_store_blocked <== !mux(store_first, first_room, !front_valid & service_requests.write_room)
   def Array(to_window, staged) = demand |> demux_flow(2, _req => front_candidate)
   def straight = to_window |> gate_flow(!front_valid)
   def fallback = interface_link(Decoupled(Request))
-  def capture = staged |> gate_flow(!front_valid ||| fallback.left.ready) |> to_valid()
+  def capture = staged |> gate_flow(first_room) |> to_valid()
   def front = inject_interface(Valid(Request), ~valid: front_valid, ~bits: front_req)
   def Array(spill_parent, store_parent, load_parent) = front |> fork_valid(3)
   def spill = spill_parent |> filter_valid(_req => !front_done)

@@ -31,6 +31,12 @@ older disjoint stores and already-returned loads. A miss, denied probe or
 blocked hit goes into the ordered window; if it is full, the lookup register
 holds the accepted request until space is available.
 
+For arbitration before the demand port, `cached_load_blocked` and
+`cached_store_blocked` report whether an ordinary, default-locality request
+of that kind lacks ingress space. They account for the first lookup, replay
+descriptor and store operand as applicable. They are independent of the
+offered address and do not promise a hit or override the request handshake.
+
 RV3Wide's eight miss slots share that window. A distinct miss that finds
 all slots occupied waits in the window, not
 in the SRAM lookup path. It rechecks the tags once a slot becomes available.
