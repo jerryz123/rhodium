@@ -212,11 +212,11 @@ remains pending. Count AGEN transfers, not stall spans, to count issued beats.
 load-return queue, tagged with the original request owner and byte mask.
 `load.sequence` reports the physical VRF destination row and bit write mask when
 VLSeq takes a formatted result on its VRF grant. Returns can therefore run
-ahead of a stalled write. A second direct load can begin AGEN once the first
-has issued its last fragment, subject to request credits and memory ordering.
-The two loads' VRF writes still occur in instruction order. Likewise, a
-second store to a disjoint physical range can start issuing before the first
-store is acknowledged. An overlapping load/store pair waits for the older
+ahead of a stalled write. An ordinary load or store cursor can hand off on its
+last consumed fragment. With an eligible successor, operands, credits and a
+port grant, its first request can transfer the very next cycle. Load VRF writes
+remain in instruction order; a disjoint store need not wait for its predecessor's
+ACK. An overlapping load/store pair waits for the older
 instruction's physical delivery, not an unrelated VRF write. Split or segmented
 accesses need not have one return per write, and a fully masked row produces
 no synthetic return or write.

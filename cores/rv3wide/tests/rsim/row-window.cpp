@@ -238,13 +238,14 @@ void load_handoff(bool stalled_launch) {
     launch_0_in.pvalid=1; offer_operands(false);
   };
   unsigned requests=0, returns=0, writes=0, finished=0, delivered=0;
+  unsigned tail_cycle=0, tail_stalls=0;
   const std::array<unsigned,4> addresses{0x60ff0,0x90000,0x43040,0x43050};
   const std::array<unsigned,2> owners{3,0}; // Wrap owner IDs at the handoff.
   offer(3,0x3ff8,16);
   for(unsigned t=0;t<80 && finished<2;++t) {
     const unsigned launch_b=stalled_launch ? 20 : 1;
     if(t==launch_b) offer(0,64,32); // Reserve B before A has issued even its first beat.
-    memory_in.prequest.pready=t>=5;
+    memory_in.prequest.pready=t>=5 && (stalled_launch || requests!=1 || tail_stalls==3);
     memory_in.presponse.pvalid=returns<requests && t>=16 && (stalled_launch || requests==4);
     memory_in.presponse.pbits.pdata.words=data(returns);
     write_in.pready=t>=32 && t%3!=0;
@@ -255,9 +256,15 @@ void load_handoff(bool stalled_launch) {
     if(t==launch_b) CHECK(!prepared && launched);
     if(stalled_launch && t==launch_b) CHECK(write_out.pvalid && !write_in.pready && returns==2);
     if(!stalled_launch && t==1) CHECK(!requests && !returns);
+    if(!stalled_launch && requests==1) CHECK(memory_out.prequest.pvalid);
     if(memory_out.prequest.pvalid) {
       CHECK(requests<4 && memory_out.prequest.pbits.paddress==addresses[requests]);
       if(stalled_launch && requests==2) CHECK(write_out.pvalid && !write_in.pready && !prepare_out.pready);
+      if(!stalled_launch) {
+        if(requests==1 && !memory_in.prequest.pready) ++tail_stalls;
+        if(requests==1 && memory_in.prequest.pready) { CHECK(tail_stalls==3); tail_cycle=t; }
+        if(requests==2) CHECK(t==tail_cycle+1 && !returns && memory_in.prequest.pready);
+      }
       if(memory_in.prequest.pready) ++requests;
     }
     if(memory_in.presponse.pvalid && memory_out.presponse.pready) ++returns;
@@ -347,14 +354,15 @@ void physical_queue_depth(bool store) {
   }
 }
 
-// Both stores are queued before L1D accepts A. C aliases only B; A's ACK
-// must not release C, and neither ACK may inherit the current cursor owner.
+// Hold A's split tail with B's VS3 data queued. B must transfer on the next
+// cycle after that tail. The aliased load C still waits for B's own ACK.
 void store_handoff() {
   launch_0_in={}; launch_1_in={}; prepare_in={}; memory_in={}; write_in={};
   read_result_in={}; chain_in={}; oldest_owner=3; read_in.pready=1;
   unsigned requests=0, replies=0, deliveries=0, finishes=0;
-  unsigned prepared=0;
-  const std::array<unsigned,3> ids{3,0,1}, addrs{0,64,64};
+  unsigned prepared=0, reads=0, tail_cycle=0, tail_stalls=0;
+  const std::array<unsigned,3> ids{3,0,1}, addrs{8,64,64};
+  const std::array<unsigned,4> beats{0,16,64,64}, masks{0xff00,0xff,0xffff,0xffff};
   for(unsigned t=0;t<80 && finishes<3;++t) {
     if(t<3) {
       auto& launch=t==2 ? launch_0_in : launch_1_in;
@@ -370,18 +378,25 @@ void store_handoff() {
       cmd.pdescriptor.pscalar=addrs[prepared]; cmd.pdescriptor.pstate.pvl=16;
       cmd.pdescriptor.pcontrol.pstore=prepared<2; cmd.pdescriptor.pinstruction=8<<7;
     }
-    memory_in.prequest.pready=t>=10;
-    memory_in.presponse.pvalid=(t==30 || t==40 || (t>=45 && requests==3 && replies==2));
-    memory_in.presponse.pbits.pstore=replies<2;
+    memory_in.prequest.pready=t>=10 && (requests!=1 || tail_stalls==3);
+    memory_in.presponse.pvalid=(t==29 || t==30 || t==40 || (t>=45 && requests==4 && replies==3));
+    memory_in.presponse.pbits.pstore=replies<3;
     write_in.pready=t>=50;
     eval();
     if(t<3) CHECK(t==2 ? launch_0_out.pready : launch_1_out.pready);
     if(prepare_in.pvalid && prepare_out.pready) ++prepared;
-    if(t==29) CHECK(requests==2 && !replies);
+    if(t==29) CHECK(requests==3 && !replies);
+    if(requests==1) CHECK(memory_out.prequest.pvalid);
     if(memory_out.prequest.pvalid) {
-      CHECK(requests<3 && memory_out.prequest.pbits.paddress==addrs[requests]);
-      CHECK(bool(memory_out.prequest.pbits.pstore)==(requests<2));
-      if(requests==2) CHECK(replies==2);
+      const auto& req=memory_out.prequest.pbits;
+      CHECK(requests<4 && req.paddress==beats[requests] && req.pbyte_umask==masks[requests]);
+      CHECK(bool(req.pstore)==(requests<3));
+      if(requests==1 && !memory_in.prequest.pready) ++tail_stalls;
+      if(requests==1 && memory_in.prequest.pready) { CHECK(tail_stalls==3); tail_cycle=t; }
+      if(requests==0) CHECK(req.pdata.words[2]==data(0)[0] && req.pdata.words[3]==data(0)[1]);
+      if(requests==1) CHECK(req.pdata.words[0]==data(0)[2] && req.pdata.words[1]==data(0)[3]);
+      if(requests==2) CHECK(t==tail_cycle+1 && !replies && req.pdata.words==data(1));
+      if(requests==3) CHECK(replies==3);
       if(memory_in.prequest.pready) ++requests;
     }
     if(memory_in.presponse.pvalid) { CHECK(memory_out.presponse.pready); ++replies; }
@@ -389,8 +404,9 @@ void store_handoff() {
     if(finished_out.pvalid) { CHECK(finished_out.pbits.powner==ids[finishes]); ++finishes; }
     bool read=read_out.pvalid && read_in.pready;
     tick_model(); read_result_in.pvalid=read; launch_0_in.pvalid=launch_1_in.pvalid=prepare_in.pvalid=0;
+    if(read) read_result_in.pbits.words=data(reads++);
   }
-  eval(); CHECK(!busy && deliveries==3 && finishes==3 && replies==3);
+  eval(); CHECK(!busy && deliveries==3 && finishes==3 && replies==4 && reads==2);
 }
 
 // Reconstruct byte ownership independently of the merger. The 20-byte case

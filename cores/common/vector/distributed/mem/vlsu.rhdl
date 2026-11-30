@@ -92,14 +92,16 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
     def q = queues[path]
     (Bool(path == StorePath) ||| scalar_probe.bits.store) & any(for List (i in 0..AddressQueueEntries): q.live_mask.as_vec(Bool)[i] & (!scalar_probe.valid ||| physical_overlap(scalar_probe.bits, q.spans[i])))
   scalar_conflict <== any(conflicts)
+  wire cursor_last: Vec(MemoryPaths.length(), Bool)
   def first_rows = for List (i in MemoryPaths):
     def launch = start[i]
     def command = launch.bits.issue.command
     def kind = launch.bits.issue.kind
     def by_element = kind =/= MemoryIssueKind.Contiguous
-    def stream = kind === MemoryIssueKind.ResolvedStream
-    def reuse = stream & streaming[i] & !sequencing[i] & (launch.bits.issue.owner === owners[i])
-    launch.ready <== !occupied[i] ||| reuse
+    def reuse = (kind === MemoryIssueKind.ResolvedStream) & streaming[i] & !sequencing[i] & (launch.bits.issue.owner === owners[i])
+    // Turn over an ordinary cursor on its final consumed fragment; a checked
+    // cursor retains its owner across separately authorized elements.
+    launch.ready <== !occupied[i] ||| (!resolved_issue(kinds[i]) & cursor_last[i]) ||| reuse
     when (launch.fire()):
       kinds[i] <== kind
       services[i] <== launch.bits.service
@@ -317,6 +319,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   load_return.issue_owner <== owners[LoadPath]
   indices.ready <== prepared.fire() & inline_index & ((lane === !StoreLane(0)) ||| prepared.bits.last)
   def tail = prepared.fire() & prepared.bits.last
+  cursor_last <== vec(for List (i in MemoryPaths): tail & (selected === Bits(1)(i)))
   checked_element.ready <== occupied[path] & streaming[path] & (!sequencing[path] ||| (tail & (store === stream_store)))
   def replace_element = checked_element.fire() ||| start[LoadPath].fire()
   def capture_gather = checked_element.fire() & !stream_store
@@ -362,9 +365,9 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
     def launching = start[i].fire()
     def chosen = selected === Bits(1)(i)
     def q = queues[i]
-    def delivering = mux(resolved_issue(kinds[i]), q.done.fire() & (q.done.bits.owner === owners[i]), tail & chosen)
+    def delivering = mux(resolved_issue(kinds[i]), q.done.fire() & (q.done.bits.owner === owners[i]), cursor_last[i])
     q.cursor_owner <== owners[i]
-    q.last <== tail & chosen
+    q.last <== cursor_last[i]
     q.continuation <== checked_element.fire() & (stream_store === Bool(i == StorePath))
     q.stream_live <== stream_live & (stream_store === Bool(i == StorePath))
     q.response_owner <== if i == LoadPath | load.bits.credit.owner | ack.bits.owner
@@ -383,7 +386,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
     when issuing: suffix[i] <== prefix
     when (launching ||| delivering): occupied[i] <== launching
     def replacing = (stream_store === Bool(i == StorePath)) & checked_element.fire()
-    when (launching ||| replacing ||| (tail & chosen)): sequencing[i] <== launching ||| replacing
+    when (launching ||| replacing ||| cursor_last[i]): sequencing[i] <== launching ||| replacing
     when launching: addresses[i] <== first_rows[i]
     elsewhen replacing: addresses[i] <== checked_element.bits.address
     elsewhen (prepared.fire() & chosen): addresses[i] <== addresses[i] + q.cursor.step
