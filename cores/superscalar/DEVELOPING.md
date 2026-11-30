@@ -1228,7 +1228,12 @@ The MMU's independent TLB probe ports use effective data privilege and the
 shared nonfaulting prefetch permission rule. They never arbitrate for a walker
 or change demand lookup timing. Both virtual and physical hint stages flush on
 translation-state changes or invalidation; outgoing validity is also suppressed
-on that edge. Reject overflowing bare addresses and qualify the complete
+on that edge. Before registering a paged-resolver hint, require that its
+original address round-trip through the signed hint width. Size it for
+canonical Sv39, unsigned Sv39x4 when H is enabled, and every reachable Bare
+PA in the configured map. Sign-extend at the probe; this is not a demand
+address or a replacement for the TLB's per-mode checks. Reject overflowing
+Bare addresses and qualify the complete
 aligned block before touching a cache. The production top routes instruction
 versus data intent using Flow. The L1D adapter drops hints during outstanding IO
 or local uncached management; shared caches own demand priority and busy drops.

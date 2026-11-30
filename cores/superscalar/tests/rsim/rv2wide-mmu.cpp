@@ -211,8 +211,11 @@ void hint(std::uint64_t va, int operation, bool accepted, std::uint64_t pa = 0,
   // Two registered stages; neither a dropped hint nor a successful probe walks.
   falling();
   prefetch_in = {1, {va, std::uint8_t(operation & 3)}};
+  eval();
+  CHECK(!physical_prefetch_out.pvalid);
   tick_model();
   falling();
+  CHECK(!physical_prefetch_out.pvalid);
   prefetch_in = {};
   if (cancel_stage == 1)
     invalidate = 1;
@@ -291,6 +294,11 @@ int main() {
       hint((UINT64_C(1) << 43) + 8, operation, false);
     hint(high_ram + 0xfff, 2, true, high_ram + 0xfc0);
     hint(high_ram + 0x40, 3, true, high_ram + 0x40);
+    // This map needs more bits than Sv39x4. Preserve bit 43 in Bare and
+    // reject an otherwise identical unmapped address before it can alias.
+    constexpr auto wide_line = (UINT64_C(1) << 43) + 0x1080;
+    hint(wide_line + 8, 2, true, wide_line);
+    hint((UINT64_C(1) << 52) | (wide_line + 8), 2, false);
     hint(high_ram + 0x40, 1, false);
     hint(high_rom + 0x83, 1, true, high_rom + 0x80);
     hint(high_rom + 0x83, 2, false);
@@ -327,6 +335,7 @@ int main() {
     offer_wb(high_va);
     walk_at(high_va, (UINT64_C(21) << 10) | UINT64_C(0xc7));
     hint(high_va, 2, true, 0x15000);
+    hint(high_va ^ (UINT64_C(1) << 55), 2, false);
     fence();
     offer_wb(UINT64_C(0x500008));
     walk_data((UINT64_C(21) << 10) | UINT64_C(0xc7));
@@ -979,6 +988,17 @@ int main() {
     eval();
     CHECK(physical_valid && physical_address == UINT64_C(0x17008) && !wb_fault);
     wb_valid = 0;
+    // VS Bare, G Sv39x4: the two resident GPAs differ only in bit 40.
+    // They select different 16 KiB root slots and map to different RAM pages.
+    constexpr auto gpa40 = (UINT64_C(1) << 40) | 0x16008;
+    offer_wb(gpa40);
+    reply(0x12000, (17u << 10) | 1);
+    reply(0x11000, (18u << 10) | 1);
+    reply(0x120b0, (24u << 10) | 0xd7);
+    for (unsigned i = 0; i < 5; ++i) tick_model();
+    hint(gpa40, 2, true, 0x18000);
+    hint(0x16008, 2, true, 0x17000);
+    hint(gpa40 | (UINT64_C(1) << 41), 2, false);
     // MEM certification captures the composed G-stage result without owning the window.
     crossing_probe(0x16ff8, false, 23, 0, false); // VS Bare, second G-stage entry cold
     vector_fast_in.prequest = {1, {0x16000, 0x1600f, 0}};

@@ -148,13 +148,22 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   reg prefetch_previous_state(RiscvTranslationState(XLen.X64), ~init: literal(RiscvTranslationState(XLen.X64), 0))
   prefetch_previous_state <== state
   def prefetch_flush = invalidate ||| (prefetch_previous_state.as_bits() =/= state.as_bits())
-  inst virtual_prefetch_pipe(ValidPipeAlwaysCapture(CachePrefetchReq(64), 1, ~flushable: #true))
+  // Signed Sv39 needs 39 bits; unsigned Sv39x4 and mapped Bare addresses
+  // need a zero sign bit. A hint outside this union cannot yield a physical hint.
+  def hint_width = math.max((if hypervisor | 42 | 39), 1 + math.min(mapped_width, 56))
+  inst virtual_prefetch_pipe(ValidPipeAlwaysCapture(CachePrefetchReq(hint_width), 1, ~flushable: #true))
   inst physical_prefetch_pipe(PhysicalPrefetchPipe(64, config.physical_map.cacheable_address_width))
   virtual_prefetch_pipe.flush <== prefetch_flush
   physical_prefetch_pipe.flush <== prefetch_flush
-  prefetch |> virtual_prefetch_pipe.ingress
-  def prefetch_request :: CachePrefetchReq(64) = virtual_prefetch_pipe.egress.bits
-  def prefetch_lookup = tlb.data_lookup(prefetch_request.address, Sv39Access.Load)
+  def hint :: CachePrefetchReq(64) = prefetch.bits
+  def compact_address = hint.address[0..hint_width]
+  (prefetch |> filter_valid(_ => compact_address.sext(64) === hint.address)
+    |> map_valid(_ => CachePrefetchReq(hint_width)):
+         address: compact_address
+         operation: hint.operation
+  ) |> virtual_prefetch_pipe.ingress
+  def prefetch_request :: CachePrefetchReq(hint_width) = virtual_prefetch_pipe.egress.bits
+  def prefetch_lookup = tlb.data_lookup(prefetch_request.address.sext(64), Sv39Access.Load)
   itlb.probe <== prefetch_lookup
   dtlb.probe <== mux(fast_probe, fast_lookup, prefetch_lookup)
   def instruction_prefetch = prefetch_request.operation === CachePrefetchOperation.Instruction
@@ -163,7 +172,11 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   def prefetch_physical = cache_prefetch_physical(64, config.physical_map, prefetch_address, prefetch_request.operation, hint_probe.pbmt)
   def prefetch_probe_available = instruction_prefetch ||| !fast_probe
   def prefetch_eligible = prefetch_probe_available & !prefetch_flush & prefetch_physical.allows_translated_hint(~hit: hint_probe.hit, ~fault: hint_probe.fault)
-  (virtual_prefetch_pipe.egress |> filter_valid(_request => prefetch_eligible) |> map_valid(request => request.updated(~address: prefetch_physical.address))) |> physical_prefetch_pipe.ingress
+  (virtual_prefetch_pipe.egress |> filter_valid(_ => prefetch_eligible)
+    |> map_valid(_ => CachePrefetchReq(64)):
+         address: prefetch_physical.address
+         operation: prefetch_request.operation
+  ) |> physical_prefetch_pipe.ingress
   physical_prefetch_pipe.egress |> filter_valid(_request => !prefetch_flush) |> physical_prefetch
 
 
