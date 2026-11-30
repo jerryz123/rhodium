@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("cores/common/pc.rhdl").instruction_fallthrough
   lib("cores/common/fetch/fault.rhdl").FetchFault
   lib("riscv/rtl/trap.rhdl").ExceptionCause
   lib("cores/common/bpred/statistics.rhdl").PredictionFailure
@@ -83,11 +84,10 @@ bundle RV5StageOperand(xlen :: XLen):
   stage_sel: RV5StageBypassStage
   value: Bits(xlen.width)
 
-/* Carries the vector-only decode and resolved scalar operands with one scalar
-   pipeline occurrence instead of retaining a singleton side context. */
+/* Carries vector decode and resolved scalar operands. All supported vector
+   encodings are 32-bit, so MEM/WB use the owning instruction’s raw word. */
 bundle RV5StageVectorLaunchContext(xlen :: XLen):
   pointer_masking: PointerMaskControl()
-  instruction: Bits(32)
   control: VectorControl()
   state: RiscvVectorState(xlen)
   scalar: Bits(xlen.width)
@@ -104,7 +104,7 @@ bundle DecodeExecute(xlen :: XLen, vector_completion_slots :: Pow2Int, hyperviso
   pc: Bits(xlen.width)
   instruction: Bits(32)
   raw_instruction: Bits(32)
-  sequential_pc: Bits(xlen.width)
+  short_step: Bool
   predicted_next_pc: Bits(xlen.width)
   predicted_ras_action: RasAction
   alu_control: AluControl()
@@ -145,6 +145,29 @@ bundle RV5StageException(xlen :: XLen):
   cause: ExceptionCause
   value: Bits(xlen.width)
 
+/* Keeps only independent predictor training fields; MEM supplies the instruction PC. */
+bundle RV5StageBranchTraining(xlen :: XLen):
+  target: Bits(xlen.width)
+  branch: Bool
+  conditional: Bool
+  taken: Bool
+  compressed: Bool
+  ras_action: RasAction
+  predicted_ras_action: RasAction
+
+  /* Reconstructs the original predictor message at the training port. */
+  method update(training, pc :: Bits(xlen.width)) :: BranchUpdate(xlen):
+    BranchUpdate(xlen):
+      pc: pc
+      target: training.target
+      branch: training.branch
+      conditional: training.conditional
+      taken: training.taken
+      compressed: training.compressed
+      ras_action: training.ras_action
+      predicted_ras_action: training.predicted_ras_action
+      return_address: instruction_fallthrough(xlen, pc, training.compressed)
+
 /* Carries EX results, branch recovery, memory intent, and vector certification inputs.
    The scalar value is the early trap value, CSR source, or normal bypass result, in that order. */
 bundle ExecuteMemory(xlen :: XLen, vector_completion_slots :: Pow2Int, hypervisor :: Boolean):
@@ -161,7 +184,7 @@ bundle ExecuteMemory(xlen :: XLen, vector_completion_slots :: Pow2Int, hyperviso
   resume_pc: Bits(xlen.width)
   redirect_valid: Bool
   prediction_failure: PredictionFailure
-  branch_update: BranchUpdate(xlen)
+  branch_update: RV5StageBranchTraining(xlen)
   branch_prediction: BranchPredictionStatus
   raw_instruction: Bits(32)
   replay: Bool
@@ -299,6 +322,14 @@ bundle RV5StagePendingTrap(xlen :: XLen, hypervisor :: Boolean):
   if hypervisor:
     guest: RiscvGuestFault()
 
+/* A slow vector memory instruction cannot branch or write a scalar register.
+   The vector unit owns its result and fault details until this identity retires. */
+bundle RetainedVectorWriteback(xlen :: XLen):
+  pc: Bits(xlen.width)
+  raw_instruction: Bits(32)
+  branch_prediction: BranchPredictionStatus
+  ras_mismatch: Bool
+
 /* Retains an accepted scalar memory operation or WRS until it can retire.
    The wait mode discriminates WRS from memory. Keep the original request for
    precise split faults, FP load routing and cosim, but no deferred issue operands. */
@@ -308,7 +339,6 @@ bundle RetainedScalarWriteback(xlen :: XLen, vector_completion_slots :: Pow2Int,
     guest_access: RiscvGuestMemoryAccess
 
   pc: Bits(xlen.width)
-  resume_pc: Bits(xlen.width)
   raw_instruction: Bits(32)
   branch_prediction: BranchPredictionStatus
   ras_mismatch: Bool
@@ -330,6 +360,8 @@ export:
   RV5StageHazardReasons
   RV5StageOperand
   RV5StageVectorLaunchContext
+  RV5StageBranchTraining
+  RetainedVectorWriteback
   DecodeExecute
   RV5StageException
   ExecuteMemory

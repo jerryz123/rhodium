@@ -67,6 +67,7 @@ int main() {
     data_ready = 1;
     data_fault = 0;
     response_valid = 0;
+    split_done = 0;
     response_fault = 0;
     reservation = 0;
     response_tag = 0;
@@ -155,6 +156,19 @@ int main() {
     retire(UINT64_C(0xc4), UINT64_C(2097555));
     retire(UINT64_C(0xc8), UINT64_C(3146259));
     retire(UINT64_C(0xcc), UINT64_C(4194963));
+    // A delayed, misaligned C.LW must restart at the upper parcel, not PC+4.
+    retire(0xd0, 0x00100413); // addi x8, x0, 1
+    retirement_trace_expect(0xd4, 0x4004, 0, 0); // c.lw x9, 0(x8)
+    packet(0xd4, 0x4004);
+    idle(12);
+    retirement_trace_pending(1);
+    split_done = 1;
+    eval();
+    CHECK(restart_valid && restart_pc == 0xd6);
+    tick();
+    split_done = 0;
+    idle();
+    retirement_trace_pending(0);
     retirement_trace_finish();
   });
 }

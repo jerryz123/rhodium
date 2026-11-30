@@ -29,6 +29,9 @@ sync_circuit RV5StageRetirementTrace():
   output packet_ready: Bool
   input(data_ready, data_fault, response_valid, response_fault, reservation): Bool
   input response_tag: RV5StageMemoryWriteback(8)
+  input split_done: Bool
+  output restart_valid: Bool
+  output restart_pc: Bits(64)
   output data_valid: Bool
   output data_tag: RV5StageMemoryWriteback(8)
   output data_address: Bits(64)
@@ -58,8 +61,10 @@ sync_circuit RV5StageRetirementTrace():
   core.vector_fast.last_page.bits <== dont_care(VectorPageNumber)
   core.data_access.request.ready <== data_ready
   core.data_access.request_fault <== Bool(#false)
-  core.split_completion.valid <== Bool(#false)
+  core.split_completion.valid <== split_done
   core.split_completion.bits <== literal(RiscvSplitResult(profile.xlen, RV5StageMemoryContext(profile.vector_completion_slots)), 0)
+  restart_valid <== core.frontend_control.restart.valid
+  restart_pc <== core.frontend_control.restart.bits
   core.request_fault_address <== core.data_access.request.bits.address
   core.data_access.request_access_fault <== data_fault
   core.data_access.drained <== Bool(#true)

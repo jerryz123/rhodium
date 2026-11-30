@@ -28,7 +28,12 @@ int main() {
     auto cycle = [&](std::uint64_t value, bool enable) {
       address = value;
       capture = enable;
-      eval();
+      for (unsigned step : {2u, 4u}) {
+        short_step = step == 2;
+        eval();
+        CHECK(next64 == value + step);
+        CHECK(next32 == std::uint32_t(value + step));
+      }
       CHECK(fetch_fits == (value == normalize(value, 39, 64) || (value >> 39) == 0));
       if (fetch_fits) CHECK(fetch_address == value);
       for (unsigned i = 0; i < widths64.size(); ++i) {
@@ -59,6 +64,10 @@ int main() {
       }
     };
     cycle(0, false);
+    for (auto end : {UINT64_C(1) << 38, UINT64_C(1) << 32, UINT64_C(0)}) {
+      cycle(end - 2, false);
+      cycle(end - 4, false);
+    }
     for (auto width : widths64) {
       const auto boundary = UINT64_C(1) << (width - 1);
       for (auto value : {boundary - 1, boundary, mask(width), ~boundary, UINT64_MAX}) {

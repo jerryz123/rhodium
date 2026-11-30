@@ -23,6 +23,11 @@ sync_circuit CompactPcCase(xlen :: XLen):
 sync_circuit CompactPcFixture():
   input address: Bits(64)
   input capture: Bool
+  input short_step: Bool
+  output next32: Bits(32)
+  output next64: Bits(64)
+  next32 <== instruction_fallthrough(XLen.X32, address[0..32], short_step)
+  next64 <== instruction_fallthrough(XLen.X64, address, short_step)
   output fits64: Vec(1, Bool)
   output fits32: Vec(1, Bool)
   output predicted64: Vec(1, Bits(64))

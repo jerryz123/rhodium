@@ -491,7 +491,6 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
   (wb_scalar_retention_path |> filter_valid(_operation => wb_scalar_capture) |> map_valid(operation):
     wire owner: RetainedWB
     owner.pc <== operation.pc
-    owner.resume_pc <== operation.resume_pc
     owner.raw_instruction <== operation.raw_instruction
     owner.branch_prediction <== operation.branch_prediction
     owner.ras_mismatch <== operation.ras_mismatch
@@ -526,7 +525,8 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
     wire inactive: RV5StageRetirementCommand(xlen, vector_completion_slots, hypervisor)
     inactive <== literal(RV5StageRetirementCommand(xlen, vector_completion_slots, hypervisor), 0)
     def retired = inactive.updated(
-      ~pc: owner.pc, ~resume_pc: owner.resume_pc, ~raw_instruction: owner.raw_instruction,
+      ~pc: owner.pc, ~resume_pc: instruction_fallthrough(xlen, owner.pc, Bool(compressed_enabled) & !owner.raw_instruction[0..2].all()),
+      ~raw_instruction: owner.raw_instruction,
       ~branch_prediction: owner.branch_prediction, ~ras_mismatch: owner.ras_mismatch,
       ~data_request_valid: owner.data_request_valid, ~data_request: owner.data_request,
       ~write_enable: owner.write_enable, ~rd: owner.rd,
@@ -958,7 +958,8 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
       operation.pc <== fetched.pc
       operation.instruction <== fetched.instruction
       operation.raw_instruction <== fetched.raw_instruction
-      operation.sequential_pc <== fetched.sequential_pc
+      // Only PC+2 toggles bit 1. Use fetch’s decision: even a short-looking head fault steps by four.
+      operation.short_step <== (fetched.pc[1] ^ fetched.sequential_pc[1]).into(Bool)
       operation.predicted_next_pc <== fetched.predicted_next_pc
       operation.predicted_ras_action <== fetched.predicted_ras_action
       operation.alu_control <== id_control.alu
@@ -1036,9 +1037,9 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
   | #void
 
   wb_vector.service.scalar_writeback |> map_flow(delay => delay.zext(wb_calendar_width)) |> wb_gpr_calendar.reserve[0]
-  inst wb_vector_retirement(OfferRegister(RV5StageRetirementCommand(xlen, vector_completion_slots, hypervisor)))
+  inst wb_vector_retirement(OfferRegister(RetainedVectorWriteback(xlen)))
   def wb_vector_context = wb_input.bits.vector_context
-  def wb_vector_vd = instruction_field(riscv_fields.rd, wb_vector_context.instruction)
+  def wb_vector_vd = instruction_field(riscv_fields.rd, wb_input.bits.raw_instruction)
   wb_fp.wb_read_address <== wb_input.bits.fp_issue.frs1
   if vector_enabled
   | block:
@@ -1072,13 +1073,13 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
          pc: operation.pc
          precertified: wb_vector_fast_candidate
          certificate: wb_input.bits.vector_fast.updated(~last_ppn: mux(wb_input.bits.vector_fast_needs_last, vector_fast.last_page.bits, wb_input.bits.vector_fast.last_ppn))
-         instruction: wb_vector_context.instruction
+         instruction: wb_input.bits.raw_instruction
          state: wb_vector_context.state
          control: wb_vector_context.control
          scalar: wb_vector_context.scalar
          floating_scalar: wb_fp.snapshot_read_data[0..width]
          stride: wb_vector_context.stride
-         masked: !wb_vector_context.instruction[25].into(Bool)
+         masked: !wb_input.bits.raw_instruction[25].into(Bool)
          rounding_mode: wb_csrs.frm.into(RoundingMode)
          pointer_masking: wb_vector_context.pointer_masking
 
@@ -1089,7 +1090,7 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
   def wb_vector_accepted = wb_vector.request.fire()
   when (wb_vector_accepted & wb_vector_context.control.reads_frs1):
     assert(!ex_fp_granted, "vector_snapshot_owns_fpr_read")
-    assert(wb_input.bits.fp_issue.frs1 === instruction_field(riscv_fields.rs1, wb_vector_context.instruction), "vector_snapshot_uses_wb_rs1")
+    assert(wb_input.bits.fp_issue.frs1 === instruction_field(riscv_fields.rs1, wb_input.bits.raw_instruction), "vector_snapshot_uses_wb_rs1")
 
   wb_vector_fast <== wb_vector_accepted & wb_vector_fast_candidate & wb_vector_launch.bits.control.memory
   wb_vector_slow_admission <== wb_vector_accepted & wb_vector_launch.bits.control.memory & !wb_vector_fast
@@ -1105,13 +1106,21 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
     wb_vector_fp_write_pending <== Bool(#false)
 
   assert(!wb_vector_accepted ||| wb_input.valid, "vector_admission_has_live_wb_instruction")
-  wb_vector_retention_path |> filter_valid(operation => wb_vector_accepted & operation.vector_context.control.memory & !wb_vector_fast) |> map_valid(_operation => wb_pipeline_bits.retirement()) |> wb_vector_retirement.update
+  (wb_vector_retention_path |> filter_valid(operation => wb_vector_accepted & operation.vector_context.control.memory & !wb_vector_fast)
+    |> map_valid(operation => RetainedVectorWriteback(xlen)):
+         pc: operation.pc
+         raw_instruction: operation.raw_instruction
+         branch_prediction: operation.branch_prediction
+         ras_mismatch: operation.ras_mismatch
+  ) |> wb_vector_retirement.update
   assert(!wb_vector.outcome.valid ||| wb_vector_retirement.egress.valid, "vector_outcome_has_retained_instruction")
   (
     wb_vector_retirement.egress |> gate_flow(wb_vector.outcome.valid) |> to_valid() |> map_valid(operation):
-      def retired = operation.updated(
-        ~vector_launch: Bool(#false),
-        ~write_enable: Bool(#false),
+      def idle :: RV5StageRetirementCommand(xlen, vector_completion_slots, hypervisor) = literal(RV5StageRetirementCommand(xlen, vector_completion_slots, hypervisor), 0)
+      def retired = idle.updated(
+        ~pc: operation.pc, ~resume_pc: operation.pc + Bits(width)(4), ~raw_instruction: operation.raw_instruction,
+        ~rd: instruction_field(riscv_fields.rd, operation.raw_instruction),
+        ~branch_prediction: operation.branch_prediction, ~ras_mismatch: operation.ras_mismatch,
         ~exception_valid: wb_vector.outcome.bits.disposition === VectorDisposition.Fault,
         ~exception_cause: wb_vector.outcome.bits.cause,
         ~exception_value: wb_vector.outcome.bits.fault_address
@@ -1245,9 +1254,10 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
       value: dont_care(Bits(width))
 
   def ex_csr_source = mux(ex_input.bits.system.immediate, ex_input.bits.instruction[15..20].zext(width), ex_forwarded_rs1)
+  def ex_sequential_pc = instruction_fallthrough(xlen, ex_input.bits.pc, ex_input.bits.short_step)
   def ex_result = mux_lookup(ex_input.bits.writeback_source, ~default: ex_alu.result):
     RV5StageWritebackSelect.Zero: zero
-    RV5StageWritebackSelect.SequentialPc: ex_input.bits.sequential_pc
+    RV5StageWritebackSelect.SequentialPc: ex_sequential_pc
 
   def ex_multiply_issue = RV5StageMultiplyIssue(xlen):
     left: ex_forwarded_rs1
@@ -1323,15 +1333,14 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
   // lookup itself cannot change the cache or initiate an external transaction.
   def ex_lookup_payload = ex_data_request.native_lookup()
 
-  def ex_resume_pc = priority_mux(~default: ex_input.bits.sequential_pc):
-    ex_input.bits.vector_launch: ex_input.bits.sequential_pc
+  def ex_resume_pc = priority_mux(~default: ex_sequential_pc):
+    ex_input.bits.vector_launch: ex_sequential_pc
     ex_redirect_requested: ex_redirect_target
 
   def ex_vector_context:
     if vector_enabled
     | RV5StageVectorLaunchContext(xlen):
         pointer_masking: ex_input.bits.pointer_masking
-        instruction: ex_input.bits.instruction
         control: ex_input.bits.vector_control
         state: ex_vector_snapshot
         scalar: ex_vector_resolved_rs1
@@ -1353,22 +1362,20 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
   ex_payload.redirect_valid <== ex_redirect_valid
   ex_payload.prediction_failure <== prediction_failure(
     ex_input.bits.branch_control.enable, !ex_input.bits.branch_control.unconditional,
-    ex_next_pc_mispredicted & (ex_redirect_requested ^ (ex_input.bits.predicted_next_pc =/= ex_input.bits.sequential_pc)),
+    ex_next_pc_mispredicted & (ex_redirect_requested ^ (ex_input.bits.predicted_next_pc =/= ex_sequential_pc)),
     ex_next_pc_mispredicted, ex_input.bits.target_from_rs1,
     ex_ras_action.is_one_of(RasAction.Pop, RasAction.PopPush), ex_ras_mispredicted
   )
   ex_payload.branch_prediction <== mux(!ex_input.bits.vector_launch & ex_input.bits.branch_control.enable, mux(ex_next_pc_mispredicted, BranchPredictionStatus.Mispredicted, BranchPredictionStatus.Correct), BranchPredictionStatus.NotBranch)
   ex_payload.branch_update <== block:
-      BranchUpdate(xlen):
-        pc: ex_input.bits.pc
+      RV5StageBranchTraining(xlen):
         target: ex_redirect_target
         branch: ex_input.bits.branch_control.enable
         conditional: !ex_input.bits.branch_control.unconditional
         taken: ex_redirect_requested
-        compressed: ex_input.bits.sequential_pc === (ex_input.bits.pc + Bits(width)(2))
+        compressed: ex_input.bits.short_step
         ras_action: ex_ras_action
         predicted_ras_action: ex_input.bits.predicted_ras_action
-        return_address: ex_input.bits.sequential_pc
 
   ex_payload.raw_instruction <== ex_input.bits.raw_instruction
   ex_payload.replay <== ex_replay
@@ -1453,7 +1460,7 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
         no_wrap: mem_input.bits.vector_fast_no_wrap
 
       def context = mem_input.bits.vector_context
-      def adjacent = vector_contiguous_crossing(context.control, !context.instruction[25].into(Bool), context.pointer_masking)
+      def adjacent = vector_contiguous_crossing(context.control, !mem_input.bits.raw_instruction[25].into(Bool), context.pointer_masking)
       def footprint = vector_fast_range(xlen, start, mem_input.bits.vector_fast_geometry, context.control.store, ~adjacent: adjacent)
       vector_fast.request.valid <== mem_input.valid & mem_input.bits.vector_launch & footprint.eligible & !footprint.empty & !mem_input.bits.replay & !mem_input.bits.exception_valid
       vector_fast.request.bits <== footprint.range
@@ -1475,7 +1482,10 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
     |> map_valid(operation => operation.resume_pc) |> mem_to_if_redirect_link.left
   count_prediction_failure(mem_to_if_redirect_link.right.valid, mem_input.bits.prediction_failure)
   // Nonbranches also train: they remove a stale prediction at this PC.
-  mem_training_path |> filter_valid(operation => !operation.vector_launch) |> map_valid(operation => operation.branch_update) |> frontend_control.branch_update
+  (mem_training_path |> filter_valid(operation => !operation.vector_launch) |> map_valid(operation):
+    def training :: RV5StageBranchTraining(xlen) = operation.branch_update
+    training.update(operation.pc)
+  ) |> frontend_control.branch_update
 
   /* MEM/WB context capture.
      Instruction/control state crosses in parallel with the LSU result;

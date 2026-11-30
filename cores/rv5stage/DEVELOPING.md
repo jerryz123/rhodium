@@ -290,8 +290,9 @@ Do not use that model to claim frontend throughput or LR/SC progress.
 
 Keep predictor updates in MEM behind older-WB cancellation, faults, and replay.
 Update by current PC match rather than a stale entry index; invalidation wins
-over training. Preserve `sequential_pc` for links and `predicted_next_pc` for
-recovery as distinct payload fields. The 32-entry BTB compares 14 low address
+over training. Keep the fetcher's two/four-byte decision independent of the predicted next PC.
+EX reconstructs the sequential link at XLEN; MEM reconstructs the RAS return address
+from the owning instruction's PC and length. The 32-entry BTB compares 14 low address
 bits per entry and shares eight upper-address pages between source PCs and
 targets. Reusing a page invalidates every dependent entry so truncated storage
 never creates a false full-address hit or reconstructs a stale target. Keep the
@@ -451,8 +452,10 @@ operands or a pre-existing replay/exception: neither admission path accepts
 those operations. Complete into `RV5StageRetirementCommand`, the common retirement/trap projection,
 not a zero-padded `MemoryWriteback`. Live FP/vector launch operands and
 certificates remain on the normal WB pipe and are qualified by the selected
-command's launch enables. Retained vector completion uses the same command
-without storing those launch operands. This same slot holds misaligned scalar accesses while the MMU sequences independent
+command's launch enables. The separate slow-vector owner retains just PC, raw instruction and
+prediction metadata. Retained scalar operations resume at PC+2/+4 according to the original
+encoding; slow vector memory always resumes at PC+4. Neither stores another successor PC.
+The scalar slot holds misaligned scalar accesses while the MMU sequences independent
 fragments. Admission squashes younger work; success restarts at the next PC,
 and fault enters the trap path with the retained instruction and fragment VA.
 No split load reserves a deferred destination: successful completion uses normal

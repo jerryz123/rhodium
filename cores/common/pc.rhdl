@@ -44,6 +44,11 @@ namespace CompactPc:
   export fun prediction(xlen :: XLen, address :: Bits(xlen.width)) :~ CompactPc(xlen):
     capture(xlen, address)
 
+/* Advances the architectural PC modulo XLEN, including noncanonical sequential fault addresses. */
+fun instruction_fallthrough(xlen :: XLen, pc :: Bits(xlen.width), short_step :: Bool) :~ Bits(xlen.width):
+  pc + mux(short_step, Bits(xlen.width)(2), Bits(xlen.width)(4))
+
 export:
+  instruction_fallthrough
   CompactPc
   compact_pc_width
