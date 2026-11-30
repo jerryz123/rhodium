@@ -1,0 +1,129 @@
+#lang rspecl
+/* Proves the CHI backend scheduler's separate read and write reservations and ordered responses. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("chi/subordinate/memory-controller.rhdl") as rtl
+import "completion-system.rspl".CompletionQueue
+import "completion-system.rspl".balance
+import rhombus.bits as bits
+import lib("rhodium/formal/spec.rhm").Observed
+
+/* A return spends a previously issued credit of its own direction. Neither latency nor
+   payload is assumed. Saturation avoids imposing an assumption on the scheduler's issue output. */
+fun backend(samples :: Function, op :: Bits, result :: Bits, operation :: Function, writing :: Function,
+            rd :: PosInt, wd :: PosInt):
+  monitor:
+    sample samples
+    publish []
+    batch rst = present(reset)
+    batch issue = present(issued)
+    batch sent: op = payload(issued) when issue
+    batch finish = present(completed)
+    batch returned: result = payload(completed) when finish
+    batch reading = present(read_offer)
+    batch read_word: op = payload(read_offer) when reading
+    batch writing_now = present(write_offer)
+    batch write_word: op = payload(write_offer) when writing_now
+    def rc = Bits(bits.length(rd))
+    def wc = Bits(bits.length(wd))
+    state read_due: rc initially 0 as rz
+    state write_due: wc initially 0 as wz
+    let write_return = finish && writing(operation(returned))
+    let read_return = finish && !write_return
+    let write_issue = issue && writing(sent)
+    let read_issue = issue && !write_issue
+    guarantee "read-tag" = !writing(read_word) when !rst && reading
+    guarantee "write-tag" = writing(write_word) when !rst && writing_now
+    guarantee "read-return-credit" = read_due =/= rz when !rst && read_return
+    guarantee "write-return-credit" = write_due =/= wz when !rst && write_return
+    next read_due = select(rst, rz, balance(read_due, read_issue && (read_return || (read_due =/= const(rc, rd))), read_return))
+    next write_due = select(rst, wz, balance(write_due, write_issue && (write_return || (write_due =/= const(wc, wd))), write_return))
+
+/* Check the whole offered head even when stalled; an empty history must not offer a response. */
+fun oldest(words :: SpecExpr, word :: SpecExpr, valid :: SpecExpr):
+  (valid === (!empty(words))) && (!valid || (word === front(words)))
+
+spec for rtl.CHIRamOperationScheduler:
+  def op = read_request.bits.type
+  def result = completion.bits.type
+  def operation = packed_field(completion, bits, memory_operation)
+  def writing = packed_field(read_request, bits, write)
+  def rd = read_completion_depth
+  def wd = write_completion_depth
+  def rc = Bits(bits.length(rd))
+  def wc = Bits(bits.length(wd))
+  events transfers from pin:
+    event reset = #true when pin(reset)
+    event issued = pin(issue.bits) when pin(issue.valid)
+    event completed = pin(completion.bits) when pin(completion.valid)
+    event read_offer = pin(read_request.bits) when pin(read_request.valid)
+    event write_offer = pin(write_request.bits) when pin(write_request.valid)
+    event read_take = pin(read_request.bits) when pin(read_request.valid) && pin(read_request.ready)
+    event write_take = pin(write_request.bits) when pin(write_request.valid) && pin(write_request.ready)
+    event read_head = pin(read_response.bits) when pin(read_response.valid)
+    event write_head = pin(write_response.bits) when pin(write_response.valid)
+    event read_ready = #true when pin(read_response.ready)
+    event write_ready = #true when pin(write_response.ready)
+  requires exchange backend(transfers, op, result, operation, writing, rd, wd)
+  monitor:
+    sample transfers
+    publish []
+    batch rst = present(reset)
+    batch issue = present(issued)
+    batch sent: op = payload(issued) when issue
+    batch finish = present(completed)
+    batch returned: result = payload(completed) when finish
+    batch r = present(read_take)
+    batch rw: op = payload(read_take) when r
+    batch w = present(write_take)
+    batch ww: op = payload(write_take) when w
+    batch rv = present(read_head)
+    batch rh: result = payload(read_head) when rv
+    batch wv = present(write_head)
+    batch wh: result = payload(write_head) when wv
+    batch rr = present(read_ready)
+    batch wr = present(write_ready)
+    state reads: rc initially 0 as rz
+    state writes: wc initially 0 as wz
+    state read_q: Seq(result, rd) initially [] as re
+    state write_q: Seq(result, wd) initially [] as we
+    let pop_r = rv && rr
+    let pop_w = wv && wr
+    let to_write = finish && writing(operation(returned))
+    // Admission spends lane-local space. A retirement, not just an offered head, releases it.
+    guarantee "one-issue" = !(r && w) && (issue === (r || w)) when !rst
+    guarantee "read-issue-payload" = sent === rw when !rst && r
+    guarantee "write-issue-payload" = sent === ww when !rst && w
+    guarantee "read-credit" = (reads <= const(rc, rd)) && !(r && (reads === const(rc, rd))) when !rst
+    guarantee "write-credit" = (writes <= const(wc, wd)) && !(w && (writes === const(wc, wd))) when !rst
+    guarantee "read-retirement-reserved" = reads =/= rz when !rst && pop_r
+    guarantee "write-retirement-reserved" = writes =/= wz when !rst && pop_w
+    guarantee "read-oldest" = oldest(read_q, rh, rv) when !rst
+    guarantee "write-oldest" = oldest(write_q, wh, wv) when !rst
+    next reads = select(rst, rz, balance(reads, r, pop_r))
+    next writes = select(rst, wz, balance(writes, w, pop_w))
+    next read_q = select(rst, re, seq_update(read_q, ~pop: pop_r, ~push: finish && !to_write, ~item: returned))
+    next write_q = select(rst, we, seq_update(write_q, ~pop: pop_w, ~push: to_write, ~item: returned))
+  refinement:
+    child read_completions: CompletionQueue
+    child write_completions: CompletionQueue
+    required (read_due): rc
+    required (write_due): wc
+    required ru from read_completions.unpaid: rc
+    required wu from write_completions.unpaid: wc
+    history nr from read_completions.reserved: rc
+    history nw from write_completions.reserved: wc
+    history qr from read_completions.responses: Seq(result, rd)
+    history qw from write_completions.responses: Seq(result, wd)
+    // The public reservation counts both unpaid operations and arrived-but-unretired records.
+    // The inequalities exclude wraparound in the finite-width accounting identities.
+    invariant read_debt = ru === read_due
+    invariant write_debt = wu === write_due
+    invariant read_bound = nr <= const(rc, rd)
+    invariant write_bound = nw <= const(wc, wd)
+    invariant read_accounted = (ru <= nr) && (nr === (ru + seq_count(qr)))
+    invariant write_accounted = (wu <= nw) && (nw === (wu + seq_count(qw)))
+    relate reads = nr
+    relate writes = nw
+    relate read_q = qr
+    relate write_q = qw

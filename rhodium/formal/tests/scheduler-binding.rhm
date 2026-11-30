@@ -1,0 +1,16 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import lib("rhodium/frontend/foundation.rhm").elaborate
+import lib("rhodium/frontend/kernel.rhm").materialize_circuit
+import lib("examples/formal/chi-ram-scheduler.rhdl").scheduler
+import lib("chi/protocol/params.rhdl").CHIFlitParams
+import "scheduler-fault.rhdl".LiveWinner
+
+fun pair(rd :: PosInt, wd :: PosInt):
+  def mutable bad = #false
+  fun both():
+    bad := materialize_circuit(LiveWinner(CHIFlitParams(~data_width: 128), 2, rd, wd))
+    scheduler(rd, wd)
+  def top = elaborate(both()).top
+  PairList[top, bad]
+export pair

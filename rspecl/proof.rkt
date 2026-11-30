@@ -286,21 +286,27 @@
   (unless (and (hash? evidence) (same-schema? (sort (hash-keys evidence) string<?) (sort sites string<?)))
     (error 'refinement "expected evidence for each declared occurrence"))
   (when (and required-view (or (positive? (hash-count links)) (positive? (hash-count drivers)) parent-spec))
-    (error 'transaction "a local temporal requirement cannot also discharge another premise"))
+    (error 'transaction "cannot combine a local temporal requirement with supplier links or current-edge premises"))
   (define req (and required-view (input-history-requirement required-view)))
   (when (and implementation-site (positive? (hash-count links))) (error 'transaction "history links require named occurrences"))
   (define check-links (temporal-link-checker links evidence))
+  ;; A conditional parent may prove a child's premise directly instead of forwarding
+  ;; an identical sibling monitor. The exchange checker must discharge it on open pins.
+  (define obligations
+    (for/hash ([(site child) evidence] #:when (and req (seal? child) (seal-requirement child)))
+      (values (or implementation-site site) (input-history-at (seal-requirement child)))))
   (define bindings
     (for/hash ([site sites])
       (values (or implementation-site site)
               (sealed-site site (hash-ref cuts site) (hash-ref evidence site)
-                           (or single-evidence? (member site forwarded)) (hash-has-key? links site)))))
+                           (or single-evidence? (member site forwarded))
+                           (or (hash-has-key? links site) (hash-has-key? obligations (or implementation-site site)))))))
   (certify-view top view
     (lambda (_model monitor layout _ins _outs sample-parent)
       (if (or req (and (null? sites) (zero? (hash-count drivers)) (not parent-spec)
                        (equal? (leaf_protocol top) "single-clock-reset")))
           (check-rtl-exchange! top layout (clocked_pin_schema top) monitor sample-parent relation checks
-                               (and req (input-history-at req)) bindings clocked_pin_schema)
+                               (and req (input-history-at req)) bindings clocked_pin_schema #:discharge obligations)
           (check-monitor-refinement! check-refinement-phase! top layout Bool bindings monitor sample-parent relation checks
                                 #:combinational (combinational-sites drivers) #:parent-premises premises
                                 #:check-links check-links))

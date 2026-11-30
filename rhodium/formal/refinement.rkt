@@ -154,10 +154,11 @@
 #| Induct directly over a clocked implementation and an independent exchange monitor.
    Admission reads the actual output pins, never outputs predicted by the consumer spec.
    All enabled assertions and partial-operation domains remain conclusions. |#
-(define (check-rtl-exchange! definition layout signature monitor sample relation checks environment sites signature-of)
+(define (check-rtl-exchange! definition layout signature monitor sample relation checks environment sites signature-of
+                             #:discharge [requirements (hash)])
   (match-define (list root input-types output-types) signature)
   (define defs (for/hash ([(k s) sites])
-                 (when (guarded-site? s) (error 'exchange "cut requires an unconditional child"))
+                 (when (guarded-site? s) (error 'exchange "a child with current-edge premises requires a combinational supplier"))
                  (values k (monitor-site-definition s))))
   (define plan (prepare_transition_snapshot (if (zero? (hash-count defs)) (formal_snapshot definition)
                                                 (cut_snapshot definition defs)) "clock"))
@@ -181,6 +182,8 @@
       (define name (substring k 6))
       (values name (typed (hash-ref state (string-append root "." name)) sort))))
   (define-values (env init) (if environment (environment inputs outputs) (values #f #f)))
+  (define required-edges (make-hash))
+  (define unconditional #t)
   (define-values (domain prior later initial)
     (for/fold ([dom #t] [prior (hash)] [later (hash)] [initial (hash)]) ([(k s) sites])
       (define il (first (monitor-site-layout s)))
@@ -188,17 +191,40 @@
                                     (values p (hash-ref (transition_step_outputs rtl) (format "@~a.~a" k p))))))
       (define ci (for/hash ([(p sort) (second (signature-of (monitor-site-definition s)))])
                    (values p (typed (hash-ref raw p) sort))))
+      (when (hash-has-key? requirements k)
+        (define-values (e initial) ((hash-ref requirements k) ci (hash-ref opened k)))
+        (hash-set! required-edges k (cons e initial)))
       (define-values (legal a pre b post c) ((monitor-site-advance s) ci (hash-ref opened k) inputs outputs))
+      ;; An independently sealed, premise-free sibling already holds for arbitrary
+      ;; inputs, including feedback from a currently unadmitted consumer.
+      (unless (hash-has-key? requirements k) (set! unconditional (&& unconditional legal)))
       (unless (and (host-equal? pre #t) (host-equal? post #t)) (error 'exchange "expected a sealed public history"))
       (values (&& dom legal) (join-history prior a) (join-history later b) (join-history initial c))))
   (define-values (batch ok) (sample inputs outputs))
   (define before (regs old))
   (define after (regs (transition_step_state rtl)))
-  (define pre (hint-edge relation prior before #:required (and env (edge-state env))))
-  (define post (hint-edge relation later after #:required (and env (edge-next env))))
-  (define side (hint-edge checks prior before inputs outputs batch #:required (and env (edge-state env))))
+  #| Keep the parent's external premise and each child's pin-sampled premise in distinct namespaces. |#
+  (define (required parent extract)
+    (for*/fold ([h (or parent (hash))]) ([(site pair) required-edges] [(name value) (extract pair)])
+      (hash-set h (string-append site "." name) value)))
+  (define req-old (required (and env (edge-state env)) (lambda (p) (edge-state (car p)))))
+  (define req-next (required (and env (edge-next env)) (lambda (p) (edge-next (car p)))))
+  (define req-init (required init cdr))
+  (define pre (hint-edge relation prior before #:required req-old))
+  (define post (hint-edge relation later after #:required req-next))
+  ;; These queries deliberately exclude 'domain': no child may use its own
+  ;; current-edge guarantee (or another unresolved guarantee) to justify its premise.
+  (unless (hash-empty? required-edges)
+    (define abstract (symbolic-spec-state monitor))
+    (define legal (&& unconditional (spec-state-legal? abstract) (spec-state-legal? req-old) (spec-state-legal? prior)))
+    (define goals (for/list ([(site p) required-edges]) (cons site (monitor-allowed? (car p)))))
+    (define reset (hash-ref inputs "reset"))
+    (check-phase 'child-premise-reset (&& reset legal) goals)
+    (check-phase 'child-premise-step (&& (! reset) legal (monitor-allowed? env)
+                                         (projection-related? pre #t abstract)) goals))
+  (define side (hint-edge checks prior before inputs outputs batch #:required req-old))
   (check-monitor-edge! check-phase monitor batch (hash-ref inputs "reset") domain pre post
-    (hint-edge relation initial after #:required init)
+    (hint-edge relation initial after #:required req-init)
     (list (cons 'sampler ok) (cons 'rtl-domain (transition_step_validity rtl)))
     #:side side #:require-edge env #:require-initial init))
 

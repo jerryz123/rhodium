@@ -149,6 +149,16 @@ example is work *within* a milestone, not a milestone of its own.
    1–3 in both modes. Each seal proves safety of its own specialization, not
    eventual completion or a single theorem quantified over all parameters.
 
+6. **Compose two independently reserved response lanes (implemented per specialization).** The
+   [CHI scheduler spec](../../examples/formal/chi-ram-scheduler.rspl) spends
+   each tagged backend return against a prior issue of its own direction.
+   The backend may delay or reorder returns. Each lane must retire complete
+   records in its own **return** order, without borrowing the other lane's
+   capacity. The [proof and mutant replay](tests/chi-ram-scheduler.rkt)
+   exercise read/write depths (1,3), (3,1), and (2,2). The parent sees two
+   CompletionQueue seals, not their FIFO storage. Backend memory semantics
+   and eventual response are outside this theorem.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

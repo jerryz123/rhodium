@@ -50,6 +50,33 @@ fun read_physical(reads :: MutableMap, ports :: SampledPorts, key :: String):
 /* A lexical group retains its elaborated name; cycle expressions can read only its inputs. */
 class Group(top :: Module, name :: String, inputs :: Map)
 
+/* Build a field projection from the elaborated interface record, in RTL packing order.
+   Apply it to sampled or historical words of the same packed width. */
+fun packed_member(group :: Group, member :: String, path :: NonemptyList.of(String)):
+  def prefixes = group_prefixes(group.top)
+  def g = iface.module_interface_groups(group.top).find(fun (v): prefixes.get(v.name, v.name) == group.name)
+  def matches = g.bindings.filter(~keep: fun (b): b.direction.type.field(member))
+  unless matches.length() == 1 | error("expected one interface member: " ++ member)
+  def mutable t = matches[0].direction.type.field(member).type
+  def width = t.packed_width()
+  def mutable lo = 0
+  for (name in path):
+    unless hw.record_type(t) && t.field(name) | error("unknown packed member: " ++ name)
+    def mutable offset = t.packed_width()
+    def mutable found = #false
+    for (f in t.fields):
+      found := found || f.name == name
+      unless found | offset := offset - f.type.packed_width()
+    t := t.field(name).type
+    lo := lo + offset - t.packed_width()
+  def member_range = lo..(lo + t.packed_width())
+  fun (word :: SpecExpr):
+    unless spec_type_equal(word.type, SpecBits(width)) | error("wrong packed word width")
+    def field = word[member_range]
+    if hw.type_equal(t, Bool) | bits_equal(field, literal(SpecBits(1), 1)) | field
+
+export packed_member
+
 /* Explicit (valid, ready, payload) roles for three physical scalar ports, resolved at binding. */
 class ScalarPins(valid :: String, ready :: String, payload :: String)
 

@@ -1,5 +1,5 @@
 #lang rhombus
-/* Projects scalar RTL port descriptors into the sampled sorts used by specs and wiring graphs. */
+/* Projects RTL port members into logical Booleans and packed words for specs and wiring graphs. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -34,11 +34,12 @@ fun port_leaves(p :: Port, prefixes :: Map, visit :: Function.of_arity(2)):
         values(f.name, visit(prefixes[p.name] ++ "." ++ f.name, f.type))
   | ~else: visit(p.name, p.type)
 
-/* Convert nominal Bool and Reset to logical samples, leaving Bits(1) as a packed word. */
+/* Convert Bool and Reset to logical samples; keep Bits(1) and entire record payloads as words. */
 fun sampled_type(type :: hw.HardwareType, bool :: hw.HardwareType):
   cond
   | hw.reset_type(type) || hw.type_equal(type, bool): SpecBool()
   | hw.bits_type(type): SpecBits(type.width)
+  | hw.record_type(type): SpecBits(type.packed_width())
   | ~else: error("unsupported sampled port type: " ++ type.describe())
 
 /* Check names and sorts even for observations whose care guard happens to be false. */

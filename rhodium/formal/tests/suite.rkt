@@ -11,6 +11,7 @@
          (submod "arbitrated-broadcast.rkt" test)
          (submod "distribution-receipt.rkt" test)
          (submod "completion-system.rkt" test)
+         (submod "chi-ram-scheduler.rkt" test)
          "selector-refinement.rkt"
          "stalled-offer.rkt"
          (submod "offer-register.rkt" test)

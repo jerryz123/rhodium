@@ -121,7 +121,7 @@
               (&& ok (=> (< i n) (equal? a b))))))
       (equal? x y)))
 
-#| Bind hints to RTL, child history, or the leaf's private input-monitor state, never a child's requirement. |#
+#| Bind hints to RTL, public child history, or the supplied occurrence-qualified requirement histories. |#
 (define (hint-edge snapshot history regs [inputs #f] [outputs #f] [batch #f] #:required [env #f])
   (define args
     (for/hash ([key (hash-keys (hash-ref snapshot "inputs"))])

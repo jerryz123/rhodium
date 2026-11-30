@@ -27,6 +27,16 @@ different storage backends. Their configuration supports native transfers
 from one physical DAT beat through 64 bytes; a narrower service can use the
 [transfer fragmenter](../adapters/README.md).
 
+The [memory controller](memory-controller.rhdl) exports
+`CHIRamOperationScheduler(p, slot_width, read_completion_depth, write_completion_depth)`.
+Each accepted packet reserves a slot in **its own lane** until the response
+transfers, including while that response is stalled. A backend return is
+routed by the returned operation's write bit, not by the current arbitration
+winner. The [executable contract](../../examples/formal/chi-ram-scheduler.rspl)
+checks the full returned record in arrival order within each lane. It requires
+well-tagged request offers and a prior unpaid issue of the tagged direction
+for every return; it does not promise a return time or verify memory contents.
+
 ### Memory transfer tracing
 
 Pass `~trace: "memory/chi"` to `CHIRam` or `CHIDPIMemory` to observe the

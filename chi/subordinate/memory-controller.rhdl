@@ -439,6 +439,7 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
   monitor_chi_ram_write_data(p, transaction_slots.matched_write.valid, transaction_slots.matched_write.bits.data, transaction_slots.matched_write.bits.request)
 
 export:
+  CHIRamOperationScheduler
   CHIRamMemoryOperation
   CHIRamMemoryCompletion
   CHIRamConfig

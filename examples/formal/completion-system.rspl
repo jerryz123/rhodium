@@ -13,6 +13,8 @@ fun balance(n :: SpecExpr, acquire :: SpecExpr, release :: SpecExpr):
   def one = const(n.type, 1)
   select(acquire, select(release, n, n + one), select(release, n - one, n))
 
+export balance
+
 /* A completion spends a prior issue, or the issue on this edge. This is safety, not eventual return. */
 fun reservation(samples :: Function, depth :: PosInt):
   def size = Bits(bits.length(depth))

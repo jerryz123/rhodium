@@ -1,0 +1,35 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import lib("chi/protocol/params.rhdl").CHIFlitParams
+import lib("chi/subordinate/memory-controller.rhdl") open
+import lib("flow/main.rhdl") open
+
+// Same children and arbitration as the production scheduler. Only the return route differs.
+sync_circuit LiveWinner(p :: CHIFlitParams, slot_width :: PosInt, rd :: PosInt, wd :: PosInt):
+  def Operation = CHIRamMemoryOperation(p, slot_width)
+  def Completion = CHIRamMemoryCompletion(p, slot_width)
+  interface read_request(Decoupled(Operation), ~role: consumer)
+  interface write_request(Decoupled(Operation), ~role: consumer)
+  interface issue(Valid(Operation), ~role: producer)
+  interface completion(Valid(Completion), ~role: consumer)
+  interface read_response(Irrevocable(Completion), ~role: producer)
+  interface write_response(Irrevocable(Completion), ~role: producer)
+  inst read_completions(CompletionQueue(Operation, Completion, rd, ~pipe: #false))
+  inst write_completions(CompletionQueue(Operation, Completion, wd, ~pipe: #false))
+  reg prefer_write(~init: Bool(#false))
+  def read_ok = read_request.valid & read_completions.request.ready
+  def write_ok = write_request.valid & write_completions.request.ready
+  def write = write_ok & (!read_ok ||| prefer_write)
+  def read = read_ok & !write
+  read_request |> gate_flow(read) |> read_completions.request
+  write_request |> gate_flow(write) |> write_completions.request
+  when read: prefer_write <== Bool(#true)
+  elsewhen write: prefer_write <== Bool(#false)
+  valid_owner_mux(write, write_completions.issue, read_completions.issue) |> issue
+  def Array(a, b) = completion |> fork_valid(2)
+  a |> filter_valid(beat => !write) |> read_completions.completion
+  b |> filter_valid(beat => write) |> write_completions.completion
+  read_completions.response <=> read_response
+  write_completions.response <=> write_response
+
+export LiveWinner

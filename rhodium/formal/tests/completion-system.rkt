@@ -2,49 +2,13 @@
 ;; SPDX-License-Identifier: Apache-2.0
 (require rackunit racket/match
          "../../../rspecl/runner.rkt" "../../../rspecl/proof.rkt"
-         (only-in "../../../rspecl/rtl-boundary.rhm" clocked_pin_schema interface_prefixes transaction_parts)
-         (only-in "../spec.rhm" spec_snapshot)
          (only-in "../../../examples/formal/completion-system.rspl" CompletionProducer CompletionQueue CompletionSystem)
          (only-in "../../../examples/formal/queue.rspl" Queue)
-         (only-in "../snapshot.rhm" formal_snapshot) (only-in "../port-types.rhm" leaf_layout)
-         "../engine.rkt" (only-in "../refinement.rkt" pack-pins unpack-pins)
-         "completion-binding.rhm" "stall-replay.rhm")
+         "completion-binding.rhm" "exchange-replay.rkt")
 
 (define (children top)
   (hash "producer" (prove-design (child_definition top "producer") CompletionProducer)
         "bridge" (prove-design (child_definition top "bridge") CompletionQueue)))
-(define (exchange declaration top)
-  (match-define (list "parent" _ _ (list "exchange" requirement) _ _) (declaration top #:proof_plan #t))
-  requirement)
-
-;; Execute the actual flattened RTL on concrete pins. Preserve assertion failures as replay observations.
-(define (rtl-trace top rows)
-  (define plan (prepare_transition_snapshot (formal_snapshot top) "clock"))
-  (match-define (list _ ins outs) (clocked_pin_schema top))
-  (match-define (list il ol) (leaf_layout top (interface_prefixes top)))
-  (define registers (for/hash ([r (transition_registers plan)]) (values (hash-ref r "name") 0)))
-  (for/list ([row rows])
-    (define pins (for/hash ([(k v) row])
-                   (values k (if (boolean? v) v (bv v (second (hash-ref ins k)))))))
-    (define edge (step_transition plan registers (pack-pins il pins)))
-    (set! registers (transition_step_state edge))
-    (define outputs (unpack-pins ol (transition_step_outputs edge)))
-    (list (for/fold ([all row]) ([(k x) outputs])
-            (hash-set all k (if (equal? (hash-ref outs k) '("bool")) (bveq x (bv 1 1)) (bitvector->natural x))))
-          (for/list ([o (transition_step_obligations edge)] #:unless (hash-ref o "condition"))
-            (hash-ref o "label" "domain")))))
-
-;; Run the executable monitor from its declared start on the physical trace. It independently predicts
-;; acceptance and response data; a rejected batch does not advance its state.
-(define (verdicts view trace)
-  (define old #f)
-  (define-values (sampler _monitor _ins _outs) (transaction_parts view))
-  (define keys (hash-keys (hash-ref (spec_snapshot sampler) "inputs")))
-  (for/list ([row trace])
-    (define pins (for/hash ([k keys]) (values k (hash-ref (first row) k))))
-    (define-values (next out) (replay_sample view old pins))
-    (set! old next)
-    out))
 (define (request rst valid data consume [defer #f])
   (hash "reset" rst "request.valid" valid "request.bits" data "response.ready" consume "defer" defer))
 (define (bridge-row rst valid data consume completed word)

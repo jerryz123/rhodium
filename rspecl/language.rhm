@@ -17,6 +17,7 @@ export:
     except operand
   spec
   sample_pin
+  packed_field
   port_ref
   rv_ports
   event_map
@@ -466,6 +467,11 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
         emit('def $id = ir.input_ref($key, $sort)')
     | 'required ($(n :: Identifier), ...): $t ...':
         for (id in [n, ...]): source(id, '($t ...)', "required", sources, clause)
+    | 'required $(n :: Identifier) from $(child :: Identifier) . $(field :: Identifier): $t ...':
+        unless cuts.has_key(field_name(child)) | syntax_meta.error("required history must name a declared child", child)
+        def k = "required." ++ field_name(child) ++ "." ++ field_name(field)
+        def t = record(sources, k, '($t ...)', clause)
+        emit('def $n = ir.input_ref($k, $t)')
     | 'input ($(n :: Identifier), ...): $t ...':
         for (id in [n, ...]): source(id, '($t ...)', "input", pins, clause)
     | 'input $(n :: Identifier) from $path ...: $t ...':
@@ -651,6 +657,11 @@ defn.macro 'bind_physical_accessor $access($read)':
    the same directional reader used to check the contract against an elaborated boundary. */
 expr.macro 'sample_pin($reader, $path ..., $sort ...)':
   '$reader($(iterated_path('$path ...')), ($sort ...))'
+
+/* Project a named field of a packed interface member from either a fresh sample or a stored word. */
+expr.macro 'packed_field($group, $(member :: Identifier), $(field :: Identifier), ...)':
+  let [key, ...] = for List (id in [field, ...]): field_name(id)
+  'boundary.packed_member($group, $(field_name(member)), [$key, ...])'
 
 /* Look up a lexical port path in the supplied elaborated endpoint or sort map. */
 expr.macro 'port_ref($ports ..., $path ...)':

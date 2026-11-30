@@ -1,0 +1,13 @@
+#lang rhodium
+/* Selects a CHI flit configuration for the scalar proof CLI without adding an RTL wrapper. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("chi/protocol/params.rhdl").CHIFlitParams
+import lib("chi/subordinate/memory-controller.rhdl").CHIRamOperationScheduler
+
+/* Return the production scheduler specialization; both lane depths and packet widths remain configurable. */
+fun scheduler(read_depth :: PosInt, write_depth :: PosInt, ~data_width: data_width :: PosInt = 128,
+              ~slot_width: slot_width :: PosInt = 2):
+  CHIRamOperationScheduler(CHIFlitParams(~data_width: data_width), slot_width, read_depth, write_depth)
+
+export scheduler

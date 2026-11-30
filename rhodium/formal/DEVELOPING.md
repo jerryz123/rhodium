@@ -514,6 +514,17 @@ by unconstrained output pins and the actual RTL input drivers. Apply its
 public monitor there. The FIFO relation alone opens the register or RAM bank;
 it proves that the write pointer follows the live prefix from the read pointer.
 
+For a conditional parent with conditional children, allocate an independent
+requirement history for each occurrence. First prove all child verdicts on
+open pins, using only the parent's admitted exchange and the old inductive
+relation on active edges. A sibling seal that is unconditional at these pins
+may supply facts (for example, one-edge metadata retention). Never include
+any still-conditional child's same-edge verdict in that query. Then use the
+discharged contracts to check the parent and successor
+relation. Cut only the declared sites; evaluate stateless glue and its active
+assertions as RTL. The [scheduler regression](tests/chi-ram-scheduler.rkt)
+exercises unequal lane depths and a live-winner return-routing fault.
+
 ### Arbiter feeding a ShiftQueue
 
 The [example RTL](../../examples/formal/arbiter-queue.rhdl) owns the wiring and port
