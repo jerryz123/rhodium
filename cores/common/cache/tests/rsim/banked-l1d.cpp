@@ -66,18 +66,17 @@ void check_high_resident_tag(const Line &line) {
   prefetch_in.pbits.poperation = 2; prefetch_in.pbits.paddress = alias;
   prefetch_in.pvalid = 1; tick_model(); prefetch_in.pvalid = 0;
   no_acquisition();
-  request(0x1c40, load); refill(0x1c40, 2, line); response(line[0]);
-  until([] { return !samples(CandidateSite, "line").empty(); });
-  CHECK(samples(CandidateSite, "line").back() == alias/64);
-  no_acquisition();
   request(0x1c80, load); refill(0x1c80, 2, line); response(line[0]);
   refill(ram, 2, line);
   until([] { return core_out.pdrained; });
-  hit(ram+16, load, line[1]);
+  // The installed line is tracked but still unused. Its high alias must
+  // reach the tag bank (not be suppressed as resident) and fail admission.
+  request(0x1c40, load); refill(0x1c40, 2, line); response(line[0]);
   until([&] {
-    const auto lines = samples(TrainSite, "line");
-    return std::count(lines.begin(), lines.end(), ram/64) == 1;
+    const auto probes = samples(ProbeSite, "address");
+    return std::find(probes.begin(), probes.end(), alias) != probes.end();
   });
+  no_acquisition();
   // The aliased write hint must not upgrade the cached SharedClean line.
   prefetch_in.pbits.poperation = 3; prefetch_in.pbits.paddress = alias;
   prefetch_in.pvalid = 1; tick_model(); prefetch_in.pvalid = 0;
@@ -96,8 +95,31 @@ void check_high_resident_tag(const Line &line) {
     CHECK(pipeline_out.presponse.pbits.poutcome == (addr == alias ? 0 : 5));
     tick_model(); pipeline_in.prequest.pvalid = 0;
   }
-  invalidate_clean(alias, 0x71); hit(ram+32, load, line[2]);
+  invalidate_clean(alias, 0x71);
+  auto &rejected = core_in.prequest;
+  rejected.pbits = {}; rejected.pbits.paddress = alias; rejected.pbits.paccess = load;
+  rejected.pvalid = 1;
+  eval(); CHECK(core_out.prequest_uaccess_ufault && !core_out.prequest.pready);
+  tick_model(); rejected.pvalid = 0;
+  // Present first use one edge before an unrelated demand miss takes the
+  // train port. The pending sample must wait and retain PA bit 32.
+  constexpr unsigned miss = 0x1240;
+  std::vector<std::uint64_t> expected{0x1c80/64, 0x1c40/64};
+  CHECK(samples(TrainSite, "line") == expected);
+  request(miss, load);
+  tick_model();
+  request(ram+16, load);
+  CHECK(samples(TrainSite, "line") == expected);
+  tick_model(); expected.push_back(miss/64);
+  CHECK(samples(TrainSite, "line") == expected);
+  tick_model(); expected.push_back(ram/64);
+  CHECK(samples(TrainSite, "line") == expected);
+  refill(miss, 2, line); response(line[0]); response(line[1]);
+  hit(ram+32, load, line[2]);
+  tick_model(); CHECK(samples(TrainSite, "line") == expected);
   invalidate_clean(ram, 0x71); request(ram+32, load); refill(ram, 2, line); response(line[2]);
+  expected.push_back(ram/64); // Exact invalidation makes reacquisition a new training miss.
+  CHECK(samples(TrainSite, "line") == expected);
 }
 
 void check_last_slot_reserved(const Line &data) {

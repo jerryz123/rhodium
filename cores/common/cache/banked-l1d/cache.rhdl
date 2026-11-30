@@ -1043,7 +1043,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           reg tracked(~init: Bits(sets)(0).as_vec(Bool))
           reg used(Vec(sets, Bool))
           reg pending(~init: Bits(sets)(0).as_vec(Bool))
-          reg tags(Vec(sets, Bits(physical_tag_width)))
+          reg feedback_tags(Vec(sets, Bits(tag_width)))
           reg marked_way(Vec(sets, Bits(way_width)))
           def feedback_free = (!tracked[set] ||| used[set]) & !pending[set]
           def physical = cache_prefetch_physical(width, config.physical_map, inspected_address, CachePrefetchOperation.Read, PageMemoryType.PMA)
@@ -1097,31 +1097,32 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           // installed way, and only if this edge cannot change its set.
           def acquiring_set = (misses.allocate.fire() & (allocated_set === probe_set)) ||| (install_line & (install_set === probe_set))
           def invalidating_set = (snoop_invalidates & (snoop_update_set === probe_set)) ||| (writeback_complete & (copyback_set === probe_set))
-          def known_resident = tracked[probe_set] & (tags[probe_set] === candidate.bits[set_width..line_bits]) & valid_lines[probe_set][marked_way[probe_set]] & !(active & (background_set === probe_set))
+          def known_resident = tracked[probe_set] & (feedback_tags[probe_set].zext(physical_tag_width) === candidate.bits[set_width..line_bits]) & valid_lines[probe_set][marked_way[probe_set]] & !(active & (background_set === probe_set))
           def skip_resident = known_resident & !acquiring_set & !invalidating_set
           skip_probe <== busy_on_return ||| skip_resident
 
-          def reacquired = tracked[allocated_set] & used[allocated_set] & (tags[allocated_set] === allocated_tag)
+          def reacquired = tracked[allocated_set] & used[allocated_set] & (feedback_tags[allocated_set].zext(physical_tag_width) === allocated_tag)
           def train_miss = miss_sample.valid & !reacquired
           def report = priority_encoder_oh(pending)
           port.train.valid <== train_miss ||| report.valid
-          port.train.bits <== mux(train_miss, miss_sample.bits, tags[report.index] ++ report.index)
+          port.train.bits <== mux(train_miss, miss_sample.bits, (feedback_tags[report.index] ++ report.index).zext(line_bits))
           def service_use = core.request.fire() & (core.request.bits.access === CacheOperation.Load)
           def fast_use = pipeline.request.valid & (spec_outcome === CachePipelineOutcome.LoadHit)
           for (s in 0..sets):
             def index = Bits(set_width)(s)
-            def watched = (tags[s] ++ index ++ Bits(offset_width)(0)).zext(width)
+            def watched_tag = feedback_tags[s].zext(physical_tag_width)
+            def watched = (watched_tag ++ index ++ Bits(offset_width)(0)).zext(width)
             def service_match = service_use & (core.request.bits.address.align_down(CacheLineBytes) === watched)
             def fast_match = fast_use & (pipeline.request.bits.address.align_down(CacheLineBytes) === watched)
             def queued_match = queued_load_hit & (queued_hit_line === watched[offset_width..physical_width])
             def notice = tracked[s] & !used[s] & (service_match ||| fast_match ||| queued_match)
-            def replacement = misses.allocate.fire() & !background_admit & allocated.install & (allocated_set === index) & ((allocated.way === marked_way[s]) ||| (allocated_tag === tags[s]))
+            def replacement = misses.allocate.fire() & !background_admit & allocated.install & (allocated_set === index) & ((allocated.way === marked_way[s]) ||| (allocated_tag === watched_tag))
             def revoked = snoop.update.valid & snoop.update.bits.invalidate & (snoop.update.bits.address === watched.zext(snoop_width))
             def abandoned = misses.complete.fire() & background_done & !publish_line & (background_set === index) & !used[s] & !notice
             def begin = background_admit & (set === index)
             when begin:
               tracked[s] <== Bool(#true)
-              tags[s] <== tag
+              feedback_tags[s] <== tag[0..tag_width]
               marked_way[s] <== victim_way
             elsewhen (replacement ||| revoked ||| abandoned):
               tracked[s] <== Bool(#false)

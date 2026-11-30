@@ -102,7 +102,10 @@ release, completion and snoop matching still see the outgoing address.
 Reuse the first-use tracker even after first use: a matching physical tag
 and valid marked way prove residency unless the set is still filling or its
 metadata can change on this edge (allocation, publication, copyback release,
-or snoop invalidation). In those cases allow a fresh lookup, subject to the
+or snoop invalidation). The tracker captures the resident-width tag only
+on admitted allocations. Zero-extend it for full-address comparisons and
+reconstruct the deferred training line from that tag and its set.
+On a possible metadata change allow a fresh lookup, subject to the
 normal bank arbitration. Do not suppress on the candidate address alone.
 
 The candidate must still win admission on the tag-return edge. Start only
