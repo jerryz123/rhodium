@@ -27,6 +27,8 @@ def counter_tolerances(soc):
         'icache_miss', 'dcache_miss', 'mispredict_direction', 'mispredict_direct_target',
         'mispredict_indirect_target', 'mispredict_return_target', 'mispredict_nonbranch',
         'mispredict_ras_action')})
+    if core == 'rv3wide':
+        policy['rtl/dcache_eager_clean'] = dict(percent=5, absolute=2)
     policy.update({f'rtl/issue_{n}': dict(percent=5, absolute=0)
                    for n in range(1, width + 1)})
     policy.update({f'rtl/retired_slot{n}': dict(percent=1, absolute=0)

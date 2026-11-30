@@ -30,10 +30,10 @@ hardware_enum CacheWritebackPhase:
   SendCopybackData
   WaitCompletion
 
-/* Retries WriteBackFull while the victim remains snoop-visible; freezes its latest state at
-   grant.
+/* Retries eviction or clean-and-retain copyback while the line remains snoop-visible;
+   freezes the latest coherence state at grant.
    After CompDBIDResp, sends every line packet and retains completion until accepted. */
-sync_circuit CacheLineWriteback(Context :: DataType, address_width :: PosInt, config :: RiscvHartCHIConfig, txn_id :: Nat):
+sync_circuit CacheLineWriteback(Context :: DataType, address_width :: PosInt, config :: RiscvHartCHIConfig, txn_id :: Nat, ~select_clean: select_clean :: Boolean = #false):
   def p = config.flit
   def packets = CacheLineBytes / p.data_bytes
   def packet_width = index_width(packets)
@@ -42,6 +42,11 @@ sync_circuit CacheLineWriteback(Context :: DataType, address_width :: PosInt, co
   input line_address: Bits(address_width)
   // Cache-owned state may change under snoops until the grant is accepted.
   input victim_state: CHICacheState
+  def opcode = if select_clean
+  | block:
+      input retain: Bool
+      mux(retain, CHIReqOpcode.WriteCleanFull, CHIReqOpcode.WriteBackFull)
+  | CHIReqOpcode.WriteBackFull
   input snoop_pending: Bool
   output granted: Bool
   interface grant(Valid(Context), ~role: producer)
@@ -95,7 +100,7 @@ sync_circuit CacheLineWriteback(Context :: DataType, address_width :: PosInt, co
 
   control.attempt
     |> map_flow(attempt => cache_chi_request(
-      p, node_id, home_id, line_address, CHITransferSize.Bytes64, CHIReqOpcode.WriteBackFull,
+      p, node_id, home_id, line_address, CHITransferSize.Bytes64, opcode,
       Bits(12)(txn_id), Bool(#false), Bool(#true), attempt.allow_retry, attempt.pcrd_type
     ))
     |> requests

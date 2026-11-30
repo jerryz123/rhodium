@@ -14,7 +14,7 @@ import:
 
 /* Wraps generic hart identities with shared-cache RN capabilities and Home attachment
    profiles. */
-class CacheCHIParams(hart :: RiscvHartCHIParams):
+class CacheCHIParams(hart :: RiscvHartCHIParams, write_clean :: Boolean):
   /* Exposes the shared hart CHI configuration without duplicating its identity. */
   property config: hart.config
   /* Exposes the hart's shared CHI flit geometry. */
@@ -70,7 +70,7 @@ class CacheCHIParams(hart :: RiscvHartCHIParams):
                CHIReqOpcode.WriteBackFull,
                CHIReqOpcode.CleanShared,
                CHIReqOpcode.CleanInvalid,
-               CHIReqOpcode.MakeInvalid],
+               CHIReqOpcode.MakeInvalid] ++ (if write_clean | [CHIReqOpcode.WriteCleanFull] | []),
         ~rsp: [CHIRspOpcode.CompAck, CHIRspOpcode.SnpResp],
         ~dat: [CHIDatOpcode.SnpRespData,
                CHIDatOpcode.CopyBackWriteData,
@@ -116,14 +116,19 @@ class CacheCHIParams(hart :: RiscvHartCHIParams):
   constructor (config :: RiscvHartCHIConfig,
                instruction_node_id :: Nat,
                data_node_id :: Nat,
-               ~uncached_node_id: uncached_node_id :: Nat = 0):
+               ~uncached_node_id: uncached_node_id :: Nat = 0, ~write_clean: write_clean :: Boolean = #false):
     super(RiscvHartCHIParams(config, instruction_node_id, data_node_id,
-                             ~uncached_node_id: uncached_node_id))
+                             ~uncached_node_id: uncached_node_id), write_clean)
 
 /* Derives endpoint capabilities from the actual shared cache engines and validated hart identities. */
 fun cache_chi_params(config :: RiscvHartCHIConfig, instruction :: Nat, data :: Nat, uncached :: Nat) :: RiscvHartCHIAttachment:
   CacheCHIParams(config, instruction, data, ~uncached_node_id: uncached).attachment
 
+/* The banked L1D always issues clean-and-retain copybacks in addition to evictions. */
+fun banked_cache_chi_params(config :: RiscvHartCHIConfig, instruction :: Nat, data :: Nat, uncached :: Nat) :: RiscvHartCHIAttachment:
+  CacheCHIParams(config, instruction, data, ~uncached_node_id: uncached, ~write_clean: #true).attachment
+
 export:
   CacheCHIParams
   cache_chi_params
+  banked_cache_chi_params

@@ -28,6 +28,9 @@ provides a single-transaction coherent Home without an LLC. `CHIInclusiveHNF`
 adds bounded transaction slots, set-associative storage, resident tracking,
 and buffered dirty-victim writebacks. All three preserve the distinction
 between the requester-side Home map and the subordinate service selection.
+On `WriteCleanFull`, the inclusive Home absorbs dirty bytes just as on
+`WriteBackFull`, but retains the requester's directory entry and permission
+information. A later reader must still probe a possible silent writer.
 
 `CHIInclusiveHNFConfig` defaults to four outstanding completion-
 acknowledgement entries. Set `~comp_ack_entries` to size this bounded DBID table

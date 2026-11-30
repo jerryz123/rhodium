@@ -1038,6 +1038,7 @@ the shared L1I/L1D declare cache sites separately for each instance.
 | `issue_N` | Cycles admitting exactly N instructions into execution | ±5% |
 | `icache_miss` | Accepted demand refill, excluding prefetches and repeated stalled lookups | ±5%, floor 2 events |
 | `dcache_miss` | Accepted demand refill/acquisition, including ownership upgrades, excluding prefetches and uncached accesses | ±5%, floor 2 events |
+| `dcache_eager_clean` (RV3Wide) | Eager writeback accepted by a miss slot, not a dirty-victim hint or copyback completion | ±5%, floor 2 events |
 | `mispredict_direction` | Conditional taken/fallthrough disagreement | ±5%, floor 2 events |
 | `mispredict_direct_target` | Wrong direct/conditional target after direction agrees | ±5%, floor 2 events |
 | `mispredict_indirect_target` | Wrong non-return indirect-jump target | ±5%, floor 2 events |

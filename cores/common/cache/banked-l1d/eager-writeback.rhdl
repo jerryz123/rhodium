@@ -1,0 +1,67 @@
+#lang rhodium
+/* Queues dirty-victim hints and revalidates them before requesting a clean-and-retain copyback. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "../geometry.rhdl" open
+  "mshrs.rhdl" open
+  "scheduler.rhdl".L1DPrefetchResult
+  lib("chi/protocol/coherence.rhdl").CHICacheState
+  lib("chi/protocol/flits.rhdl").CHIReqOpcode
+  lib("rhodium/std/bits.rhdl") open
+  lib("rhodium/std/plru.rhdl") open
+  lib("flow/main.rhdl") open
+
+/* Nominate a full set only if this touch leaves a uniquely dirty way at the cold end. */
+fun eager_victim(ways :: PosInt, valid :: Vec(ways, Bool), plru :: PLRUState(ways),
+                 touched :: Bits(index_width(ways)), states :: Vec(ways, CHICacheState)) :~ Bool:
+  def cold = plru_victim(ways, plru_touch(ways, plru, touched))
+  valid.as_bits().all() & (states[cold].into(CHICacheState) === CHICacheState.UniqueDirty)
+
+/* Four best-effort set hints share the bank scheduler's probe port. A granted probe
+   selects the set for next cycle; the then-current way, tag and permission determine
+   the command. The MSHR owns the line only if it accepts that command. */
+sync_circuit L1DEagerWriteback(cache :: CacheConfig, width :: PosInt, tag_width :: PosInt):
+  def ways = cache.ways
+  def SetIndex = Bits(cache.set_width)
+  interface hint(Valid(SetIndex), ~role: consumer)
+  interface probe(Decoupled(SetIndex), ~role: producer)
+  interface result(Valid(L1DPrefetchResult(ways, tag_width)), ~role: consumer)
+  interface allocate(Decoupled(L1DMissAllocation(width, ways)), ~role: producer)
+  input probe_allowed: Bool
+  output awaiting_result: Bool
+  output checked_set: SetIndex
+  input current_plru: PLRUState(ways)
+  input (set_eligible, mutation_busy): Bool
+  output reserving: Bool
+
+  inst hints(Queue(SetIndex, 4))
+  hint |> offer_decoupled() |> hints.ingress
+  // Probes are pipelined hints. A returned hint loses if the previous one took the slot.
+  reg checking(~init: Bool(#false))
+  hints.egress |> gate_flow(probe_allowed) |> probe
+  checking <== probe.fire()
+  awaiting_result <== checking
+  reg set(SetIndex)
+  when (probe.fire()): set <== probe.bits
+  checked_set <== set
+
+  def way = plru_victim(ways, current_plru)
+  def line = (result.bits.tags[way] ++ set ++ Bits(alignment_bits(CacheLineBytes))(0)).zext(width)
+  // Drain accounting must not depend on quiesce, allocation ready, or a younger access.
+  reserving <== result.valid & set_eligible & result.bits.unique_dirty.as_vec(Bool)[way]
+  allocate.valid <== reserving & probe_allowed & !mutation_busy
+  allocate.bits <== L1DMissAllocation(width, ways):
+    opcode: CHIReqOpcode.WriteCleanFull
+    target:
+      L1DMissTarget(width, ways):
+        address: line
+        way: way
+        ordered: Bool(#false)
+        install: Bool(#false)
+    victim:
+      L1DLineState(width):
+        address: line
+        state: CHICacheState.UniqueDirty
+
+export L1DEagerWriteback eager_victim

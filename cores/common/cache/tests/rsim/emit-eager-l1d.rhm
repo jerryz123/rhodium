@@ -1,0 +1,11 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("riscv/isa/xlen.rhm").XLen
+  "../../geometry.rhdl".CacheConfig
+  "../../banked-l1d/cache.rhdl".BankedL1DCache
+  "../params.rhdl".test_cache_chi_config
+
+def program = elaborate(BankedL1DCache(XLen.X64, CacheConfig(8, 2), ~chi: test_cache_chi_config,
+                                       ~beat_bytes: 16, ~context: Bits(8)))
+export program

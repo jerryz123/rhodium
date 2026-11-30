@@ -50,7 +50,7 @@ def data_endpoint = CHIICNPortParams(
     ~req: [CHIReqOpcode.ReadClean,
            CHIReqOpcode.ReadUnique,
            CHIReqOpcode.WriteUniquePtl,
-           CHIReqOpcode.WriteBackFull,
+           CHIReqOpcode.WriteCleanFull, CHIReqOpcode.WriteBackFull,
            CHIReqOpcode.CleanShared, CHIReqOpcode.CleanInvalid, CHIReqOpcode.MakeInvalid],
     ~rsp: [CHIRspOpcode.CompAck, CHIRspOpcode.SnpResp],
     ~dat: [CHIDatOpcode.SnpRespData,

@@ -72,7 +72,7 @@ sync_circuit CHIHNF(config :: CHIHNFConfig):
   reg received_snoop_data_ids(~init: Mask(4)(0))
   reg completion_error(~init: CHIRespErr.OK)
   reg copyback_state(Bits(3))
-  def copyback = request.opcode === CHIReqOpcode.WriteBackFull
+  def copyback = request.opcode.is_one_of(CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull)
   def maintenance = chi_cache_maintenance(request.opcode)
 
 

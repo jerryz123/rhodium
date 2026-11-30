@@ -170,6 +170,31 @@ and serving it on a subsequent demand hit. Its two cacheable regions differ
 only in PA bit 32: first use in the low region must not suppress the prediction
 at the same offset in the high region.
 
+## Eager writeback
+
+[`L1DEagerWriteback`](eager-writeback.rhdl) owns the four-entry FIFO of set
+indices and pairs each granted hint probe with its one-cycle metadata return.
+A hint leaves the FIFO on probe grant, not MSHR grant. The result rechecks
+the current PLRU victim and resource availability; if a preceding probe claimed
+the clean slot in the meantime, the hint is discarded rather than retried. The
+cache supplies live set hazards and arbitrates the shared tag port: a
+predictor probe wins over a cleaner probe.
+A clean uses the last MSHR only when a second slot is available; foreground
+allocations win. Once started, it reserves its set against demand mutation.
+Loads may probe the set and return a valid hit in any way except the pinned
+way. The scheduler still arbitrates the actual metadata and data banks.
+Same-set replacement waits for release. The victim reader chooses a waiting eviction
+before the cleaner, but a granted packet stream keeps the reader until release.
+
+Before a copyback grant, snoops may downgrade or invalidate the line. Only a
+grant for a still-UniqueDirty line changes local permission to UniqueClean.
+The granted line remains protected until the last data packet transfers;
+release neither invalidates the way nor starts a refill. The
+`cache-eager-writeback` rsim fixture exercises a racing
+store, a pre-grant invalidation, and revalidation after another set's clean.
+It also holds one clean in flight while five more sets nominate victims: all
+five accesses retire, but only the first four sets can later trigger a clean.
+
 ## Miss ownership and ordered replay
 
 In [`mshrs.rhdl`](mshrs.rhdl), each slot owns one retryable refill and one

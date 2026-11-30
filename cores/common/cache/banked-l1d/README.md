@@ -67,6 +67,14 @@ slot available for demand and never initiates a dirty writeback. In a trace,
 `dcache/prefetch.acquire` counts actual background miss-slot allocations;
 its `clean_victim` field distinguishes clean replacements from vacant-way fills.
 
+The banked L1D always performs eager writeback. When a hit leaves a dirty
+way at the cold end of a full set, a four-entry FIFO remembers the set;
+a full FIFO drops the hint without stalling the access. The cache rechecks
+the current PLRU victim before issuing a `WriteCleanFull`. At most one clean
+is in flight. It writes the bytes to Home without evicting the line or giving
+up exclusive write permission. An ordinary load can hit another way in the
+same set while the clean is outstanding, provided the required banks are free.
+
 Trace names describe actions. `dcache/demand.access` is the speculative hit
 decision. `dcache/service.lookup` is an authorized lookup (or prefetch), and
 an ordinary ordered load hit can return its SRAM data at `dcache/replay.hit`.

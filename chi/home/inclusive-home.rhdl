@@ -526,7 +526,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def received_fill_ids = received_fill_data_ids[work_slot]
   def completion_error = completion_errors[work_slot]
   def copyback_state = copyback_states[work_slot]
-  def copyback = request.opcode === CHIReqOpcode.WriteBackFull
+  def copyback = request.opcode.is_one_of(CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull)
   def copyback_dirty = copyback_state[2].into(Bool)
   def maintenance = chi_cache_maintenance(request.opcode)
   def maintenance_discard = request.opcode === CHIReqOpcode.MakeInvalid
@@ -538,7 +538,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def advance_victim_address = victim_addresses[advance_slot]
   def advance_snoop_victim = snoop_victims[advance_slot]
   def advance_completion_error = completion_errors[advance_slot]
-  def advance_copyback = advance_request.opcode === CHIReqOpcode.WriteBackFull
+  def advance_copyback = advance_request.opcode.is_one_of(CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull)
   def advance_maintenance = chi_cache_maintenance(advance_request.opcode)
 
   /* Test whether the current slot work originates from the specified selected ingress event. */
@@ -961,7 +961,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def lookup_entry :: CHIInclusiveDirectoryEntry(line_address_width, resident_count) = directory.response.bits[lookup_way]
   def lookup_victim_valid = directory.response.bits[allocation_way].valid
   def lookup_victim_address = concat(directory.response.bits[allocation_way].line_address, Bits(offset_width)(0))
-  def lookup_copyback = lookup_request.opcode === CHIReqOpcode.WriteBackFull
+  def lookup_copyback = lookup_request.opcode.is_one_of(CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull)
   def lookup_maintenance = chi_cache_maintenance(lookup_request.opcode)
   def lookup_maintenance_discard = lookup_request.opcode === CHIReqOpcode.MakeInvalid
   def lookup_request_write = chi_hnf_subordinate_opcode(lookup_request.opcode).is_initial_write()
@@ -1050,7 +1050,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
   def clear_resident_entry = write_filled_line ||| invalidate_entry
   def remove_responder = directory_line_valid & (absent_control ||| absent_data)
-  def release_copyback_resident = finish_copyback & maintenance_hits[work_slot]
+  def release_copyback_resident = finish_copyback & (request.opcode === CHIReqOpcode.WriteBackFull) & maintenance_hits[work_slot]
   def resident_work_update = clear_resident_entry ||| remove_responder ||| release_copyback_resident
   def writer_work_update = resident_work_update ||| (directory_line_valid & (shared_control ||| shared_data))
   def old_entry = directory_entries[work_slot]

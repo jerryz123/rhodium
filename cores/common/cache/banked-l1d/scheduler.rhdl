@@ -36,6 +36,7 @@ bundle L1DPrefetchRead(set_bits :: PosInt):
 bundle L1DPrefetchResult(ways :: PosInt, tag_bits :: PosInt):
   tags: Vec(ways, Bits(tag_bits))
   clean: Bits(ways)
+  unique_dirty: Bits(ways)
 
 /* Publishes the tag and permission of an installed way in one grant. */
 bundle L1DPublish(set_bits :: PosInt, way_bits :: PosInt, tag_bits :: PosInt):
@@ -185,6 +186,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   def states = banks.prefetch_states.response
   prefetch_result.valid <== banks.prefetch_tags.response.valid
   prefetch_result.bits.tags <== banks.prefetch_tags.response.bits
+  prefetch_result.bits.unique_dirty <== vec(for List (w in 0..ways): states.valid & (states.bits[w].into(CHICacheState) === CHICacheState.UniqueDirty)).as_bits()
   prefetch_result.bits.clean <== vec(for List (w in 0..ways): states.valid & !states.bits[w].into(CHICacheState).is_dirty()).as_bits()
   (inject_interface(Valid(Tag), ~valid: probe.fire(), ~bits: tag_read.updated(~address: probe.bits))
     |> trace_valid_event("dcache/snoop.tags", ~fields: r):
@@ -248,4 +250,4 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   banks.dirty_set <== write.row_number[row_offset..row_bits]
   banks.dirty_ways <== mux(writing & write.mark_dirty, cache_way_mask(cache, write.way), Mask(ways)(0))
 
-export L1DResourceScheduler L1DRead L1DReadResult L1DPublish L1DPermission
+export L1DResourceScheduler L1DPrefetchResult L1DRead L1DReadResult L1DPublish L1DPermission

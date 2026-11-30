@@ -96,7 +96,7 @@ fun chi_initial_coherent_requester_capabilities(
     ~req: [CHIReqOpcode.ReadShared,
            CHIReqOpcode.ReadClean,
            CHIReqOpcode.ReadUnique,
-           CHIReqOpcode.WriteBackFull],
+           CHIReqOpcode.WriteCleanFull, CHIReqOpcode.WriteBackFull],
     ~rsp: [CHIRspOpcode.CompAck,
            CHIRspOpcode.SnpResp,
            CHIRspOpcode.SnpRespFwded],

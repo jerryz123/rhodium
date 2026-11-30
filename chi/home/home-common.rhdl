@@ -60,7 +60,7 @@ class CHIHNFConfig(flit :: CHIFlitParams,
            CHIReqOpcode.WriteNoSnpPtl, CHIReqOpcode.CleanShared, CHIReqOpcode.CleanInvalid, CHIReqOpcode.MakeInvalid]
         | [CHIReqOpcode.ReadOnce, CHIReqOpcode.ReadClean,
            CHIReqOpcode.ReadUnique,
-           CHIReqOpcode.WriteUniquePtl, CHIReqOpcode.WriteBackFull, CHIReqOpcode.CleanShared, CHIReqOpcode.CleanInvalid, CHIReqOpcode.MakeInvalid]
+           CHIReqOpcode.WriteUniquePtl, CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull, CHIReqOpcode.CleanShared, CHIReqOpcode.CleanInvalid, CHIReqOpcode.MakeInvalid]
 
       unless endpoint.supports.req.length() > 0 && for all (opcode in endpoint.supports.req):
                allowed_requests.contains(opcode)
@@ -83,10 +83,11 @@ class CHIHNFConfig(flit :: CHIFlitParams,
         ~keep: fun (support): support.opcode == CHIReqOpcode.WriteNoSnpFull && support.sizes.min_bytes <= 64 && support.sizes.max_bytes >= 64
       )
 
-      unless (!endpoint.supports.req.contains(CHIReqOpcode.WriteBackFull)) || line_writes.length() > 0
+      def copies = endpoint.supports.req.contains(CHIReqOpcode.WriteBackFull) || endpoint.supports.req.contains(CHIReqOpcode.WriteCleanFull)
+      unless (!copies) || line_writes.length() > 0
       | error(~who: #'CHIHNFConfig, "copyback requires full cache-line backing writes")
 
-      unless (!endpoint.supports.req.contains(CHIReqOpcode.WriteBackFull)) || (
+      unless (!copies) || (
         endpoint.supports.dat.contains(CHIDatOpcode.CopyBackWriteData) && endpoint.emits.rsp.contains(CHIRspOpcode.CompDBIDResp)
       )
       | error(~who: #'CHIHNFConfig, "copyback requires CompDBIDResp and CopyBackWriteData capabilities")
@@ -193,6 +194,7 @@ fun chi_hnf_subordinate_opcode(opcode :: CHIReqOpcode) :~ CHIReqOpcode:
     CHIReqOpcode.ReadUnique: CHIReqOpcode.ReadNoSnp
     CHIReqOpcode.ReadNoSnp: CHIReqOpcode.ReadNoSnp
     CHIReqOpcode.WriteUniquePtl: CHIReqOpcode.WriteNoSnpPtl
+    CHIReqOpcode.WriteCleanFull: CHIReqOpcode.WriteNoSnpFull
     CHIReqOpcode.WriteBackFull: CHIReqOpcode.WriteNoSnpFull
     CHIReqOpcode.WriteNoSnpPtl: CHIReqOpcode.WriteNoSnpPtl
     CHIReqOpcode.WriteNoSnpFull: CHIReqOpcode.WriteNoSnpFull
@@ -244,7 +246,7 @@ fun chi_hnf_service_supported(p :: CHIFlitParams,
     request.size() === CHITransferSize.Bytes64
   ) & !request.exp_comp_ack & !request.multi_req
   def copyback_supported = ordinary_supported & request.address.is_aligned(64) & (size === CHITransferSize.Bytes64) & !request.exp_comp_ack & !request.multi_req
-  mux(request.opcode === CHIReqOpcode.WriteBackFull, copyback_supported, mux(chi_cache_maintenance(request.opcode), maintenance_supported, ordinary_supported)) & address_supported
+  mux(request.opcode.is_one_of(CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull), copyback_supported, mux(chi_cache_maintenance(request.opcode), maintenance_supported, ordinary_supported)) & address_supported
 
 /* Build a policy-selected non-forward snoop with explicit address and transaction overrides. */
 fun chi_hnf_snoop(p :: CHIFlitParams,

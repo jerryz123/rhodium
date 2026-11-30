@@ -559,10 +559,10 @@ void accept_victim_packet(std::uint8_t packet_id, unsigned __int128 payload,
 }
 
 void copyback(std::uint64_t address, std::uint8_t state,
-              std::uint64_t payload_base = 0xdead0000) {
+              std::uint64_t payload_base = 0xdead0000, bool retain = false) {
   CHIRspFlit grant;
   {
-    send_request(address, UINT64_C(27), UINT64_C(6), DATA_ID);
+    send_request(address, retain ? 0x17 : 0x1b, UINT64_C(6), DATA_ID);
     eval();
     grant = port_out.prequester.presponses.pbits;
     for (unsigned repeat_index = 0; repeat_index < (3); ++repeat_index) {
@@ -1460,6 +1460,12 @@ void run_case() {
   finish_cached();
 
   send_request(LINE0, UINT64_C(7), UINT64_C(6), DATA_ID);
+  finish_cached();
+  copyback(LINE0, 6, 0xfeed0000, true);
+  for (int packet = 0; packet < 4; ++packet)
+    expected_line[packet] = 0xfeed0000 + packet;
+  send_request(LINE0, READ_ONCE);
+  clean_snoop(DATA_ID, 3, 2);
   finish_cached();
   copyback(LINE0, UINT64_C(6));
   for (int packet = 0; packet < 4; packet++)

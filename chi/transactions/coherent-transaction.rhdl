@@ -95,7 +95,7 @@ fun coherent_requester_transaction_monitor(p :: CHIFlitParams,
   /* Full-line copyback request, grant, and packet receipt.
      The DBID grant establishes data identity; only the complete packet mask ends ownership. */
 
-  def copyback_request = tx_req_valid & (req.opcode === CHIReqOpcode.WriteBackFull)
+  def copyback_request = tx_req_valid & (req.opcode.is_one_of(CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull))
   def copyback_grant = rx_rsp_valid & (rx_rsp.opcode === CHIRspOpcode.CompDBIDResp)
   def copyback_data = tx_dat_valid & (tx_dat.opcode === CHIDatOpcode.CopyBackWriteData)
   def free_copybacks = vec(for List (index in 0..limit): !copybacks[index].live)
