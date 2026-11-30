@@ -690,6 +690,7 @@ The optional `~assumptions` map binds names to Boolean input predicates.
 
 Build expressions using `literal`, `input_ref`, `state_ref`, Boolean `bool_not` /
 `bool_and`, `bits_equal`, `bits_ule`, `bits_add`, or `bits_sub` for equal-width packed operands,
+`bits_concat(high, low)` for a word of their combined width,
 deterministic `choose_if`, and `seq_empty`, `seq_full`, `seq_count`, `seq_at_least`, `seq_front`,
 `seq_tail`, `seq_append`, `seq_any`, and `seq_contains`. Model construction checks the names and types of
 references on both sides of conditionals, even in inactive branches. Output

@@ -33,3 +33,36 @@ sync_circuit LiveWinner(p :: CHIFlitParams, slot_width :: PosInt, rd :: PosInt, 
   write_completions.response <=> write_response
 
 export LiveWinner
+
+// Preserve valid, direction and returned data, but repeat the old metadata on successive
+// same-direction returns. Both genuine children still satisfy their own contracts.
+sync_circuit StaleReturn(p :: CHIFlitParams, slot_width :: PosInt, rd :: PosInt, wd :: PosInt):
+  def Operation = CHIRamMemoryOperation(p, slot_width)
+  def Completion = CHIRamMemoryCompletion(p, slot_width)
+  interface read_request(Decoupled(Operation), ~role: consumer)
+  interface write_request(Decoupled(Operation), ~role: consumer)
+  interface read_response(Irrevocable(Completion), ~role: producer)
+  interface write_response(Irrevocable(Completion), ~role: producer)
+  interface issue(Valid(Operation), ~role: producer)
+  input read_data: Bits(p.data_width)
+  output returning: Bool
+  inst scheduler(CHIRamOperationScheduler(p, slot_width, rd, wd))
+  inst feedback(CHIRamReturnPath(p, slot_width))
+  read_request |> scheduler.read_request
+  write_request |> scheduler.write_request
+  scheduler.issue |> issue
+  scheduler.issue |> feedback.issued
+  feedback.read_data <== read_data
+  reg previous(Operation)
+  reg recent(~init: Bool(#false))
+  recent <== feedback.completed.valid
+  when (feedback.completed.valid): previous <== feedback.completed.bits.memory_operation
+  def stale = recent & (previous.write === feedback.completed.bits.memory_operation.write)
+  scheduler.completion.valid <== feedback.completed.valid
+  scheduler.completion.bits <== CHIRamMemoryCompletion(p, slot_width):
+    memory_operation: mux(stale, previous, feedback.completed.bits.memory_operation)
+    data: feedback.completed.bits.data
+  returning <== feedback.completed.valid
+  scheduler.read_response |> read_response
+  scheduler.write_response |> write_response
+export StaleReturn

@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 (require rackunit racket/match "../../../rspecl/runner.rkt" "../../../rspecl/proof.rkt"
          (only-in "../../../rspecl/rtl-boundary.rhm" clocked_pin_schema)
-         (only-in "../../../examples/formal/chi-ram-scheduler.rspl" CHIRamOperationScheduler)
+         (only-in "../../../examples/formal/chi-ram-scheduler.rspl" CHIRamOperationScheduler CHIRamReturnPath CHIRamScheduledBackend)
          (only-in "../../../examples/formal/completion-system.rspl" CompletionQueue)
          "scheduler-binding.rhm" "exchange-replay.rkt")
 
@@ -19,6 +19,66 @@
              (and (hash-ref (first edge) (string-append prefix "ready"))
                   (hash-ref (first edge) (string-append prefix "valid"))))
     (hash-ref (first edge) (string-append prefix "bits"))))
+
+(define (storage-row #:reset [rst #f] #:read [r #f] #:write [w #f] #:data [data 0]
+                     #:read-ready [rr #f] #:write-ready [wr #f])
+  (hash-set (hash-remove (hash-remove (row #:reset rst #:read r #:write w #:read-ready rr #:write-ready wr)
+                                      "completion.bits") "completion.valid") "read_data" data))
+
+(module+ test
+  (for ([shape '((1 3) (3 1) (2 2))])
+    (test-case (format "issue-to-retirement ordering from supplied seals: ~a" shape)
+      (match-define (list top mutant) (apply closed_pair shape))
+      (define seals
+        (hash "scheduler" (prove-design (child_definition top "scheduler") CHIRamOperationScheduler)
+              "feedback" (prove-design (child_definition top "feedback") CHIRamReturnPath)))
+      (define view (CHIRamScheduledBackend top #:transaction_view #t))
+      (match-define (list "parent" _ _ req _ _) (CHIRamScheduledBackend top #:proof_plan #t))
+      (define seal (prove-design top CHIRamScheduledBackend #:children seals))
+      (check-exn #rx"requires discharge" (lambda () (transaction-step seal view (hash) (hash))))
+      (check-exn #rx"step/successor not proved" (lambda () (prove-transaction mutant view seals
+                                                               #:requires req)))
+      (match-define (list _ inputs _) (clocked_pin_schema top))
+      (define width (second (hash-ref inputs "read_request.bits")))
+      (define dw (second (hash-ref inputs "read_data")))
+      (define tag (arithmetic-shift 1 (sub1 width)))
+      (define hi (arithmetic-shift 1 (sub1 dw)))
+      ;; Use the lane that can hold two requests. Only their slot field differs.
+      (define read? (> (first shape) 1))
+      (define a (+ 19 (if read? 0 tag)))
+      (define b (+ a (arithmetic-shift 1 (- width 2))))
+      (define (offer op data)
+        (if read? (storage-row #:read op #:data data) (storage-row #:write op #:data data)))
+      (define (packet op data) (+ (arithmetic-shift op dw) data))
+      (define rows (list (storage-row #:reset #t) (offer a 13) (offer b hi) (storage-row #:data 29)
+                         (storage-row) (storage-row #:read-ready #t #:write-ready #t)
+                         (storage-row #:read-ready #t #:write-ready #t)))
+      (define good (rtl-trace top rows))
+      (define bad (rtl-trace mutant rows))
+      (define lane (if read? "read" "write"))
+      (define first-value (if read? hi 0))
+      (define second-value (if read? 29 0))
+      (for ([edge good] [v (verdicts view good)] [p (verdicts req good)])
+        (check-equal? (second edge) '()) (check-true (hash-ref v "allowed")) (check-true (hash-ref p "allowed")))
+      (check-equal? (retirements good lane) (list (packet a first-value) (packet b second-value)))
+      (check-equal? (retirements bad lane) (list (packet a first-value) (packet a second-value)))
+      (check-true (andmap (lambda (e) (null? (second e))) bad))
+      (check-true (andmap (lambda (v) (hash-ref v "allowed")) (verdicts req bad)))
+      (check-false (hash-ref (last (verdicts view bad)) (if read? "read-order" "write-order")))
+      ;; Independent stalls, followed by a reset while a new read is in flight.
+      (define mixed (rtl-trace top
+        (list (storage-row #:reset #t) (storage-row #:read 37) (storage-row #:write (+ tag 5) #:data hi)
+              (storage-row #:write-ready #t) (storage-row #:write-ready #t) (storage-row #:read-ready #t)
+              (storage-row #:read 42) (storage-row #:reset #t) (storage-row #:read-ready #t)
+              (storage-row #:read-ready #t))))
+      (for ([edge mixed] [v (verdicts view mixed)])
+        (check-equal? (second edge) '()) (check-true (hash-ref v "allowed")))
+      (check-equal? (retirements mixed "read") (list (packet 37 hi)))
+      (check-equal? (retirements mixed "write") (list (packet (+ tag 5) 0)))
+      (check-false (hash-ref (first (list-ref mixed 8)) "returning"))
+      (define mistag (rtl-trace top (list (storage-row #:reset #t) (storage-row #:read tag))))
+      (check-false (hash-ref (last (verdicts req mistag)) "read-tag")))))
+
 (module+ test
   (for ([shape '((1 3) (3 1) (2 2))])
     (test-case (format "independent conditional cuts and replay: ~a" shape)

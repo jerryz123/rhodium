@@ -118,6 +118,8 @@ fun observe(expr):
   step_spec(view(expr), Map{}, Map{}).outputs
 check:
   observe(bits_slice(literal(SpecBits(6), 44), 2, 3)) ~is {"v": 3}
+  observe(bits_concat(literal(SpecBits(2), 2), literal(SpecBits(3), 3))) ~is {"v": 19}
+  bits_concat(literal(SpecBool(), #true), literal(bit, 1)) ~throws "two packed words"
   observe(bits_slice(literal(SpecBits(6), 0), 4, 2)) ~is {"v": 0}
   bits_slice(literal(SpecBits(6), 44), 4, 3) ~throws "slice outside packed word"
   bits_slice(empty, 0, 1) ~throws "slice outside packed word"

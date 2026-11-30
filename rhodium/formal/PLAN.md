@@ -159,6 +159,18 @@ example is work *within* a milestone, not a milestone of its own.
    CompletionQueue seals, not their FIFO storage. Backend memory semantics
    and eventual response are outside this theorem.
 
+7. **Close the backend exchange and prove issue-to-retirement order (implemented per specialization).** Both
+   SRAM and DPI use the same [scheduled return path](../../chi/subordinate/memory-controller.rhdl).
+   Its [spec](../../examples/formal/chi-ram-scheduler.rspl) composes the
+   scheduler seal with an unconditional one-edge metadata supplier. The
+   outermost premise checks only input request directions. A reset cancels
+   the pending issue; the external observer builds expected records from
+   accepted requests and the return-edge raw data, never from observed return
+   metadata. The [regression](tests/chi-ram-scheduler.rkt) checks (1,3), the
+   actual DPI occurrence at (3,1), and the actual SRAM occurrence at (2,2).
+   It substitutes a stale slot without disturbing credit, validity, or data. This does not certify
+   storage contents, CHI flit generation, or eventual retirement.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

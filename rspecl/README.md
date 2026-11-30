@@ -131,7 +131,8 @@ bounded, nonempty, and inside the word. A sampled index is not a static slice.
 With only host operands these operators keep their Rhombus meaning
 (`=/=` negates identity). When inspecting the IR itself, use `a host.(===) b`
 with `import rhombus as host` to test node identity rather than build a predicate.
-Use `select` on sampled conditions. For sequences use `front`, `tail`, `append`,
+Use `select` on sampled conditions. `bits_concat(high, low)` joins two packed words
+without widening or truncating either operand. For sequences use `front`, `tail`, `append`,
 `seq_concat`, or `seq_count` (the live length, wide enough for capacity). Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `batch` / `guarantee` example, and the
@@ -268,10 +269,22 @@ Proof hints say **how to check** the contract; they cannot grant it:
   a completion may spend an earlier issue or one on the same edge. The issue
   is an actual RTL output, not an input assumption or the spec's prediction.
   The seal remains conditional until `supply bridge from producer` proves the
-  same batches on the actual connected pins from an unconditional producer seal.
+  same batches on the actual connected pins from an unconditional producer seal,
+  or a conditional parent proves the child's premise from its own exchange contract.
   A conditional bridge may use unconditional child seals: its relation reads its
   own registers, private requirement history, and declared public child histories.
   Input-only `requires` and exact forwarding retain their original restrictions.
+  In the [CHI scheduler](../examples/formal/chi-ram-scheduler.rspl),
+  `required ru from read_completions.unpaid: rc` names the read occurrence's
+  **contract requirement history**, not an RTL register. Reset and the old
+  relation must establish each child premise before using that child's guarantees.
+  A sealed unconditional sibling may already be used on its actual wired pins;
+  this permits a stronger supplier to discharge a weaker premise by induction.
+  The resulting parent seal still requires its declared external exchange.
+- A record-valued interface member can be sampled as one packed word.
+  `packed_field(completion, bits, memory_operation)` returns a projection
+  checked against the elaborated layout. Apply it to either a pin sample or
+  a stored word; a Boolean member projects to a logical Boolean.
 
 The public proof driver is `lib("rspecl/runner.rkt")`. Here is a complete
 parent driver. Save it as `series.rhm` and run

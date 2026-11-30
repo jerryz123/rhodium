@@ -4,6 +4,7 @@
 
 import lib("chi/protocol/params.rhdl").CHIFlitParams
 import lib("chi/subordinate/memory-controller.rhdl").CHIRamOperationScheduler
+import lib("chi/subordinate/memory-controller.rhdl").CHIRamScheduledBackend
 
 /* Return the production scheduler specialization; both lane depths and packet widths remain configurable. */
 fun scheduler(read_depth :: PosInt, write_depth :: PosInt, ~data_width: data_width :: PosInt = 128,
@@ -11,3 +12,9 @@ fun scheduler(read_depth :: PosInt, write_depth :: PosInt, ~data_width: data_wid
   CHIRamOperationScheduler(CHIFlitParams(~data_width: data_width), slot_width, read_depth, write_depth)
 
 export scheduler
+
+/* Select the same closed return loop used by both storage implementations. */
+fun scheduled_backend(rd :: PosInt, wd :: PosInt, ~data_width: width :: PosInt = 128, ~slot_width: sw :: PosInt = 2):
+  CHIRamScheduledBackend(CHIFlitParams(~data_width: width), sw, rd, wd)
+
+export scheduled_backend

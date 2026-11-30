@@ -37,6 +37,14 @@ checks the full returned record in arrival order within each lane. It requires
 well-tagged request offers and a prior unpaid issue of the tagged direction
 for every return; it does not promise a return time or verify memory contents.
 
+SRAM and DPI both instantiate `CHIRamScheduledBackend`. It emits one return
+for the preceding edge's issued packet, unless reset intervenes. It retains
+the entire operation and pairs it with the storage word sampled on the return
+edge (zero for writes). For this closed path each lane's retired records are
+therefore a prefix in **request acceptance order**, even across independent
+stalls. The caller supplies correctly tagged offers; correctness of the
+storage word itself is a separate property.
+
 ### Memory transfer tracing
 
 Pass `~trace: "memory/chi"` to `CHIRam` or `CHIDPIMemory` to observe the

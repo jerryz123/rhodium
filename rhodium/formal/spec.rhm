@@ -14,7 +14,7 @@ export:
     rename: Model as LeafModel
   rename: same_type as spec_type_equal
   SpecBool SpecBits SpecSeq
-  literal input_ref state_ref choose_if bool_not bool_and bits_equal bits_slice guard_sample
+  literal input_ref state_ref choose_if bool_not bool_and bits_equal bits_slice bits_concat guard_sample
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
   cycle_state_projection input_premise_snapshot
@@ -121,6 +121,11 @@ fun bits_sub(left :: Expr, right :: Expr):
 fun bits_ule(left :: Expr, right :: Expr):
   unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
   Expr("bits-ule", SpecBool(), [left, right])
+
+/* Form a packed word with the first operand above the second; neither width is inferred from a literal. */
+fun bits_concat(high :: Expr, low :: Expr):
+  unless high.type is_a SpecBits && low.type is_a SpecBits | error("expected two packed words")
+  Expr("bits-concat", SpecBits(high.type.width + low.type.width), [high, low])
 
 /* Read width bits starting at the least-significant-bit offset of a packed word. */
 fun bits_slice(word :: Expr, offset :: Nat, width :: PosInt):
@@ -369,6 +374,7 @@ fun evaluate(expr :: Expr, state :: Map, inputs :: Map):
   | "bits-ule": arg(0) <= arg(1)
   | "count": arg(0).length()
   | "bits-slice": (arg(0) div (1 << expr.datum)) mod (1 << expr.type.width)
+  | "bits-concat": (arg(0) << expr.args[1].type.width) + arg(1)
   | "at-least": arg(0).length() >= expr.datum
   | "sequence-concat": arg(0) ++ arg(1)
   | "front" || "tail":

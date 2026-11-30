@@ -5,6 +5,11 @@ import lib("rhodium/frontend/kernel.rhm").materialize_circuit
 import lib("examples/formal/chi-ram-scheduler.rhdl").scheduler
 import lib("chi/protocol/params.rhdl").CHIFlitParams
 import "scheduler-fault.rhdl".LiveWinner
+import "scheduler-fault.rhdl".StaleReturn
+import lib("chi/subordinate/memory-controller.rhdl") as memory
+import lib("chi/subordinate/ram.rhdl").CHIRam
+import lib("chi/subordinate/dpi-memory.rhdl").CHIDPIMemory
+import lib("rhodium/frontend/layers/memory.rhm").index_width
 
 fun pair(rd :: PosInt, wd :: PosInt):
   def mutable bad = #false
@@ -14,3 +19,21 @@ fun pair(rd :: PosInt, wd :: PosInt):
   def top = elaborate(both()).top
   PairList[top, bad]
 export pair
+
+// Take the actual occurrence out of SRAM and DPI for their natural depth configurations.
+// The asymmetric (1,3) specialization exercises the same module with the budgets reversed.
+fun closed_pair(rd :: PosInt, wd :: PosInt):
+  def p = CHIFlitParams(~data_width: 128)
+  def config = memory.CHIRamConfig(p, 128, ~max_outstanding: wd)
+  def sw = index_width(wd)
+  def mutable bad = #false
+  fun both():
+    bad := materialize_circuit(StaleReturn(p, sw, rd, wd))
+    cond
+    | rd == wd: CHIRam(config)
+    | rd == 3 && wd == 1: CHIDPIMemory(config, 0)
+    | ~else: memory.CHIRamScheduledBackend(p, sw, rd, wd)
+  def root = elaborate(both()).top
+  def occurrence = root.find_instance("memory_operations")
+  PairList[if rd == wd || (rd == 3 && wd == 1) | occurrence.attribute("module") | root, bad]
+export closed_pair

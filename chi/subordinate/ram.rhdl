@@ -14,8 +14,6 @@ import:
 /* Back the shared CHI memory controller with a lane-masked synchronous single-port SRAM. */
 sync_circuit CHIRam(config :: CHIRamConfig, ~trace: trace :: maybe(String) = #false):
   def p = config.flit
-  def limit = config.max_outstanding
-  def slot_width = index_width(limit)
   def depth = config.size_bytes / p.data_bytes
   def word_address_width = index_width(depth)
   def low_width = alignment_bits(p.data_bytes)
@@ -28,10 +26,9 @@ sync_circuit CHIRam(config :: CHIRamConfig, ~trace: trace :: maybe(String) = #fa
   fun backend():
     inst storage(SyncRam1RW(depth, Bits(8), p.data_bytes))
     /*
-     * Translate packet addresses and byte enables to SRAM accesses and delay completion
-     * metadata with the read result.
+     * Translate packet addresses and byte enables; the shared return path owns metadata timing.
      */
-    fun connect(issue :: Endpoint, completion :: Endpoint):
+    fun connect(issue :: Endpoint, _returning :: Bool):
       (
         issue |> map_valid(operation):
           def relative_address :: Bits(p.request_address_width) = chi_data_address(operation.request.address, operation.data_id, p) - identity.base_address
@@ -43,18 +40,11 @@ sync_circuit CHIRam(config :: CHIRamConfig, ~trace: trace :: maybe(String) = #fa
             mask: operation.mask
       ) <=> storage.port.request
 
-      (
-        issue |> valid_pipe(1) |> map_valid(operation):
-          CHIRamMemoryCompletion(p, slot_width):
-            memory_operation: operation
-            data: mux(operation.write,
-                      Bits(p.data_width)(0),
-                      storage.port.response.bits.as_bits())
-      ) <=> completion
+      storage.port.response.bits.as_bits()
 
     connect
 
-  build_chi_ram_controller(config, identity, port, backend, ~trace: trace)
+  build_chi_ram_controller(config, identity, port, backend, ~synchronous_read_data: #true, ~trace: trace)
 
 export:
   CHIRam

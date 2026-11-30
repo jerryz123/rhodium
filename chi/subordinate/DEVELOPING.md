@@ -42,6 +42,11 @@ registers and does not change the allocator's valid-versus-transfer checks.
 `ram.rhdl` owns and exports only the `SyncRam1RW` backend. Import shared bindings
 from `memory-controller.rhdl`. `dpi-memory.rhdl` imports the controller directly and
 owns the DPI ABI, access enable/reset policy, and model-status assertion.
+Both native backends select `~synchronous_read_data`: the binder consumes
+the issued operation and return-valid status enable and supplies the raw data
+word. Keep metadata retention and reset cancellation in `CHIRamReturnPath`,
+inside the common `CHIRamScheduledBackend` instance. Custom backends that
+own a Valid completion endpoint still use the original binder contract.
 `dpi/chi_memory.{h,cc}` owns the bounded sparse byte store shared by DPI and
 native simulation adapters. Its process-local model ID is independent of the
 hardware NodeID. The reset-only initialization DPI supplies physical base and

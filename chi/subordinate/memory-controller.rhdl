@@ -245,6 +245,44 @@ sync_circuit CHIRamOperationScheduler(p :: CHIFlitParams,
   read_completions.response <=> read_response
   write_completions.response <=> write_response
 
+/* Align the previous Valid operation with synchronous backend data. Reset cancels its valid bit. */
+sync_circuit CHIRamReturnPath(p :: CHIFlitParams, slot_width :: PosInt):
+  interface issued(Valid(CHIRamMemoryOperation(p, slot_width)), ~role: consumer)
+  input read_data: Bits(p.data_width)
+  interface completed(Valid(CHIRamMemoryCompletion(p, slot_width)), ~role: producer)
+  (
+    issued |> valid_pipe(1) |> map_valid(operation):
+      CHIRamMemoryCompletion(p, slot_width):
+        memory_operation: operation
+        data: mux(operation.write, Bits(p.data_width)(0), read_data)
+  ) |> completed
+
+/* Close the scheduler's completion loop for synchronous storage. Only raw read data,
+   the issued operation, and the status sampling enable cross the storage boundary. */
+sync_circuit CHIRamScheduledBackend(p :: CHIFlitParams, slot_width :: PosInt,
+                                    read_depth :: PosInt, write_depth :: PosInt):
+  def Operation = CHIRamMemoryOperation(p, slot_width)
+  def Completion = CHIRamMemoryCompletion(p, slot_width)
+  interface read_request(Decoupled(Operation), ~role: consumer)
+  interface write_request(Decoupled(Operation), ~role: consumer)
+  interface read_response(Irrevocable(Completion), ~role: producer)
+  interface write_response(Irrevocable(Completion), ~role: producer)
+  interface issue(Valid(Operation), ~role: producer)
+  input read_data: Bits(p.data_width)
+  output returning: Bool
+
+  inst scheduler(CHIRamOperationScheduler(p, slot_width, read_depth, write_depth))
+  inst feedback(CHIRamReturnPath(p, slot_width))
+  read_request |> scheduler.read_request
+  write_request |> scheduler.write_request
+  scheduler.issue |> issue
+  scheduler.issue |> feedback.issued
+  feedback.read_data <== read_data
+  feedback.completed |> scheduler.completion
+  returning <== feedback.completed.valid
+  scheduler.read_response |> read_response
+  scheduler.write_response |> write_response
+
 /*
  * Translate backend completions into CHI responses and retire slots only when their final
  * outputs transfer.
@@ -287,14 +325,18 @@ circuit CHIRamCompletionRouter(p :: CHIFlitParams,
 /*
  * Builds transaction machinery in the caller's module. The backend factory
  * instantiates local storage and returns a binder for Valid issue/completion
- * endpoints. Each issue must complete once, in order, retaining its operation;
- * CompletionQueue reserves response capacity before issuing nonstallable work.
+ * endpoints by default. With synchronous_read_data the binder instead takes
+ * (issue, returning) and returns the raw read-data word; the shared clocked
+ * path owns completion valid and metadata. Each issue must complete once,
+ * in order, retaining its operation. CompletionQueue reserves response
+ * capacity before issuing nonstallable work.
  * Read completion depth counts backend beats, independently of CHI slots.
  */
 fun build_chi_ram_controller(config :: CHIRamConfig,
                              identity :: CHIRamIdentity(config.flit),
                              port :: Endpoint.of(CHISNChannels(config.flit)),
                              backend :: Function.of_arity(0),
+                             ~synchronous_read_data: synchronous_read_data :: Boolean = #false,
                              ~read_completion_depth: read_completion_depth :: PosInt = config.max_outstanding,
                              ~trace: trace :: maybe(String) = #false):
   def p = config.flit
@@ -310,7 +352,9 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
   inst dbid_responses(Queue(CHIRspFlit(p), limit))
   inst read_operations(Queue(MemoryOperation, limit))
   inst write_operations(Queue(MemoryOperation, limit))
-  inst memory_operations(CHIRamOperationScheduler(p, slot_width, read_completion_depth, limit))
+  inst memory_operations(if synchronous_read_data
+                         | CHIRamScheduledBackend(p, slot_width, read_completion_depth, limit)
+                         | CHIRamOperationScheduler(p, slot_width, read_completion_depth, limit))
   def connect_backend :: Function.of_arity(2) = backend()
   inst completion_router(CHIRamCompletionRouter(p, slot_width))
   completion_router.node_id <== identity.node_id
@@ -405,7 +449,9 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
 
   read_operations.egress <=> memory_operations.read_request
   write_operations.egress <=> memory_operations.write_request
-  connect_backend(memory_operations.issue, memory_operations.completion)
+  if synchronous_read_data
+  | memory_operations.read_data <== connect_backend(memory_operations.issue, memory_operations.returning)
+  | connect_backend(memory_operations.issue, memory_operations.completion)
 
   memory_operations.read_response <=> completion_router.read_completion
   memory_operations.write_response <=> completion_router.write_completion
@@ -439,6 +485,8 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
   monitor_chi_ram_write_data(p, transaction_slots.matched_write.valid, transaction_slots.matched_write.bits.data, transaction_slots.matched_write.bits.request)
 
 export:
+  CHIRamReturnPath
+  CHIRamScheduledBackend
   CHIRamOperationScheduler
   CHIRamMemoryOperation
   CHIRamMemoryCompletion
