@@ -207,8 +207,9 @@ Inside `distributed/`, `frontend/` owns precise checks and admission,
 `backend/` owns the scheduler, scoreboard, register-file grants and sequencers,
 `mem/` owns physical requests and response alignment, and `exu/` owns arithmetic.
 After admission, a VLSU cursor can issue within one virtual page or across two
-adjacent virtual pages. Keep the first VPN's parity with each load/store cursor
-to select between the issued queue entry's PPNs, which need not be adjacent. The fault checker's
+adjacent virtual pages. Keep the running VA at XLEN; read the increment, first
+VPN parity, and PPNs from the issued queue slot. Parity selects between the
+two PPNs even when the physical pages are not adjacent. The fault checker's
 single-page ownership bit qualifies comparison against the MMU window's
 registered first VPN. Do not capture a second tag or compare the live offer.
 

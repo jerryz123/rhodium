@@ -8,6 +8,7 @@ import:
   lib("riscv/isa/vector.rhm").VectorLength
   lib("rhodium/std/bits.rhdl") open
   lib("flow/main.rhdl") open
+  "../../backend-kind.rhm".vector_dlen
   "../common/memory-route.rhdl" open
   "../common/row-types.rhdl".MemoryRequestEntries
 
@@ -42,6 +43,12 @@ fun physical_overlap(a :: RowFootprint(), b :: RowFootprint()) :~ Bool:
 
 def AddressQueueEntries = 4
 
+/* Address-generation operands borrowed from the issued slot until its last fragment transfers. */
+bundle CursorGeometry(xlen :: XLen, ppn_width :: PosInt):
+  pages: Vec(2, Bits(ppn_width))
+  first_page_parity: Bits(1)
+  step: Bits(xlen.width)
+
 /* Allocation snapshots blockers against all older entries, including unissued
    instructions. Clear dependencies on physical delivery, not on VRF writeback.
    Load and store instances share this controller, not a FIFO or data buffer. */
@@ -59,7 +66,7 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   input peer_release: EntryMask
   output(live_mask, release_mask): EntryMask
   output spans: Vec(AddressQueueEntries, RowFootprint())
-  output cursor_pages: Vec(2, Bits(ppn_width))
+  output cursor: CursorGeometry(xlen, ppn_width)
   output room: Bool
   input(request, response, last, continuation, stream_live): Bool
   input(response_owner, cursor_owner): Owner
@@ -117,7 +124,14 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   def issued_slot = mux(saved.valid, head, index)
   reg cursor_slot(Entry)
   when (issue.fire()): cursor_slot <== issued_slot
-  cursor_pages <== entries[cursor_slot].pages
+  def resident = entries[cursor_slot]
+  def command = resident.issue.command
+  cursor.pages <== resident.pages
+  cursor.first_page_parity <== command.address[VectorPageOffsetBits]
+  cursor.step <== mux_lookup(resident.issue.kind, ~default: Bits(xlen.width)(0), [
+    [MemoryIssueKind.Stride, command.stride],
+    [MemoryIssueKind.Contiguous, Bits(xlen.width)(vector_dlen(vlen) div 8)]
+  ])
   describe_interface_retained_bank(
     for List (i in 0..AddressQueueEntries): push & (index === Entry(i)) & !(bypass & issue.fire()),
     for List (i in 0..AddressQueueEntries): waiting[i] & issue.fire() & (head === Entry(i)),

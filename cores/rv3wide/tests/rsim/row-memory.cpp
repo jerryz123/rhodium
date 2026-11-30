@@ -3475,5 +3475,44 @@ int main() {
     for (unsigned i=0;i<4;++i) send(store(8+i),out+64*i);
     drain();
     for (unsigned i=0;i<4;++i) CHECK(stored.at(out+64*i)==stored.at(src+64*i));
+
+    // The signed stride and first VPN parity belong to the issued address slot,
+    // not a younger same-kind command admitted while its first beat is stalled.
+    for (bool writing : {false,true}) {
+      cycle_limit=cycles+300;
+      state(0,0,0,3); addresses.clear(); masks.clear(); exact_probes.clear();
+      hold_until=cycle_limit; stride=17;
+      send((writing ? store(8) : load(16)) | strided_encoding,0x8243);
+      while (!stalled) step();
+      const auto first_launch=memory_launch_cycle;
+      stride=Word(-18);
+      send((writing ? store(9) : load(24)) | strided_encoding,0x937b);
+      while (memory_launch_cycle==first_launch) step();
+      CHECK(stalled && addresses.empty());
+      stride=0; scalar=0; hold_until=0; drain();
+      CHECK((addresses==std::vector<Word>{0x8240,0x8250,0x8260,0x9370,0x9360,0x9350}));
+      CHECK((masks==std::vector<unsigned>{8,16,32,0x800,0x200,0x80}) && exact_probes.empty());
+    }
+
+    // Crossing strided instructions use exact checks, not a two-page stride
+    // certificate. Exercise both traversal directions on nonadjacent PPNs.
+    remap_exact=true; precheck_safe=0;
+    for (bool writing : {false,true}) for (bool reverse : {false,true}) {
+      cycle_limit=cycles+300; addresses.clear(); masks.clear(); exact_probes.clear();
+      const Word base=reverse ? 0x3016 : 0x2ff4;
+      stride=reverse ? Word(-17) : 17;
+      hold_until=cycle_limit;
+      send((writing ? store(8) : load(16)) | strided_encoding,base,false);
+      while (!stalled) step();
+      for (unsigned i=0;i<4;++i) step();
+      CHECK(stalled && addresses.empty());
+      hold_until=0; drain();
+      CHECK(addresses.size()==3 && masks.size()==3);
+      for (unsigned i=0;i<3;++i) {
+        const Word va=reverse ? base-17*i : base+17*i;
+        CHECK(addresses[i]==(mapped_page(va)<<12)+(va&0xff0));
+        CHECK(masks[i]==(1u<<(va&15)));
+      }
+    }
   });
 }

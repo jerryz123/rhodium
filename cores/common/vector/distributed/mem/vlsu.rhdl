@@ -66,13 +66,10 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   reg owners(Vec(MemoryPaths.length(), Owner))
   reg addresses(Vec(MemoryPaths.length(), Bits(xlen.width)))
   reg kinds(Vec(MemoryPaths.length(), MemoryIssueKind))
-  reg steps(Vec(MemoryPaths.length(), Bits(xlen.width)))
   reg services(Vec(MemoryPaths.length(), VectorMemoryService))
   reg eews(Vec(MemoryPaths.length(), Bits(2)))
   def streaming = vec(for List (i in MemoryPaths): kinds[i] === MemoryIssueKind.ResolvedStream)
   reg suffix(~init: Bits(MemoryPaths.length())(0).as_vec(Bool))
-  // Admitted fragments touch at most two adjacent virtual pages; VPN bit 0 distinguishes them.
-  reg first_page_parity(Vec(MemoryPaths.length(), Bits(1)))
   def older_store = (owners[StorePath] - oldest_owner) < (owners[LoadPath] - oldest_owner)
   def RequestCount = Bits(index_width(MemoryRequestEntries + 1))
   reg awaiting(~init: literal(Vec(MemoryPaths.length(), RequestCount), 0))
@@ -108,9 +105,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
       kinds[i] <== kind
       services[i] <== launch.bits.service
       eews[i] <== command.layout.eew
-      steps[i] <== mux_lookup(kind, ~default: Bits(xlen.width)(0), [[MemoryIssueKind.Stride, command.stride], [MemoryIssueKind.Contiguous, Bits(xlen.width)(row_bytes)]])
       owners[i] <== launch.bits.issue.owner
-      first_page_parity[i] <== command.address[VectorPageOffsetBits]
     mux(by_element, command.address, command.address.align_down(row_bytes))
   def load_start = start[LoadPath]
   when (load_start.fire()):
@@ -241,8 +236,8 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def memory_lane = mux(second, StoreLane(0), first_lane)
   def enabled = mux(second, spill, prepared.bits.enabled << first_lane)
   def payload = mux(second, prepared.bits.data >> (cut ++ Bits(3)(0)), prepared.bits.data << (first_lane ++ Bits(3)(0)))
-  def selected_pages = mux(store, vsaq.cursor_pages, vlaq.cursor_pages)
-  def ppn = mux(address[VectorPageOffsetBits] === first_page_parity[selected], selected_pages[0], selected_pages[1])
+  def mapping = mux(store, vsaq.cursor, vlaq.cursor)
+  def ppn = mux(address[VectorPageOffsetBits] === mapping.first_page_parity, mapping.pages[0], mapping.pages[1])
   def physical = (ppn ++ address[0..VectorPageOffsetBits]).zext(64)
   // Each physical fragment has a separate grant and credit. Keep the logical
   // element at the packer until its final fragment (or mask skip) transfers.
@@ -392,7 +387,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
     when (launching ||| replacing ||| (tail & chosen)): sequencing[i] <== launching ||| replacing
     when launching: addresses[i] <== first_rows[i]
     elsewhen replacing: addresses[i] <== checked_element.bits.address
-    elsewhen (prepared.fire() & chosen): addresses[i] <== addresses[i] + steps[i]
+    elsewhen (prepared.fire() & chosen): addresses[i] <== addresses[i] + q.cursor.step
     when (issuing =/= returning): awaiting[i] <== mux(issuing, awaiting[i] + RequestCount(1), awaiting[i] - RequestCount(1))
 
 export VectorVLSU

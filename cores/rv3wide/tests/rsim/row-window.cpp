@@ -643,7 +643,9 @@ void physical_ranges(bool older_store, bool alias, bool odd_start) {
   auto& launch_out = older_store ? launch_1_out : launch_0_out;
   launch_in={}; prepare_in={}; memory_in={}; write_in={}; chain_in={};
   read_result_in={}; read_in.pready=1;
-  const unsigned base=odd_start ? 0x3ff0 : 0x2ff0;
+  // The PA uses only the page offset and parity; AGEN tracing still needs the full VA.
+  const Word upper=sizeof(launch_in.pbits.pissue.pdescriptor.pscalar)==8 ? UINT64_C(0xffffffc0abc00000) : 0xabc00000;
+  const Word base=upper+(odd_start ? 0x3ff0 : 0x2ff0);
   const Word first_page=odd_start ? 0x100060 : 0x60;
   const Word last_page=odd_start ? 0x90 : 0x100090;
   const Word addresses[]={first_page*4096+0xff0, last_page*4096};
