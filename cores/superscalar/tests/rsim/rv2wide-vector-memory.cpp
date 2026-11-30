@@ -171,7 +171,7 @@ int main() {
     }
 
     initialize();
-    // Subword lookup and delayed responses both extract the retained byte offset.
+    // Speculative lookup returns a word; the committed memory responder formats the byte.
     precise_wb();
     CHECK(outcome_valid && feedback.pdisposition == 0 && !feedback.pslow);
     CHECK(feedback.pdata == ((raw >> 8) & 255) && feedback.ppc == 0x4000);
@@ -183,7 +183,7 @@ int main() {
     step();
     address = 0x2000;
     response_valid = 1;
-    response_data = raw;
+    response_data = (raw >> 8) & 255;
     completion_ready = 0;
     eval();
     CHECK(completion_valid && !response_ready && completed.pdata == ((raw >> 8) & 255));
@@ -347,7 +347,7 @@ int main() {
       launch();
       step(2);
       response_valid = 1;
-      response_data = raw;
+      response_data = (raw >> 8) & 255;
       eval();
       CHECK(committed && store_completed_valid && store_completed_tag == 1);
       CHECK(completion_valid && completed.ptag == 0 && !response_ready);
@@ -376,7 +376,7 @@ int main() {
       step();
       request_ready = 0;
       response_valid = 1;
-      response_data = raw;
+      response_data = (raw >> 8) & 255;
       eval();
       CHECK(requested && request_address == 0x9002 && !feedback_valid);
       CHECK(completion_valid && completed.ptag == 0 && !response_ready);
@@ -392,7 +392,7 @@ int main() {
       step(2);
       CHECK(!requested && !idle);
       response_valid = 1;
-      response_data = raw;
+      response_data = (raw >> 16) & 255;
       eval();
       CHECK(completion_valid && completed.ptag == 1 && completed.pdata == ((raw >> 16) & 255));
       step();

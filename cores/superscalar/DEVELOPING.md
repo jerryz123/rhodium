@@ -145,8 +145,9 @@ pipeline lane identity and check write-port exclusion at actual WB.
 
 `SuperscalarResult.branch` groups comparison, recovery, and training state. FP
 requests associated with a fetched instruction carry only `SuperscalarFpSchedule`;
-attach the complete `SuperscalarFpOwner` at EX launch, WB authorization, or
-delayed-memory allocation. Do not store a duplicate fetched instruction in the request tag.
+attach the complete `SuperscalarFpOwner` at EX launch or WB authorization.
+Delayed FP loads carry only the destination register and precision through memory;
+the return path uses those fields to box and write the result.
 These are ownership boundaries, not extra pipeline stages or latency assumptions.
 
 EX, MEM, and WB each store one selected FP request for the group, not one per
@@ -479,7 +480,7 @@ WB authorization, and the two-port writeback policy stay local.
 | `fetch/instruction-assembler.rhdl` | Flow block storage, mixed-width parcel consumption, shared C expansion, and continuation faults |
 | `../common/fetch/memory.rhdl` | Shared fixed-cycle L1I/noncacheable outcomes, retained fetch replay, and cancellation |
 | `core.rhdl` | RR/EX/MEM/WB, forwarding, shared component/CSR instances, register state, precise traps |
-| `memory-completion.rhdl` | Four outstanding scalar credits and context-directed load formatting/writeback projection |
+| `memory-completion.rhdl` | Four outstanding scalar credits; destination-directed writeback and independent store ACKs |
 | `long-execution.rhdl` | EX multiply reservations and WB owner validation, retained divider ownership |
 | `memory/attachment.rhdl` | Physical permissions, shared L1D adaptation, and ordered IOMSHR/uncached routing |
 | `memory/translation.rhdl` | Combinational query/result contract, including known/fault provenance, probe contention, and held split masking |
@@ -551,11 +552,13 @@ outstanding. Gating only slow requests misses that race. Neither the core nor
 speculative flush cancels an accepted IO owner. The physical response paths are
 mutually ordered and merge using Flow arbitration, preserving returned context.
 
-Keep accepted ownership independent of speculative flush. Scalar requests carry
-their instruction/destination/format context through memory; a four-entry credit
-counter tracks capacity until response consumption. The completion projection
-uses the returned context and `LoadGen` for ordinary loads, passes architectural LR/AMO values and SC status
-unchanged, and backpressures at the common completion arbiter. Round-robin Flow
+Keep accepted ownership independent of speculative flush. Scalar requests carry a destination tag, not a completion-table index or
+instruction identity. A credit counter bounds committed requests to four until their replies transfer.
+The memory service formats committed loads (including uncached subwords); the CPU routes data to the
+named GPR or FPR, preserving FP boxing precision and atomic result/status. Store and block-zero
+ACKs release credit directly, without competing for register writeback. The observer matches data by
+register bank and destination and ACKs to the oldest accepted store. Speculative MEM hits still
+return aligned words formatted by the pipeline. Round-robin Flow
 arbitration merges variable load and divide results. When RR accepts a return
 that writes a GPR, it leaves the last issue slot vacant. The return then uses
 that slot's XLEN register in each stage: the first source operand in EX (also
@@ -1169,8 +1172,8 @@ This stronger ordering implements every aq/rl combination without separate
 acquire/release queues. The pending flag is not speculative flush state.
 Reservation and RMW behavior stay entirely in the shared L1D.
 
-The adapter sends ordinary loads/stores as raw aligned beats, but sends atomics
-with their exact address and natural width. Their virtual index must preserve
+The cached adapter sends aligned, lane-positioned plain stores. Loads and
+atomics keep their exact address and natural width. Their virtual index must preserve
 the same page offset as the physical request, including W at byte lane four.
 LR/AMO results are sign-normalized by L1D; SC status must not pass through
 LoadGen. Both speculative and authorized PMA checks reject non-atomic RAM and

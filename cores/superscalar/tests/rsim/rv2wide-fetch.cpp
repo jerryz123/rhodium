@@ -733,7 +733,7 @@ void retire(retirement_t got, int lane) {
       CHECK(got.pdata == value);
     registers[rd] = value;
   }
-  if (got.pdeferred) {
+  if (got.pdeferred && !scalar_store_ack(got.pfetched.pinstruction)) {
     expected = got;
     expected.pdata = value;
     completions.push_back(expected);
@@ -886,12 +886,11 @@ void observe() {
       index = -1;
       CHECK(!completions.empty());
       for (int i = 0; i < completions.size(); i++)
-        if (completions[i].pfetched.ppc == completed.pbits.pidentity.ppc)
-          index = i;
+        if (returned_owner(completed.pbits, completions[i])) { index = i; break; }
       CHECK(index >= 0);
       expected = completions[index];
       completions.erase(completions.begin() + index);
-      CHECK(same_completion_identity(completed.pbits.pidentity, expected.pfetched) &&
+      CHECK(returned_owner(completed.pbits, expected) &&
             completed.pbits.pwrite == expected.pwrite &&
             completed.pbits.prd == expected.prd);
       if (expected.pwrite) {

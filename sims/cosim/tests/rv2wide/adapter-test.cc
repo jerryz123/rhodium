@@ -6,9 +6,12 @@
 #include <iostream>
 #include <random>
 #include <sstream>
+#include <source_location>
 using namespace rhodium::cosim::observation;
 using namespace rhodium::cosim::rv2wide;
-void require(bool value) { if (!value) throw std::runtime_error("RV2Wide adapter test failed"); }
+void require(bool value, std::source_location where=std::source_location::current()) {
+  if (!value) throw std::runtime_error("RV2Wide adapter test failed at line "+std::to_string(where.line()));
+}
 struct Sample {
   std::array<LaneSample,4> lanes{};
   std::array<CompletionSample,4> completions{};
@@ -253,13 +256,28 @@ void epoch_and_drain() {
   c.reset(0,1,{0,0x8000,{3,false},64,0});
   s=Sample(); auto& store=s.retire(0,0x8000); store.memory=1; store.deferred=1; store.access=2; store.width=0; store.address=0x1000; store.store_data=0xab;
   s.physical.request_valid=1; s.physical.request_address=0x9000;
-  require(sample(c,binding,1,s,random).empty()); require(!c.drain());
-  s=Sample(); s.completions[0]={0,1,0x8000,0,0,0}; sample(c,binding,2,s,random);
-  for (Word cycle=3;cycle<5;++cycle) sample(c,binding,cycle,Sample(),random);
-  s=Sample(); s.completions[3]={3,1,0x8000,0,0,0};
-  auto returned=sample(c,binding,5,s,random);
+  require(sample(c,binding,1,s,random).empty());
+  // A younger load to a different line remains stalled for two samples, then
+  // transfers before the store ACK. Neither reply contains a PC.
+  s=Sample(); auto& load=s.retire(0,0x8004,7); load.memory=1; load.deferred=1;
+  load.access=1; load.width=3; load.address=0x2000;
+  s.physical.request_valid=1; s.physical.request_address=0xa000;
+  require(sample(c,binding,2,s,random).empty()); require(!c.drain());
+  for (Word cycle=3;cycle<5;++cycle) require(sample(c,binding,cycle,Sample(),random).empty());
+  s=Sample(); s.completions[0]={0,1,0,7,1,42}; require(sample(c,binding,5,s,random).empty());
+  s=Sample(); s.physical.store_ack=1;
+  auto returned=sample(c,binding,6,s,random);
   require(returned.size()==1 && returned[0].id.epoch==1 && returned[0].id.order==0);
-  require(std::get<MemoryEffect>(returned[0].effects.at({1,0})).write_data==0xab);
+  sample(c,binding,7,Sample(),random);
+  s=Sample(); s.completions[3]={3,1,0,7,1,42};
+  auto loaded=sample(c,binding,8,s,random);
+  require(loaded.size()==1 && loaded[0].id.order==1);
+  const auto& read=std::get<MemoryEffect>(loaded[0].effects.at({1,0}));
+  require(read.read_data==42 && read.physical_address==0xa000);
+  const auto& writeback=std::get<RegisterWrite>(loaded[0].effects.at({0,0}));
+  require(writeback.index==7 && writeback.value==42);
+  const auto& write=std::get<MemoryEffect>(returned[0].effects.at({1,0}));
+  require(returned[0].effects.size()==1 && write.physical_address==0x9000 && write.write_data==0xab);
   require(c.drain()); c.finish();
 }
 void fp_owners(unsigned seed, unsigned xlen, unsigned flen) {
@@ -336,8 +354,7 @@ void block_zero(bool fault) {
       if (fault) { s.boundary.trap=1; s.boundary.cause=15; s.boundary.epc=l.pc; s.boundary.tval=l.address; }
       else { l.deferred=1; s.physical.request_valid=1; s.physical.request_address=0x903f; }
     }
-    if (!fault && cycle==1) s.completions[0]={0,1,0x8000,0,0,0};
-    if (!fault && cycle==4) s.completions[3]={3,1,0x8000,0,0,0};
+    if (!fault && cycle==1) s.physical.store_ack=1;
     auto emitted=sample(c,binding,cycle,s,random);
     records.insert(records.end(),emitted.begin(),emitted.end());
   }

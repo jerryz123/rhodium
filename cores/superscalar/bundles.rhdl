@@ -754,27 +754,23 @@ bundle SuperscalarFetchRepair(xlen :: XLen):
 fun superscalar_history_after(history :: Bits(10), valid :: Bool, taken :: Bool) :~ Bits(10):
   mux(valid, history[0..9] ++ taken.as_bits(), history)
 
-/* Keeps only return routing, destination identity, and subword formatting until the beat arrives. */
-bundle SuperscalarLoadOwner(xlen :: XLen):
-  destination: SuperscalarFpOwner(xlen)
-  fp_load: Bool
-  write: Bool
+/* FP loads name the register and boxing precision directly. */
+bundle SuperscalarFpDestination():
+  rd: Bits(5)
   precision: FloatPrecision
-  access: CacheOperation
-  offset: Bits(alignment_bits(memory_word_bytes(xlen)))
-  width: MemoryWidth
-  unsigned: Bool
 
-/* Carries a vector response's slot and raw-word extraction geometry through memory. */
-bundle SuperscalarVectorMemoryOwner(xlen :: XLen, slots :: Pow2Int):
-  tag: Bits(index_width(slots))
-  offset: Bits(index_width(memory_word_bytes(xlen)))
-  width: MemoryWidth
+/* Atomics return integer data/status; ordered block-zero ACKs release the same interlock. */
+tagged_union SuperscalarMemoryDestination():
+  Integer(Bits(5))
+  Floating(SuperscalarFpDestination())
+  Atomic(Bits(5))
+  StoreAck
+  OrderedAck
 
 /* Distinguishes delayed scalar, vector, and locally retired management completions. */
 tagged_union SuperscalarMemoryContext(xlen :: XLen, slots :: Pow2Int):
-  Scalar(SuperscalarLoadOwner(xlen))
-  Vector(SuperscalarVectorMemoryOwner(xlen, slots))
+  Scalar(SuperscalarMemoryDestination())
+  Vector(Bits(index_width(slots)))
   Management
 
 /* Wraps an opaque completion context with the physical arbitration client's identity. */
@@ -783,8 +779,8 @@ bundle SuperscalarTransportContext(Context :: DataType, clients :: PosInt):
   context: Context
 
 /* Retains byte placement independently of the caller's opaque completion owner. */
-bundle SuperscalarUncachedContext(Context :: DataType):
-  offset: Bits(3)
+bundle SuperscalarUncachedContext(Context :: DataType, offset_bits :: PosInt = 3):
+  offset: Bits(offset_bits)
   context: Context
 
 /* Returns the MEM decision and raw aligned load beat; no allocation or mutation occurs here. */
@@ -802,8 +798,8 @@ expr.macro
 | 'SuperscalarPipelineAccess': 'fun (xlen :: XLen): SuperscalarPipelineAccess(xlen)'
 
 /* Authorizes slow transactions at WB. Admission resolves all synchronous faults;
-   accepted responses are successful and ordered: ordinary loads return raw aligned
-   beats, atomics return their architectural value/status, and stores return acknowledgements.
+   accepted loads return formatted data, atomics return their architectural value/status,
+   and stores return acknowledgements. A load may return before a disjoint older store ACK.
    A fault prevents request acceptance. Drained also covers committed hit stores;
    registered ordered_busy prevents younger memory effects, including earlier lookup hits.
    Reservation validity is live shared-cache state for WB wait-on-reservation.
@@ -842,6 +838,8 @@ bundle SuperscalarRetirement(xlen :: XLen, hypervisor :: Boolean):
 
 /* Reports the eventual result of an already authorized operation, not a second retirement. */
 bundle SuperscalarCompletion(xlen :: XLen):
+  // Memory identity lives in the passive observer, not the returned datapath.
+  memory: Bool
   identity: SuperscalarInstructionIdentity(xlen)
   rd: Bits(5)
   write: Bool
@@ -867,8 +865,8 @@ fun fetch_cursor_width(xlen :: XLen) :: PosInt:
 
 export:
   fetch_cursor_width
-  SuperscalarLoadOwner
-  SuperscalarVectorMemoryOwner
+  SuperscalarMemoryDestination
+  SuperscalarFpDestination
   SuperscalarMemoryContext
   SuperscalarTransportContext
   SuperscalarUncachedContext

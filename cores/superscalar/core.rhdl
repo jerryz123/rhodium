@@ -365,7 +365,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def Array(wb_ordinary_response, wb_management_return) = scalar_memory.response |> demux_flow(2, reply => reply.context.is(SuperscalarMemoryContext(xlen, vector_slots).Management))
   (wb_ordinary_response |> map_flow(reply):
     def returned :: MemoryResponse(Bits(xlen.width), SuperscalarMemoryContext(xlen, vector_slots)) = reply
-    returned.with_context(SuperscalarLoadOwner(xlen), returned.context.view(SuperscalarMemoryContext(xlen, vector_slots).Scalar).payload)
+    returned.with_context(SuperscalarMemoryDestination(), returned.context.view(SuperscalarMemoryContext(xlen, vector_slots).Scalar).payload)
   ) |> wb_memory_completion.response
   def wb_management_completed = wb_management_return |> to_valid()
   wb_memory_completion.fp_completed |> fp.load_return
@@ -396,6 +396,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def wb_gpr_return = Array(wb_completion, ex_multiply.completed) |> valid_arbiter()
   def wb_vector_return = vector.service.scalar_result |> filter_valid(result => result.address.any()) |> map_valid(result => SuperscalarCompletion(xlen)):
+    memory: Bool(#false)
     identity: wb_vector_scalar_owner
     rd: result.address
     write: result.address.any()
@@ -407,6 +408,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     wb_completion_count <== mux(rr_completion.valid, wb_completion_count + Bits(2)(1), wb_completion_count - Bits(2)(1))
 
   def wb_fp_return = wb_fp_late_gpr |> map_valid(result => SuperscalarCompletion(xlen)):
+    memory: Bool(#false)
     identity: result.tag.identity
     rd: result.tag.rd
     write: Bool(#true)
@@ -1729,21 +1731,21 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   wb_store.value <== wb_request_data
   wb_store.width <== wb_request_memory.width
   scalar_memory.request.valid <== (wb_slow & wb_memory_completion.available & !wb_memory_blocked) ||| (wb_management & wb_retained_ready)
-  def wb_memory_owner = SuperscalarLoadOwner(xlen):
-    destination: wb_fp_request.owner(wb_memory.fetched.identity(wb_memory_pc), wb_memory.rd)
-    fp_load: wb_memory.fp.valid & (wb_memory.fp.bits.registers.destination === FloatDestination.FloatingPoint)
-    write: wb_memory.write
+  def Dest = SuperscalarMemoryDestination()
+  def fp_destination = SuperscalarFpDestination():
+    rd: wb_memory.rd
     precision: wb_memory.fp.bits.execution.destination_precision
-    access: wb_memory.memory.access
-    offset: wb_memory.address_or_left[0..alignment_bits(memory_word_bytes(xlen))]
-    width: wb_memory.memory.width
-    unsigned: wb_memory.memory.unsigned
+  def wb_destination = priority_mux(~default: Dest.Integer(wb_memory.rd)):
+    wb_request_memory.access.is_store(): Dest.StoreAck()
+    wb_request_memory.access.is_cache_block_zero(): Dest.OrderedAck()
+    wb_request_memory.access.is_lr_sc_or_amo(): Dest.Atomic(wb_memory.rd)
+    wb_memory.fp.valid & (wb_memory.fp.bits.registers.destination === FloatDestination.FloatingPoint): Dest.Floating(fp_destination)
 
   scalar_memory.request.bits <== GuestMemoryReq(PhysicalMemoryReq(xlen, SuperscalarMemoryContext(xlen, vector_slots))):
     translation: wb_request_guest
     memory:
       PhysicalMemoryReq(xlen, SuperscalarMemoryContext(xlen, vector_slots)):
-        context: mux(wb_management, SuperscalarMemoryContext(xlen, vector_slots).Management(), SuperscalarMemoryContext(xlen, vector_slots).Scalar(wb_memory_owner))
+        context: mux(wb_management, SuperscalarMemoryContext(xlen, vector_slots).Management(), SuperscalarMemoryContext(xlen, vector_slots).Scalar(wb_destination))
         address: wb_request_address
         access: wb_request_memory.access
         atomic: wb_request_memory.atomic
@@ -1751,7 +1753,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
         data: mux(wb_request_memory.access.is_store(), wb_store.data, wb_request_data)
         locality: mux(wb_request_memory.access.is_load_or_store(), wb_memory_locality, RiscvMemoryLocality.Default)
         byte_mask: wb_store.mask.as_bits()
-        unsigned: !wb_request_memory.access.is_lr_sc_or_amo()
+        unsigned: wb_request_memory.unsigned & (wb_request_memory.access === CacheOperation.Load)
 
   scalar_pipeline.commit <== wb_store_hit & !wb_memory_blocked
   // The physical service's drain may depend on today's admission. Sample a
@@ -1818,6 +1820,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       signed_mode: control.signed_mode
 
     def owner = SuperscalarCompletion(xlen):
+      memory: Bool(#false)
       identity: operation.fetched.identity(wb_long_pc)
       rd: operation.rd
       write: operation.write
@@ -2296,9 +2299,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     "wb_multiply_accepted": wb_multiply_accepted,
     "fp_valid": fp.completion.valid,
     "fp_completion": fp.completion.bits,
+    "fp_delayed_load": wb_memory_completion.fp_completed.fire(),
     "fp_load_valid": fp.load_write.valid,
     "fp_load": fp.load_write.bits,
     "wb_boundary_instruction": wb_boundary_instruction,
+    "memory_store_ack": wb_memory_completion.store_ack.valid,
     "completion_fire": vec(wb_memory_completion.completed.fire(), ex_multiply.completed.valid, wb_divide.completed.fire(), completed.valid & !wb_vector_return.valid),
     "completion": vec(wb_memory_completion.completed.bits, ex_multiply.completed.bits, wb_divide.completed.bits, completed.bits)
   }, (if vector_enabled | {"csr": wb_csrs, "vector": vector, "lsu": memory_ports} | {"csr": wb_csrs}))

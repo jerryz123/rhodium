@@ -846,13 +846,13 @@ interlocked until their RF write edge.
 at WB, including PC, encoding, destination, write enable, and value. `issued`
 and `retired_count` report counts from zero through the selected issue width for the current edge.
 Outputs have no backpressure. `deferred` means a memory or multiply/divide operation was
-accepted at WB and its response will arrive on `completed`, rather than being
-reissued or retired again. For a deferred GPR result, `write` describes the eventual
-GPR write and retirement `data` is unspecified. The unbackpressured
-`completed: Valid(SuperscalarCompletion(xlen))` reports the compact identity (use `identity.address()` for the full PC),
-`identity.raw_instruction`, `rd`, `write`, and `data`. It is not another retirement;
-there is no `deferred` flag, fault record, or predictor checkpoint on this port.
-Store acknowledgements have `write` false. Non-writing data is unspecified on either interface.
+accepted at WB and will finish later without retiring again. For a deferred GPR
+result, `write` describes the eventual GPR write and retirement `data` is unspecified.
+The unbackpressured `completed: Valid(SuperscalarCompletion(xlen))` reports `rd`,
+`write`, and `data`. When `memory` is false it also supplies `identity.address()`
+and `identity.raw_instruction`; a memory return names only its destination.
+FP load results use the FP write port. Plain store ACKs do not appear on
+`completed`. Non-writing data is unspecified.
 
 ## Multiply and divide
 
@@ -1026,8 +1026,10 @@ non-speculative and resolves synchronous exceptions **before acceptance**:
 `fault.valid` supplies a Fault resolution, including its precise address, and
 the service must deassert request readiness. Otherwise a transfer irrevocably
 owns one successful response. Unaccepted offers are withdrawn and replayed.
-Ordinary loads return an aligned raw beat; LR/AMO return the normalized old
-value and SC returns status. Store response data is ignored.
+Ordinary loads return the addressed value, extended to XLEN according to the
+request. LR/AMO return the normalized old value and SC returns status. Plain
+store replies are acknowledgements; their data is ignored. A disjoint load may
+return ahead of an older store ACK.
 The service must preserve architectural memory ordering and prevent stale hit
 results from bypassing older overlapping writes, using forwarding or replay.
 Device accesses must use Slow, never a speculative hit.
@@ -1041,9 +1043,10 @@ integer instructions may continue. This signal must describe retained service
 state, not depend on the current request valid or pipeline commit.
 
 Four scalar transactions can await responses. A registered credit counter
-limits admission; the completion owner travels through memory instead of being
-duplicated in a parallel FIFO. Full capacity replays a new attempt before
-acceptance; it never cancels older requests. Accepted loads, including x0 loads, and store acknowledgements
+limits admission. Loads carry their GPR or FPR destination, not a PC,
+instruction, or completion-table index. Full capacity replays a new attempt
+before acceptance; it never cancels older requests. Accepted loads (including
+loads to x0) and store acknowledgements
 continue draining across younger branch/replay redirects. `memory.drained`
 must also include internally buffered committed hit stores.
 
@@ -1052,8 +1055,9 @@ The older prefix may still issue; the unconsumed last instruction stays
 in the window. The response follows an unflushable three-cycle Valid pipeline
 to the reserved last WB write port. Thus WB never needs to backpressure
 instructions, and a delayed response cannot collide with a previously issued
-last-slot write. Store acknowledgements and x0 loads do not reserve a write
-slot. LR/AMO/SC use the same reservation rules for their optional GPR result.
+last-slot write. Plain store and block-zero acknowledgements drain independently
+of both register-write ports. LR/AMO/SC use the same reservation rules for their
+optional GPR result.
 The scoreboard remains set until the actual WB write, and fault drain
 includes completions already in this pipeline.
 
@@ -1231,8 +1235,8 @@ fetch S0 → S1 → S2 → assembly packets → issue window → RR[0/1] → EX[
 ```
 
 This illustrates the current implementation. Packet ownership survives compacting,
-one/two-slot consumption, compressed assembly, and flush. Load owners survive in
-their queue, authorized multiplies retain their WB identity until the scheduled
+one/two-slot consumption, compressed assembly, and flush. Accepted loads carry
+their destination in memory, authorized multiplies retain their WB identity until the scheduled
 write, and divide owners remain with the shared divider until accepted completion.
 Scalar pipeline trace checkpoints end at architectural retirement. Later GPR
 writes still appear on the functional `completed` interface and passive cosim
@@ -1402,8 +1406,9 @@ attempt through the final outcome and report the faulting fragment address.
 Certified beats instead acknowledge durable capture, retain their physical
 request through cache retries, and complete through tagged responses. The
 sequencer may advance to a successor while older responses remain outstanding.
-Ordinary subword returns are extracted from raw XLEN words using the retained
-byte offset. Store-hit acknowledgements cannot backpressure a committed store.
+Speculative hits supply a raw XLEN word; committed subword requests return the
+already extracted element. Store-hit acknowledgements cannot backpressure a
+committed store.
 
 `outcome` reports fault certainty separately from `execution_done`; `active`
 includes retained LSU work. Pending-load/store summaries include queued

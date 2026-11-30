@@ -26,6 +26,7 @@ bundle SuperscalarMultiplyWriteback(xlen :: XLen):
   /* Attaches the surviving destination to the selected architectural product. */
   method completion(owner, result :: Bits(xlen.width)) :: SuperscalarCompletion(xlen):
     SuperscalarCompletion(xlen):
+      memory: Bool(#false)
       identity: owner.identity
       rd: owner.rd
       write: Bool(#true)
@@ -180,6 +181,7 @@ sync_circuit SuperscalarDivide(xlen :: XLen = XLen.X64, ~vector_slots: slots :: 
     def identity :: SuperscalarInstructionIdentity(xlen) = owner.identity
     def result = integer_divide_result(xlen, response.value, owner.control.remainder, owner.control.word_result)
     SuperscalarCompletion(xlen):
+      memory: Bool(#false)
       identity: identity
       rd: owner.rd
       write: owner.write

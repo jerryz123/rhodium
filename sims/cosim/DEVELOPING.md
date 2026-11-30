@@ -167,8 +167,10 @@ never at speculative EX multiply launch. It assigns up to three slots in age ord
 retains a split owner through its final retirement/trap, including completed
 store prefixes. Each cycle reports three slot callbacks (the third is inactive
 for RV2Wide) and a separate boundary instruction at callback index three.
-Three native service FIFOs correspond to accepted memory,
-WB-authorized multiply, and divide. Variable-return arbitration schedules load
+Native bookkeeping matches delayed scalar reads by register bank and destination
+(oldest first for a repeated destination, including x0). A separate ordered store queue
+seals each plain-store or block-zero effect on ACK, independently of register writeback.
+Multiply and divide retain their own ordered owners. Variable-return arbitration schedules load
 and divide owners through three feed-forward stages; multiply writes directly
 on its authorized WB+1 edge. The `rv2wide` source contract consumes
 grouped branch payloads, compact FP scheduling tags, and vector admission/

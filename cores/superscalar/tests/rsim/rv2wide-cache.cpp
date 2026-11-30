@@ -313,7 +313,7 @@ void check_retirement(retirement_t got) {
       CHECK(got.pdata == value);
     registers[rd] = value;
   }
-  if (got.pdeferred) {
+  if (got.pdeferred && !scalar_store_ack(got.pfetched.pinstruction)) {
     expected = got;
     expected.pdata = value;
     completion_queue.push_back(expected);
@@ -607,19 +607,19 @@ void observe() {
       retirement_t expected;
       CHECK(completion_queue.size() > 0);
       expected = completion_queue.take();
-      CHECK(same_completion_identity(completed_out.pbits.pidentity, expected.pfetched) &&
+      CHECK(returned_owner(completed_out.pbits, expected) &&
             completed_out.pbits.prd == expected.prd &&
             completed_out.pbits.pwrite == expected.pwrite);
       if (expected.pwrite) {
         CHECK(completed_out.pbits.pdata == expected.pdata);
       }
       if (check_maintenance_completion &&
-          completed_out.pbits.pidentity.ppc == maintenance_load_pc) {
+          expected.pfetched.ppc == maintenance_load_pc) {
         CHECK(reads == after_maintenance_reads + after_maintenance_misses);
         check_maintenance_completion = 0;
       }
       completions++;
-      if (completed_out.pbits.pidentity.ppc == ((probe_lr_pc)&low_mask(64)))
+      if (expected.pfetched.ppc == ((probe_lr_pc)&low_mask(64)))
         defer(probe_pending, 1);
     }
     if (redirect_out.pvalid) {

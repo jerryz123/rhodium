@@ -278,6 +278,7 @@ rv3wide-issue-rv32	cores-components	cores/rv3wide/tests/issue-fixture.rhdl	rv32_
 superscalar-multiply-owner	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-core-fp-late.rhm	multiply_program	cores/superscalar/tests/rsim/multiply-owner.cpp	multiply_target
 rv2wide-core-vector	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-core-vector.rhm	program	cores/superscalar/tests/rsim/rv2wide-core-vector.cpp	target	rheg/runtime/rheg.cc
 rv2wide-core-vector-rv32	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-core-vector.rhm	rv32_program	cores/superscalar/tests/rsim/rv2wide-core-vector.cpp	target	rheg/runtime/rheg.cc
+superscalar-memory-completion	cores-components	cores/superscalar/tests/rsim/emit-memory-completion.rhdl	program	cores/superscalar/tests/rsim/memory-completion.cpp
 superscalar-memory-ports	cores-components	cores/superscalar/tests/rsim/emit-memory-ports.rhm	program	cores/superscalar/tests/rsim/memory-ports.cpp
 rv2wide-vector-memory	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-vector-memory.rhm	program	cores/superscalar/tests/rsim/rv2wide-vector-memory.cpp
 rv2wide-vector-memory-rv32	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-vector-memory-rv32.rhm	program	cores/superscalar/tests/rsim/rv2wide-vector-memory.cpp

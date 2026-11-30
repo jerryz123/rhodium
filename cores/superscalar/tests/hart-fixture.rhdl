@@ -41,6 +41,7 @@ sync_circuit HartFixture(target :: CircuitDefinition, config :: RiscvHartCHIConf
 
   def completion :: SuperscalarCompletion(xlen) = hart.completed.bits
   (hart.completed |> map_valid(_token => SuperscalarCompletion(xlen)):
+    memory: completion.memory
     identity: SuperscalarInstructionIdentity.create(xlen, completion.identity.address(), completion.identity.raw_instruction)
     rd: completion.rd
     write: completion.write

@@ -43,7 +43,7 @@ dpi_import procedure rhodium_rv2wide_completion(instance: Bits(64), index: Bits(
 dpi_import procedure rhodium_rv2wide_physical(
   instance: Bits(64), request_valid: Bits(64), request_address: Bits(64), pipeline_valid: Bits(64), pipeline_address: Bits(64),
   fragment_valid: Bits(64), fragment_address: Bits(64), fragment_virtual: Bits(64), fragment_mask: Bits(64), fragment_data: Bits(64),
-  fragment_response: Bits(64), fragment_response_data: Bits(64)
+  fragment_response: Bits(64), fragment_response_data: Bits(64), store_ack: Bits(64)
 )
 
 /* Compiles width-derived capture for the shared superscalar observation contract. */
@@ -128,12 +128,12 @@ sync_circuit SuperscalarCosimObserver(profile :: SuperscalarPipelineConfig, tap_
 
   for (index in 0..4):
     def result :: SuperscalarCompletion(xlen) = completions[index]
-    rhodium_rv2wide_completion.call(instance_id, Bits(64)(index), lane(completion_valid[index].as_bits()), lane(result.identity.address()), lane(result.rd), lane(result.write.as_bits()), lane(result.data), ~enable: active)
+    rhodium_rv2wide_completion.call(instance_id, Bits(64)(index), lane(completion_valid[index].as_bits()), lane(mux(result.memory, Bits(xlen.width)(0), result.identity.address())), lane(result.rd), lane(result.write.as_bits()), lane(result.data), ~enable: active)
 
   def fp_result :: FpExecutionResult(xlen, fp_transport_profile(xlen), SuperscalarFpOwner(xlen)) = taps["fp_completion"]
   def fp_load :: SuperscalarFpLoad(xlen) = taps["fp_load"]
   rhodium_rv2wide_fp.call(instance_id, Bits(64)(0), tap_lane("fp_valid"), lane(fp_result.tag.identity.address()), lane(fp_result.tag.rd), lane(fp_result.tag.destination.as_bits()), lane(fp_result.value), lane(fp_result.exception_flags_valid.as_bits()), lane(fp_result.exception_flags), Bits(64)(floating_point_register_width(fp_transport_profile(xlen))), ~enable: active)
-  rhodium_rv2wide_fp.call(instance_id, Bits(64)(1), tap_lane("fp_load_valid"), lane(fp_load.owner.identity.address()), lane(fp_load.owner.rd), Bits(64)(2), lane(fp_load_value(fp_transport_profile(xlen), fp_load.precision, fp_load.data)), Bits(64)(0), Bits(64)(0), Bits(64)(floating_point_register_width(fp_transport_profile(xlen))), ~enable: active)
+  rhodium_rv2wide_fp.call(instance_id, Bits(64)(1), tap_lane("fp_load_valid"), lane(mux(taps["fp_delayed_load"], Bits(xlen.width)(0), fp_load.owner.identity.address())), lane(fp_load.owner.rd), Bits(64)(2), lane(fp_load_value(fp_transport_profile(xlen), fp_load.precision, fp_load.data)), Bits(64)(0), Bits(64)(0), Bits(64)(floating_point_register_width(fp_transport_profile(xlen))), ~enable: active)
   def vector_request :: Bool = if vectors | taps["lsu_request_vector"] | Bool(#false)
   def vector_pipeline :: Bool = if vectors | taps["lsu_pipeline_vector"] | Bool(#false)
   def vector_split :: Bool = if vectors | taps["lsu_split_vector"] | Bool(#false)
@@ -141,7 +141,7 @@ sync_circuit SuperscalarCosimObserver(profile :: SuperscalarPipelineConfig, tap_
     instance_id, mmu_lane("mmu_request_valid") & lane((!vector_request).as_bits()), mmu_lane("mmu_request_address"),
     mmu_lane("mmu_pipeline_valid") & lane((!vector_pipeline).as_bits()), mmu_lane("mmu_pipeline_address"),
     mmu_lane("mmu_fragment_valid") & lane((!vector_split).as_bits()), mmu_lane("mmu_fragment_address"), mmu_lane("mmu_fragment_virtual"), mmu_lane("mmu_fragment_mask"), mmu_lane("mmu_fragment_data"),
-    mmu_lane("mmu_fragment_response") & lane((!vector_split).as_bits()), mmu_lane("mmu_fragment_response_data"), ~enable: active
+    mmu_lane("mmu_fragment_response") & lane((!vector_split).as_bits()), mmu_lane("mmu_fragment_response_data"), tap_lane("memory_store_ack"), ~enable: active
   )
 
   /* Supplies configured queue depth and physical provenance to the shared vector observer. */

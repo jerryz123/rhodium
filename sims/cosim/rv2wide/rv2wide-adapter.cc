@@ -115,7 +115,7 @@ void HartAdapter::resolve(Collector& c, Word instance, Hart& h, const Frame& f) 
   if (variable_due) {
     require(wb.valid && !multiply.valid, "variable WB completion lost its reserved write cycle");
     const auto returned = h.returns.front(); h.returns.pop_front();
-    require(wb.pc == returned.value.pc && wb.rd == returned.value.rd && wb.write == returned.value.write && wb.data == returned.value.data,
+    require((returned.owner.lane.memory || wb.pc == returned.value.pc) && wb.rd == returned.value.rd && wb.write == returned.value.write && wb.data == returned.value.data,
             "WB completion changed in the feed-forward pipeline");
     gpr(c,instance,returned.owner.id,wb.write,wb.rd,wb.data);
   } else if (wb.valid) {
@@ -124,21 +124,43 @@ void HartAdapter::resolve(Collector& c, Word instance, Hart& h, const Frame& f) 
     require(matches_fp != matches_multiply, "fixed WB completion has no unique direct source");
   }
   require(h.returns.empty() || h.returns.front().due > h.cycle, "missing scheduled WB completion");
+  auto take_load = [&](bool floating, Word rd) {
+    const auto it = std::find_if(h.loads.begin(),h.loads.end(),[&](const Owner& owner) {
+      return (owner.lane.fp == 2) == floating && owner.lane.rd == rd;
+    });
+    require(it != h.loads.end(), "unowned memory destination");
+    auto owner = *it;
+    h.loads.erase(it);
+    return owner;
+  };
+  if (p.store_ack) {
+    require(!h.stores.empty(), "unowned scalar store ACK");
+    const auto owner = h.stores.front(); h.stores.pop_front();
+    memory(c,instance,owner,0,false);
+    gpr(c,instance,owner.id,false,0,0);
+  }
   unsigned selected = 0;
   for (unsigned service = 0; service < 3; ++service) {
     const auto& value = *f.completions[service];
     if (!value.valid) continue;
     if (service != 1) require(++selected == 1, "variable completion arbiter has no unique source");
-    require(!h.services[service].empty(), "service completion has no owner");
-    const auto owner = h.services[service].front(); h.services[service].pop_front();
-    require(value.pc == owner.lane.pc && value.rd == owner.lane.rd && value.write == owner.lane.write, "deferred owner mismatch");
+    Owner owner;
+    if (service == 0) {
+      owner = take_load(false,value.rd);
+      require(owner.lane.fp != 2, "FP load returned on integer port");
+    } else {
+      auto& queue = h.arithmetic[service-1];
+      require(!queue.empty(), "service completion has no owner");
+      owner = queue.front(); queue.pop_front();
+    }
+    require((service == 0 || value.pc == owner.lane.pc) && value.rd == owner.lane.rd && value.write == owner.lane.write, "deferred owner mismatch");
     if (service == 0) memory(c,instance,owner,value.data,false);
     if (service == 1) {
       require(owner.due == h.cycle && wb.valid, "multiply missed its fixed RF write cycle");
       gpr(c,instance,owner.id,value.write,value.rd,value.data);
     } else h.returns.push_back({owner,value,h.cycle+3});
   }
-  require(h.services[1].empty() || h.services[1].front().due > h.cycle, "missing scheduled multiply completion");
+  require(h.arithmetic[0].empty() || h.arithmetic[0].front().due > h.cycle, "missing scheduled multiply completion");
 
   if (p.fragment_valid) {
     require(h.split && h.fragments.size() < 2 && (h.fragments.empty() || h.fragments.back().response), "unowned or overlapping split fragment");
@@ -182,13 +204,16 @@ void HartAdapter::resolve(Collector& c, Word instance, Hart& h, const Frame& f) 
       c.seal(instance,owner.id,1,0);
       h.fp.push_back({owner,h.cycle+lane.fp_delay,lane.fp_delay==UINT64_MAX});
     } else if (lane.deferred) {
-      require(!split && lane.service < 3 && h.services[lane.service].size() < 64, "invalid deferred admission");
+      require(!split && lane.service < 3, "invalid deferred admission");
       owner.physical = lane.service == 0 && p.request_valid;
       owner.address = p.request_address;
       if (lane.memory) require(owner.physical, "accepted memory has no physical address");
       else c.seal(instance,owner.id,1,0);
       if (lane.service == 1) owner.due = h.cycle + 1;
-      h.services[lane.service].push_back(owner);
+      if (lane.service == 0) {
+        const bool ack = lane.access == 2 || lane.access == 6;
+        (ack ? h.stores : h.loads).push_back(owner);
+      } else h.arithmetic[lane.service-1].push_back(owner);
     } else {
       if (lane.fp == 2) inline_fp_load = owner;
       else gpr(c,instance,owner.id,lane.write,lane.rd,lane.data);
@@ -201,11 +226,12 @@ void HartAdapter::resolve(Collector& c, Word instance, Hart& h, const Frame& f) 
     }
   }
   // Fixed owners are selected by their booked return cycle, not PC matching or callback order.
-  // Variable arithmetic has one active owner; load ordering remains the memory-owner FIFO.
+  // Deferred loads are matched by register bank and destination.
   for (unsigned index=0; index<2; ++index) {
     const auto value = f.fp[index].value_or(FpSample{});
     if (!value.valid) continue;
     Owner owner{};
+    const bool delayed_load = index == 1 && !inline_fp_load;
     if (index == 0) {
       auto found=std::find_if(h.fp.begin(),h.fp.end(),[&](const FpOwner& candidate) {
         return candidate.variable ? candidate.owner.lane.rd==value.rd && candidate.owner.lane.fp_destination==value.destination :
@@ -216,11 +242,11 @@ void HartAdapter::resolve(Collector& c, Word instance, Hart& h, const Frame& f) 
     } else if (inline_fp_load) {
       owner=*inline_fp_load; inline_fp_load.reset();
     } else {
-      require(!h.services[0].empty() && h.services[0].front().lane.fp==2,"FP load has no memory owner");
-      owner=h.services[0].front(); h.services[0].pop_front();
+      owner=take_load(true,value.rd);
+      require(owner.lane.fp==2,"FP load has no FP memory owner");
       memory(c,instance,owner,value.value,false);
     }
-    require(owner.lane.pc==value.pc && owner.lane.rd==value.rd && owner.lane.fp_destination==value.destination,"FP completion owner mismatch");
+    require((delayed_load || owner.lane.pc==value.pc) && owner.lane.rd==value.rd && owner.lane.fp_destination==value.destination,"FP completion owner mismatch");
     Word effects=0;
     if (value.destination==2 || (value.destination==1 && value.rd)) {
       require(value.flen==32 || value.flen==64, "invalid FP register width");
@@ -286,8 +312,8 @@ extern "C" void rhodium_rv2wide_completion(std::int64_t instance, std::int64_t i
     adapter.capture(c.sample(),Word(instance),c.epoch(Word(instance)),CompletionSample{Word(index),Word(valid),Word(pc),Word(rd),Word(write),Word(data)});
   });
 }
-extern "C" void rhodium_rv2wide_physical(std::int64_t instance, std::int64_t request_valid, std::int64_t request_address, std::int64_t pipeline_valid, std::int64_t pipeline_address, std::int64_t fragment_valid, std::int64_t fragment_address, std::int64_t fragment_virtual, std::int64_t fragment_mask, std::int64_t fragment_data, std::int64_t fragment_response, std::int64_t fragment_response_data) noexcept {
+extern "C" void rhodium_rv2wide_physical(std::int64_t instance, std::int64_t request_valid, std::int64_t request_address, std::int64_t pipeline_valid, std::int64_t pipeline_address, std::int64_t fragment_valid, std::int64_t fragment_address, std::int64_t fragment_virtual, std::int64_t fragment_mask, std::int64_t fragment_data, std::int64_t fragment_response, std::int64_t fragment_response_data, std::int64_t store_ack) noexcept {
   dpi_receive_adapter<HartAdapter>([&](HartAdapter& adapter, Collector& c) {
-    adapter.capture(c.sample(),Word(instance),c.epoch(Word(instance)),PhysicalSample{Word(request_valid),Word(request_address),Word(pipeline_valid),Word(pipeline_address),Word(fragment_valid),Word(fragment_address),Word(fragment_virtual),Word(fragment_mask),Word(fragment_data),Word(fragment_response),Word(fragment_response_data)});
+    adapter.capture(c.sample(),Word(instance),c.epoch(Word(instance)),PhysicalSample{Word(request_valid),Word(request_address),Word(pipeline_valid),Word(pipeline_address),Word(fragment_valid),Word(fragment_address),Word(fragment_virtual),Word(fragment_mask),Word(fragment_data),Word(fragment_response),Word(fragment_response_data),Word(store_ack)});
   });
 }

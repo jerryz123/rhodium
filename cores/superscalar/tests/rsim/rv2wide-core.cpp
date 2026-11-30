@@ -256,8 +256,7 @@ template <class T> void check_request(const T &actual) {
   CHECK(actual.paddress == want.paddress && actual.paccess == want.paccess &&
         actual.pwidth == want.pwidth && actual.plocality == want.plocality &&
         (want.paccess >= 6 || actual.pbyte_umask == want.pbyte_umask));
-  if (want.paccess == 1 || want.paccess == 3)
-    CHECK(actual.punsigned == (want.paccess == 1));  // Raw load beat or architectural LR value.
+  if (want.paccess == 3) CHECK(!actual.punsigned);
   if (want.paccess == 6)
     for (int b = 0; b < 64; b++)
       defer(memory_bytes[int(actual.paddress & ~UINT64_C(0x3f)) + b], 0);
@@ -5456,6 +5455,12 @@ void observe() {
                                            0, (2) - (0) + 1)));
           beat = sign_extend(beat, 32);
         }
+        const auto& req = memory_out.prequest.pbits.pmemory;
+        if (req.paccess == 1) {
+          unsigned width = 8u << req.pwidth;
+          beat = (beat >> (8 * (req.paddress & 7))) & low_mask(width);
+          if (!req.punsigned && width < 64) beat = sign_extend(beat,width);
+        }
         defer(response_data[response_write], beat);
         defer(response_context[response_write], memory_out.prequest.pbits.pmemory.pcontext);
         defer(response_management[response_write],
@@ -5682,7 +5687,7 @@ void observe() {
           CHECK(same_instruction(retired(lane).pbits.pfetched, want.pfetched) &&
                 retired(lane).pbits.pwrite == want.pwrite);
           if (retired(lane).pbits.pdeferred) {
-            expected_completions.push_back(want);
+            if (!scalar_store_ack(want.pfetched.pinstruction)) expected_completions.push_back(want);
             if (((sv_slice(want.pfetched.pinstruction, 0, (6) - (0) + 1) ==
                       UINT64_C(0x33) ||
                   sv_slice(want.pfetched.pinstruction, 0, (6) - (0) + 1) ==
@@ -5731,14 +5736,14 @@ void observe() {
       if (completed_out.pvalid) {
         retirement_t want;
         int index;
-        if (completion_pc(completed_out.pbits.pidentity.ppc, 39) >= UINT64_C(0xac08) &&
+        if (!completed_out.pbits.pmemory && completion_pc(completed_out.pbits.pidentity.ppc, 39) >= UINT64_C(0xac08) &&
             completion_pc(completed_out.pbits.pidentity.ppc, 39) < UINT64_C(0xac48)) {
           if (multiply_stream_count != 0)
             CHECK(cycles == multiply_stream_cycle + 1);
           multiply_stream_cycle = cycles;
           multiply_stream_count++;
         }
-        if (multiply_authorized_cycle.contains(
+        if (!completed_out.pbits.pmemory && multiply_authorized_cycle.contains(
                 completion_pc(completed_out.pbits.pidentity.ppc, 39))) {
           CHECK(cycles ==
                 multiply_authorized_cycle[completion_pc(completed_out.pbits.pidentity.ppc, 39)] +
@@ -5748,13 +5753,11 @@ void observe() {
         index = -1;
         CHECK(expected_completions.size() > 0);
         for (unsigned i = 0; i < expected_completions.size(); ++i)
-          if (expected_completions[i].pfetched.ppc ==
-              completion_pc(completed_out.pbits.pidentity.ppc, 39))
-            index = i;
+          if (returned_owner(completed_out.pbits, expected_completions[i], 39)) { index = i; break; }
         CHECK(index >= 0);
         want = expected_completions[index];
         expected_completions.erase(expected_completions.begin() + index);
-        CHECK(same_completion_identity(completed_out.pbits.pidentity, want.pfetched, 39) &&
+        CHECK(returned_owner(completed_out.pbits, want, 39) &&
               completed_out.pbits.pwrite == want.pwrite );
         if (want.pwrite)
           CHECK(completed_out.pbits.prd == want.prd &&

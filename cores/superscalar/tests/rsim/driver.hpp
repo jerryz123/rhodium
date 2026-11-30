@@ -144,6 +144,17 @@ template <class I, class T> bool same_completion_identity(const I &id, const T &
   return completion_pc(id.ppc, width) == fetched.ppc && id.praw_uinstruction == fetched.praw_uinstruction;
 }
 
+inline bool scalar_store_ack(std::uint32_t insn) {
+  return (insn & 127) == 0x23 || (insn & 127) == 0x27 ||
+         (insn & 0xfff07fff) == 0x0040200f ||
+         (insn & 0xf2007fff) == 0x62004073; // HSV
+}
+template <class C, class T> bool returned_owner(const C& result, const T& owner, unsigned width = 64) {
+  if (!result.pmemory) return same_completion_identity(result.pidentity, owner.pfetched, width);
+  const unsigned insn = owner.pfetched.pinstruction, op = insn & 127;
+  const bool read = op == 3 || op == 0x2f || (op == 0x73 && (insn >> 28) == 6 && ((insn >> 12) & 7) == 4);
+  return read && !scalar_store_ack(insn) && owner.prd == result.prd && owner.pwrite == result.pwrite;
+}
 template <class T> bool same_instruction(const T &x, const T &y) {
   return x.ppc == y.ppc && x.pinstruction == y.pinstruction &&
          x.praw_uinstruction == y.praw_uinstruction &&

@@ -1,0 +1,35 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import:
+  "../../memory-completion.rhdl".SuperscalarMemoryCompletion
+  "../../bundles.rhdl".SuperscalarMemoryDestination
+  lib("flow/main.rhdl") open
+
+sync_circuit DestinationFixture():
+  input(admit, returning, store, atomic, write_ready): Bool
+  input rd: Bits(5)
+  input data: Bits(64)
+  output(pending, drained, response_ready, write_valid, ack, ordered): Bool
+  output destination: Bits(5)
+  output result: Bits(64)
+  inst dut(SuperscalarMemoryCompletion())
+  def Dest = SuperscalarMemoryDestination()
+  dut.allocate.valid <== admit
+  dut.response.valid <== returning
+  dut.response.bits.data <== data
+  dut.response.bits.context <== priority_mux(~default: Dest.Integer(rd)):
+    store: Dest.StoreAck()
+    atomic: Dest.Atomic(rd)
+  dut.completed.ready <== write_ready
+  dut.fp_completed.ready <== Bool(#false)
+  pending <== dut.pending
+  drained <== dut.drained
+  response_ready <== dut.response.ready
+  write_valid <== dut.completed.valid
+  destination <== dut.completed.bits.rd
+  result <== dut.completed.bits.data
+  ack <== dut.store_ack.valid
+  ordered <== dut.ordered_completed.valid
+
+def program = elaborate(DestinationFixture())
+export program

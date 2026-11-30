@@ -1,24 +1,25 @@
 #lang rhodium
-/* Formats context-bearing scalar memory returns and accounts for four committed completions. */
+/* Routes formatted memory results to committed scalar destinations and drains store acknowledgements. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
   "bundles.rhdl" open
-  lib("cores/common/load-store.rhdl") open
-  lib("cores/common/cache/operation.rhdl") open
+  lib("cores/common/fp/types.rhdl").FloatDestination
   lib("riscv/isa/xlen.rhm") open
   lib("flow/main.rhdl") open
 
-/* Reserves four outstanding completions without duplicating owners retained by memory.
-   Returned context selects formatting and destination; speculative flush cannot cancel credits. */
+/* Return tags are self-describing. Only result-bearing replies arbitrate for RF writeback;
+   ACKs drain even when both write ports are blocked. No speculative flush cancels a credit. */
 sync_circuit SuperscalarMemoryCompletion(xlen :: XLen = XLen.X64):
+  def Dest = SuperscalarMemoryDestination()
   interface allocate(Pulse(), ~role: consumer)
-  interface response(Decoupled(MemoryResponse(Bits(xlen.width), SuperscalarLoadOwner(xlen))), ~role: consumer)
+  interface response(Decoupled(MemoryResponse(Bits(xlen.width), Dest)), ~role: consumer)
   interface completed(Decoupled(SuperscalarCompletion(xlen)), ~role: producer)
   interface fp_completed(Decoupled(SuperscalarFpLoad(xlen)), ~role: producer)
   output available: Bool
   output pending: Bool
   output drained: Bool
+  interface store_ack(Pulse(), ~role: producer)
   interface ordered_completed(Pulse(), ~role: producer)
 
   inst outstanding(CreditCounter(4))
@@ -26,28 +27,35 @@ sync_circuit SuperscalarMemoryCompletion(xlen :: XLen = XLen.X64):
   available <== !outstanding.full
   pending <== !outstanding.empty
   drained <== outstanding.empty & !allocate.valid
-  def owner :: SuperscalarLoadOwner(xlen) = response.bits.context
-  inst load(LoadGen(xlen, memory_word_bytes(xlen)))
-  load.address <== owner.offset.zext(xlen.width)
-  load.width <== owner.width
-  load.unsigned_load <== owner.unsigned
-  load.data <== response.bits.data
-  def Array(integer_return, fp_return) = response |> gate_flow(!outstanding.empty) |> demux_flow(2, beat => beat.context.fp_load)
+  def dest = response.bits.context
+  def ack = dest.is(Dest.StoreAck) ||| dest.is(Dest.OrderedAck)
+  def Array(results, acks) = response |> gate_flow(!outstanding.empty) |> demux_flow(2, _beat => ack)
+  acks.ready <== Bool(#true)
+  store_ack.valid <== acks.fire()
+  def Array(integer_return, fp_return) = results |> demux_flow(2, beat => beat.context.is(Dest.Floating))
+  def target = dest.view(Dest.Floating).payload
   (fp_return |> map_flow(beat => SuperscalarFpLoad(xlen)):
-    owner: beat.context.destination
-    precision: beat.context.precision
-    data: load.value.zext(64)
+    owner:
+      SuperscalarFpOwner(xlen):
+        identity: dont_care(SuperscalarInstructionIdentity(xlen))
+        lane: dont_care(Bits(2))
+        rd: target.rd
+        destination: FloatDestination.FloatingPoint
+        speculative: Bool(#false)
+        direct: Bool(#false)
+    precision: target.precision
+    data: beat.data.zext(64)
   ) |> fp_completed
-
-  def completion = integer_return |> map_flow(beat => SuperscalarCompletion(xlen)):
-    identity: beat.context.destination.identity
-    rd: beat.context.destination.rd
-    write: beat.context.write
-    data: mux(beat.context.access === CacheOperation.Load, load.value, beat.data)
-
-  completion |> completed
+  def rd = mux(dest.is(Dest.Atomic), dest.view(Dest.Atomic).payload, dest.view(Dest.Integer).payload)
+  (integer_return |> map_flow(beat => SuperscalarCompletion(xlen)):
+    memory: Bool(#true)
+    identity: dont_care(SuperscalarInstructionIdentity(xlen))
+    rd: rd
+    write: rd.any()
+    data: beat.data
+  ) |> completed
   outstanding.decrement <== response.fire()
-  ordered_completed.valid <== response.fire() & !owner.access.is_load_or_store()
+  ordered_completed.valid <== response.fire() & (dest.is(Dest.Atomic) ||| dest.is(Dest.OrderedAck))
 
 export:
   SuperscalarMemoryCompletion

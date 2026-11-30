@@ -13,6 +13,7 @@ std::uint8_t backing[131072];
 std::uint32_t expected[131072];
 bool expected_write[131072];
 bool seen[131072];
+std::array<std::deque<std::uint32_t>,32> load_pcs;
 int pc = UINT64_C(1024), cycles = 0, commits = 0, dual = 0, faults = 0,
     completed_count = 0;
 int ireads = 0, dreads = 0, ureads = 0, uwrites = 0;
@@ -179,9 +180,17 @@ void observe() {
         commits++;
         const auto &result = retired(lane).pbits;
         check_result(result, result.pfetched.ppc, result.pdeferred);
+        const auto opcode = result.pfetched.pinstruction & 127;
+        if (result.pdeferred && (opcode == 0x03 || opcode == 0x2f))
+          load_pcs[result.prd].push_back(result.pfetched.ppc);
       }
     if (completed.pvalid) {
-      check_result(completed.pbits, completed.pbits.pidentity.ppc, false);
+      auto address = completed.pbits.pidentity.ppc;
+      if (completed.pbits.pmemory) {
+        auto& queue=load_pcs[completed.pbits.prd];
+        CHECK(!queue.empty()); address=queue.front(); queue.pop_front();
+      }
+      check_result(completed.pbits, address, false);
       completed_count++;
     }
     if (redirect.pvalid && redirect.pbits.presolution.pdisposition == 1) {

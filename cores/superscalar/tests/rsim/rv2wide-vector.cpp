@@ -116,7 +116,9 @@ void step() {
       const auto request = memory_out.prequest.pbits.pmemory;
       if (request.paccess == 2)
         write_word(request);
-      responses.push_back({words[request.paddress & ~UINT64_C(7)], cycle + response_delay, request.pcontext});
+      const auto raw=words[request.paddress & ~UINT64_C(7)];
+      const auto value=(raw >> (8*(request.paddress % 8))) & low_mask(8u << request.pwidth);
+      responses.push_back({value, cycle + response_delay, request.pcontext});
     }
     CHECK(!split_out.prequest.pvalid);
   }

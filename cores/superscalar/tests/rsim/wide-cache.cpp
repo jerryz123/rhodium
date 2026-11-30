@@ -94,7 +94,7 @@ void flushed_fetch_before_device_load() {
   dat.pbits.pdata.words[offset / 4] = 0xa5u << (8 * (offset % 4));
   dat.pvalid = 1; eval();
   CHECK(!uncached_chi_out.pdat.presponse.pready && !instruction_out.presponse.pvalid);
-  complete(Word(0xa5) << (8 * offset)); // Checks tag and lane on every stalled cycle.
+  complete(Word(0xa5)); // Exact-width IO reads return right-justified, including under stall.
   dat.pvalid = 0; eval();
   CHECK(memory_out.pdrained && !memory_out.presponse.pvalid && !instruction_out.presponse.pvalid);
 }

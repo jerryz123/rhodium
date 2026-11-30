@@ -29,12 +29,10 @@ import:
   lib("rhodium/std/bits.rhdl") open
   lib("chi/protocol/channels.rhdl") open
 
-/* A row transaction retains its lane for uncached completion; scalar clients retain their own context. */
-bundle SuperscalarRowContext(Context :: DataType, beat_bytes :: Pow2Int):
-  row: Bool
-  store: Bool
-  lane: Bits(index_width(beat_bytes))
-  scalar: Context
+/* Distributed row loads and store ACKs use independent ordered VLSU metadata queues. */
+tagged_union SuperscalarRowContext(Context :: DataType):
+  Scalar(Context)
+  Row(Bool)
 
 /* Admits coherent RAM to L1D and exact-width device/noncacheable accesses to a committed IOMSHR.
    IO drains older cache work and blocks younger accesses through final response consumption.
@@ -42,18 +40,14 @@ bundle SuperscalarRowContext(Context :: DataType, beat_bytes :: Pow2Int):
 sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boolean = #false, ~chi: config :: RiscvHartCHIConfig, ~context: Context :: DataType = Bool, ~service_queue_depth: service_queue_depth :: PosInt = 2, ~xlen: xlen :: XLen = XLen.X64, ~beat_bytes: beat_bytes :: Pow2Int = xlen.width / 8, ~row_bits: row_bits :: maybe(Pow2Int) = #false):
   unless row_bits == #false || row_bits == 8 * beat_bytes
   | error(~who: #'SuperscalarL1D, "vector DLEN must equal the L1D data port width")
-  def Tag = if row_bits | SuperscalarRowContext(Context, beat_bytes) | Context
+  def RowTag = SuperscalarRowContext(Context)
+  def Tag = if row_bits | RowTag | Context
   def Reply = MemoryResponse(Bits(if row_bits | row_bits | xlen.width), Tag)
-  /* Keeps reply ownership and the uncached row offset with the accepted request. */
-  fun row_tag(row :: Bool, store :: Bool, lane :: Bits(index_width(beat_bytes)), context :: Hardware.of(Context)) :~ SuperscalarRowContext(Context, beat_bytes):
-    SuperscalarRowContext(Context, beat_bytes):
-      row: row
-      store: store
-      lane: lane
-      scalar: context
+  def io_offset_bits = if row_bits | math.max(3, index_width(beat_bytes)) | 3
+  def IoContext = SuperscalarUncachedContext(Tag, io_offset_bits)
   /* Scalar-only specializations carry no native owner or lane through their memory path. */
   fun scalar_tag(context :: Hardware.of(Context)) :~ Hardware.of(Tag):
-    if row_bits | row_tag(Bool(#false), Bool(#false), dont_care(Bits(index_width(beat_bytes))), context) | context
+    if row_bits | RowTag.Scalar(context) | context
   def bytes = xlen.width / 8
   input node_id: Bits(config.flit.node_id_width)
   input uncached_node_id: Bits(config.flit.node_id_width)
@@ -89,11 +83,11 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
   def io_reply = map_flow(response => MemoryResponse(Bits(if row_bits | row_bits | xlen.width), Tag)):
     data:
       if row_bits
-      | mux(response.context.context.row, response.data.zext(row_bits) << (response.context.context.lane ++ Bits(3)(0)), (response.data[0..xlen.width] << (response.context.offset ++ Bits(3)(0))).zext(row_bits))
-      | response.data[0..xlen.width] << (response.context.offset ++ Bits(3)(0))
+      | mux(response.context.context.is(RowTag.Row), response.data.zext(row_bits) << (response.context.offset ++ Bits(3)(0)), response.data[0..xlen.width].zext(row_bits))
+      | response.data[0..xlen.width]
     context: response.context.context
   def replies = interface_link(Decoupled(Reply))
-  def ordering = attach_ordered_memory(storage.core, uncached.core, replies.left, XLen.X64, SuperscalarUncachedContext(Tag),
+  def ordering = attach_ordered_memory(storage.core, uncached.core, replies.left, XLen.X64, IoContext,
                                        ~physical_map: config.physical_map, ~cache_reply: cache_reply, ~io_reply: io_reply)
 
 
@@ -115,7 +109,6 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
 
   def ordered_busy = ordering.ordered_busy
   def request :: AddressedPhysicalMemoryBeatReq(xlen, Context, bytes, 64) = memory.request.bits.memory
-  def atomic_request = request.access.is_lr_sc_or_amo()
   def admission = classify_committed_cache_access(
     XLen.X64, config.physical_map, request.address, request.width, request.access, memory.request.bits.pbmt,
     ~require_alignment: #true
@@ -165,28 +158,29 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
   def scalar_cached = cached |> map_flow(payload):
       def native = payload.into(AddressedPhysicalMemoryBeatReq(xlen, Context, bytes, 64))
       def address = native.address[0..xlen.width]
+      def formatted = native.access.returns_result()
       // Zero initializes raw_beat (when present); completion context comes from the request.
       def scalar :: PhysicalMemoryBeatReq(xlen, Tag, beat_bytes) = literal(PhysicalMemoryBeatReq(xlen, Tag, beat_bytes), 0)
       scalar.updated(
-        ~address: mux(atomic_request, address, address.align_down(bytes)), ~byte_mask: place_word_byte_mask(address, native.byte_mask, beat_bytes),
-        ~width: mux(atomic_request, native.width, if xlen == XLen.X32 | MemoryWidth.Word | MemoryWidth.Double), ~unsigned: native.unsigned,
+        ~address: mux(formatted, address, address.align_down(bytes)), ~byte_mask: place_word_byte_mask(address, native.byte_mask, beat_bytes),
+        ~width: mux(formatted, native.width, if xlen == XLen.X32 | MemoryWidth.Word | MemoryWidth.Double), ~unsigned: native.unsigned,
         ~context: scalar_tag(native.context), ~data: native.data.zext(beat_bytes * 8), ~access: native.access, ~atomic: native.atomic, ~locality: native.locality
       )
 
-  def scalar_io = uncached_requests |> map_flow(request => UncachedMemoryReq(XLen.X64, SuperscalarUncachedContext(Tag))):
+  def scalar_io = uncached_requests |> map_flow(request => UncachedMemoryReq(XLen.X64, IoContext)):
       device: admission.strongly_ordered
       request:
-        PhysicalMemoryReq(XLen.X64, SuperscalarUncachedContext(Tag)):
+        PhysicalMemoryReq(XLen.X64, IoContext):
           byte_mask: place_word_byte_mask(request.address, request.byte_mask, 8)
           address: request.address
           access: request.access
           atomic: request.atomic
           width: request.width
-          unsigned: Bool(#true)
+          unsigned: request.unsigned
           data: if xlen == XLen.X64 | request.data >> (request.address[0..3] ++ Bits(3)(0)) | (request.data >> (request.address[0..2] ++ Bits(3)(0))).zext(64)
           context:
-            SuperscalarUncachedContext(Tag):
-              offset: if xlen == XLen.X64 | request.address[0..3] | request.address[0..2].zext(3)
+            SuperscalarUncachedContext(Tag, io_offset_bits):
+              offset: dont_care(Bits(io_offset_bits))
               context: scalar_tag(request.context)
           locality: request.locality
   def cache_clients :: Endpoint:
@@ -199,15 +193,15 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
           def data = base.updated(~address: row.address[0..xlen.width], ~byte_mask: row.byte_mask, ~data: row.data,
                                   ~width: (if xlen == XLen.X32 | MemoryWidth.Word | MemoryWidth.Double),
                                   ~access: mux(row.store, CacheOperation.Store, CacheOperation.Load),
-                                  ~context: row_tag(Bool(#true), row.store, Bits(index_width(beat_bytes))(0), dont_care(Context)))
+                                  ~context: RowTag.Row(row.store))
           if beat_bytes == bytes | data | data.updated(~raw_beat: Bool(#true))
         def row_io = io_rows |> map_flow(row):
           def lane = priority_encoder(row.byte_mask)
           def address = row.address ||| lane.zext(64)
-          UncachedMemoryReq(XLen.X64, SuperscalarUncachedContext(Tag)):
+          UncachedMemoryReq(XLen.X64, IoContext):
             device: row.service === VectorMemoryService.Device
             request:
-              PhysicalMemoryReq(XLen.X64, SuperscalarUncachedContext(Tag)):
+              PhysicalMemoryReq(XLen.X64, IoContext):
                 address: address
                 width: row.element_width.into(MemoryWidth)
                 unsigned: Bool(#true)
@@ -217,18 +211,18 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
                 data: (row.data >> (lane ++ Bits(3)(0)))[0..64]
                 locality: RiscvMemoryLocality.Default
                 context:
-                  SuperscalarUncachedContext(Tag):
-                    offset: Bits(3)(0)
-                    context: row_tag(Bool(#true), row.store, lane, dont_care(Context))
+                  SuperscalarUncachedContext(Tag, io_offset_bits):
+                    offset: lane.zext(io_offset_bits)
+                    context: RowTag.Row(row.store)
         Array(scalar_io, row_io) |> rr_arbiter() |> ordering.uncached
-        def Array(narrow, wide) = replies.right |> demux_flow(2, reply => reply.context.row)
+        def Array(narrow, wide) = replies.right |> demux_flow(2, reply => reply.context.is(RowTag.Row))
         (wide |> map_flow(reply => VectorRowResponse(row_bits)):
-          store: reply.context.store
+          store: reply.context.view(RowTag.Row).payload
           data: reply.data
         ) |> row_memory.response
         (narrow |> map_flow(reply => MemoryResponse(Bits(xlen.width), Context)):
           data: reply.data[0..xlen.width]
-          context: reply.context.scalar
+          context: reply.context.view(RowTag.Scalar).payload
         ) |> memory.response
         Array(scalar_cached, wide_request) |> rr_arbiter()
     | block:

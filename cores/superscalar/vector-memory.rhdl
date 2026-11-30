@@ -150,12 +150,8 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   pipeline.commit <== store_commit
   (ordinary_request |> filter_valid(_decision => ordinary & !outstanding.full & !memory.ordered_busy) |> map_valid(decision):
     def request :: PhysicalMemoryReq(xlen, Bool) = decision.attempt.request
-    def owner = SuperscalarVectorMemoryOwner(xlen, slots):
-      tag: decision.attempt.token.completion_tag
-      offset: request.address[0..index_width(xlen.width / 8)]
-      width: request.width
     GuestMemoryReq(PhysicalMemoryReq(xlen, Context)):
-      memory: request.with_address_context(request.address, Context.Vector(owner))
+      memory: request.with_address_context(request.address, Context.Vector(decision.attempt.token.completion_tag))
       translation: RiscvGuestMemoryAccess.Normal
   ) |> offer_decoupled() |> memory.request
   (split_request |> filter_valid(_decision => split_attempt & !memory.ordered_busy & controller.split_capacity) |> map_valid(decision => decision.attempt.request.updated(~data: decision.attempt.token.store_data))
@@ -163,21 +159,15 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   split_capture <== split.request.fire()
 
 
-  /* Accepted ordinary replies carry their retained extraction geometry.
+  /* Ordinary replies carry the cache-formatted element and its completion tag.
      Credits survive recovery without retaining another copy of each owner. */
 
   def accepted = memory.request.fire()
   outstanding.increment <== accepted
   def returned = memory.response.bits
-  def owner :: SuperscalarVectorMemoryOwner(xlen, slots) = returned.context.view(Context.Vector).payload
-  inst returned_data(LoadGen(xlen, xlen.width / 8))
-  returned_data.address <== owner.offset.zext(xlen.width)
-  returned_data.width <== owner.width
-  returned_data.unsigned_load <== Bool(#true)
-  returned_data.data <== returned.data
   (memory.response |> gate_flow(!outstanding.empty) |> map_flow(_reply => VectorCompletion(xlen, slots)):
-    tag: owner.tag
-    data: returned_data.value
+    tag: returned.context.view(Context.Vector).payload
+    data: returned.data
   ) |> controller.returned
   outstanding.decrement <== memory.response.fire()
 

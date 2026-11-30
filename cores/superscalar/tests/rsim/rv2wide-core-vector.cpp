@@ -341,7 +341,7 @@ void step() {
       ++deferred_count;
       const auto &result = completed_out.pbits;
       gprs[result.prd] = result.pdata;
-      gpr_completions[result.pidentity.ppc].push_back(
+      if (!result.pmemory) gpr_completions[result.pidentity.ppc].push_back(
           {cycle, unsigned(result.prd), unsigned(result.pidentity.praw_uinstruction), result.pdata});
     }
     if (branch_update_out.pvalid) {
@@ -389,7 +389,11 @@ void step() {
       if (authorization_owner && request.paddress == guarded_store_address)
         CHECK(retired_pcs.contains(authorization_owner));
       if (request.paccess == 2) write(request);
-      responses.push_back({words[request.paddress & ~(std::uint64_t(bytes) - 1)], cycle + response_delay, request.pcontext});
+      const auto raw = words[request.paddress & ~(std::uint64_t(bytes) - 1)];
+      const unsigned width = 8u << request.pwidth;
+      auto value = (raw >> (8 * (request.paddress % bytes))) & low_mask(width);
+      if (!request.punsigned) value = sign_extend(value, width);
+      responses.push_back({value, cycle + response_delay, request.pcontext});
     }
     for (const auto *port : {&memory_stage_0_out, &memory_stage_1_out})
       if (port->pvalid) memory_cycles.try_emplace(port->pbits.ppc, cycle);

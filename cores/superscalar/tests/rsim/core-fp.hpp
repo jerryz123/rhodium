@@ -17,6 +17,7 @@ std::map<std::uint64_t, std::uint32_t> submitted_instructions;
 std::array<std::uint64_t, 32> gprs{};
 std::uint64_t next_pc = xlen == 32 ? 0x8000 : UINT64_C(0xffffffc000008000), load_data = xlen == 32 ? 0x40400000 : 0x4008000000000000, stored_data = 0,
               inject_pc = 0;
+std::uint64_t delayed_data = 0;
 unsigned stored_mask = 0, stored_width = 0, expected_locality = 0;
 int stores = 0, response_due = 0, split_due = 0, split_count = 0;
 bool slow_load = 0, pending_load = 0, inject_fault = 0, pending_split = 0;
@@ -26,7 +27,7 @@ void drive() {
   memory_in.prequest.pready = !pending_load;
   memory_in.pdrained = !pending_load;
   memory_in.presponse.pvalid = pending_load && cycles >= response_due;
-  memory_in.presponse.pbits.pdata = load_data;
+  memory_in.presponse.pbits.pdata = delayed_data;
   memory_in.presponse.pbits.pcontext = load_context;
   for (int lane = 0; lane < 2; lane++)
     if (inject_fault && memory_stage(lane).pvalid &&
@@ -76,7 +77,9 @@ void observe() {
     CHECK(slow_load && memory_out.prequest.pbits.pmemory.paccess == 1);
     CHECK(memory_out.prequest.pbits.pmemory.plocality == expected_locality);
     defer(pending_load, 1);
-    defer(load_context, memory_out.prequest.pbits.pmemory.pcontext);
+    const auto& request=memory_out.prequest.pbits.pmemory;
+    defer(load_context, request.pcontext);
+    defer(delayed_data,(load_data >> (8*(request.paddress % (xlen/8)))) & low_mask(8u << request.pwidth));
     response_due = cycles + 12;
   }
   if (memory_in.presponse.pvalid && memory_out.presponse.pready)
