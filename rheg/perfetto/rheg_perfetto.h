@@ -4,6 +4,7 @@
 #define RHEG_PERFETTO_H
 #include "rheg.h"
 #include <iosfwd>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,6 +19,9 @@ struct PerfettoTrackGroup {
   std::vector<std::string> sites;
 };
 using PerfettoTrackGroups = std::vector<PerfettoTrackGroup>;
+/* Reparents existing tracks by their original event label, within each instance.
+   Unmatched labels are ignored so a layout can cover optional hardware sites. */
+using PerfettoTrackPaths = std::map<std::string, std::string>;
 /* Reads rheg-perfetto-tracks JSON; the writer checks manifest membership. */
 PerfettoTrackGroups read_perfetto_track_groups(std::istream& input);
 /* Encodes one epoch on a caller-owned stream that must outlive the writer.
@@ -27,7 +31,7 @@ public:
   /* Validates metadata and emits epoch/track descriptors before occurrence batches. */
   PerfettoWriter(std::ostream& output, const Manifest& manifest, TraceTiming timing,
                  PerfettoCompression compression = PerfettoCompression::None,
-                 const PerfettoTrackGroups& track_groups = {});
+                 const PerfettoTrackGroups& track_groups = {}, const PerfettoTrackPaths& paths = {});
   /* Releases resources without implicitly finishing output or swallowing finish errors. */
   ~PerfettoWriter();
   /* Prevents two encoder objects from owning the same stream and epoch state. */
@@ -51,6 +55,6 @@ Snapshot read_event_trace(std::istream& input);
 /* Replays a timed snapshot through the identical live writer, including empty traces. */
 void write_perfetto(std::ostream& output, const Snapshot& snapshot,
                     PerfettoCompression compression = PerfettoCompression::None,
-                    const PerfettoTrackGroups& track_groups = {});
+                    const PerfettoTrackGroups& track_groups = {}, const PerfettoTrackPaths& paths = {});
 }
 #endif

@@ -5,7 +5,15 @@ import:
   "../../geometry.rhdl".CacheConfig
   "../../banked-l1d/cache.rhdl".BankedL1DCache
   "../params.rhdl".test_cache_chi_config
+  lib("rhodium/event/tests/rsim/trace-sites.rhm").traced_target
+  lib("rhodium/event/main.rhm").EventInstrumentationConfig
 
 def program = elaborate(BankedL1DCache(XLen.X64, CacheConfig(8, 2), ~chi: test_cache_chi_config,
                                        ~beat_bytes: 16, ~context: Bits(8)))
-export program
+fun site_header(manifest):
+  def sites = for List (site in manifest.sites, i in 0..manifest.sites.length()):
+    if site.label == "dcache/writeback" | to_string(i) ++ "," | ""
+  "constexpr unsigned WritebackSites[] = {" ++ String.join(sites, "") ++ "};\n"
+
+def target = traced_target(site_header, EventInstrumentationConfig(~partial: #true))
+export program target

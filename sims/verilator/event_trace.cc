@@ -3,6 +3,9 @@
 #include "rheg_perfetto.h"
 #include "event_trace.h"
 #include "soc_events.h"
+#ifdef RHODIUM_RV3WIDE_TRACE_LAYOUT
+#include "rv3wide-trace-layout.h"
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -41,7 +44,12 @@ int open_event_trace(const char* path) noexcept {
       if (!config) throw std::runtime_error("cannot open track group configuration");
       groups = rheg::read_perfetto_track_groups(config);
     }
-    writer = std::make_unique<rheg::PerfettoWriter>(output, header.manifest(), *header.timing(), compression, groups);
+#ifdef RHODIUM_RV3WIDE_TRACE_LAYOUT
+    const auto& paths = rv3wide_trace_paths;
+#else
+    const rheg::PerfettoTrackPaths paths;
+#endif
+    writer = std::make_unique<rheg::PerfettoWriter>(output, header.manifest(), *header.timing(), compression, groups, paths);
   });
 }
 

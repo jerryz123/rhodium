@@ -377,7 +377,13 @@ Their graph identities, captures, and parent edges remain distinct.
 Same-cycle activity on an automatically shared track is rejected, so a common
 label asserts that these modes are exclusive.
 
-To group differently labeled sites or choose a different display label, supply
+To move a lane without merging it, pass a `PerfettoTrackPaths` map after the
+track groups argument to `PerfettoWriter` or `write_perfetto`. Keys are original
+event labels; values are slash-separated display paths within the original
+instance scope. The map does not change slice names, captures, or ancestry.
+Explicit groups take precedence.
+
+To group differently labeled sites, supply
 `PerfettoTrackGroups` as the fifth `PerfettoWriter` argument or fourth
 `write_perfetto` argument (after compression). Each group contains a display
 `label` and at least two exact event-site IDs of the same kind (transfer or

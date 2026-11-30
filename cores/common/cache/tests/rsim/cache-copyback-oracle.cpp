@@ -22,14 +22,16 @@ std::array<Progress,3> progress;
 std::uint64_t cycle=0;
 unsigned starts=0, finishes=0, children=0, count=0, closed=0, emitted=0, transfers=0;
 unsigned request_mask=0, packet_mask=0, response_mask=0, opcode=0;
+unsigned issued_opcode=0;
 bool resetting=true;
 [[noreturn]] void fail(const char* message) { std::fprintf(stderr,"copyback residency: %s at cycle %llu\n",message,(unsigned long long)cycle); std::abort(); }
 }
 extern "C" void copyback_bind() { rheg::graph().bind_manifest(rheg_generated::manifest()); }
 extern "C" void copyback_sample(unsigned reset, unsigned admitted, unsigned completed, unsigned requests, unsigned packets,
-                               unsigned responses, unsigned response_opcode) {
+                               unsigned responses, unsigned response_opcode, unsigned request_opcode) {
   resetting=reset; starts=admitted; finishes=completed; children=requests|packets;
   request_mask=requests; packet_mask=packets; response_mask=responses; opcode=response_opcode;
+  issued_opcode=request_opcode;
 }
 extern "C" void copyback_check() {
   auto& graph=rheg::graph(); graph.validate();
@@ -42,7 +44,11 @@ extern "C" void copyback_check() {
       state.next.reset();
     }
     if (starts & (1u<<lane)) state = {};
-    if (request_mask & (1u<<lane)) state.next = WaitCompDBIDResp;
+    if (request_mask & (1u<<lane)) {
+      if (!owners[lane] || graph.field(*owners[lane],"opcode").unsigned_value() != issued_opcode)
+        fail("writeback residency opcode differs from CHI request");
+      state.next = WaitCompDBIDResp;
+    }
     if (response_mask & (1u<<lane)) {
       if (opcode == 3) state.next = state.credit ? ReissueRequest : WaitRetryCredit;
       if (opcode == 7) {

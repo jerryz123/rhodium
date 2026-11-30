@@ -204,9 +204,26 @@ void hierarchical_labels(const std::string& path) {
   std::ostringstream replay; write_perfetto(replay,read_event_trace(input));
   check(live.str() == replay.str(), "hierarchy live/replay differs");
   check(live.str() == inflate_trace(zipped.str()), "hierarchy gzip differs");
+  // Move an auto-shared track and its observer. The graph packets (including
+  // slice names, clocks and edges) must not depend on the display layout.
+  const PerfettoTrackPaths paths{{"dcache/chi.rxdat","dcache/bus/data"}};
+  std::ostringstream moved;
+  write_perfetto(moved, graph.snapshot(), PerfettoCompression::None, {}, paths);
+  const auto original_bytes = live.str(), moved_bytes = moved.str();
+  auto occurrences = [](const std::string& bytes) {
+    std::vector<std::string_view> result;
+    for (const auto& pkt : wire_fields(bytes)) {
+      const auto fields = wire_fields(pkt.bytes);
+      if (std::none_of(fields.begin(),fields.end(),[](const WireField& f){ return f.tag == 60; }))
+        result.push_back(pkt.bytes);
+    }
+    return result;
+  };
+  check(occurrences(original_bytes) == occurrences(moved_bytes), "display layout changed event packets");
+  std::ofstream(path+".moved",std::ios::binary) << moved_bytes;
   // Parent descriptors precede children; duplicate labels share one UUID.
   std::set<std::uint64_t> descriptors;
-  for (const auto& packet : wire_fields(live.str())) if (packet.tag == 1)
+  for (const auto& packet : wire_fields(original_bytes)) if (packet.tag == 1)
     for (const auto& field : wire_fields(packet.bytes)) if (field.tag == 60) {
       std::uint64_t uuid = 0, parent = 0, merging = 0;
       for (const auto& item : wire_fields(field.bytes)) {

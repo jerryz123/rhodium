@@ -46,6 +46,7 @@ assert_query() {
     exit 1
   fi
 }
+assert_query "$stream_test_dir/build/hierarchy.pftrace.moved" "SELECT count(*)=3 AND sum(s.name='stall')=1 AND sum(s.name='rxdat')=2 AND (SELECT count(*) FROM flow)=2 AS ok FROM slice s JOIN track t ON t.id=s.track_id JOIN track g ON g.id=t.parent_id JOIN track p ON p.id=g.parent_id WHERE t.name='data' AND g.name='bus' AND p.name='dcache'"
 assert_query "$stream_test_dir/build/phased-residency.pftrace" "WITH expected(name,ts,dur,seq) AS (VALUES ('Issue',10,20,'0'),('Receive',30,30,'0'),('Complete',60,10,'0'),('Issue',70,-1,'1')) SELECT count(*)=4 AND count(DISTINCT s.track_id)=1 AND max(s.depth)=0 AND sum(s.dur=e.dur AND EXTRACT_ARG(s.arg_set_id,'debug.sequence')=e.seq AND EXTRACT_ARG(s.arg_set_id,'debug.phase')=e.name)=4 AND sum(CASE WHEN e.dur=-1 THEN EXTRACT_ARG(s.arg_set_id,'debug.duration_cycles') IS NULL ELSE EXTRACT_ARG(s.arg_set_id,'debug.duration_cycles')=e.dur/10 END)=4 AS ok FROM slice s JOIN track t ON t.id=s.track_id JOIN expected e ON e.ts=s.ts AND e.name=s.name WHERE t.name='refill'"
 assert_query "$stream_test_dir/build/phased-residency.pftrace" "SELECT count(*)=1 AND min(a.name)='Issue' AND min(b.name)='done' AS ok FROM flow f JOIN slice a ON a.id=f.slice_out JOIN slice b ON b.id=f.slice_in"
 assert_query "$stream_test_dir/build/phased-residency.pftrace" "SELECT count(*)=0 AS ok FROM stats WHERE value!=0 AND (severity='error' OR name='track_event_parser_errors' OR name GLOB 'flow_*')"

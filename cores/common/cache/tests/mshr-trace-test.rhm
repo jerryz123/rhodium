@@ -25,4 +25,5 @@ for (scope in manifest.instances):
   for (site in engines):
     check:
       (site.kind == "residency" && site.phased) ~is #true
+      (site.fields.find(fun (field): field.name == "opcode" && field.encoding == "enum" && !field.label) != #false) ~is #true
       (site.fields.find(fun (field): field.name == "phase" && field.encoding == "enum" && field.label) != #false) ~is #true

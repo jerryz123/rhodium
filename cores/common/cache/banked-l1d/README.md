@@ -75,6 +75,14 @@ is in flight. It writes the bytes to Home without evicting the line or giving
 up exclusive write permission. An ordinary load can hit another way in the
 same set while the clean is outstanding, provided the required banks are free.
 
+In RV3Wide Perfetto traces, expand `dcache/request` to follow an access,
+`dcache/arrays/{tags,data}` to inspect simultaneous SRAM use, or
+`dcache/background/prefetch` to see predictor offers, probes, and acquisitions.
+Per-slot refill and writeback remain under `dcache/mshr[i]`. Select a writeback
+phase to see its CHI `opcode`: `WriteCleanFull` for an eager clean that retains
+the line, or `WriteBackFull` for a dirty eviction. These folders are
+display paths; queries using the original event labels in track descriptions still work.
+
 Trace names describe actions. `dcache/demand.access` is the speculative hit
 decision. `dcache/service.lookup` is an authorized lookup (or prefetch), and
 an ordinary ordered load hit can return its SRAM data at `dcache/replay.hit`.

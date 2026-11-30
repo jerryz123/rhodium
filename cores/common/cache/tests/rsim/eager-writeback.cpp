@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "wide-l1d-contract.hpp"
+#include "test-sites.h"
 
 int main() {
   constexpr unsigned stride = 8 * 64; // Another way in the same set.
   return run_test([&] {
+    rheg::graph().bind_manifest(rheg_generated::manifest());
     node_id = 3;
     chi_in.prequester_uresponses.pready = 1;
     reset = 1; tick_model(); reset = 0;
@@ -17,6 +19,15 @@ int main() {
     until([] { return core_out.pdrained; });
     hit(base+stride, load, other[0]);
     const auto id = accept_request(base, 0x17);
+    unsigned live_clean = 0;
+    for (const auto &[ref, node] : rheg::graph().nodes) {
+      for (auto site : WritebackSites) if (ref.site == site && !node.end_cycle) {
+        CHECK(rheg::graph().field(ref, "address").unsigned_value() == base);
+        CHECK(rheg::graph().field(ref, "opcode").unsigned_value() == 0x17);
+        ++live_clean;
+      }
+    }
+    CHECK(live_clean == 1);
     // No copyback grant: resident bytes in the other way can retire through
     // both demand interfaces, even when the authorized reply is backpressured.
     hit(base+stride+16, load, other[1]);

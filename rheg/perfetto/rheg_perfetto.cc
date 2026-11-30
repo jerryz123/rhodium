@@ -65,17 +65,16 @@ void format(const Json& value, const char* name) {
 struct Site { std::string id, label, source, kind, observation_of, group, track_name; };
 /* Splits explicit slash labels into display groups, not hardware or filesystem paths;
    legacy hardware IDs remain flat. */
-void display_path(Site& site, bool explicit_label) {
-  site.track_name = site.label;
-  if (!explicit_label) return;
+void display_path(Site& site, const std::string& path) {
+  site.group.clear();
   std::size_t start = 0;
   while (true) {
-    const auto slash = site.label.find('/', start);
-    const auto end = slash == std::string::npos ? site.label.size() : slash;
+    const auto slash = path.find('/', start);
+    const auto end = slash == std::string::npos ? path.size() : slash;
     require(end > start, "event label has an empty hierarchy segment");
     if (slash == std::string::npos) {
-      site.track_name = site.label.substr(start);
-      if (start) site.group = site.label.substr(0, start - 1);
+      site.track_name = path.substr(start);
+      if (start) site.group = path.substr(0, start - 1);
       return;
     }
     start = slash + 1;
@@ -101,7 +100,8 @@ struct Description {
 };
 /* Validates a manifest and resolves explicit and automatic exclusive track groups;
    stall observers follow their transfer's track without becoming lineage sources. */
-Description describe(const Json& json, const PerfettoTrackGroups& track_groups = {}) {
+Description describe(const Json& json, const PerfettoTrackGroups& track_groups = {},
+                     const PerfettoTrackPaths& paths = {}) {
   format(json, "rhodium-event-graph");
   Description result;
   result.manifest.json = json.dump();
@@ -115,7 +115,8 @@ Description describe(const Json& json, const PerfettoTrackGroups& track_groups =
     require(!id.empty() && ids.emplace(id, ids.size()).second, "duplicate or empty site identity");
     result.sites.push_back({id, site.value("label", id), site.value("source_location", std::string("<unknown>")),
                            site.value("kind", std::string("transfer")), site.value("observation_of", std::string()), {}, {}});
-    display_path(result.sites.back(), site.contains("label"));
+    if (site.contains("label")) display_path(result.sites.back(), result.sites.back().label);
+    else result.sites.back().track_name = id;
     const auto& display = result.sites.back();
     require(display.kind == "transfer" || display.kind == "stall" || display.kind == "residency", "unsupported event kind");
     if (display.kind == "residency") result.manifest.residency_sites.insert(result.sites.size() - 1);
@@ -182,6 +183,12 @@ Description describe(const Json& json, const PerfettoTrackGroups& track_groups =
   }
   result.shared_tracks.resize(result.sites.size(), false);
   result.track_displays = result.sites;
+  // Keep graph IDs, auto-merge keys, slice names and descriptor payloads original.
+  // Explicit site groups below still take precedence over this default layout.
+  for (auto& display : result.track_displays) {
+    const auto it = paths.find(display.label);
+    if (it != paths.end()) display_path(display, it->second);
+  }
   std::map<std::uint32_t, std::uint32_t> grouped;
   for (const auto& group : track_groups) {
     require(group.sites.size() >= 2, "track group requires at least two transfer sites");
@@ -202,8 +209,7 @@ Description describe(const Json& json, const PerfettoTrackGroups& track_groups =
     result.shared_tracks[representative] = true;
     auto& display = result.track_displays[representative];
     display.label = group.label;
-    display.group.clear();
-    display_path(display, true);
+    display_path(display, display.label);
   }
   // Labels identify visual facilities within explicit instance scopes, regardless
   // of the RTL hierarchy. Scope identities, not their runtime values, separate tracks.
@@ -494,8 +500,8 @@ struct PerfettoWriter::Impl {
   /* Checks descriptor/JSON agreement and ISA schemas, then emits deterministic track
      hierarchy and epoch metadata before accepting any occurrence batches. */
   Impl(std::ostream& out, const Manifest& manifest, TraceTiming clock, PerfettoCompression compression,
-       const PerfettoTrackGroups& track_groups)
-      : output(out), description(describe(parse(manifest.json), track_groups)), timing(clock) {
+       const PerfettoTrackGroups& track_groups, const PerfettoTrackPaths& paths)
+      : output(out), description(describe(parse(manifest.json), track_groups, paths)), timing(clock) {
     require(timing.clock_frequency_hz != 0, "positive clock frequency required");
     require(description.manifest.payload_widths == manifest.payload_widths &&
             description.manifest.dependencies == manifest.dependencies &&
@@ -917,8 +923,9 @@ struct PerfettoWriter::Impl {
 };
 /* Constructs the epoch encoder while retaining the caller-owned output stream by reference. */
 PerfettoWriter::PerfettoWriter(std::ostream& output, const Manifest& manifest, TraceTiming timing,
-                               PerfettoCompression compression, const PerfettoTrackGroups& track_groups)
-    : impl_(std::make_unique<Impl>(output, manifest, timing, compression, track_groups)) {}
+                               PerfettoCompression compression, const PerfettoTrackGroups& track_groups,
+                               const PerfettoTrackPaths& paths)
+    : impl_(std::make_unique<Impl>(output, manifest, timing, compression, track_groups, paths)) {}
 /* Releases encoder resources without implicitly finalizing or hiding output failures. */
 PerfettoWriter::~PerfettoWriter() = default;
 /* Forwards one settled delta to the validated epoch encoder. */
@@ -937,7 +944,7 @@ PerfettoTrackGroups read_perfetto_track_groups(std::istream& input) {
     require(group.is_object() && group.size() == 2 && group.at("sites").is_array(), "invalid track group");
     groups.push_back({group.at("label").get<std::string>(), group.at("sites").get<std::vector<std::string>>()});
     require(groups.back().sites.size() >= 2, "track group requires at least two transfer sites");
-    Site display{}; display.label = groups.back().label; display_path(display, true);
+    Site display{}; display_path(display, groups.back().label);
     for (const auto& id : groups.back().sites)
       require(!id.empty() && sites.insert(id).second, "empty or duplicate track group site");
   }
@@ -986,7 +993,7 @@ Snapshot read_event_trace(std::istream& input) {
 }
 /* Replays a snapshot as one complete delta through the same encoder used for live batches. */
 void write_perfetto(std::ostream& output, const Snapshot& snapshot, PerfettoCompression compression,
-                    const PerfettoTrackGroups& track_groups) {
+                    const PerfettoTrackGroups& track_groups, const PerfettoTrackPaths& paths) {
   require(snapshot.timing().has_value(), "Perfetto export requires timing");
   CycleBatch batch{0, snapshot.nodes(), snapshot.edges()};
   batch.instances = snapshot.instances();
@@ -999,7 +1006,7 @@ void write_perfetto(std::ostream& output, const Snapshot& snapshot, PerfettoComp
     batch.ends.emplace(ref, *node.end_cycle);
     batch.cycle = std::max(batch.cycle, *node.end_cycle);
   }
-  PerfettoWriter writer(output, snapshot.manifest(), *snapshot.timing(), compression, track_groups);
+  PerfettoWriter writer(output, snapshot.manifest(), *snapshot.timing(), compression, track_groups, paths);
   writer.write(batch);
   writer.finish();
 }

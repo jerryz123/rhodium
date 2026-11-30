@@ -27,6 +27,7 @@ fi
 if [[ ${TRACE:-0} == 1 ]]; then
   files+=(soc_events.h soc_events.json)
   sources+=("$PWD/sims/verilator/event_trace.cc")
+  if [[ $core == rv3wide ]]; then includes+=(-DRHODIUM_RV3WIDE_TRACE_LAYOUT); fi
   includes+=(-DRHEG_TRACE -I"$work_dir" -I"$PWD/rheg/runtime" -I"$PWD/rheg/perfetto")
   libraries+=("$PWD/.rhodium-cache/moon/trace/librheg_perfetto.a" "$PWD/.rhodium-cache/moon/trace/librheg_runtime.a" -lz)
 fi

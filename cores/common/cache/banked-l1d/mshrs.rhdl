@@ -94,12 +94,13 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, retained_wi
   | block:
       output cleaning: Bool
       output clean_grant: Bool
+      def retain = command.bits.opcode === CHIReqOpcode.WriteCleanFull
       reg keep(~init: Bool(#false))
-      when accepted: keep <== command.bits.opcode === CHIReqOpcode.WriteCleanFull
-      wb.retain <== keep
+      when accepted: keep <== retain
+      wb.retain <== mux(active, keep, retain)
       cleaning <== active & keep
       clean_grant <== wb.grant.valid & keep & (victim_state === CHICacheState.UniqueDirty)
-      command.bits.opcode === CHIReqOpcode.WriteCleanFull
+      retain
   | Bool(#false)
   pinned <== active
   free <== engine.command.ready & !pending & !active

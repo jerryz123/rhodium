@@ -3,22 +3,24 @@
 #include "test.hpp"
 extern "C" void copyback_bind();
 extern "C" void copyback_sample(unsigned, unsigned, unsigned, unsigned,
-                                unsigned, unsigned, unsigned);
+                                unsigned, unsigned, unsigned, unsigned);
 extern "C" void copyback_check();
 extern "C" void copyback_finish();
 void tick() {
   eval();
   unsigned starts = 0, finishes = 0, requests = 0, packets = 0, responses = 0;
+  unsigned request_opcode = 0;
   for (unsigned i = 0; i < 3; ++i) {
     starts |=
         unsigned(enabled[i] && command_valid && observed[i].pcommand_uready)
         << i;
     finishes |= unsigned(completion_ready && observed[i].pdone) << i;
     requests |= unsigned(request_ready && observed[i].prequest_uvalid) << i;
+    if (request_ready && observed[i].prequest_uvalid) request_opcode = observed[i].popcode;
     packets |= unsigned(data_ready && observed[i].pdata_uvalid) << i;
     responses |= unsigned(enabled[i] && response_valid && observed[i].presponse_uready) << i;
   }
-  copyback_sample(reset, starts, finishes, requests, packets, responses, response_opcode);
+  copyback_sample(reset, starts, finishes, requests, packets, responses, response_opcode, request_opcode);
   tick_model();
   copyback_check();
 }
@@ -44,6 +46,8 @@ int main() {
       for (unsigned state_case = 0; state_case < 5; ++state_case) {
         unsigned width_bits = 128 << lane, packets = 512 / width_bits;
         state = 4 - state_case;
+        retain = lane == 0 && (state_case & 1);
+        const unsigned expected_opcode = retain ? 0x17 : 0x1b; // WriteCleanFull / WriteBackFull
         unsigned expected_resp = state_case == 0   ? 6
                                  : state_case == 1 ? 7
                                                    : state;
@@ -54,7 +58,7 @@ int main() {
         command_valid = 0;
         const auto &o = observed[lane];
         for (unsigned i = 0; i < 3; ++i) {
-          CHECK(o.prequest_uvalid && o.popcode == 0x1b && o.psize == 6 &&
+          CHECK(o.prequest_uvalid && o.popcode == expected_opcode && o.psize == 6 &&
                 o.paddress == 0x80001240 && o.ptxn == 1 && o.pallow_uretry &&
                 !o.pdata_uvalid);
           tick();
@@ -70,7 +74,7 @@ int main() {
           response(lane, 7, 0xb);
         }
         eval();
-        CHECK(o.prequest_uvalid && !o.pallow_uretry && o.ppcrd == 0xb);
+        CHECK(o.prequest_uvalid && o.popcode == expected_opcode && !o.pallow_uretry && o.ppcrd == 0xb);
         request_ready = 1;
         tick();
         request_ready = 0;
