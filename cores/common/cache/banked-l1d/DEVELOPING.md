@@ -147,7 +147,9 @@ accepted snoop invalidation, including a stalled snoop response.
 [Multi-Lookahead Offset Prefetching](https://dpc3.compas.cs.stonybrook.edu/pdfs/Multi_lookahead.pdf)
 behind [the shared port](prefetch-port.rhdl). Each of 16 direct-mapped
 entries tracks one tagged 64-line region, its accessed-line bitmap and the
-last three positions. Before recording a sample, score offsets ±1 through
+last three positions. XOR the two lowest nibbles of the physical page number
+to select the entry; the stored tag and predicted address remain unhashed.
+Before recording a sample, score offsets ±1 through
 ±8 against the map, excluding the last 0, 1 or 3 regional observations for
 lookaheads 1, 2 or 4. Scores are global across regions. Once after reset,
 the 32nd training sample selects an initial winner per level with at least

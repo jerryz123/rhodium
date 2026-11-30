@@ -32,8 +32,9 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
 
   def sample = port.train.bits
   def position = sample[0..6]
-  def index = sample[6..10]
   def tag = sample[10..line_bits]
+  // Fold the next page nibble into the index; tag plus index still identifies the page.
+  def index = sample[6..10] ^ tag[0..math.min(4, line_bits - 10)].zext(4)
   reg valid(~init: Bits(16)(0).as_vec(Bool))
   reg entries(Vec(16, AccessMap(line_bits - 10)))
   def old :: AccessMap(line_bits - 10) = entries[index]

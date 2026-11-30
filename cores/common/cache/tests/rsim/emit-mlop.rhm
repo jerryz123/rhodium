@@ -12,7 +12,7 @@ import:
   lib("rhodium/event/tests/rsim/trace-sites.rhm").traced_target
   lib("rhodium/event/main.rhm").EventInstrumentationConfig
 
-def standalone = elaborate(MLOPPrefetcher(24))
+def standalone = elaborate(MLOPPrefetcher(26))
 
 fun allow_test_line(address :: Bits(64)) :~ Bool:
   address.is_one_of(Bits(64)(0x7f080), Bits(64)(0x10007f080))

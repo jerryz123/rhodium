@@ -19,11 +19,13 @@ struct Reference {
   std::array<int, 3> winners{};
   unsigned samples = 0, base = 0, age = 64;
 
+  static unsigned slot(unsigned page) { return (page ^ (page >> 4)) % 16; }
+
   void step(Offer input) {
     if (!input) { if (age < 64) ++age; return; }
     base = *input; age = 0;
     const int n = base / 64, pos = base % 64;
-    auto &r = table[n % 16];
+    auto &r = table[slot(n)];
     if (r.number != n) { r = {}; r.number = n; }
     ++r.time;
     for (int off = -8; off <= 8; ++off) {
@@ -50,7 +52,7 @@ struct Reference {
     if (age >= 64) return {};
     const unsigned l = age % 3;
     const int d = winners[l], pos = int(base % 64) + d;
-    if (!d || pos < 0 || pos >= 64 || table[(base / 64) % 16].last[pos]) return {};
+    if (!d || pos < 0 || pos >= 64 || table[slot(base / 64)].last[pos]) return {};
     if (std::find(winners.begin(), winners.begin() + l, d) != winners.begin() + l) return {};
     return base + d;
   }
@@ -76,6 +78,23 @@ struct Driver {
 int main() {
   return run_test([] {
     Driver d;
+    // Interleave the verifier's 128 KiB-separated pages at different offsets.
+    // Both streams must keep predicting in their own physical page, including
+    // after the first steady-state decision at sample 256.
+    d.clear();
+    for (unsigned pair = 0; pair < 5; ++pair) {
+      const unsigned src = (0x80005 + pair) * 64, dst = (0x80025 + pair) * 64;
+      for (unsigned i = 0; i < 32; ++i) {
+        const Offer source = d.step(src+i);
+        const Offer dest = d.step(dst+32+i);
+        if (pair || i >= 16) CHECK(source == src+i+1);
+        if (pair || i >= 15) CHECK(dest == (i == 31 ? Offer{} : Offer(dst+33+i)));
+      }
+    }
+    // These two distinct pages still collide *after* folding: 5^0 == 7^2.
+    d.clear();
+    for (unsigned i = 0; i < 256; ++i)
+      CHECK(!d.step(((i%2 ? 0x80027u : 0x80005u) * 64) + (i/2)%64));
     // Include sample 32's vote; neither idle clocks nor sample 31 may select.
     for (unsigned votes : {23u, 24u}) {
       d.clear();
@@ -129,7 +148,7 @@ int main() {
     // Every sample replaces the same AMT slot with a different region.
     // Apparent neighbors across tags must not reinforce the old winners.
     for (unsigned i = 0; i < 255; ++i)
-      d.step((200+i)*16*64 + 10 + (i%2));
+      d.step((200+i)*256*64 + 10 + (i%2));
     CHECK(!d.step(4096+32)); CHECK(!d.step()); CHECK(!d.step());
     // Keep learning through a phase change without reset; include aliases,
     // revisits, idle gaps and back-to-back samples.
