@@ -49,7 +49,10 @@ Preserve these invariants when extending the components:
   Sv39 leaf, replace the current table PPN with the raw leaf PPN. Build the
   held physical address from that PPN, the captured page size, and the accepted
   VA's offset. A host fault returns zero, not a stale table address. Composed
-  guest entries retain their address and exact guest provenance at 4 KiB granularity.
+  guest results use a 4 KiB mapping size: on the final G leaf, store the
+  resolved PPN (including superpage offset bits from the GPA) in the active
+  frame. On final Bare success, store the page of the full-width checked
+  address there instead. Both append the accepted VA's byte offset.
 - Capture all context at walk admission. Later live requests cannot change a
   pending PTE's permission checks, PBMT, or completion provenance. The walker
   uses its accepted lookup for host and VS traversal, G-only walks, and the
@@ -66,7 +69,9 @@ Preserve these invariants when extending the components:
   bits). The final G walk appends the accepted VA's low 12 bits. A G-only walk
   uses the full accepted address directly. Reconstruct completion provenance
   from this held state: a VS fault has zero trap GPA, while a G-stage fault
-  preserves the full walk address. Keep the PTE-derived final PA registered.
+  preserves the full walk address even when the completion PA is zero. The
+  active frame holds the final PPN through completion; do not duplicate it
+  in the result record or use the live PTE bus to reconstruct it.
   Use the walker's lookup for fill and fault correlation rather than recapturing
   its request on the same edge. Use
   `RiscvTlbLookup.same_request` to identify a retained failure or an active

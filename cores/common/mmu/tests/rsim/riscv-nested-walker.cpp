@@ -191,7 +191,7 @@ void check_nested_frame_reuse() {
 
   struct Leaf {
     unsigned tables;
-    std::uint64_t ppn, flags, expected_gpa;
+    std::uint64_t ppn, flags, translated;
   };
   constexpr Leaf leaves[] = {
       {0, 0x80000, VW, 0xaaeeaabc}, // 1 GiB
@@ -205,10 +205,31 @@ void check_nested_frame_reuse() {
     descend(leaf.tables);
     translate_g(slots[leaf.tables], GR);
     reply(0x100000 + slots[leaf.tables], entry(leaf.ppn, leaf.flags));
-    translate_g(leaf.expected_gpa, GW);
-    finish_guest_under_stall(NONE, va, STORE, 0x100000 + leaf.expected_gpa,
-                             leaf.expected_gpa, leaf.expected_gpa);
+    translate_g(leaf.translated, GW);
+    finish_guest_under_stall(NONE, va, STORE, 0x100000 + leaf.translated,
+                             leaf.translated, leaf.translated);
     CHECK(reads - start_reads == 4 * static_cast<int>(leaf.tables + 1) + 3);
+  }
+
+  // A 4 KiB VS leaf changes bits 29:12. The final G leaf must merge
+  // its superpage offset from that GPA, not the original VA or the raw G PPN.
+  constexpr auto gpa = UINT64_C(0x88875abc);
+  constexpr auto base = UINT64_C(0x80000180000000);
+  constexpr Leaf g_leaves[] = {
+      {0, base >> 12, GW, 0x80000188875abc}, // 1 GiB
+      {1, base >> 12, GW, 0x80000180075abc}, // 2 MiB
+      {2, (base >> 12) | 8, GW | (UINT64_C(1) << 63), 0x80000180005abc}, // NAPOT
+  };
+  for (const auto &leaf : g_leaves) {
+    begin_walk();
+    descend(2);
+    translate_g(slots[2], GR);
+    reply(0x100000 + slots[2], entry(gpa >> 12, VW));
+    constexpr std::uint64_t g_slots[] = {0x4010, 0x8220, 0x93a8};
+    for (unsigned i = 0; i < leaf.tables; ++i)
+      reply(g_slots[i], entry(8 + i, 1));
+    reply(g_slots[leaf.tables], entry(leaf.ppn, leaf.flags));
+    finish_guest_under_stall(NONE, va, STORE, leaf.translated, gpa, gpa);
   }
 }
 
@@ -492,6 +513,16 @@ int main() {
       fail(1, "G global bool must be ignored");
     finish(NONE, UINT64_C(1099511632436), LOAD, UINT64_C(0x222234));
     check_nested_frame_reuse();
+    // A G-Bare bit-55 success and its bit-63 alias have identical low 56
+    // bits. Only the former supplies a PA; the latter retains the full fault GPA.
+    constexpr auto high_bare = UINT64_C(0x80000188875abc);
+    defaults();
+    launch(high_bare, LOAD);
+    finish_guest_under_stall(NONE, high_bare, LOAD, high_bare, high_bare, high_bare);
+    defaults();
+    constexpr auto bare_alias = high_bare | (UINT64_C(1) << 63);
+    launch(bare_alias, LOAD);
+    finish_guest_under_stall(PHYSICAL, bare_alias, LOAD, 0, bare_alias, bare_alias);
     // A subsequent G-only walk must ignore the previously saved final VS page.
     for (unsigned high_bit : {41u, 63u}) {
       defaults();

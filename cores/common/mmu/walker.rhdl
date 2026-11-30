@@ -30,8 +30,8 @@ hardware_enum RiscvPageWalkState:
   Complete
   Drain
 
-/* Holds the table PPN, level, and inherited global bit during traversal. A successful
-   host leaf replaces the table PPN with its own PPN until completion. */
+/* Holds the table PPN, level, and inherited global bit during traversal. On success
+   its PPN becomes the host leaf PPN or the resolved 4 KiB page of a guest or Bare access. */
 bundle RiscvPageWalkFrame():
   table_ppn: Bits(44)
   level: Bits(2)
@@ -39,7 +39,6 @@ bundle RiscvPageWalkFrame():
 
 /* Captures the PTE-dependent outcome; the held walk supplies the completion's address provenance. */
 bundle RiscvPageWalkResult():
-  physical_address: Bits(56)
   page_size: Sv39PageSize
   vs_leaf: Sv39Pte()
   g_leaf: Sv39Pte()
@@ -94,12 +93,11 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
   def nested_g_stage = operation.virtualized & !virtual_stage & (operation.context.vs_mode === RiscvVSMode.Sv39)
   def guest_offset = mux(implicit_access, operation.virtual_address.sv39_vpn(saved_vs.level) ++ Bits(3)(0), operation.virtual_address[0..12])
   def walk_address = mux(nested_g_stage, (saved_vs.table_ppn ++ guest_offset).zext(64), operation.virtual_address)
-  // A host leaf no longer needs the table that supplied it. Reconstruct its
-  // address from the held frame and lookup, never from the next memory response.
-  def host_base_ppn = sv39_base_ppn(frame.table_ppn, result.page_size)
-  def host_address = priority_mux(~default: operation.virtual_address[0..56]):
-    result.fault =/= RiscvTranslationFault.None: Bits(56)(0)
-    operation.context.vs_mode === RiscvVSMode.Sv39: sv39_physical_address(operation.virtual_address, host_base_ppn, result.page_size)
+  // Host superpages take offset bits from the VA. Composed and Bare results
+  // already hold the resolved page, so only their byte offset comes from the VA.
+  def base_ppn = sv39_base_ppn(frame.table_ppn, result.page_size)
+  def physical_address = mux(result.fault === RiscvTranslationFault.None,
+                             sv39_physical_address(operation.virtual_address, base_ppn, result.page_size), Bits(56)(0))
 
   def details = RiscvGuestFault():
     guest_virtual_address: operation.virtualized
@@ -108,9 +106,9 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
   completion.bits <== RiscvTlbMapping():
     virtual_address: operation.virtual_address
     access: operation.access
-    physical_address: mux(operation.virtualized, result.physical_address, host_address)
+    physical_address: physical_address
     page_size: result.page_size
-    guest_physical_address: mux(operation.virtualized, walk_address, host_address.zext(64))
+    guest_physical_address: mux(operation.virtualized, walk_address, physical_address.zext(64))
     vs_leaf: result.vs_leaf
     g_leaf: result.g_leaf
     fault: result.fault
@@ -186,10 +184,9 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
       level: Bits(2)(2)
       global_mapping: Bool(#false)
 
-  /* Captures the physical result, leaf snapshots, page size, and fault before the PTE bus changes. */
-  fun outcome(fault :: RiscvTranslationFault, physical :: Bits(56), guest_leaf :: Sv39Pte()) :~ RiscvPageWalkResult():
+  /* Captures leaf snapshots, mapping size, and fault before the PTE bus changes. */
+  fun outcome(fault :: RiscvTranslationFault, guest_leaf :: Sv39Pte()) :~ RiscvPageWalkResult():
     RiscvPageWalkResult():
-      physical_address: physical
       page_size: mux(!operation.virtualized & virtual_stage, page_size, Sv39PageSize.Page4KiB)
       vs_leaf: mux(!operation.virtualized & virtual_stage, vs_pte, vs_leaf)
       g_leaf: guest_leaf
@@ -201,21 +198,19 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
      Idle includes the admission edge. Neither a stalled completion nor Drain writes. */
   when idle:
     result <== RiscvPageWalkResult():
-      physical_address: Bits(56)(0)
       page_size: Sv39PageSize.Page4KiB
       vs_leaf: zero_leaf
       g_leaf: zero_leaf
       fault: RiscvTranslationFault.PageFault
   elsewhen checking_address:
-    result <== mux(bad_address, outcome(address_fault, Bits(56)(0), zero_leaf),
-                   outcome(RiscvTranslationFault.None, walk_address[0..56], zero_leaf))
+    result <== outcome(mux(bad_address, address_fault, RiscvTranslationFault.None), zero_leaf)
   elsewhen ((state === RiscvPageWalkState.Request) ||| (state === RiscvPageWalkState.Response)):
     // A rejection belongs to the request phase only. A successful zero-latency
     // PTE reply selects exactly the same candidate as a delayed response.
-    result <== priority_mux(~default: outcome(RiscvTranslationFault.None, translated_address, g_pte)):
-      memory.request.valid & memory.request_access_fault: outcome(RiscvTranslationFault.AccessFault, Bits(56)(0), zero_leaf)
-      bad_pte: outcome(mux(virtual_stage, RiscvTranslationFault.PageFault, RiscvTranslationFault.GuestPageFault), Bits(56)(0), zero_leaf)
-      virtual_stage & !operation.virtualized: outcome(RiscvTranslationFault.None, Bits(56)(0), zero_leaf)
+    result <== priority_mux(~default: outcome(RiscvTranslationFault.None, g_pte)):
+      memory.request.valid & memory.request_access_fault: outcome(RiscvTranslationFault.AccessFault, zero_leaf)
+      bad_pte: outcome(mux(virtual_stage, RiscvTranslationFault.PageFault, RiscvTranslationFault.GuestPageFault), zero_leaf)
+      virtual_stage & !operation.virtualized: outcome(RiscvTranslationFault.None, zero_leaf)
 
 
   /* Idle prepares the current candidate's root even without an offer. Only
@@ -244,6 +239,7 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
     phase <== RiscvPageWalkPhase.Virtual
     state <== RiscvPageWalkState.Request
   elsewhen (checking_address & !virtual_stage & guest_bare):
+    frame <== frame.updated(~table_ppn: walk_address[12..56])
     state <== RiscvPageWalkState.Complete
   elsewhen checking_address:
     state <== RiscvPageWalkState.PrepareRead
@@ -283,6 +279,7 @@ sync_circuit RiscvTranslationWalker(~svnapot: svnapot :: Boolean = #false,
     phase <== RiscvPageWalkPhase.Virtual
     state <== RiscvPageWalkState.Request
   elsewhen response_received:
+    frame <== frame.updated(~table_ppn: translated_address[12..56])
     state <== RiscvPageWalkState.Complete
   elsewhen memory_fire:
     state <== RiscvPageWalkState.Response
