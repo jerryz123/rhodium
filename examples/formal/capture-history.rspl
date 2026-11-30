@@ -25,6 +25,6 @@ fun capture_monitor(sampler :: Function.of_arity(2), w :: PosInt = 2):
     batch readback: Bits(w) = payload(readback) when fire
     // For example, if the old word is 1 and this capture selects 3, readback must still be 1 on this edge.
     state previous: Bits(w) initially 0
-    guarantee "previous-on-capture" = bits_equal(readback, previous) when fire
+    guarantee "previous-on-capture" = readback === previous when fire
     // The 3 becomes the expected readback for the next capture, unless reset clears the history first.
     next previous = select(reset, const(Bits(w), 0), select(fire, winner, previous))

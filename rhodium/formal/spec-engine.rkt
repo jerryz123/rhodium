@@ -57,6 +57,7 @@
     [(list "guarded" predicate value) (result value (&& predicate all-defined))]
     [(list "bits-equal" p q) (result (bveq p q) all-defined)]
     [(list "bits-add" p q) (result (bvadd p q) all-defined)]
+    [(list "bits-sub" p q) (result (bvsub p q) all-defined)]
     [(list "bits-ule" p q) (result (bvule p q) all-defined)]
     [(list "count" (sequence-value n _)) (result n all-defined)]
     [(list "bits-slice" word) (result (extract (+ data (second type) -1) data word) all-defined)]

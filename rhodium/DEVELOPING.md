@@ -101,6 +101,12 @@ the [clocking plan](CLOCKING_PLAN.md).
 
 ## Package responsibilities
 
+The frontend Boolean and combinational layers and the formal `spec-dsl` import
+[`support/expression-operators.rhm`](../support/expression-operators.rhm) for
+the comparison, addition, and subtraction declarations. Frontend field indexing
+and formal spec IR reuse its host-range bounds. Only the consuming layer builds IR:
+neither language imports the other's operator implementations.
+
 | Area | Responsibility | May depend directly on |
 |---|---|---|
 | [`../support/`](../support/README.md) | Pure host refinements, shared type/literal protocols, immutable enum/variant descriptions, and the host-safe `hardware_enum` declaration | Rhombus and other pure support modules only |

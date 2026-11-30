@@ -4,6 +4,7 @@
 
 import:
   rhombus/meta.annot
+  "../../support/expression-operators.rhm".packed_slice_bounds
   rhombus.bits as bits
   rhombus.bits.(<<) as <<
 
@@ -14,7 +15,7 @@ export:
   rename: same_type as spec_type_equal
   SpecBool SpecBits SpecSeq
   literal input_ref state_ref choose_if bool_not bool_and bits_equal bits_slice guard_sample
-  seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_ule
+  seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
   cycle_state_projection input_premise_snapshot
 
@@ -33,7 +34,16 @@ class SpecSeq(element :: SpecBool || SpecBits, capacity :: PosInt):
   implements SpecType
 
 /* Constructors below own the types and arity of these immutable IR nodes. */
-class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Boolean || Nat || List || Symbol = #false)
+class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Boolean || Nat || List || Symbol = #false):
+  implements Indexable
+  /* Index packed words only; ranges and positions are fixed at specialization. */
+  override method get(index :: Nat || Range):
+    unless type is_a SpecBits | error("only packed words can be indexed")
+    cond
+    | index is_a Nat: bits_slice(this, index, 1)
+    | ~else:
+        def (low, high) = packed_slice_bounds(index, "packed slice")
+        bits_slice(this, low, high - low + 1)
 
 /* Compare specialized types by structure, not by descriptor identity. */
 fun same_type(a :: SpecType, b :: SpecType):
@@ -101,6 +111,11 @@ fun bits_equal(left :: Expr, right :: Expr):
 fun bits_add(left :: Expr, right :: Expr):
   unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
   Expr("bits-add", left.type, [left, right])
+
+/* Subtract modulo the common unsigned word width, without implicitly sizing constants. */
+fun bits_sub(left :: Expr, right :: Expr):
+  unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
+  Expr("bits-sub", left.type, [left, right])
 
 /* Compare unsigned words at their declared common width. */
 fun bits_ule(left :: Expr, right :: Expr):
@@ -350,6 +365,7 @@ fun evaluate(expr :: Expr, state :: Map, inputs :: Map):
   | "and": arg(0) && arg(1)
   | "bits-equal": arg(0) == arg(1)
   | "bits-add": (arg(0) + arg(1)) mod (1 << expr.type.width)
+  | "bits-sub": (arg(0) - arg(1)) mod (1 << expr.type.width)
   | "bits-ule": arg(0) <= arg(1)
   | "count": arg(0).length()
   | "bits-slice": (arg(0) div (1 << expr.datum)) mod (1 << expr.type.width)

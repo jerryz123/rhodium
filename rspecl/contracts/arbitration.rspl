@@ -24,9 +24,9 @@ fun arbitration_monitor(n :: PosInt, width :: PosInt, transfers :: Function, clo
       batch take = present(lane[i])
       batch incoming: word = payload(lane[i]) when take
       guarantee ("one-winner-" ++ to_string(i)) = !admitted when take
-      guarantee ("forward-" ++ to_string(i)) = bits_equal(incoming, out) when take
+      guarantee ("forward-" ++ to_string(i)) = incoming === out when take
       admitted := admitted || take
-    guarantee "conserve-transfer" = bool_equal(send, admitted)
+    guarantee "conserve-transfer" = send === admitted
 
 /* Select only the sampling epoch from the physical signature, never an implementation or winner policy. */
 fun arbitration_contract(top :~ matching(_), ~transaction_view: view :: Boolean = #false, ~proof_plan: plan :: Boolean = #false):

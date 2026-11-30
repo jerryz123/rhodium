@@ -35,7 +35,7 @@ fun last_record(w :: PosInt):
     state data: Bits(w) initially 0
     guarantee "reset-quiets-retirement" = !retire when reset
     guarantee "record-valid" = same(valid, occupied) when !reset
-    guarantee "record-value" = same(last_tag, tag) && bits_equal(last_payload, data) when !reset && valid
+    guarantee "record-value" = same(last_tag, tag) && (last_payload === data) when !reset && valid
     // Reset invalidates the record. An offered retirement with ready low leaves the last captured tag and data alone.
     next occupied = !reset && (occupied || retire)
     next tag = select(retire, retire_tag, tag)
@@ -53,7 +53,7 @@ spec for rtl.LoggedTwoTagROB:
     local (tag): Bits(1)
     local (payload): Bits(w)
     relate occupied = occupied
-    relate tag = bits_equal(tag, const(Bits(1), 1)) when occupied
+    relate tag = tag === const(Bits(1), 1) when occupied
     relate data = payload when occupied
 
     // Use the child's abstract pre-edge history, never its RTL register banks.

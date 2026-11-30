@@ -42,7 +42,7 @@ fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
     // After a stall, compare the next sample with this remembered word. Reset cancels the comparison.
     state last: Bits(w) initially 0
     guarantee "stable-valid" = offered when !rst && pending
-    guarantee "stable-payload" = bits_equal(last, word) when !rst && pending
+    guarantee "stable-payload" = last === word when !rst && pending
     next pending = offered && !ready
     next last = select(offered && !ready, word, const(Bits(w), 0))
 
@@ -92,7 +92,7 @@ fun receipt(sampler :: Function.of_arity(2), w :: PosInt = 2):
     batch fire = present(receipt)
     batch saved: Bits(w) = payload(receipt) when fire
     state pending: Bool initially #false
-    guarantee "first-stalled-word" = bits_equal(saved, word) when pending && fire
+    guarantee "first-stalled-word" = saved === word when pending && fire
     next pending = offered && !ready
 
 spec for rtl.StallConsumer:
@@ -106,7 +106,7 @@ spec for rtl.StallConsumer:
     // This word belongs to the input assumption. The receipt itself remembers only whether a stall is pending.
     required (last): Bits(w)
     invariant same_stall = select(tracking, pending, !pending)
-    invariant first_word = !tracking || bits_equal(saved, last)
+    invariant first_word = !tracking || (saved === last)
     relate pending = tracking
 
 spec for rtl.StallConsumerWrapper:

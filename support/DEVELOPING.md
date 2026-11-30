@@ -62,6 +62,7 @@ this boundary.
 | Path | Role |
 |---|---|
 | [`annotations.rhm`](annotations.rhm) | Public exports plus the private predicates and ASCII identifier pattern |
+| [`expression-operators.rhm`](expression-operators.rhm) | Shared RHDL/RSPECL comparison and arithmetic grammar and static slice bounds; each caller supplies its own lowering and result surface |
 | [`hardware-data.rhm`](hardware-data.rhm) | Pure type, literal, and selector protocols |
 | [`hardware-enum.rhm`](hardware-enum.rhm), [`variants.rhm`](variants.rhm) | Shared enum declaration, immutable schemas and nominal member values |
 | [`tests/annotations-test.rhm`](tests/annotations-test.rhm) | Direct acceptance and rejection checks |

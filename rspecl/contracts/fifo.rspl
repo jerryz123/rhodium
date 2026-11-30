@@ -19,7 +19,7 @@ fun fifo_monitor(capacity :: PosInt, width :: PosInt, sampler :: Function.of_ari
     state q: Seq(word, capacity) initially [] as cleared
 
     guarantee "reset-without-transfer" = !(push || pop) when reset
-    guarantee "retire-oldest" = !empty(q) && bits_equal(front(q), out) when pop
+    guarantee "retire-oldest" = !empty(q) && (front(q) === out) when pop
     guarantee "space-for-accept" = pop || !full(q) when push
     let remaining = select(pop, tail(q), q)
     next q = select(reset, cleared, select(push, append(remaining, in), remaining))

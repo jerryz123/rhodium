@@ -2,7 +2,20 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "../spec-engine.rkt")
-(provide check_fifo check_guard check_concat check_membership check_any)
+(provide check_fifo check_guard check_concat check_membership check_any check_subtraction)
+
+;; Invert subtraction with addition (independent of the opcode under test), and check
+;; the old decrement tree, including its concrete wrapped result when x is zero.
+(define (check_subtraction snapshot width)
+  (define e (symbolic-spec-edge snapshot))
+  (define x (hash-ref (edge-inputs e) "x"))
+  (define y (hash-ref (edge-inputs e) "y"))
+  (define (out k) (observation-value (hash-ref (edge-outputs e) k)))
+  (define ok (&& (edge-defined e)
+                 (bveq (bvadd (out "difference") y) x)
+                 (bveq (out "new") (out "old"))
+                 (=> (bvzero? x) (bveq (out "new") (bv -1 width)))))
+  (check-true (unsat? (solve (assert (! ok))))))
 
 ;; For every legal split of asymmetric banks, unconstrained padding must never precede a live word.
 (define (check_concat snapshot)

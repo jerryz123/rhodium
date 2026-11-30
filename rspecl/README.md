@@ -121,9 +121,17 @@ still cover each field with the correct type.
 | `monitor:`, `transactions` | Describe legal joint event batches and their history, inline or with a monitor returned by a helper. `batch` binds event presence or payload; a named `guarantee` must be proved, not assumed. |
 
 Values include `Bool`, fixed-width `Bits(w)`, and bounded `Seq(element, capacity)`.
-Use `select` on sampled conditions, `bool_equal` on logical predicates (not
-`Bits(1)`), and `bits_equal`, unsigned `bits_ule`, or modular `bits_add` on
-equal-width packed values. For sequences use `front`, `tail`, `append`,
+Use `===` and `=/=` to compare two predicates or two equal-width packed words.
+`Bool` and `Bits(1)` are distinct. On equal-width packed words, `<`, `<=`, `>`,
+and `>=` compare unsigned. Addition, subtraction, and unary negation wrap at the
+word width: write `count - const(count.type, 1)`, not `count - 1`.
+`word[i]` returns `Bits(1)`; `word[low..high]` excludes the high endpoint and
+`word[low..=high]` includes it. Indices are host naturals, and ranges must be
+bounded, nonempty, and inside the word. A sampled index is not a static slice.
+With only host operands these operators keep their Rhombus meaning
+(`=/=` negates identity). When inspecting the IR itself, use `a host.(===) b`
+with `import rhombus as host` to test node identity rather than build a predicate.
+Use `select` on sampled conditions. For sequences use `front`, `tail`, `append`,
 `seq_concat`, or `seq_count` (the live length, wide enough for capacity). Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `batch` / `guarantee` example, and the

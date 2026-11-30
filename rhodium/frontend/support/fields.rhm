@@ -5,6 +5,7 @@
 import:
   rhombus/meta open
   "../../../support/annotations.rhm" open
+  "../../../support/expression-operators.rhm".packed_slice_bounds
   "../../../support/hardware-enum.rhm".enum_descriptor_static_info_key
   "../../../support/hardware-enum.rhm".enum_annotation
   "../../core/ir.rhm" open
@@ -413,18 +414,7 @@ fun hardware_index(value :: HardwareEntity,
   | index is_a Nat:
       kernel.index(value, index)
   | index is_a Range:
-      def start = index.start()
-      def end = index.end()
-      unless start is_a Nat && end is_a Nat
-      | error(~who: #'extract,
-              "hardware slice indices must form a bounded host natural-number range")
-
-      def low = start + (if index.includes_start() | 0 | 1)
-      def high = end - (if index.includes_end() | 0 | 1)
-      unless low <= high
-      | error(~who: #'extract,
-              "hardware slice range must select at least one bit")
-
+      def (low, high) = packed_slice_bounds(index, "hardware slice")
       kernel.extract(value, high, low)
   | index is_a HardwareEntity && vector_type(value_type):
       kernel.vector_index(value, index)

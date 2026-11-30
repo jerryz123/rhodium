@@ -34,7 +34,7 @@ spec for rtl.Broadcast:
     pin rst from reset
     care ingress.ready = !rst
     for (i in 0..n):
-      relate slot[i] = select(bits_equal(bits_slice(pending, i, 1), const(Bits(1), 1)), copy, vacant)
+      relate slot[i] = select(pending[i] === const(Bits(1), 1), copy, vacant)
       pin offered from egress[i].valid
       care egress[i].valid = !rst
       care egress[i].bits = !rst && offered

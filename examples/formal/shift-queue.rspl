@@ -11,11 +11,12 @@ fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: P
   def mutable compact = const(Bool, #true)
   def mutable previous = const(Bool, #true)
   def slots = for List (i in 0..depth):
-    def live = bits_equal(bits_slice(flags, i, 1), const(Bits(1), 1))
+    def live = flags[i] === const(Bits(1), 1)
     // A live slot after a vacant one would be a hole. Remember that failure even if later slots look valid.
     compact := compact && (!live || previous)
     previous := live
-    select(live, append(vacant, bits_slice(words, i * width, width)), vacant)
+    def low = i * width
+    select(live, append(vacant, words[low..(low + width)]), vacant)
   def mutable contents = slots[0]
   for (slot in slots.drop(1)): contents := seq_concat(contents, slot)
   values(contents, compact)

@@ -62,8 +62,8 @@ spec for rtl.DistributionReceipt:
         oldest := select(live, front(pending[i]), oldest)
       finished := finished || (before && !after)
     guarantee "quiet-reset" = !active when rst
-    guarantee "receipt-edge" = bool_equal(pulse, !rst && finished)
-    guarantee "receipt-word" = bits_equal(recorded, oldest) when pulse
+    guarantee "receipt-edge" = pulse === (!rst && finished)
+    guarantee "receipt-word" = recorded === oldest when pulse
   refinement:
     child distribution: distribution_contract(capacity)
     for (i in 0..recipients):
@@ -71,4 +71,4 @@ spec for rtl.DistributionReceipt:
       relate pending[i] = owed
       for (level in 0..capacity):
         local bit(rtl.backlog_site(i, level)): Bool
-        invariant (rtl.backlog_site(i, level)) = bool_equal(bit, has_word(owed, level))
+        invariant (rtl.backlog_site(i, level)) = bit === has_word(owed, level)

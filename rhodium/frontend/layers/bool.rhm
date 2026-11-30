@@ -4,6 +4,7 @@
 
 import:
   rhombus as host
+  "../../../support/expression-operators.rhm" as shared
   rhombus.bits.(<<) as <<
   rhombus.bits.(?) as ?
   "../../core/ir.rhm" open
@@ -403,9 +404,6 @@ fun bool_eq(left :: HardwareEntity,
               Bool,
               name,
               location)
-
-operator (left === right) :~ HardwareFields.of(Bool):
-  bool_eq(left, right)
 
 /*
  * Inequality is the Boolean complement of typed equality. Keeping one core
@@ -821,10 +819,6 @@ fun priority_encoder(entity :: HardwareEntity,
   def selected = packed_priority_encoder_oh(packed, width, #false, location)
   packed_one_hot_index(selected, width, name, location)
 
-operator (left =/= right) :~ HardwareFields.of(Bool):
-  ~same_as: ===
-  bool_ne(left, right)
-
 /* Avoids an extra reduction comparison for a single Boolean predicate. */
 fun reduce_boolean_comparisons(comparisons :: NonemptyList.of(HardwareEntity),
                                name :: maybe(String),
@@ -983,20 +977,20 @@ fun unsigned_ge(left :: HardwareEntity,
     location
   )
 
-operator (left < right) :~ HardwareFields.of(Bool):
-  ~order: order_comparison
+/* Compare hardware using its signedness, or dispatch to host ordering. */
+fun less_operator(left :~ matching(_), right :~ matching(_)):
   if left is_a HardwareEntity || right is_a HardwareEntity
   | ordered_lt(left, right)
   | (left compare_to right) .< 0
 
-operator (left > right) :~ HardwareFields.of(Bool):
-  ~order: order_comparison
+/* Reverse the hardware operands for greater-than while preserving host comparison order. */
+fun greater_operator(left :~ matching(_), right :~ matching(_)):
   if left is_a HardwareEntity || right is_a HardwareEntity
   | ordered_lt(right, left)
   | (left compare_to right) .> 0
 
-operator (left <= right) :~ HardwareFields.of(Bool):
-  ~order: order_comparison
+/* Reverse the typed strict comparison for hardware; preserve host ordering otherwise. */
+fun less_equal_operator(left :~ matching(_), right :~ matching(_)):
   if left is_a HardwareEntity || right is_a HardwareEntity
   | block:
       def result = ordered_lt_bits(right, left, #'ordered_lt, Location())
@@ -1007,8 +1001,8 @@ operator (left <= right) :~ HardwareFields.of(Bool):
                       Location())
   | (left compare_to right) .<= 0
 
-operator (left >= right) :~ HardwareFields.of(Bool):
-  ~order: order_comparison
+/* Complement hardware less-than for greater-or-equal, or compare host values directly. */
+fun greater_equal_operator(left :~ matching(_), right :~ matching(_)):
   if left is_a HardwareEntity || right is_a HardwareEntity
   | block:
       def result = ordered_lt_bits(left, right, #'ordered_lt, Location())
@@ -1018,6 +1012,12 @@ operator (left >= right) :~ HardwareFields.of(Bool):
                       #false,
                       Location())
   | (left compare_to right) .>= 0
+
+shared.equality_operators (===, =/=) (HardwareFields.of(Bool)) (bool_eq, bool_ne)
+shared.ordering_operator (<) (HardwareFields.of(Bool)) less_operator
+shared.ordering_operator (<=) (HardwareFields.of(Bool)) less_equal_operator
+shared.ordering_operator (>) (HardwareFields.of(Bool)) greater_operator
+shared.ordering_operator (>=) (HardwareFields.of(Bool)) greater_equal_operator
 
 /* Requires a nominal Bool condition and selects the true or false value through an exact keyed mux. */
 fun build_mux(condition :: HardwareEntity,

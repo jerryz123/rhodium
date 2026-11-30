@@ -21,8 +21,8 @@ spec for rtl.TwoTagROB:
     let zero = const(Bits(2), 0)
     let one = const(Bits(2), 1)
     // Only 0 (A) and 1 (B) may enter the order queue. Prove this before interpreting words as tags.
-    invariant tag_encoding = all(words, fun (w): bits_equal(w, zero) || bits_equal(w, one))
-    let tags = map(words, fun (w): bits_equal(w, one))
+    invariant tag_encoding = all(words, fun (w): (w === zero) || (w === one))
+    let tags = map(words, fun (w): w === one)
     let has_a = contains(tags, #false)
     let has_b = contains(tags, #true)
     invariant unique = !two || (has_a && has_b)

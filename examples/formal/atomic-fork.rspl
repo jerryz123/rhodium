@@ -29,8 +29,8 @@ spec for rtl.AtomicFork:
     for (i in 0..n):
       batch sent = present(delivery[i])
       batch word: ingress.bits.type = payload(delivery[i]) when sent
-      together := together && bool_equal(take, sent)
-      guarantee ("payload-" ++ to_string(i)) = bits_equal(incoming, word) when take && sent
+      together := together && (take === sent)
+      guarantee ("payload-" ++ to_string(i)) = incoming === word when take && sent
     guarantee "atomic-transfer" = together
 
   rtl_refinement:

@@ -1,0 +1,53 @@
+#lang rhombus/and_meta
+/* Defines the common operator grammar independently of either expression IR. */
+// SPDX-License-Identifier: Apache-2.0
+
+import rhombus/meta open
+export equality_operators ordering_operator addition_operator subtraction_operator packed_slice_bounds
+
+/* Bind each comparison to its language's lowering and result surface. */
+defn.macro 'equality_operators ($eq, $ne) ($ann ...) ($equal, $unequal)':
+  '«
+     operator (left $eq right) :~ $ann ...:
+       $equal(left, right)
+     operator (left $ne right) :~ $ann ...:
+       ~same_as: $eq
+       $unequal(left, right)
+   »'
+
+/* Give all four ordered comparisons the same precedence with a language-specific result. */
+defn.macro 'ordering_operator ($op) ($ann ...) $compare':
+  'operator (left $op right) :~ $ann ...:
+     ~order: order_comparison
+     $compare(left, right)'
+
+/* Addition uses the language's builder and lets the frontend attach its result surface. */
+defn.macro 'addition_operator ($plus) ($add, $surface)':
+  '«
+     expr.macro '$('$')left $plus $('$')right':
+       ~order: addition
+       $surface('$add($('$')left, $('$')right)', left)
+   »'
+
+/* Keep binary subtraction and prefix negation in one binding with distinct precedences. */
+defn.macro 'subtraction_operator ($minus) ($sub, $neg, $surface)':
+  '«
+     expr.macro
+     | '$('$')left $minus $('$')right':
+         ~order: addition
+         $surface('$sub($('$')left, $('$')right)', left)
+     | '$minus $('$')value':
+         ~order: multiplication
+         $surface('$neg($('$')value)', value)
+   »'
+
+/* Normalize a bounded host range to inclusive bit positions without constructing any IR. */
+fun packed_slice_bounds(index :: Range, label :: String):
+  def start = index.start()
+  def end = index.end()
+  unless start is_a Nat && end is_a Nat
+  | error(~who: #'extract, label ++ " indices must form a bounded host natural-number range")
+  def low = start + (if index.includes_start() | 0 | 1)
+  def high = end - (if index.includes_end() | 0 | 1)
+  unless low <= high | error(~who: #'extract, label ++ " range must select at least one bit")
+  values(low, high)

@@ -6,6 +6,8 @@ import:
   rhombus
   rhombus.(!) as host_invert
   rhombus/meta open
+  "../../../support/expression-operators.rhm".addition_operator
+  "../../../support/expression-operators.rhm".subtraction_operator
   "../../../support/hardware-enum.rhm".enum_descriptor_static_info_key
   "../../core/ir.rhm".Location
   "../../core/types.rhm" open
@@ -397,9 +399,7 @@ fun negate_operator(entity :: HardwareEntity || Number):
       hw_sub(literal(value.type, 0), value)
   | rhombus.(-) entity
 
-expr.macro '$left + $right':
-  ~order: addition
-  preserve_operand_surface('add_operator($left, $right)', left)
+addition_operator (+) (add_operator, preserve_operand_surface)
 
 expr.macro '$left * $right':
   ~order: multiplication
@@ -409,13 +409,7 @@ expr.macro '$left % $right':
   ~order: multiplication
   preserve_operand_surface('remainder_operator($left, $right)', left)
 
-expr.macro
-| '$left - $right':
-    ~order: addition
-    preserve_operand_surface('subtract_operator($left, $right)', left)
-| '- $entity':
-    ~order: multiplication
-    preserve_operand_surface('negate_operator($entity)', entity)
+subtraction_operator (-) (subtract_operator, negate_operator, preserve_operand_surface)
 
 /* Dispatches hardware left shift or ordinary host integer shift according to the operands. */
 fun shift_left_operator(left :: HardwareEntity || Int,

@@ -5,10 +5,12 @@
 import:
   rhombus
   rhombus/meta open
+  "../../support/expression-operators.rhm" open
   "spec.rhm" open
 
 export:
   SpecExpr Bool select append any all map contains seq_update seq_concat seq_count bool_equal bits_equal bits_slice bits_add bits_ule ! && || operand
+  === =/= < <= > >= + -
   rename:
     SpecBits as Bits
     SpecSeq as Seq
@@ -32,6 +34,71 @@ fun select(test :: Boolean || SpecExpr, yes :: Boolean || SpecExpr, no :: Boolea
 fun bool_equal(left :: Boolean || SpecExpr, right :: Boolean || SpecExpr) :: SpecExpr:
   def rhs = operand(right)
   choose_if(operand(left), rhs, bool_not(rhs))
+
+/* Lift Boolean literals, but never silently widen integers or equate Bool and Bits(1). */
+fun spec_equal(left :~ matching(_), right :~ matching(_)):
+  cond
+  | left is_a SpecExpr || right is_a SpecExpr:
+      def lhs = operand(left)
+      def rhs = operand(right)
+      if lhs.type is_a SpecBits || rhs.type is_a SpecBits
+      | bits_equal(lhs, rhs)
+      | bool_equal(lhs, rhs)
+  | ~else: left rhombus.(===) right
+
+/* Complement the same equality tree used by explicit Boolean negation. */
+fun spec_unequal(left :~ matching(_), right :~ matching(_)):
+  def equal = spec_equal(left, right)
+  if equal is_a SpecExpr | bool_not(equal) | !equal
+
+/* Compare sampled words unsigned, leaving ordinary Rhombus configuration comparisons alone. */
+fun spec_less_equal(left :~ matching(_), right :~ matching(_)):
+  if left is_a SpecExpr || right is_a SpecExpr | bits_ule(left, right) | left rhombus.(<=) right
+
+/* Strict unsigned order excludes the reversed non-strict comparison. */
+fun spec_less(left :~ matching(_), right :~ matching(_)):
+  if left is_a SpecExpr || right is_a SpecExpr | bool_not(bits_ule(right, left)) | left rhombus.(<) right
+
+/* Strict greater-than excludes less-or-equal; host operands retain host ordering. */
+fun spec_greater(left :~ matching(_), right :~ matching(_)):
+  if left is_a SpecExpr || right is_a SpecExpr | bool_not(bits_ule(left, right)) | left rhombus.(>) right
+
+/* Reverse the packed comparison without imposing unsigned semantics on host operands. */
+fun spec_greater_equal(left :~ matching(_), right :~ matching(_)):
+  if left is_a SpecExpr || right is_a SpecExpr | bits_ule(right, left) | left rhombus.(>=) right
+
+/* Add modulo the declared word width, or add host numbers during specialization. */
+fun spec_add(left :~ matching(_), right :~ matching(_)):
+  if left is_a SpecExpr || right is_a SpecExpr | bits_add(left, right) | left rhombus.(+) right
+
+/* Subtract same-width words or dispatch to ordinary host arithmetic. */
+fun spec_sub(left :~ matching(_), right :~ matching(_)):
+  if left is_a SpecExpr || right is_a SpecExpr | bits_sub(left, right) | left rhombus.(-) right
+
+/* Fixed-width negation is subtraction from zero in the same word type. */
+fun spec_neg(value :~ matching(_)):
+  cond
+  | !(value is_a SpecExpr): rhombus.(-) value
+  | value.type is_a SpecBits: bits_sub(literal(value.type, 0), value)
+  | ~else: error("expected a packed word")
+
+equality_operators (===, =/=) (Any) (spec_equal, spec_unequal)
+ordering_operator (<) (Any) spec_less
+ordering_operator (<=) (Any) spec_less_equal
+ordering_operator (>) (Any) spec_greater
+ordering_operator (>=) (Any) spec_greater_equal
+
+// Map.by(===) selects identity hashing, not a sampled comparison.
+alias '===':
+  ~only_space key_comp
+  'rhombus.(===)'
+
+meta:
+  /* Spec arithmetic may also return a host number; do not promise either operand's static type. */
+  fun plain_result(result :: Syntax, _operand :: Syntax): result
+
+addition_operator (+) (spec_add, plain_result)
+subtraction_operator (-) (spec_sub, spec_neg, plain_result)
 
 /* Booleans can be sequence elements; packed constants still need an explicit width. */
 fun append(seq :: SpecExpr, value :: Boolean || SpecExpr): seq_append(seq, operand(value))

@@ -20,7 +20,7 @@ fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
       batch req = present(request[i])
       batch grant = present(grant[i])
       def label = cond | i == 0: "first-grant" | i == 1: "second-grant" | ~else: "grant-" ++ to_string(i)
-      guarantee (label) = bool_equal(grant, ready && !requested && (if eager | #true | req))
+      guarantee (label) = grant === (ready && !requested && (if eager | #true | req))
       // Only a non-eager ready is itself a grant. In eager mode test handshake exclusivity.
       def counted = if eager | req && grant | grant
       exclusive := exclusive && !(granted && counted)

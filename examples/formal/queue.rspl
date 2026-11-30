@@ -18,14 +18,14 @@ fun storage_view(regs :: Map, depth :: PosInt, word :: Bits, size :: Bits):
       def slices = for List (offset in 0..depth):
         def mutable data = const(word, 0)
         for (base in 0..depth):
-          def here = bits_equal(rd, const(rd.type, base))
+          def here = rd === const(rd.type, base)
           def address = (base + offset) mod depth
           data := select(here, regs["storage[" ++ to_string(address) ++ "]"], data)
-          def distance = bits_equal(n, const(size, offset))
+          def distance = n === const(size, offset)
           // Empty and full have the same pointers, but distinct counts.
-          def at_offset = distance || ((offset == 0) && bits_equal(n, const(size, depth)))
-          ring := ring || (here && at_offset && bits_equal(wr, const(wr.type, address)))
-        select(bits_ule(const(size, offset + 1), n), append(vacant, data), vacant)
+          def at_offset = distance || ((offset == 0) && (n === const(size, depth)))
+          ring := ring || (here && at_offset && (wr === const(wr.type, address)))
+        select(const(size, offset + 1) <= n, append(vacant, data), vacant)
       def mutable live = slices[0]
       for (s in slices.drop(1)): live := seq_concat(live, s)
       values(live, ring)
@@ -54,10 +54,10 @@ spec for rtl.Queue:
     batch counted = present(occupancy)
     batch n: size = payload(occupancy) when counted
     state q: Seq(word, depth) initially [] as cleared
-    guarantee "admission" = bool_equal(ready, !full(q) || (pipe && consume)) when !rst
-    guarantee "offer" = bool_equal(valid, !empty(q)) when !rst
-    guarantee "oldest" = bits_equal(head, front(q)) when !rst && valid
-    guarantee "occupancy" = counted && bits_equal(n, seq_count(q)) when !rst
+    guarantee "admission" = ready === (!full(q) || (pipe && consume)) when !rst
+    guarantee "offer" = valid === (!empty(q)) when !rst
+    guarantee "oldest" = head === front(q) when !rst && valid
+    guarantee "occupancy" = counted && (n === seq_count(q)) when !rst
     let rest = select(valid && consume, tail(q), q)
     next q = select(rst, cleared, select(ready && offered, append(rest, data), rest))
   refinement:

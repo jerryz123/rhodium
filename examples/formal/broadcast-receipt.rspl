@@ -28,7 +28,7 @@ spec for rtl.BroadcastReceipt:
       live := live || owed[i]
       finished := finished && (!owed[i] || pop)
       next owed[i] = !rst && (take || (owed[i] && !pop))
-    guarantee "last-delivery" = bool_equal(pulse, !rst && live && finished)
+    guarantee "last-delivery" = pulse === (!rst && live && finished)
   refinement:
     child fanout: broadcast_contract
     // Each physical bookkeeping bit describes one public child history.
@@ -36,4 +36,4 @@ spec for rtl.BroadcastReceipt:
       history pending from fanout.owed[i]: Seq(ingress.bits.type, 1)
       local bit(rtl.due_site(i)): Bool
       relate owed[i] = !empty(pending)
-      invariant ("matches-" ++ to_string(i)) = bool_equal(bit, !empty(pending))
+      invariant ("matches-" ++ to_string(i)) = bit === (!empty(pending))

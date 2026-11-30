@@ -531,14 +531,14 @@ compares the live count with a static integer from zero through the declared cap
 returns false. A match returns true immediately, so a later undefined predicate
 cannot fail that edge. The function builds a Boolean spec expression once and may
 capture inputs, state, or an enclosing search's element. For example,
-`any(words, fun (w): bits_equal(bits_slice(w, 0, 1), const(Bits(1), 1)))` tests
+`any(words, fun (w): w[0] === const(Bits(1), 1))` tests
 whether any live word is odd. `contains(q, item)` uses `any` with equality on the
 sequence's element type. An empty sequence leaves the item unevaluated.
 `all(q, predicate)` returns true for an empty sequence and stops at the first
 live element for which the predicate is false.
 
 `map(q, transform)` returns the transformed live elements in oldest-first order,
-with the same length and capacity as `q`. For example, `map(words, fun (w): bits_equal(w, one))`
+with the same length and capacity as `q`. For example, `map(words, fun (w): w === one)`
 turns a sequence of packed words into a sequence of Boolean tags. The helper
 calls the expression builder once per capacity slot. Each edge evaluates the
 resulting expressions only for live slots.
@@ -689,7 +689,7 @@ that fit their width, and immutable lists of at most the declared capacity.
 The optional `~assumptions` map binds names to Boolean input predicates.
 
 Build expressions using `literal`, `input_ref`, `state_ref`, Boolean `bool_not` /
-`bool_and`, `bits_equal`, `bits_ule`, or `bits_add` for equal-width packed operands,
+`bool_and`, `bits_equal`, `bits_ule`, `bits_add`, or `bits_sub` for equal-width packed operands,
 deterministic `choose_if`, and `seq_empty`, `seq_full`, `seq_count`, `seq_at_least`, `seq_front`,
 `seq_tail`, `seq_append`, `seq_any`, and `seq_contains`. Model construction checks the names and types of
 references on both sides of conditionals, even in inactive branches. Output

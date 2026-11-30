@@ -77,7 +77,7 @@ fun ordered_retirement(w :: PosInt = 2):
     // If B finishes before an older A, B must wait. These checks constrain a retirement if it happens, not when it happens.
     guarantee "oldest-tag" = live && same(retire_tag, head) when retire
     guarantee "completed-before-retirement" = select(head, done_b, done_a) when retire
-    guarantee "retired-payload" = bits_equal(retire_data, select(head, saved_b, saved_a)) when retire
+    guarantee "retired-payload" = retire_data === select(head, saved_b, saved_a) when retire
 
     next order = select(reset, cleared, seq_update(order, ~pop: retire, ~push: grant, ~item: grant_tag))
 

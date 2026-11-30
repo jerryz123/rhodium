@@ -41,8 +41,8 @@ spec for rtl.OfferRegister:
 
     guarantee "reset-quiets-events" = !(install || offered || transfer) when rst
     guarantee "offer-presence" = select(empty(slot), !offered, offered) when !rst
-    guarantee "offer-word" = !empty(slot) && bits_equal(offer_word, front(slot)) when offered
-    guarantee "deliver-old-word" = offered && !empty(slot) && bits_equal(old_word, front(slot)) when transfer
+    guarantee "offer-word" = !empty(slot) && (offer_word === front(slot)) when offered
+    guarantee "deliver-old-word" = offered && !empty(slot) && (old_word === front(slot)) when transfer
     // Judge delivery against the pre-edge slot; a simultaneous install wins ownership of the next slot.
     next slot = select(rst, vacant, select(install, append(vacant, new_word), select(transfer, vacant, slot)))
 

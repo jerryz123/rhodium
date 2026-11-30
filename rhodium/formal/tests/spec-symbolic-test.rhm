@@ -20,6 +20,18 @@ fun fifo_row(contents, reset, offer, consume, data):
 
 solver.check_fifo(spec_snapshot(fifo), fifo_row)
 
+// Compare decrement with the old all-ones addition on *every* possible input word.
+for (width in [1, 2, 3, 8, 32]):
+  def t = SpecBits(width)
+  def x = input_ref("x", t)
+  def y = input_ref("y", t)
+  def one = literal(t, 1)
+  def mask = literal(t, (2 ** width) - 1)
+  def model = make_spec({"x": t, "y": t}, {}, {},
+                        {"new": Observed(bits_sub(x, one)), "old": Observed(bits_add(x, mask)),
+                         "difference": Observed(bits_sub(x, y))}, {}, {})
+  solver.check_subtraction(spec_snapshot(model), width)
+
 def older = input_ref("older", SpecSeq(SpecBits(2), 2))
 def younger = input_ref("younger", SpecSeq(SpecBits(2), 1))
 def joined = make_spec({"older": older.type, "younger": younger.type}, {}, {},

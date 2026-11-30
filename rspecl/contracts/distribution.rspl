@@ -27,7 +27,7 @@ fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt,
       batch pop = present(delivery[i])
       batch out: word = payload(delivery[i]) when pop
       // A delivery must consume this recipient's old head, even on a new acceptance.
-      guarantee ("ordered-" ++ to_string(i)) = !empty(owed[i]) && bits_equal(out, front(owed[i])) when pop
+      guarantee ("ordered-" ++ to_string(i)) = !empty(owed[i]) && (out === front(owed[i])) when pop
       guarantee ("space-" ++ to_string(i)) = pop || !full(owed[i]) when push
       let rest = select(pop, tail(owed[i]), owed[i])
       next owed[i] = select(rst, const(suffix, []), select(push, append(rest, incoming), rest))
