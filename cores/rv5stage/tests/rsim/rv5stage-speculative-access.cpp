@@ -17,6 +17,38 @@ int main() {
       CHECK(!walker_memory_out.prequest.pvalid && !core_memory_out.prequest.pvalid &&
             !data_out.prequest_ufault && !data_out.prequest_uaccess_ufault);
     });
+    // With VS Bare and an Sv39x4 root at zero, GPA bit 40 selects the
+    // upper root slot at 0x2500. Only that GPA has a resident translation.
+    constexpr auto gpa = (UINT64_C(0x4a0) << 30) | 0x2508;
+    state.pguest.phgatp = UINT64_C(8) << 60;
+    auto &demand = data_in.prequest;
+    demand.pbits.pmemory.paccess = speculative_access::load;
+    demand.pbits.pmemory.paddress = gpa;
+    demand.pbits.pmemory.pbyte_umask = 1;
+    demand.pvalid = 1;
+    tick_model();
+    demand.pvalid = 0;
+    for (unsigned cycle = 0; cycle < 8 && !walker_memory_out.prequest.pvalid; ++cycle)
+      tick_model();
+    CHECK(walker_memory_out.prequest.pvalid && walker_memory_out.prequest.pbits.pmemory.paddress == 0x2500);
+    walker_memory_in.prequest.pready = 1;
+    tick_model();
+    walker_memory_in.presponse.pvalid = 1;
+    walker_memory_in.presponse.pbits.pdata = 0xd7; // G-stage RW, U, A/D, base PPN zero.
+    tick_model();
+    walker_memory_in.presponse.pvalid = 0;
+    tick_model();
+    for (auto address : {gpa, gpa ^ (UINT64_C(1) << 40), gpa | (UINT64_C(1) << 41)}) {
+      prefetch_in = {1, {address, 2}};
+      tick_model();
+      prefetch_in = {};
+      tick_model();
+      CHECK(physical_prefetch_out.pvalid == (address == gpa));
+      if (physical_prefetch_out.pvalid)
+        CHECK(physical_prefetch_out.pbits.paddress == 0x2500 && physical_prefetch_out.pbits.poperation == 2);
+      CHECK(!walker_memory_out.prequest.pvalid && !core_memory_out.prequest.pvalid);
+    }
+    state.pguest.phgatp = 0;
     state.pguest.pvirtualized = 0;
     // One executable word at 0x2a00; only two bytes are mapped at 0x2900.
     instruction_lookup_in.pready = 1;

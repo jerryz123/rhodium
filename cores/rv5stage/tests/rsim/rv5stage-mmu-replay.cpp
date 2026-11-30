@@ -3,6 +3,7 @@
 #include "driver.hpp"
 #include "../../../common/cache/tests/rsim/speculative-access.hpp"
 #include "../../../common/mmu/tests/rsim/bare-vector-precheck.hpp"
+#include "../../../common/mmu/tests/rsim/prefetch-flush.hpp"
 void tick();
 using data_req_bits_t = std::remove_cvref_t<decltype(data_in.prequest.pbits)>;
 // Verifies MMU walks, faults, prefetches, vector windows, and split slow accesses.
@@ -466,9 +467,10 @@ void finish_detached_walk(int flush_at, std::uint8_t fault = 0) {
 
 // Return a root-level PTE for the pending instruction walk. Stop just before
 // the completion edge so the caller can collide it with an invalidation.
-void reply_to_fetch_root(std::uint64_t root_address, std::uint64_t pte) {
+void reply_to_fetch_root(std::uint64_t root_address, std::uint64_t pte,
+                         std::uint64_t va = PHYSICAL_ADDRESS) {
   falling();
-  instruction_address = PHYSICAL_ADDRESS; // Identity-mapped by the superpage.
+  instruction_address = va;
   instruction_request_valid = 1;
   tick();
   falling();
@@ -1497,6 +1499,11 @@ void stimulus() {
     check_isolated_hint(high_rom + 0x83, 2, 0);
     check_isolated_hint(high_rom + 0x83, 3, 0);
     check_isolated_hint((UINT64_C(1) << 44) | high_ram | 0x40, 2, 0);
+    check_prefetch_flush_burst(high_ram, false, [](bool flush) {
+      falling();
+      instruction_flush = flush;
+      settle();
+    }, tick);
 
     // The grouped state does not broaden cancellation: unrelated status,
     // Bare PBMTE, and pointer-mask controls preserve both occupied stages.
@@ -1738,6 +1745,13 @@ void stimulus() {
     check_instruction_fault_epoch(false);
     check_instruction_fault_epoch(true);
     check_instruction_fault_privilege();
+
+    // Root entry 256 maps the bottom of the canonical upper half to PA zero.
+    constexpr auto upper = UINT64_C(0xffffffc000000000) | PHYSICAL_ADDRESS;
+    reply_to_fetch_root(0x1800, 0x4b, upper);
+    tick();
+    check_isolated_hint(upper + 7, 1, true, PHYSICAL_ADDRESS);
+    check_isolated_hint(upper ^ (UINT64_C(1) << 53), 1, false);
 
     // The physical port may reject a PTE while backpressured. It owes no reply.
     clear_translations();

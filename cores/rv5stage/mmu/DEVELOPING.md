@@ -203,7 +203,8 @@ invalidate translations or cancel accepted page-table response ownership.
    Keep address, operation, and validity registered on both sides of the probe;
    cancellation is synchronous so demand squash cannot reach cache admission
    through a combinational prefetch-valid gate.
-   Use explicit flush ports on both always-capture prefetch pipes so event
+   Use the [shared virtual and physical pipes](../../common/cache/DEVELOPING.md)
+   with explicit flush ports so event
    lineage observes cancellation without introducing a separate reset epoch.
    Keep the selected effective-privilege/SATP/SUM/MXR change detector; grouping
    CSR controls into `state` must not replace it with whole-bundle equality.

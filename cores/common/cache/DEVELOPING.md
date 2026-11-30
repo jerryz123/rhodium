@@ -22,7 +22,7 @@ vector slots, trap causes, or core/PTW routing decisions into cache state.
 | `config.rhm`, `geometry.rhdl` | Immutable VIPT geometry and way/lane masks |
 | `udb.rhm` | Reservation and cache-maintenance policy declarations; integrating cores retain split-access and alignment-fault guarantees |
 | `access.rhdl` | Speculative lookup classification, whole-access PMA footprint, split-fragment and PTE permissions, and committed route selection |
-| `prefetch.rhdl` | Aligned whole-line PMA/PBMT classification and the one-cycle register for admitted physical hints |
+| `prefetch.rhdl` | Compact virtual and physical hint stages and whole-line PMA/PBMT classification |
 | `operation.rhdl`, `protocol.rhdl` | Physical operations, fixed-cycle lookup, authorization, completion |
 | `l1d/cache.rhdl` | SRAM scheduling, set-isolated hit-under-miss, retained service, coherence, LR/SC |
 | [Banked L1D](banked-l1d/DEVELOPING.md) | RV3Wide transaction owners, bank/resource scheduling, and SRAM return routing |
@@ -65,10 +65,16 @@ Pass the aligned translated address, fragment byte count, and selected PBMT to
 `cache_fragment_permitted`. The physical address can be wider than XLEN.
 The MMUs retain fault priority and the address reported for each fragment.
 
+`VirtualPrefetchPipe` accepts a hint only if its full address round-trips
+through the signed register. Size it for canonical Sv39, unsigned Sv39x4
+when H is present, and every reachable Bare PA in the map; RV32 retains all
+32 bits. Restore the original width before the probe. This check is for
+nonfaulting hints only and does not establish a translation or permission.
+
 `PhysicalPrefetchPipe` stores the operation and aligned line number only after
 full-address classification. Size that number for **all** data- or
 instruction-cacheable regions, including non-executable RAM and instruction-only
-ROM. Do not narrow the virtual probe or the address used to classify the line.
+ROM. Do not narrow the address used to classify the line.
 
 The MMUs retain hint admission and cancellation policy. RV5Stage
 checks cacheability/permission and cancels staged hints at the clock edge.

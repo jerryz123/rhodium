@@ -4,6 +4,7 @@
 #include "../../../common/cache/tests/rsim/committed-hlvx.hpp"
 #include "../../../common/cache/tests/rsim/speculative-access.hpp"
 #include "../../../common/mmu/tests/rsim/guest-bare-prefetch.hpp"
+#include "../../../common/mmu/tests/rsim/prefetch-flush.hpp"
 
 void falling() {
   eval();
@@ -294,6 +295,10 @@ int main() {
       hint((UINT64_C(1) << 43) + 8, operation, false);
     hint(high_ram + 0xfff, 2, true, high_ram + 0xfc0);
     hint(high_ram + 0x40, 3, true, high_ram + 0x40);
+    check_prefetch_flush_burst(high_ram, true, [](bool flush) {
+      invalidate = flush;
+      eval();
+    }, [] { tick_model(); });
     // This map needs more bits than Sv39x4. Preserve bit 43 in Bare and
     // reject an otherwise identical unmapped address before it can alias.
     constexpr auto wide_line = (UINT64_C(1) << 43) + 0x1080;

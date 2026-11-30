@@ -1,5 +1,5 @@
 #lang rhodium
-/* Classifies complete physical prefetch lines and stages admitted hints without changing caller policy. */
+/* Registers virtual hints losslessly and classifies and stages admitted physical lines. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -53,6 +53,31 @@ fun dispatch_physical_prefetch(address_width :: PosInt, source :: Endpoint.of(Va
   instruction_hint |> filter_valid(_ => request.operation === CachePrefetchOperation.Instruction) |> instruction
   data_hint |> filter_valid(_ => request.operation.is_one_of(CachePrefetchOperation.Read, CachePrefetchOperation.Write)) |> data
 
+/* Registers a nonfaulting hint, dropping addresses outside the union of signed Sv39,
+   unsigned Sv39x4 and reachable Bare addresses. Probe permissions and flush policy
+   belong to the caller; neither RV32 addresses nor demand requests are truncated. */
+sync_circuit VirtualPrefetchPipe(address_width :: PosInt, mapped_width :: Nat, ~hypervisor: hypervisor :: Boolean):
+  interface ingress(Valid(CachePrefetchReq(address_width)), ~role: consumer)
+  interface egress(Valid(CachePrefetchReq(address_width)), ~role: producer)
+  input flush: Bool
+
+  // Unsigned GPAs and Bare PAs need one extra zero bit in the signed encoding.
+  def hint_width = math.min(address_width, math.max((if hypervisor | 42 | 39), 1 + math.min(mapped_width, 56)))
+  inst hint(ValidPipeAlwaysCapture(CachePrefetchReq(hint_width), 1, ~flushable: #true))
+  hint.flush <== flush
+  def request :: CachePrefetchReq(address_width) = ingress.bits
+  def compact = request.address[0..hint_width]
+  def fits = if hint_width == address_width | Bool(#true) | compact.sext(address_width) === request.address
+  (ingress |> filter_valid(_ => fits)
+    |> map_valid(_ => CachePrefetchReq(hint_width)):
+         address: compact
+         operation: request.operation
+  ) |> hint.ingress
+  (hint.egress |> map_valid(stored => CachePrefetchReq(address_width)):
+    address: stored.address.sext(address_width)
+    operation: stored.operation
+  ) |> egress
+
 /* Carries only a physical line number and its original instruction/read/write intent. */
 bundle PhysicalPrefetchLine(number_width :: PosInt):
   number: Bits(number_width)
@@ -90,6 +115,7 @@ sync_circuit PhysicalPrefetchPipe(address_width :: PosInt, cacheable_width :: Na
   ) |> egress
 
 export:
+  VirtualPrefetchPipe
   PhysicalPrefetchPipe
   CachePrefetchPhysical
   cache_prefetch_physical
