@@ -65,6 +65,8 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   output (bypass_id, bypass_offset): DemandIndex
   output bypass_load: Descriptor
   input bypass_complete: Bool
+  input incoming_line: Bits(address_width - offset_width)
+  output (only_stores, incoming_disjoint): Bool
 
   reg head(~init: DemandIndex(0))
   reg tail(~init: DemandIndex(0))
@@ -135,6 +137,10 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def ordinary_stores = for List (i in 0..DemandEntries):
     (entries[i].locality === RiscvMemoryLocality.Default) & (entries[i].access === CacheOperation.Store)
   def unfinished = (live.as_bits() & !completed.as_bits() & !vec(ordinary_stores).as_bits()).as_vec(Bool)
+  only_stores <== !unfinished.as_bits().any()
+  def incoming_alias = for List (i in 0..DemandEntries):
+    live[i] & ordinary_stores[i] & (entries[i].address[offset_width..address_width] === incoming_line)
+  incoming_disjoint <== only_stores & !vec(incoming_alias).any()
   def choice :: CircularPriorityChoice(DemandEntries, DemandIndex.width) = circular_priority_onehot(unfinished, head)
   def slot = choice.index
   def age = slot - head

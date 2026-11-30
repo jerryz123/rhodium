@@ -470,11 +470,41 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   service_requests.lookup_in_flight <== demand_in_lookup
   def current_read = read_tag.egress.valid & (read_tag.egress.bits.prefetch ||| service_requests.lookup_current)
   def issue_index = service_requests.issue_offset
-  def Array(enqueue, issue_parent, row_parent) = authorized |> atomic_fork(3)
-  (enqueue |> map_flow(payload):
+  def demand = authorized |> map_flow(payload):
     def request :: PhysicalMemoryBeatReq(xlen, Context, beat_bytes) = payload
     request.with_address_context(request.address[0..retained_width], request.context)
-  ) |> service_requests.ingress
+  // The lookup register owns an accepted transaction until the hit transfers
+  // or the replay window takes it. No hit, SRAM grant or downstream response
+  // ready is needed to promise space for the incoming request.
+  reg front_valid(~init: Bool(#false))
+  reg front_req(Request)
+  wire front_done: Bool
+  def front_load = demand.bits.access === CacheOperation.Load
+  def front_store = demand.bits.access === CacheOperation.Store
+  def front_candidate = (demand.bits.locality === RiscvMemoryLocality.Default) & ((front_load & service_requests.only_stores) ||| (front_store & !service_requests.egress.valid))
+  def Array(to_window, staged) = demand |> demux_flow(2, _req => front_candidate)
+  def straight = to_window |> gate_flow(!front_valid)
+  def fallback = interface_link(Decoupled(Request))
+  def capture = staged |> gate_flow(!front_valid ||| fallback.left.ready) |> to_valid()
+  def front = inject_interface(Valid(Request), ~valid: front_valid, ~bits: front_req)
+  def Array(spill_parent, store_parent, load_parent) = front |> fork_valid(3)
+  def spill = spill_parent |> filter_valid(_req => !front_done)
+  // An older spill has exclusive access. A request that cannot probe waits
+  // for the actual queue credits, including its write operand when needed.
+  fallback.left.bits <== mux(front_valid, front_req, straight.bits)
+  fallback.left.valid <== spill.valid ||| straight.valid
+  straight.ready <== fallback.left.ready
+  when (capture.valid):
+    front_valid <== Bool(#true)
+    front_req <== capture.bits
+  elsewhen (front_done ||| fallback.left.fire()):
+    front_valid <== Bool(#false)
+  describe_interface_retained_storage(capture.valid, front_valid & (front_done ||| fallback.left.fire()), front_valid, ~name: "first-lookup")
+  describe_interface_contract(capture, front, "first-lookup", ~trace_model: interface_trace_retained(~name: "first-lookup"))
+  describe_interface_selection([front_valid, !front_valid], ~name: "fallback-source")
+  describe_interface_contract(Array(spill, straight), fallback.left, "fallback-source", ~trace_model: interface_trace_selection(~name: "fallback-source"))
+  def Array(enqueue, issue_parent, row_parent) = fallback.right |> atomic_fork(3)
+  enqueue |> service_requests.ingress
   issue_parent.ready <== Bool(#true)
   row_parent.ready <== Bool(#true)
   def Array(head, management_endpoint) = service_requests.egress |> demux_flow(2, request => request.access.into(CacheOperation).is_cache_management().as_bits())
@@ -877,10 +907,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
         victim_state: scheduler.service_result.bits.states[lookup_allocation_way]
   )
 
-  /* The demand banks may already have read the just-admitted head. Resolve
-     an ordinary hit directly into the resolution slot; a miss, stale read or busy sink leaves
-     the original FIFO entry intact for the normal service pipeline. */
-  def first_req :: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, retained_width) = service_requests.egress.bits
+  /* A fresh store can take ownership of the resolution slot directly. Load hits
+     instead use the independent reply path below, without reserving a descriptor. */
+  def first_req :: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, retained_width) = front_req
   def first_address = first_req.address.zext(physical_width)
   def first_set = first_address[offset_width..(offset_width + set_width)]
   def first_tag = first_address[tag_start..(tag_start + tag_width)]
@@ -902,19 +931,20 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     victim_valid: Bool(#false)
     victim_state: CHICacheState.Invalid
   wire first_ready: Bool
-  def first_offer = inject_interface(Decoupled(L1DResolved(way_width)), ~valid: first_hit & first_safe & (first_store ||| next_reply_free), ~bits: first_result, ~ready: first_ready)
+  def first_offer = inject_interface(Decoupled(L1DResolved(way_width)), ~valid: store_parent.valid & first_hit & first_safe & first_store & !service_requests.egress.valid, ~bits: first_result, ~ready: first_ready)
+  describe_interface_contract(store_parent, first_offer, "first-store", ~trace_model: interface_trace_combinational())
   def direct_hit = first_offer |> trace_event("dcache/demand.hit", ~fields: _hit):
     address: first_req.address.zext(width)
   Array(replay_result, direct_hit) |> arbiter() |> resolution_slot.ingress
   def capture_first = first_offer.fire()
   def accept_resolution = resolution_slot.ingress.fire()
-  retire_head <== replay_reply ||| capture_first ||| (replay_result.fire() & !read_tag.egress.bits.prefetch) ||| forward_waiter
+  retire_head <== replay_reply ||| (replay_result.fire() & !read_tag.egress.bits.prefetch) ||| forward_waiter
   describe_replay_waits(read_tag.egress, lookup, completed_paths[1], install_set, publish_line,
                         classified ||| service_requests.skipped_completed, classified & (covered ||| !can_park), lookup_set, remove_parked,
                         (replay_reply ||| replay_result.fire()) & parked.any() & standard & permitted_hit)
   when accept_resolution:
     assert(!pending_mutation_valid & !miss_active & !maintenance_active & !maintenance.command.fire(), "l1d_resolution_request_not_owned_by_slow_service")
-    retained_request <== mux(capture_first, ordinary_requests.bits, lookup_request)
+    retained_request <== mux(capture_first, front_req, lookup_request)
     retained_victim_tag <== scheduler.service_result.bits.tags[lookup_allocation_way]
   elsewhen (maintenance.command.fire()):
     // Maintenance bypasses the resolution slot and owns only the caller context until completion.
@@ -932,7 +962,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   def engines_idle = arrays_available & !miss_active & backing_engines_ready
   def parked_same_line_waiter = service_requests.egress.valid & miss_active & waiter.access.is_load_or_store() & (waiter_address.align_down(CacheLineBytes) === retained_line_address)
-  def service_order_clear = (!service_requests.egress.valid ||| parked_same_line_waiter) & !read_tag.egress.valid & !resolution_slot.egress.valid & !virtual_lookup.valid
+  def service_order_clear = !front_valid & (!service_requests.egress.valid ||| parked_same_line_waiter) & !read_tag.egress.valid & !resolution_slot.egress.valid & !virtual_lookup.valid
   hit_path_available <== engines_idle & service_order_clear
   hit_under_miss <== miss_active & miss_allows_hits & arrays_available & service_order_clear & !snoop_pending & !misses.install_pending
   def drain_urgent = stores.urgent ||| service_requests.egress.valid ||| management_waiting ||| (snoop_pending & stores.queued_line_hazard) ||| (pipeline.request.valid & !spec_store & stores.queued_word_hazard)
@@ -1205,19 +1235,24 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // A disjoint ordinary store may already have left the window for resolution
   // or acquisition. All other retained operations are ordering barriers.
   def bypass_load = service_requests.bypass_load
-  def row_address = bypass_load.address.zext(width)
+  def fresh_load = first_read & !first_store
+  service_requests.incoming_line <== first_req.address[offset_width..retained_width]
+  def row_address = mux(fresh_load, first_req.address, bypass_load.address).zext(width)
   def row_set = row_address[offset_width..tag_start]
   def row_tag = row_address[tag_start..(tag_start + tag_width)]
   def retained_store = (resolved_access === CacheOperation.Store) & (retained_request.locality === RiscvMemoryLocality.Default) & (retained_line_address =/= row_address.align_down(CacheLineBytes))
-  def row_clear = service_requests.bypass_valid & (!(resolved_valid ||| miss_active) ||| retained_store) & !pending_mutation_valid & !maintenance_active & !snoop_pending & !snoop_metadata_pending & !chi.snoops.valid & !snoop.update.valid & can_probe(row_set, row_address.align_down(CacheLineBytes) =/= clean_target.address) & stores.empty & !store_candidate.egress.valid
+  def row_clear = mux(fresh_load, service_requests.incoming_disjoint, service_requests.bypass_valid) & (!(resolved_valid ||| miss_active) ||| retained_store) & !pending_mutation_valid & !maintenance_active & !snoop_pending & !snoop_metadata_pending & !chi.snoops.valid & !snoop.update.valid & can_probe(row_set, row_address.align_down(CacheLineBytes) =/= clean_target.address) & stores.empty & !store_candidate.egress.valid
   def row_matches = for List (w in 0..ways):
     valid_lines[row_set][w] & (scheduler.spec_result.bits.tags[w] === row_tag) & scheduler.spec_result.bits.states[w].into(CHICacheState).is_valid()
   def row_way = priority_encoder_oh(vec(row_matches))
   def row_current = row_read.valid & (row_read.bits === service_requests.bypass_id) & row_clear
-  def row_hit = row_current & row_way.valid & !(cleaning_set(row_set) & (row_way.index === clean_target.way)) & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data
-  def row_reply = row_hit & !ordered_reply & service_responses.ingress.ready & !(service_requests.bypass_at_head & retire_head)
-  service_requests.bypass_complete <== row_reply
-  def row_return = row_read |> filter_valid(_id => row_reply) |> trace_valid_event("dcache/row.hit", ~fields: _id):
+  def row_hit = (row_current ||| (fresh_load & row_clear)) & row_way.valid & !(cleaning_set(row_set) & (row_way.index === clean_target.way)) & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data
+  def row_reply = row_hit & !ordered_reply & service_responses.ingress.ready & (fresh_load ||| !(service_requests.bypass_at_head & retire_head))
+  service_requests.bypass_complete <== row_reply & !fresh_load
+  front_done <== capture_first ||| (row_reply & fresh_load)
+  def fresh_parent = load_parent |> filter_valid(_req => fresh_load) |> map_valid(_req => Bool(#true))
+  def queued_parent = row_read |> map_valid(_id => Bool(#false))
+  def row_return = Array(fresh_parent, queued_parent) |> valid_arbiter() |> filter_valid(_fresh => row_reply) |> trace_valid_event("dcache/row.hit", ~fields: _fresh):
     address: row_address
   // Don't poll a known miss. The normal classifier and ordered replay still
   // own acquisition and will handle it if it reaches the head.
@@ -1233,10 +1268,10 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   inst bypass_format(LoadGen(xlen, beat_bytes))
   bypass_format.data <== bypass_row
   bypass_format.address <== row_address
-  bypass_format.width <== bypass_load.width
-  bypass_format.unsigned_load <== bypass_load.unsigned
+  bypass_format.width <== mux(fresh_load, first_req.width, bypass_load.width)
+  bypass_format.unsigned_load <== mux(fresh_load, first_req.unsigned, bypass_load.unsigned)
   def response_data = priority_mux(~default: Bits(beat_width)(0)):
-    row_reply: mux(bypass_load.raw_beat, bypass_row, scalar_response(bypass_format.value))
+    row_reply: mux(mux(fresh_load, is_raw_beat(first_req), bypass_load.raw_beat), bypass_row, scalar_response(bypass_format.value))
     replay_reply: mux(is_raw_beat(lookup_request), lookup_word, scalar_response(service_load_gen.value))
     maintenance_complete: Bits(beat_width)(0)
     mux(forward_waiter, is_raw_beat(waiter), retained_raw_beat) & (resolved_access === CacheOperation.Load): load_row
@@ -1246,7 +1281,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def response = PhysicalMemoryBeatResp(xlen, Context, beat_bytes):
     access_fault: maintenance_complete & (maintenance_done.bits.error =/= CHIRespErr.OK)
     data: response_data
-    context: mux(row_reply, bypass_load.context, load_source.context)
+    context: mux(row_reply, mux(fresh_load, first_req.context, bypass_load.context), load_source.context)
 
   def reply = inject_interface(Valid(PhysicalMemoryBeatResp(xlen, Context, beat_bytes)), ~valid: produces_response, ~bits: response)
   reply |> to_decoupled() |> service_responses.ingress
@@ -1255,7 +1290,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   queued_load_hit <== service_responses.ingress.fire() & (replay_reply ||| row_reply ||| (resolved_load_hit & (resolved_access === CacheOperation.Load)))
   queued_hit_line <== mux(row_reply, row_address, load_source.address.zext(width))[offset_width..physical_width]
   def reply_count = service_responses.count
-  next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!(ordered_reply ||| row_read.valid) ||| !reply_count.any()))
+  next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!(ordered_reply ||| row_read.valid ||| fresh_load) ||| !reply_count.any()))
   when produces_response:
     assert(service_responses.ingress.ready, "l1d_slow_response_capacity")
 
@@ -1263,7 +1298,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // and the backing store buffer. Same-cycle acceptance is included so no
   // request can cross the reported quiescent boundary.
   def store_buffer_quiet = stores.empty & !stores.enqueue.fire()
-  def service_drained = !service_requests.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & !service_responses.egress.valid
+  def service_drained = !front_valid & !service_requests.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & !service_responses.egress.valid
   def backing_work_drained = retained_array_work_idle & !miss_active & !miss_busy & !background_reservation & !cleaner.reserving
   core.drained <== store_buffer_quiet & !service_request_accept & service_drained & backing_work_drained
 
@@ -1312,12 +1347,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     state: mux(completed.context.ordered & refill_access.needs_unique(), CHICacheState.UniqueDirty, installed_state)
 
   def live = core.request.bits.into(PhysicalMemoryBeatReq(xlen, Context, beat_bytes))
-  def first_turn = !pipeline_lookup.valid & core.request.fire() & live.access.is_load_or_store() & (live.locality === RiscvMemoryLocality.Default) & (!service_requests.egress.valid ||| ((service_requests.count === Index(1)) & retire_head))
+  def first_turn = capture.valid & front_candidate & !pipeline_lookup.valid
   def demand_address = mux(first_turn, live.address, pipeline_lookup.bits.address)
   def demand_set = demand_address[offset_width..(offset_width + set_width)]
   def demand_load = mux(first_turn, live.access === CacheOperation.Load, spec_load_offer)
-  def fresh_offer = first_turn & stores.empty & !snoop_pending & can_probe(demand_set, demand_load) & !miss_active & !pending_mutation_valid
-  bypass_offer <== !fresh_offer & !pipeline_lookup.valid & row_clear & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & retained_store)) & !row_read.valid & !(row_missed & (missed_id === service_requests.bypass_id)) & service_responses.ingress.ready
+  def fresh_offer = first_turn & stores.empty & !snoop_pending & can_probe(demand_set, demand_load) & (!miss_active ||| demand_load) & !pending_mutation_valid
+  bypass_offer <== !first_read & !fresh_offer & !pipeline_lookup.valid & row_clear & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & retained_store)) & !row_read.valid & !(row_missed & (missed_id === service_requests.bypass_id)) & service_responses.ingress.ready
   scheduler.demand.valid <== fresh_offer ||| spec_offer ||| bypass_offer
   scheduler.demand.bits <== read_command(mux(bypass_offer, row_address, demand_address), bypass_offer ||| demand_load)
   first_read <== fresh_offer & scheduler.demand.ready
@@ -1325,7 +1360,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // sets. Committed store bytes are checked again at physical resolution.
   service_requests.probe_set <== spec_index_set
   def incoming_clear = !core.request.valid ||| (live.access.is_load_or_store() & (live.address[offset_width..(offset_width + set_width)] =/= spec_index_set))
-  independent_demand <== incoming_clear & spec_load_offer & can_probe(spec_index_set, spec_load_offer) & !snoop_pending & !maintenance_active & !pending_mutation_valid & (!miss_active ||| miss_allows_hits) & (!resolved_valid ||| (resolved_access.is_load_or_store() & (spec_index_set =/= retained_set))) & (!read_tag.egress.valid ||| (lookup_request.access.into(CacheOperation).is_load_or_store() & (spec_index_set =/= lookup_set))) & service_requests.independent
+  independent_demand <== !front_valid & incoming_clear & spec_load_offer & can_probe(spec_index_set, spec_load_offer) & !snoop_pending & !maintenance_active & !pending_mutation_valid & (!miss_active ||| miss_allows_hits) & (!resolved_valid ||| (resolved_access.is_load_or_store() & (spec_index_set =/= retained_set))) & (!read_tag.egress.valid ||| (lookup_request.access.into(CacheOperation).is_load_or_store() & (spec_index_set =/= lookup_set))) & service_requests.independent
   victim_gather.read |> map_flow(row => copyback_request.bits.address[offset_width..(offset_width + set_width)] ++ row) |> scheduler.victim
   scheduler.victim_data |> victim_gather.returned
 

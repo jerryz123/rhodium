@@ -40,7 +40,15 @@ service port; speculative demand can use disjoint banks alongside it. A
 masked store write takes its dirty-mark resource on the same edge. Run
 `cache-banked-l1d-scheduler` for grants, collisions and returned bytes.
 
-[The controller](cache.rhdl) pairs the one-cycle SRAM result with its
+[The controller](cache.rhdl) gives a fresh ordinary demand one attempt
+without allocating a window entry. The lookup register owns its descriptor
+until the load enqueues a reply, the owned store enters resolution, or the
+window accepts the descriptor for replay. Recheck older store aliases and
+coherence at the return edge. If the read lost arbitration or the result
+cannot transfer, retain the request, not the SRAM result. A younger request
+cannot enter the window ahead of this spill.
+
+For service reads, pair the one-cycle SRAM result with its
 physical window entry ID, or the address of a prefetch. Never hold a bank
 return for a downstream client. Only act on a demand result if its ID still
 matches the classification or retirement cursor. A load hit can go straight
@@ -287,7 +295,7 @@ If no response credit remains for the hit, leave the lookup replayable rather
 than blocking probes behind the resolution slot. Atomics and ownership upgrades cannot retire this way.
 Held packets retain their own install set/way.
 
-For load bypass, the window selects the oldest unfinished descriptor
+For a queued load bypass, the window selects the oldest unfinished descriptor
 that is not an ordinary store. Only an ordinary load is eligible; compare its
 physical line against every older store and the operation held outside the
 window in resolution or refill. A free demand-read port can probe that row.
@@ -300,7 +308,10 @@ the head reclaims it without producing another reply. No row data is stored in
 the window. A bypass miss stays on the ordinary classification/replay path.
 
 The `cache-banked-l1d` fixture holds A and B outstanding while counting C's tag reads, then frees either slot and checks one fresh read and correct slot reuse. It checks
-ordered data and contexts under backpressure. For stores it also snoops B
+ordered data and contexts under backpressure. It also fills the replay window
+behind a held store, verifies repeated fresh hits without freeing a slot,
+and checks that a fresh miss waits for space and produces exactly one reply.
+For stores it also snoops B
 before mutation, invalidates it, and checks masked writes after reacquisition.
 The two-dirty-victim case retries B, grants it first, and checks
 B-first installation with ordered responses and bytes. It probes A before A’s

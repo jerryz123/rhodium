@@ -107,6 +107,7 @@ void check_high_resident_tag(const Line &line) {
   std::vector<std::uint64_t> expected{0x1c80/64, 0x1c40/64};
   CHECK(samples(TrainSite, "line") == expected);
   request(miss, load);
+  tick_model(); // First probe misses and hands the request to replay.
   tick_model();
   request(ram+16, load);
   CHECK(samples(TrainSite, "line") == expected);
@@ -1134,6 +1135,7 @@ static void check_bank_overlap(const Line& a, const Line& b) {
     // Occupy the fresh lookup lane as A arrives. A must now use replay
     // alongside the next speculative lookup of B, not the fresh-head shortcut.
     request(base, load);
+    tick_model(); // The denied fresh probe transfers its descriptor to replay.
     tick_model(); probe.pvalid = 0;
     pipeline_in.prequest = probe; pipeline_in.prequest.pvalid = 1;
     eval();
@@ -1261,11 +1263,62 @@ void check_scalar_load_order(const Line& a, const Line& b) {
   until([] { return core_out.pdrained; });
 }
 
+void check_lookup_before_full_window(const Line& a, const Line& b) {
+  constexpr unsigned src = base + 64, cold = base + 128;
+  request(src, load); refill(src, 2, a); response(a[0]);
+  request(base, store, b[0], 0xffff, true, 0xd0);
+  const auto owner = accept_request(base, 7);
+  request(base + 16, store, b[1], 0xffff, true, 0xd1);
+
+  // Deny fresh probes. Fifteen loads must spill behind the same-line store
+  // waiter; none can reclaim its FIFO position until the store retires.
+  pipeline_lookup_in.pbits.paddress = src;
+  pipeline_lookup_in.pbits.paccess = load;
+  pipeline_lookup_in.pvalid = 1;
+  for (unsigned i = 0; i < 15; ++i)
+    request(src + 16*(i%4), load, {}, 0xffff, true, i);
+  pipeline_lookup_in.pvalid = 0;
+  for (unsigned i = 0; i < 15; ++i) response(a[i%4], i);
+  auto& req = core_in.prequest;
+  req.pbits.paccess = store; req.pvalid = virtual_lookup_in.pvalid = 1;
+  virtual_lookup_in.pbits = req.pbits.paddress;
+  eval(); CHECK(!core_out.prequest.pready);
+  req.pvalid = virtual_lookup_in.pvalid = 0;
+
+  // With DAT still withheld and the window full, resident hits can transfer
+  // repeatedly. response() stalls each reply and checks its data and identity.
+  for (unsigned i = 0; i < 5; ++i) {
+    request(src + 16*(i%4), load, {}, 0xffff, true, 0x80+i);
+    response(a[i%4], 0x80+i);
+  }
+  // A miss at the same admission point has no slot to spill into yet.
+  // Retain it without accepting another request or issuing spurious replies.
+  request(cold, load, {}, 0xffff, true, 0xe0);
+  req.pvalid = virtual_lookup_in.pvalid = 1;
+  virtual_lookup_in.pbits = req.pbits.paddress;
+  for (unsigned i = 0; i < 8; ++i) {
+    eval(); CHECK(!core_out.prequest.pready && !core_out.presponse.pvalid);
+    tick_model();
+  }
+  req.pvalid = virtual_lookup_in.pvalid = 0;
+  for (unsigned i = 0; i < 4; ++i) refill_packet(owner, i, 2, b[i]);
+  response({}, 0xd0); response({}, 0xd1);
+  refill(cold, 2, a); response(a[0], 0xe0);
+  until([] { return core_out.pdrained; });
+  eval(); CHECK(!core_out.presponse.pvalid);
+}
+
 void check_vector_row_order(const Line& a, const Line& b, StoreConflict conflict) {
   constexpr unsigned dst = base, src = base+64;
   request(src, store, a[0]); refill(src, 7, a); response({});
-  // Put the retained store at slot 14, the queued store at 15 and the load at 0.
-  for (unsigned i = 0; i < 13; ++i) { request(src, load); response(a[0]); }
+  // Denied first probes advance the replay ring. Exercise loads and stores on
+  // opposite sides of its wrap, even though fresh hits no longer allocate.
+  pipeline_lookup_in.pbits.paddress = src;
+  pipeline_lookup_in.pbits.paccess = load;
+  for (unsigned i = 0; i < 13; ++i) {
+    pipeline_lookup_in.pvalid = 1; request(src, load); pipeline_lookup_in.pvalid = 0;
+    response(a[0]);
+  }
   request(dst, store, b[0], 0xffff, true, 0xd0);
   const auto txn = accept_request(dst, 7); // Hold the oldest store in acquisition.
   request(conflict == StoreConflict::Queued ? src : dst+16, store, b[1], 0xffff, true, 0xd1);
@@ -1307,6 +1360,8 @@ int main() {
     check_older_load_barrier(a);
     reset = 1; tick_model(); reset = 0;
     check_scalar_load_order(a, b);
+    reset = 1; tick_model(); reset = 0;
+    check_lookup_before_full_window(a, b);
     reset = 1; tick_model(); reset = 0;
     check_miss_after_early_load(a);
     reset = 1; tick_model(); reset = 0;
