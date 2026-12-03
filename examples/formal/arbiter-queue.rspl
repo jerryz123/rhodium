@@ -14,7 +14,7 @@ spec for rtl.ArbiterQueue:
   state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
   let room = !full(pending)
-  def mutable push = const(Bool, #false)
+  def mutable push = Bool(#false)
   def mutable winner = ingress[0].bits
   for (i in 0..ingress.length()):
     def grant = room && !push && ingress[i].valid

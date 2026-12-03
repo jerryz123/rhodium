@@ -129,7 +129,7 @@ def width_contract:
     observe ingress[0].ready = ingress[0].valid
     observe ingress[1].ready = ingress[1].valid
     observe egress.valid = !reset
-    observe egress.bits = const(Bits(1), 0)
+    observe egress.bits = Bits(1)(0)
   ArbiterQueue
 check:
   width_contract(rtl.mixed) ~throws "type mismatch: egress.bits"

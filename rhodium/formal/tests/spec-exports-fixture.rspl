@@ -9,6 +9,6 @@ spec for rtl.ParamProbe:
 
 fun local_model(top):
   spec for rtl.Swap:
-    observe old = const(Bits(word_width), 0)
+    observe old = Bits(word_width)(0)
   Swap(top)
 export local_model

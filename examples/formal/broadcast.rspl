@@ -8,9 +8,9 @@ import lib("rspecl/contracts/broadcast.rspl") open
 spec for rtl.Broadcast:
   def word = ingress.bits.type
   state slot[n]: Seq(word, 1) initially []
-  def vacant = const(Seq(word, 1), [])
+  def vacant = Seq(word, 1)([])
   // This RTL can replace a word exactly when all remaining recipients can take it.
-  def mutable room = const(Bool, #true)
+  def mutable room = Bool(#true)
   for (i in 0..n): room := room && (empty(slot[i]) || egress[i].ready)
   let accept = room && ingress.valid
   observe ingress.ready = room when !reset
@@ -34,7 +34,7 @@ spec for rtl.Broadcast:
     pin rst from reset
     care ingress.ready = !rst
     for (i in 0..n):
-      relate slot[i] = select(pending[i] === const(Bits(1), 1), copy, vacant)
+      relate slot[i] = select(pending[i] === Bits(1)(1), copy, vacant)
       pin offered from egress[i].valid
       care egress[i].valid = !rst
       care egress[i].bits = !rst && offered

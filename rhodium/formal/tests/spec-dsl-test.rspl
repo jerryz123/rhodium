@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  "../spec.rhm".bits_equal as ir_bits_equal
   "../spec.rhm".step_spec
   "../spec.rhm".spec_snapshot
   "../spec.rhm".input_ref
@@ -16,8 +17,23 @@ import:
   "../fifo-view.rhm".sample_fifo_events
   "../fifo-monitor.rhm".step_fifo_monitor
   "../../../examples/formal/two-tag-rob.rspl" as rob_specs
+  "../../../examples/formal/logged-two-tag-rob.rhdl" as logged_rtl
   lib("rspecl/rtl-boundary.rhm").transaction_parts
   "../spec.rhm".Observed
+
+// Aliased and derived types use the same checked constructor as explicit descriptors.
+def Word8 = Bits(8)
+def pair_of_bytes = Seq(Word8, 2)
+def byte_expr = Word8(255)
+check:
+  byte_expr.datum ~is 255
+  byte_expr.type(0).datum ~is 0
+  Bool(#false).datum ~is #false
+  pair_of_bytes([0, 255]).datum ~is [0, 255]
+  Word8(256) ~throws "does not fit"
+  Bool(1) ~throws "expected a spec boolean"
+  pair_of_bytes([256]) ~throws "does not fit"
+  pair_of_bytes([1, 2, 3]) ~throws "sequence capacity"
 
 // Check the actual pre-edge sampler independently of any particular RTL trace or queue state.
 def pair_top = elaborate(pairs.QueuePair(1)).top
@@ -164,7 +180,7 @@ check:
       for (name in ["seen"]):
         event (name) = #true
       monitor:
-        sample fun (_read, _write): {"item": Observed(const(Bool, #true))}
+        sample fun (_read, _write): {"item": Observed(Bool(#true))}
         publish []
         guarantee "ok" = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
@@ -481,7 +497,7 @@ def fault = #false
 def _fault = #false
 spec for rtl.ParamProbe:
   observe bad = fault || _fault
-  event offset_sample = const(Bits(4), offset - seed) when enabled
+  event offset_sample = Bits(4)(offset - seed) when enabled
   event disabled = #true when !enabled
 fun sample_probe(top):
   step_spec(ParamProbe(top), Map{}, Map{})
@@ -518,34 +534,38 @@ spec for rtl.Qualified:
   output stalled_or_idle = stalled
   event transfer = offered when fired
   event agree = offered === ready
+  event differ = offered =/= ready
+  event ready_is_false = #false === ready
 def qualified = Qualified(elaborate(rtl.Qualified()).top)
 for (a in [#false, #true]):
   for (b in [#false, #true]):
     def edge = step_spec(qualified, Map{}, {"offered": a, "ready": b})
     check:
       edge.outputs ~is {"transfer": a && b, "offered_only": a, "prior": #false, "stalled_or_idle": !(a && b)}
-      edge.events ~is ({"agree": a == b} ++ (if a && b | {"transfer": #true} | Map{}))
+      edge.events ~is ({"agree": a == b, "differ": a != b, "ready_is_false": !b} ++ (if a && b | {"transfer": #true} | Map{}))
 
 check:
-  bool_equal(const(Bits(1), 1), #false) ~throws "expected a boolean expression"
-  bool_equal(#true, const(Bits(1), 0)) ~throws "expected a boolean expression"
+  Bits(1)(1) === #false ~throws "matching scalar types"
+  #true =/= Bits(1)(0) ~throws "matching scalar types"
+  Bits(1)(0) =/= Bits(2)(0) ~throws "matching scalar types"
+  Seq(Bool, 1)([]) === Seq(Bool, 1)([]) ~throws "matching scalar types"
   (#false && error("not reached")) ~is #false
   (#true || error("not reached")) ~is #true
 
 // Compare the actual expression trees, not just their values on one edge.
-def three = const(Bits(2), 3)
-def unit = const(Bits(2), 1)
-def logical = const(Bool, #true)
+def three = Bits(2)(3)
+def unit = Bits(2)(1)
+def logical = Bool(#true)
 check:
   (three + unit) ~is bits_add(three, unit)
   (unit <= three) ~is bits_ule(unit, three)
-  (three === unit) ~is bits_equal(three, unit)
-  (three =/= unit) ~is !bits_equal(three, unit)
-  (logical === #false) ~is bool_equal(logical, #false)
-  (#false =/= logical) ~is !bool_equal(#false, logical)
-  (three + const(Bits(1), 1)) ~throws "equal-width"
+  (three === unit) ~is ir_bits_equal(three, unit)
+  (three =/= unit) ~is !ir_bits_equal(three, unit)
+  (logical === #false) ~is select(logical, #false, !Bool(#false))
+  (#false =/= logical) ~is !select(#false, logical, !logical)
+  (three + Bits(1)(1)) ~throws "equal-width"
   (unit <= logical) ~throws "equal-width"
-  (logical === const(Bits(1), 1)) ~throws "equal-width"
+  (logical === Bits(1)(1)) ~throws "matching scalar types"
   (unit + 1) ~throws "annotation"
   (3 + 1 <= 4) ~is #true
   (#false =/= #true) ~is #true
@@ -562,12 +582,12 @@ check:
   sample_word[1..=4] ~throws "outside packed word"
   sample_word[sample_word] ~throws "annotation"
   logical[0] ~throws "only packed words"
-  const(Seq(Bits(4), 1), [0])[0] ~throws "only packed words"
+  Seq(Bits(4), 1)([0])[0] ~throws "only packed words"
   (unit - 1) ~throws "annotation"
-  (unit - const(Bits(1), 1)) ~throws "equal-width"
+  (unit - Bits(1)(1)) ~throws "equal-width"
   (-logical) ~throws "packed word"
   (unit < logical) ~throws "equal-width"
-  (unit > const(Bits(1), 1)) ~throws "equal-width"
+  (unit > Bits(1)(1)) ~throws "equal-width"
   (unit >= 1) ~throws "annotation"
   (9 - 2 - 3) ~is 4
   (-3 < -2) ~is #true
@@ -721,3 +741,72 @@ check:
       observe echo = handshake
     Echo(elaborate(sync.Echo(1)).top)
   ~throws "SpecExpr"
+
+// A host function can select the base. The recorder pins have no observation in this fixture.
+def logged_top = elaborate(logged_rtl.LoggedTwoTagROB()).top
+fun forward_rob(builder):
+  use_cycle("rob", builder)
+fun wrapper(builder):
+  spec for logged_rtl.LoggedTwoTagROB:
+    forward_rob(builder)
+    ignore has_commit
+    ignore last_tag
+    ignore last_payload
+    transactions tx
+    refinement:
+      forward rob: rob_specs.TwoTagROB
+  LoggedTwoTagROB
+fun restricted(top):
+  def base = rob_specs.TwoTagROB(top)
+  base with (assumptions = {"no_issue": !input_ref("issue_a", Bool)})
+def restricted_wrapper = wrapper(restricted)
+def plan = restricted_wrapper(logged_top, ~proof_plan: #true)
+check:
+  restricted_wrapper(logged_top).assumptions.keys() ~is ["no_issue"]
+  plan[1](logged_top).assumptions.keys() ~is ["no_issue"]
+  wrapper(rob_specs.TwoTagROB)(logged_top, ~proof_plan: #true)[1] ~is tx
+  wrapper(fun (_): make_spec({"issue_a": Bits(1)}, {}, {}, {}, {}, {}))(logged_top) ~throws "forwarded cycle input mismatch: issue_a"
+  forward_rob(rob_specs.TwoTagROB) ~throws "requires a bound cycle declaration"
+check:
+  block:
+    spec for logged_rtl.LoggedTwoTagROB:
+      use_cycle("other", rob_specs.TwoTagROB)
+    LoggedTwoTagROB(logged_top)
+  ~throws "no such direct RTL occurrence: other"
+check:
+  block:
+    spec for logged_rtl.LoggedTwoTagROB:
+      forward_rob(rob_specs.TwoTagROB)
+      forward_rob(rob_specs.TwoTagROB)
+    LoggedTwoTagROB(logged_top)
+  ~throws "already has a base"
+check:
+  block:
+    spec for logged_rtl.LoggedTwoTagROB:
+      forward_rob(rob_specs.TwoTagROB)
+      state history: Bool initially #false
+    LoggedTwoTagROB(logged_top)
+  ~throws "duplicate cycle field: history"
+check:
+  block:
+    spec for logged_rtl.LoggedTwoTagROB:
+      forward_rob(rob_specs.TwoTagROB)
+      observe grant_a = #false
+    LoggedTwoTagROB(logged_top)
+  ~throws "duplicate cycle field: grant_a"
+check:
+  block:
+    spec for logged_rtl.LoggedTwoTagROB:
+      def base = forward_rob(rob_specs.TwoTagROB)
+      event retired = base.events["retired"].value
+    LoggedTwoTagROB(logged_top)
+  ~throws "conflicting cycle event: retired"
+
+// Reuse alone makes this a cycle spec. A view request still checks the remaining wrapper outputs.
+check:
+  block:
+    spec for logged_rtl.LoggedTwoTagROB:
+      forward_rob(rob_specs.TwoTagROB)
+      transactions tx
+    LoggedTwoTagROB(logged_top, ~transaction_view: #true)
+  ~throws "missing output observation"

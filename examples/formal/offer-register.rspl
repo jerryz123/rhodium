@@ -47,7 +47,7 @@ spec for rtl.OfferRegister:
     next slot = select(rst, vacant, select(install, append(vacant, new_word), select(transfer, vacant, slot)))
 
   refinement:
-    let vacant = const(Seq(word, 1), [])
+    let vacant = Seq(word, 1)([])
     relate slot = select(live, append(vacant, stored), vacant)
 
   rtl_refinement:
@@ -55,7 +55,7 @@ spec for rtl.OfferRegister:
     register payload: word
     relate live = occupied
     // When the slot is empty the register bits do not matter, so the model represents them by zero.
-    relate stored = select(occupied, payload, const(word, 0))
+    relate stored = select(occupied, payload, word(0))
     pin rst from reset
     pin valid from egress.valid
     care egress.valid = !rst

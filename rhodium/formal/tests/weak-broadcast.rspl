@@ -11,7 +11,7 @@ fun weaker_view(view, label :: String = "delivery-0"):
   def model = view.monitor
   def checked = model.outputs[label].value
   fun weaken(expr):
-    if expr host.(===) checked | const(Bool, #true) | expr with (args = expr.args.map(weaken))
+    if expr host.(===) checked | Bool(#true) | expr with (args = expr.args.map(weaken))
   def outputs = for Map ((key, field) in model.outputs):
     values(key, ir.Observed(weaken(field.value), field.care))
   def updates = for Map ((key, expr) in model.updates): values(key, weaken(expr))

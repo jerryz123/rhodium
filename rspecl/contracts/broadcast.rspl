@@ -12,13 +12,13 @@ fun broadcast_events(transfers :: Function.of_arity(2)):
     def rst = sample_pin(read, reset, Bool)
     def active = for Map ((name, event) in transfers(read, output)):
       values(name, Observed(event.value, !rst && event.care))
-    active ++ event_map(~reset: Observed(const(Bool, #true), rst))
+    active ++ event_map(~reset: Observed(Bool(#true), rst))
 
 /* Each branch has room for one outstanding word. Check retirements against the
    old copies before installing a simultaneous replacement for every recipient. */
 fun broadcast_monitor(n :: PosInt, width :: PosInt, transfers :: Function.of_arity(2)):
   def word = Bits(width)
-  def vacant = const(Seq(word, 1), [])
+  def vacant = Seq(word, 1)([])
   monitor:
     sample broadcast_events(transfers)
     publish [reset, accepted, delivery[0..n]]

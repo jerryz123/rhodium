@@ -10,7 +10,7 @@ import rhombus.bits as bits
 
 /* Update a reservation count on unmatched events; simultaneous acquisition and release cancel. */
 fun balance(n :: SpecExpr, acquire :: SpecExpr, release :: SpecExpr):
-  def one = const(n.type, 1)
+  def one = n.type(1)
   select(acquire, select(release, n, n + one), select(release, n - one, n))
 
 export balance
@@ -27,12 +27,12 @@ fun reservation(samples :: Function, depth :: PosInt):
     state unpaid: size initially 0 as zero
     guarantee "reserved-completion" = (unpaid =/= zero) || start when !rst && finish
     // Saturation never grants an extra credit and does not constrain the bridge's own issue output.
-    let grow = start && (finish || (unpaid =/= const(size, depth)))
+    let grow = start && (finish || (unpaid =/= size(depth)))
     next unpaid = select(rst, zero, balance(unpaid, grow, finish))
 
 /* The bridge's premise depends on just these three pins, not on its predicted ready or response data. */
 fun bridge_exchange(read :: Function, out :: Function):
-  def yes = const(Bool, #true)
+  def yes = Bool(#true)
   event_map(~reset: Observed(yes, sample_pin(read, reset, Bool)),
             ~issue: Observed(yes, sample_pin(out, issue.valid, Bool)),
             ~completion: Observed(yes, sample_pin(read, completion.valid, Bool)))
@@ -45,7 +45,7 @@ spec for rtl.CompletionProducer:
   transactions reservation(exchange, depth)
   refinement:
     local (pending): Bool
-    relate unpaid = select(pending, const(Bits(bits.length(depth)), 1), const(Bits(bits.length(depth)), 0))
+    relate unpaid = select(pending, Bits(bits.length(depth))(1), Bits(bits.length(depth))(0))
 
 /* Track reservations separately from completed words: a stalled valid response still owns its slot. */
 fun bridge_monitor(samples :: Function, depth :: PosInt, pipe :: Boolean, rq :: Bits, rs :: Bits):
@@ -68,7 +68,7 @@ fun bridge_monitor(samples :: Function, depth :: PosInt, pipe :: Boolean, rq :: 
     state responses: Seq(rs, depth) initially [] as cleared
     let retire = valid && consume
     let accept = offered && ready
-    guarantee "admission" = ready === ((reserved =/= const(size, depth)) || (pipe && retire)) when !rst
+    guarantee "admission" = ready === ((reserved =/= size(depth)) || (pipe && retire)) when !rst
     guarantee "one-issue-per-request" = issued === accept when !rst
     guarantee "issue-payload" = issue_word === request_word when !rst && issued
     guarantee "response-valid" = valid === (!empty(responses)) when !rst
@@ -97,7 +97,7 @@ spec for flow.CompletionQueue:
     history words from completed.q: Seq(completion.bits.type, depth)
     // The inequality rules out modular wrap in the accounting equality.
     invariant accounted = (unpaid <= outstanding) && (outstanding === (unpaid + seq_count(words)))
-    invariant bounded = outstanding <= const(size, depth)
+    invariant bounded = outstanding <= size(depth)
     relate reserved = outstanding
     relate responses = words
 

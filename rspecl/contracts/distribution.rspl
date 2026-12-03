@@ -14,8 +14,8 @@ fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt,
     publish [reset, accepted[0..lanes], delivery[0..recipients]]
     batch rst = present(reset)
     state owed[recipients]: suffix initially []
-    def mutable push = const(Bool, #false)
-    def mutable incoming = const(word, 0)
+    def mutable push = Bool(#false)
+    def mutable incoming = word(0)
     for (i in 0..lanes):
       batch take = present(accepted[i])
       batch data: word = payload(accepted[i]) when take
@@ -30,7 +30,7 @@ fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt,
       guarantee ("ordered-" ++ to_string(i)) = !empty(owed[i]) && (out === front(owed[i])) when pop
       guarantee ("space-" ++ to_string(i)) = pop || !full(owed[i]) when push
       let rest = select(pop, tail(owed[i]), owed[i])
-      next owed[i] = select(rst, const(suffix, []), select(push, append(rest, incoming), rest))
+      next owed[i] = select(rst, suffix([]), select(push, append(rest, incoming), rest))
       active := active || pop
     guarantee "quiet-reset" = !active when rst
 

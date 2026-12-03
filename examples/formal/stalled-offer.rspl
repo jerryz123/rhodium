@@ -9,7 +9,7 @@ import lib("rhodium/formal/spec.rhm").Observed
 
 /* Payload is observable whenever valid, not just on retirement; reset starts a new epoch. */
 fun offer_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr):
-  def one = const(Bool, #true)
+  def one = Bool(#true)
   event_map(~reset: Observed(one, rst), ~offer: Observed(word, !rst && valid), ~ready: Observed(one, !rst && ready))
 
 /* Read a producer's grouped egress pins, including samples before any transfer. */
@@ -44,7 +44,7 @@ fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
     guarantee "stable-valid" = offered when !rst && pending
     guarantee "stable-payload" = last === word when !rst && pending
     next pending = offered && !ready
-    next last = select(offered && !ready, word, const(Bits(w), 0))
+    next last = select(offered && !ready, word, Bits(w)(0))
 
 export stable_offer egress_sample
 

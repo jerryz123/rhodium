@@ -22,7 +22,7 @@ def previous_zero_view:
     refinement:
       child gate: public.GatedCapture
       history word from gate.previous: Bits(2)
-      relate previous_was_zero = bits_equal(word, const(Bits(2), 0))
+      relate previous_was_zero = word === Bits(2)(0)
   ArbitratedCapture(~transaction_view: #true)
 export previous_zero_view
 
@@ -52,8 +52,8 @@ spec for rtl.ArbitratedCapture:
     batch winner: Bits(2) = payload(captured) when fire
     batch readback: Bits(2) = payload(readback) when fire
     state previous: Bits(2) initially 0
-    guarantee "new-on-capture" = !fire || bits_equal(readback, winner)
-    next previous = select(reset, const(Bits(2), 0), select(fire, winner, previous))
+    guarantee "new-on-capture" = !fire || (readback === winner)
+    next previous = select(reset, Bits(2)(0), select(fire, winner, previous))
 
   refinement:
     relate previous = saved
@@ -66,7 +66,7 @@ fun faulty_projection(kind :: String):
     transactions parent_events
     refinement:
       let alias = if kind == "pin" | word_a | saved
-      let zero = bits_equal(saved, const(Bits(2), 0))
+      let zero = saved === Bits(2)(0)
       invariant restricted = (if kind == "invariant" | zero | #true)
       relate previous = (if kind == "sort" | zero | alias) when (if kind == "care" | !reset | #true)
   ArbitratedCapture
@@ -80,7 +80,7 @@ def inverted_capture_zero:
       child arb: grants.Arbiter
       child gate: public.GatedCapture
       history word from gate.previous: Bits(2)
-      relate previous_was_zero = !bits_equal(word, const(Bits(2), 0))
+      relate previous_was_zero = word =/= Bits(2)(0)
   ArbitratedCapture
 export inverted_capture_zero
 
@@ -92,7 +92,7 @@ fun bad_gate_spec(invert :: Boolean, domain :: Function):
       under domain
       child lanes: selectors.RegisteredLaneSelector
       history word from lanes.previous: Bits(2)
-      let zero = bits_equal(word, const(Bits(2), 0))
+      let zero = word === Bits(2)(0)
       relate previous_was_zero = (if invert | !zero | zero)
       input (grant_a, grant_b, capture): Bool
       cover double_capture = capture && grant_a && grant_b
@@ -107,17 +107,17 @@ def exact_from_bit:
       child arb: grants.Arbiter
       child gate: public.zero_gate
       history was_zero from gate.previous_was_zero: Bool
-      relate previous = select(was_zero, const(Bits(2), 0), const(Bits(2), 1))
+      relate previous = select(was_zero, Bits(2)(0), Bits(2)(1))
   ArbitratedCapture
 export exact_from_bit
 
 // Try reconstructing a full word, or raw grants, using only a weaker public monitor.
 def guess_word = history_projection(previous_was_zero):
-  relate previous = select(previous_was_zero, const(Bits(2), 0), const(Bits(2), 1))
+  relate previous = select(previous_was_zero, Bits(2)(0), Bits(2)(1))
 def reverse_gate = project_transactions(public.zero_gate, public.GatedCapture, ~history: guess_word)
 def reverse_grants = project_transactions(grants.queue_transfers, grants.Arbiter)
 def inverted = history_projection(previous):
-  relate previous_was_zero = !bits_equal(previous, const(previous.type, 0))
+  relate previous_was_zero = previous =/= previous.type(0)
 def wrong_reset_projection = project_transactions(public.GatedCapture, public.zero_gate, ~history: inverted)
 export reverse_gate reverse_grants wrong_reset_projection
 
@@ -129,7 +129,7 @@ def direct_gate:
       under public.GatedCapture
       child lanes: selectors.RegisteredLaneSelector
       history word from lanes.previous: Bits(2)
-      relate previous_was_zero = bits_equal(word, const(Bits(2), 0))
+      relate previous_was_zero = word === Bits(2)(0)
   GatedCapture
 export direct_gate
 
@@ -150,7 +150,7 @@ def weak_grants_zero_view:
       child arb: Arbiter
       child gate: public.GatedCapture
       history word from gate.previous: Bits(2)
-      relate previous_was_zero = bits_equal(word, const(Bits(2), 0))
+      relate previous_was_zero = word === Bits(2)(0)
   ArbitratedCapture(~transaction_view: #true)
 export weak_grants_zero_view
 
@@ -191,14 +191,14 @@ export bad_priority
 
 spec for raw.HighGrant:
   monitor:
-    sample fun (_, out): {"grant": ir.Observed(const(Bool, #true), sample_pin(out, grant, Bool))}
+    sample fun (_, out): {"grant": ir.Observed(Bool(#true), sample_pin(out, grant, Bool))}
     publish []
     batch grant = present(grant)
     guarantee "always-grants" = grant
 
 spec for raw.CircularGrants:
   monitor:
-    sample fun (_, out): {"grant": ir.Observed(const(Bool, #true), sample_pin(out, granted, Bool))}
+    sample fun (_, out): {"grant": ir.Observed(Bool(#true), sample_pin(out, granted, Bool))}
     publish []
     batch grant = present(grant)
     guarantee "always-grants" = grant
@@ -224,13 +224,13 @@ fun reset_readback(top):
       publish []
       batch reset = present(on_reset)
       batch selected: Bits(2) = payload(on_reset) when reset
-      guarantee "cleared-output" = !reset || bits_equal(selected, const(Bits(2), 0))
+      guarantee "cleared-output" = !reset || (selected === Bits(2)(0))
   ArbitratedCapture(top, ~transaction_view: #true)
 export reset_readback
 
 // Low-level view builders must not turn a packed zero into a truthy monitor verdict.
 fun packed_verdict():
-  def raw = ir.make_spec({"rst": Bool}, {}, {}, {"allowed": ir.Observed(const(Bits(1), 0))}, {}, {})
-  transaction_view(raw, [], fun (read, _): {"on_reset": ir.Observed(const(Bool, #true), sample_pin(read, reset, Bool))},
+  def raw = ir.make_spec({"rst": Bool}, {}, {}, {"allowed": ir.Observed(Bits(1)(0))}, {}, {})
+  transaction_view(raw, [], fun (read, _): {"on_reset": ir.Observed(Bool(#true), sample_pin(read, reset, Bool))},
                    ~bindings: {"rst": Presence("on_reset")})
 export packed_verdict

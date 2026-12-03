@@ -7,25 +7,25 @@ import rhombus.bits as bits
 
 /* Decode physical storage only here. Stale RAM locations never enter the public history. */
 fun storage_view(regs :: Map, depth :: PosInt, word :: Bits, size :: Bits):
-  def vacant = const(Seq(word, 1), [])
+  def vacant = Seq(word, 1)([])
   if depth == 1
-  | values(select(regs["occupied"], append(vacant, regs["payload"]), vacant), const(Bool, #true))
+  | values(select(regs["occupied"], append(vacant, regs["payload"]), vacant), Bool(#true))
   | block:
       def n = regs["occupancy"]
       def rd = regs["read_pointer.state"]
       def wr = regs["write_pointer.state"]
-      def mutable ring = const(Bool, #false)
+      def mutable ring = Bool(#false)
       def slices = for List (offset in 0..depth):
-        def mutable data = const(word, 0)
+        def mutable data = word(0)
         for (base in 0..depth):
-          def here = rd === const(rd.type, base)
+          def here = rd === rd.type(base)
           def address = (base + offset) mod depth
           data := select(here, regs["storage[" ++ to_string(address) ++ "]"], data)
-          def distance = n === const(size, offset)
+          def distance = n === size(offset)
           // Empty and full have the same pointers, but distinct counts.
-          def at_offset = distance || ((offset == 0) && (n === const(size, depth)))
-          ring := ring || (here && at_offset && (wr === const(wr.type, address)))
-        select(const(size, offset + 1) <= n, append(vacant, data), vacant)
+          def at_offset = distance || ((offset == 0) && (n === size(depth)))
+          ring := ring || (here && at_offset && (wr === wr.type(address)))
+        select(size(offset + 1) <= n, append(vacant, data), vacant)
       def mutable live = slices[0]
       for (s in slices.drop(1)): live := seq_concat(live, s)
       values(live, ring)

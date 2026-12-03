@@ -59,7 +59,7 @@ fun zero_monitor(sampler :: Function.of_arity(2), w :: PosInt = 2):
     batch winner: Bits(w) = payload(captured) when fire
     batch readback: Bits(w) = payload(readback) when fire
     state previous_was_zero: Bool initially #true
-    let zero = const(Bits(w), 0)
+    let zero = Bits(w)(0)
     let read_zero = readback === zero
     // If the previous winner was 3, this promise rules out reading 0, but cannot distinguish a read of 1 from 3.
     guarantee "previous-was-zero" = read_zero === previous_was_zero when fire
@@ -77,7 +77,7 @@ def bit_view:
                               w)
   GatedCapture
 def zero_from_word = history_projection(previous):
-  relate previous_was_zero = previous === const(previous.type, 0)
+  relate previous_was_zero = previous === previous.type(0)
 def zero_gate = project_transactions(GatedCapture, bit_view, ~history: zero_from_word)
 export zero_gate
 
@@ -91,7 +91,7 @@ def arbitrated_capture_zero:
       child arb: grants.Arbiter
       child gate: GatedCapture
       history word from gate.previous: Bits(w)
-      relate previous_was_zero = word === const(Bits(w), 0)
+      relate previous_was_zero = word === Bits(w)(0)
   ArbitratedCapture
 export arbitrated_capture_zero
 

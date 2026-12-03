@@ -21,7 +21,11 @@ def batch = transaction_batch_model(view)
 
 // Bind both public behaviors to the parent pins, independently of the proof.
 def logged_top = elaborate(logged_rtl.LoggedTwoTagROB()).top
+def logged = LoggedTwoTagROB(logged_top)
 def logged_view = LoggedTwoTagROB(logged_top, ~transaction_view: #true)
+// The parent has the same drive pins as its child and three extra outputs.
+check:
+  LoggedTwoTagROB(top) ~throws "expected a completed specialization of LoggedTwoTagROB"
 def values(_, recorder, _, _) = transaction_parts(logged_view)
 def recorder_batch = transaction_batch_model(logged_view)
 def offer = {"reset": #false, "retire.valid": #true, "retire.ready": #false,
@@ -47,7 +51,6 @@ def duplicate = record_edge(first.next_state, {"complete_a": #true, "complete_ge
 def save = record_edge(duplicate.next_state, {"retire.ready": #true})
 def bad_record = record_edge(save.next_state, {"grant_b": #true})
 check:
-  LoggedTwoTagROB(logged_top) ~throws "monitor-only spec"
   allocate.next_state["order"] ~is [#false]
   allocate.next_state["gen_a"] ~is #true
   early.outputs["completed-before-retirement"] ~is #false
@@ -62,6 +65,39 @@ check:
   record_edge(save.next_state, recorded).outputs["allowed"] ~is #true
   record_edge(save.next_state, recorded ++ {"last_payload": 1}).outputs["allowed"] ~is #false
   record_edge(save.next_state, recorded ++ {"reset": #true}).next_state["occupied"] ~is #false
+
+// Issue both tags and finish B first. The recorder captures A, survives a stalled B,
+// then exposes A on B's capture edge and B on the following reset edge.
+def idle = {"reset": #false, "issue_a": #false, "issue_b": #false,
+            "complete_a": #false, "complete_b": #false, "complete_gen_a": #false,
+            "complete_gen_b": #false, "result_a": 1, "result_b": 3, "retire.ready": #false}
+def mutable logged_state = logged.initial
+fun predict(changes):
+  def edge = step_spec(logged, logged_state, idle ++ changes)
+  logged_state := edge.next_state
+  edge.outputs
+def grant_a = predict({"issue_a": #true, "issue_b": #true})
+def grant_b = predict({"issue_b": #true})
+def pending_b = predict({"complete_b": #true})
+def pending_a = predict({"complete_a": #true, "retire.ready": #true})
+def capture_a = predict({"retire.ready": #true})
+def stall_b = predict({})
+def capture_b = predict({"retire.ready": #true})
+def reset_record = predict({"reset": #true})
+def after_reset = predict({})
+check:
+  grant_a["grant_a"] && !grant_a["grant_b"] && !grant_a["issue_gen"] ~is #true
+  grant_b["grant_b"] && !grant_b["issue_gen"] ~is #true
+  pending_b["retire.valid"] || pending_a["retire.valid"] ~is #false
+  capture_a["retire.valid"] && !capture_a["retire.bits"] && !capture_a["has_commit"] ~is #true
+  capture_a["retire_result"] ~is 1
+  capture_a.has_key("last_payload") ~is #false
+  stall_b ~is capture_b
+  capture_b["retire.valid"] && capture_b["retire.bits"] && capture_b["has_commit"] && !capture_b["last_tag"] ~is #true
+  capture_b["last_payload"] ~is 1
+  capture_b["retire_result"] ~is 3
+  reset_record ~is {"has_commit": #true, "last_tag": #true, "last_payload": 3}
+  after_reset ~is {"grant_a": #false, "grant_b": #false, "retire.valid": #false, "has_commit": #false}
 
 def granted = {"issued": #true, "issued_gen": #false}
 fun sampled(changes): step_spec(sampler, {}, sample ++ changes).events

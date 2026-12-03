@@ -103,7 +103,9 @@ grant on that same edge. No retirement deadline is implied, even for a
 completed head: an idle batch may leave the abstract history unchanged.
 
 [LoggedTwoTagROB](../../examples/formal/logged-two-tag-rob.rhdl) forwards
-the ROB interface and adds a one-entry record of the last retirement. A reset
+the ROB interface and adds a one-entry record of the last retirement.
+`LoggedTwoTagROB(top)` predicts the ROB outputs and the pre-edge record.
+Use `~transaction_view: #true` to check the sampled outputs. A reset
 edge clears `has_commit`; until the first transfer, `last_tag` and
 `last_payload` have no specified initial value. On a non-reset edge with
 `retire.valid && retire.ready`, the next record contains the retiring tag
@@ -523,7 +525,8 @@ as `bool_and` directly; its host Boolean operators use host truthiness.
 `SpecExpr` is a type
 annotation for their nodes, not an unchecked constructor.
 
-Build typed constants with `const(type, value)` and sequence expressions with
+Construct literals by calling the type descriptor, for example `Bits(8)(3)`,
+`Bool(#false)`, or `Seq(Bits(8), 2)([1, 2])`. Build sequence expressions with
 `empty`, `full`, `front`, `tail`, `append`, or `seq_concat`. Concatenation preserves
 live elements in operand order and adds the two capacities. The predicate `at_least(q, n)`
 compares the live count with a static integer from zero through the declared capacity.
@@ -531,7 +534,7 @@ compares the live count with a static integer from zero through the declared cap
 returns false. A match returns true immediately, so a later undefined predicate
 cannot fail that edge. The function builds a Boolean spec expression once and may
 capture inputs, state, or an enclosing search's element. For example,
-`any(words, fun (w): w[0] === const(Bits(1), 1))` tests
+`any(words, fun (w): w[0] === Bits(1)(1))` tests
 whether any live word is odd. `contains(q, item)` uses `any` with equality on the
 sequence's element type. An empty sequence leaves the item unevaluated.
 `all(q, predicate)` returns true for an empty sequence and stops at the first

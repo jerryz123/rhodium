@@ -5,14 +5,17 @@
 (require rackunit "composition-checks.rkt"
          "two-tag-rob-transactions.rkt" "../../../rspecl/proof.rkt"
          (only-in "../../../examples/formal/two-tag-rob.rspl" TwoTagROB)
+         (only-in "../../../examples/formal/logged-two-tag-rob.rspl" LoggedTwoTagROB)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts)
          (only-in "../spec.rhm" spec_snapshot)
          (only-in "composition-binding.rhm" logged_rob valid_only_logged_rob rob pin_layout)
-         (only-in "../spec-engine.rkt" edge-state edge-next symbolic-spec-state sequence-value-count sequence-value-slots)
+         (only-in "../spec-engine.rkt" edge-state edge-next symbolic-spec-state sequence-value-count sequence-value-slots
+                  symbolic-spec-edge spec-edge-at edge-inputs edge-outputs edge-events edge-defined edge-legal
+                  observation observation-value)
          (only-in "../snapshot.rhm" formal_snapshot)
          (only-in "../engine.rkt" prepare_transition_snapshot symbolic_transition_state step_transition
                   transition_step_state transition_step_validity transition_step_outputs)
-         (only-in "../refinement.rkt" pack-pins unpack-pins check-refinement-phase!))
+         (only-in "../refinement.rkt" pack-pins unpack-pins check-refinement-phase! view-agrees?))
 
 (define view (TwoTagROB #:transaction_view #t))
 (define-values (_raw monitor _ins _outs) (transaction_parts view))
@@ -86,6 +89,35 @@
                                      (bveq (hash-ref after "last_payload") (bv 3 2)))))
 
 (module+ test
+  (test-case "parent cycle predictions forward the ROB and record only its pre-edge handshake"
+    (define parent (symbolic-spec-edge (spec_snapshot (LoggedTwoTagROB logged_rob))))
+    (define child-model (spec_snapshot (TwoTagROB rob)))
+    (define (rob-state state)
+      (for/hash ([k (in-hash-keys (hash-ref child-model "state"))]) (values k (hash-ref state k))))
+    (define old (edge-state parent))
+    (define next (edge-next parent))
+    (define inputs (edge-inputs parent))
+    (define child (spec-edge-at child-model (rob-state old) inputs))
+    (define pins (edge-outputs child))
+    (define (pin k) (observation-value (hash-ref pins k)))
+    (define reset (hash-ref inputs "reset"))
+    (define take (&& (! reset) (pin "retire.valid") (hash-ref inputs "retire.ready")))
+    (define valid (hash-ref old "recorded"))
+    (define tag (hash-ref old "recorded_tag"))
+    (define data (hash-ref old "recorded_data"))
+    (define expected-pins
+      (hash-set (hash-set (hash-set pins "has_commit" (observation #t valid))
+                          "last_tag" (observation valid tag))
+                "last_payload" (observation valid data)))
+    (discharge 'predict-and-record (edge-legal parent)
+               (&& (edge-defined parent) (edge-defined child)
+                   (view-agrees? expected-pins (edge-outputs parent))
+                   (view-agrees? (edge-events child) (edge-events parent))
+                   (equal? (rob-state next) (edge-next child))
+                   (equal? (hash-ref next "recorded") (&& (! reset) (|| valid take)))
+                   (=> (hash-ref next "recorded")
+                       (&& (equal? (hash-ref next "recorded_tag") (if take (pin "retire.bits") tag))
+                           (bveq (hash-ref next "recorded_data") (if take (pin "retire_result") data)))))))
   (test-case "logged ROB: reset, capture completed oldest on transfer, otherwise hold"
     (prove-recorder logged_rob verified-rob-transactions))
   (test-case "valid-only recorder violates hold on a non-transfer"

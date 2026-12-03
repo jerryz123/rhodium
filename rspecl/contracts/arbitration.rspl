@@ -19,7 +19,7 @@ fun arbitration_monitor(n :: PosInt, width :: PosInt, transfers :: Function, clo
     publish []
     batch send = present(sent)
     batch out: word = payload(sent) when send
-    def mutable admitted = const(Bool, #false)
+    def mutable admitted = Bool(#false)
     for (i in 0..n):
       batch take = present(lane[i])
       batch incoming: word = payload(lane[i]) when take

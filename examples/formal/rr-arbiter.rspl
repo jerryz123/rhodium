@@ -8,30 +8,30 @@ import lib("rspecl/contracts/arbitration.rspl").arbitration_monitor
 
 /* Enumerate legal priority positions rather than copying the RTL's mask and encoder. */
 fun legal_position(p :: SpecExpr, n :: PosInt):
-  def mutable legal = const(Bool, #false)
-  for (i in 0..n): legal := legal || (p === const(p.type, i))
+  def mutable legal = Bool(#false)
+  for (i in 0..n): legal := legal || (p === p.type(i))
   legal
 
 spec for rtl.RRArbiter:
   def index = Bits(index_width(n))
   state priority: index initially 0 as first
-  def mutable valid = const(Bool, #false)
+  def mutable valid = Bool(#false)
   def mutable winner = first
   for (start in 0..n):
-    def mutable seen = const(Bool, #false)
+    def mutable seen = Bool(#false)
     for (offset in 0..n):
       def i = (start + offset) mod n
       def request = ingress[i].valid
-      winner := select((priority === const(index, start)) && !seen && request, const(index, i), winner)
+      winner := select((priority === index(start)) && !seen && request, index(i), winner)
       seen := seen || request
     valid := seen
   def mutable data = ingress[0].bits
   def mutable successor = first
   for (i in 0..n):
-    def selected = winner === const(index, i)
+    def selected = winner === index(i)
     observe ingress[i].ready = valid && egress.ready && selected when !reset
     data := select(selected, ingress[i].bits, data)
-    successor := select(selected, const(index, (i + 1) mod n), successor)
+    successor := select(selected, index((i + 1) mod n), successor)
   observe egress.valid = valid when !reset
   observe chosen = winner when !reset && valid
   observe egress.bits = data when !reset && valid

@@ -9,7 +9,7 @@ export ordered_retirement retirement_events
 fun retirement_events(input :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt = 2):
   def rst = sample_pin(input, reset, Bool)
   def take = !rst && sample_pin(output, retire.valid, Bool) && sample_pin(input, retire.ready, Bool)
-  event_map(~reset: ir.Observed(const(Bool, #true), rst),
+  event_map(~reset: ir.Observed(Bool(#true), rst),
             ~retired: ir.Observed(sample_pin(output, retire.bits, Bool), take),
             ~retired_value: ir.Observed(sample_pin(output, retire_result, Bits(w)), take))
 
@@ -64,18 +64,16 @@ fun ordered_retirement(w :: PosInt = 2):
     state done_b: Bool initially #false
     state saved_b: Bits(w) initially 0
 
-    /* Compare logical tags or generations without casting them to packed words. */
-    fun same(x :: SpecExpr, y :: SpecExpr): select(x, y, !y)
     let live = !empty(order)
     let two = full(order)
     let head = select(live, front(order), #false)
     let second = select(two, front(tail(order)), #false)
 
     guarantee "epoch" = !(grant || retire || complete_a || complete_b) when reset
-    guarantee "history" = !same(head, second) when !reset && two
+    guarantee "history" = head =/= second when !reset && two
     guarantee "fresh-grant" = !contains(order, grant_tag) && (!two || retire) when grant
     // If B finishes before an older A, B must wait. These checks constrain a retirement if it happens, not when it happens.
-    guarantee "oldest-tag" = live && same(retire_tag, head) when retire
+    guarantee "oldest-tag" = live && (retire_tag === head) when retire
     guarantee "completed-before-retirement" = select(head, done_b, done_a) when retire
     guarantee "retired-payload" = retire_data === select(head, saved_b, saved_a) when retire
 
@@ -83,7 +81,7 @@ fun ordered_retirement(w :: PosInt = 2):
 
     /* Only the first matching response for an already live allocation writes its result. */
     fun captures(tag :: Boolean, done :: SpecExpr, pulse :: SpecExpr, echo :: SpecExpr, gen :: SpecExpr):
-      contains(order, tag) && !done && pulse && same(echo, gen)
+      contains(order, tag) && !done && pulse && (echo === gen)
     // The generation bit distinguishes successive uses of a tag. Once a result is saved, duplicate completions cannot replace it.
     let capture_a = captures(#false, done_a, complete_a, echo_a, gen_a)
     let capture_b = captures(#true, done_b, complete_b, echo_b, gen_b)

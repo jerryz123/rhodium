@@ -7,11 +7,11 @@ import lib("rspecl/contracts/fifo.rspl").fifo_monitor
 
 /* Occupied bit i qualifies payload word i; stale words do not enter the abstraction. */
 fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: PosInt):
-  def vacant = const(Seq(Bits(width), 1), [])
-  def mutable compact = const(Bool, #true)
-  def mutable previous = const(Bool, #true)
+  def vacant = Seq(Bits(width), 1)([])
+  def mutable compact = Bool(#true)
+  def mutable previous = Bool(#true)
   def slots = for List (i in 0..depth):
-    def live = flags[i] === const(Bits(1), 1)
+    def live = flags[i] === Bits(1)(1)
     // A live slot after a vacant one would be a hole. Remember that failure even if later slots look valid.
     compact := compact && (!live || previous)
     previous := live

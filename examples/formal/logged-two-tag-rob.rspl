@@ -1,9 +1,9 @@
 #lang rspecl
-/* Specifies ordered grants, completions, retirements and last-record readback on the public pins. */
+/* Predicts ROB and last-record outputs and checks the ordered-retirement transaction history. */
 // SPDX-License-Identifier: Apache-2.0
 
 import "logged-two-tag-rob.rhdl" as rtl
-import "two-tag-rob.rspl" as specs
+import "two-tag-rob.rspl".TwoTagROB
 import "ordered-retirement.rspl" open
 import lib("rhodium/formal/spec.rhm").Observed
 
@@ -13,9 +13,6 @@ fun recorder_events(input :: Function.of_arity(2), output :: Function.of_arity(2
   def readback = event_map(~record: Observed(sample_pin(output, last_tag, Bool), recorded),
                            ~record_data: Observed(sample_pin(output, last_payload, Bits(w)), recorded))
   retirement_events(input, output, w) ++ readback
-
-/* Logical bits may be tag A (false); event presence, not payload truth, signals capture. */
-fun same(x :: SpecExpr, y :: SpecExpr): select(x, y, !y)
 
 /* Add last-record readback to the same retirement handshake as the ordering behavior. */
 fun last_record(w :: PosInt):
@@ -34,8 +31,8 @@ fun last_record(w :: PosInt):
     state tag: Bool initially #false
     state data: Bits(w) initially 0
     guarantee "reset-quiets-retirement" = !retire when reset
-    guarantee "record-valid" = same(valid, occupied) when !reset
-    guarantee "record-value" = same(last_tag, tag) && (last_payload === data) when !reset && valid
+    guarantee "record-valid" = valid === occupied when !reset
+    guarantee "record-value" = (last_tag === tag) && (last_payload === data) when !reset && valid
     // Reset invalidates the record. An offered retirement with ready low leaves the last captured tag and data alone.
     next occupied = !reset && (occupied || retire)
     next tag = select(retire, retire_tag, tag)
@@ -43,17 +40,32 @@ fun last_record(w :: PosInt):
 
 spec for rtl.LoggedTwoTagROB:
   specialize w = result_a.type.width ~default: 2
+  def rob = use_cycle("rob", TwoTagROB)
+  def tag = rob.events["retired"]
+  def data = rob.events["retired_value"]
+
+  state recorded: Bool initially #false
+  state recorded_tag: Bool initially #false
+  state recorded_data: Bits(w) initially 0
+
+  observe has_commit = recorded
+  observe last_tag = recorded_tag when recorded
+  observe last_payload = recorded_data when recorded
+  next recorded = !reset && (recorded || tag.care)
+  next recorded_tag = select(tag.care, tag.value, recorded_tag)
+  next recorded_data = select(data.care, data.value, recorded_data)
+
   transactions combine_transactions(ordered_retirement(w), last_record(w))
 
   refinement:
-    child rob: specs.TwoTagROB
+    child rob: TwoTagROB
     // Check that the public retirement events match the child's. The separate record check still has to prove what was saved.
     forward_batch rob
     local (occupied): Bool
     local (tag): Bits(1)
     local (payload): Bits(w)
     relate occupied = occupied
-    relate tag = tag === const(Bits(1), 1) when occupied
+    relate tag = tag === Bits(1)(1) when occupied
     relate data = payload when occupied
 
     // Use the child's abstract pre-edge history, never its RTL register banks.

@@ -15,7 +15,7 @@ export:
   all_from(rhombus)
   all_from(lib("rhodium/formal/spec-dsl.rhm")):
     except operand
-  spec
+  spec use_cycle
   sample_pin
   packed_field
   port_ref
@@ -33,6 +33,33 @@ export:
   rename: boundary.rv_transfers as rv_transfers
   rename: boundary.rv_pins as rv_pins
   rename: boundary.transaction_view as transaction_view
+
+/* Each circuit-bound declaration owns its cycle construction, including nested calls. */
+class CycleBoundary(bound :: boundary.Boundary, mutable base :: maybe(ir.LeafModel) = #false)
+
+Parameter.def current_cycle_builder = #false
+
+/* Include the named occurrence's complete cycle on the enclosing pins and return it
+   so ordinary helpers can read its pre-edge events and observations. */
+fun use_cycle(site :: String, specification :: Function.of_arity(1)):
+  def context = current_cycle_builder()
+  unless context | error("use_cycle requires a bound cycle declaration")
+  when context.base | error("a cycle declaration already has a base")
+  def model :: ir.LeafModel:
+    parameterize {current_cycle_builder: #false}:
+      specification(boundary.child_definition(context.bound.top, site))
+  def inputs = context.bound.ports.inputs
+  for ((name, sort) in model.inputs):
+    unless inputs.has_key(name) && ir.spec_type_equal(sort, inputs[name])
+    | error("forwarded cycle input mismatch: " ++ name)
+  context.base := model
+  model
+
+/* Local and forwarded fields must have distinct owners within a namespace. */
+fun extend_fields(base :: Map, local :: Map):
+  for (name in local.keys()):
+    when base.has_key(name) | error("duplicate cycle field: " ++ name)
+  base ++ local
 
 /* Add stateless guarantees to a proved leaf's transaction interface. The extension is specialized
    on its cycle signature; the runner must prove the combined monitor from the same RTL leaf. */
@@ -258,7 +285,7 @@ fun check_event_domains(view :: boundary.TransactionView, sampler :: ir.LeafMode
   | view
   | block:
       def predicates = for Map ((label, p) in sampler.assumptions):
-        values("@domain/" ++ label, ir.Observed(const(Bool, #true), p))
+        values("@domain/" ++ label, ir.Observed(Bool(#true), p))
       def flags = for Map (key in predicates.keys()): values(key, Bool)
       def goals = for Map (key in predicates.keys()): values(key, ir.input_ref(key, Bool))
       def bindings = for Map (key in predicates.keys()): values(key, boundary.Presence(key))
@@ -870,14 +897,17 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
     | '(top = #false, ~transaction_view: tx_only :: Boolean = #false, ~cycle_derivation: derive :: Boolean = #false, ~proof_plan: plan :: Boolean = #false)'
     | '(top = #false, ~transaction_view: tx_only :: Boolean = #false, ~proof_plan: plan :: Boolean = #false)'
   def need = requirement || '#false'
-  def domain = premise_source || (if assumptions.length() > 0 | name | '#false')
+  /* A bound cycle can contribute named pin premises to either kind of parent proof. */
+  fun premise_contract(fallback :: Syntax):
+    '(if input_assumptions.length() > 0 | $name | $fallback)'
+  def domain = premise_source || premise_contract('#false')
   def parent_plan:
     cond
     | forward_args:
         let [site, spec] = forward_args
         // A bare view requests unconditional forwarding. With pin assumptions the
         // checker also needs the bound declaration to extract the parent's premises.
-        def contract = if assumptions.length() > 0 | name | 'view'
+        def contract = premise_contract('view')
         'PairList["forward", $contract, $site, $spec, $need]'
     | adjacent_source: 'PairList["adjacent", view, $adjacent_source]'
     | ~else: 'PairList["parent", view, $(all_children(child_specs)), $need, $(map_expr(suppliers)), $domain]'
@@ -889,8 +919,9 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   /* Return the same public view for consumers. Only a proof request also builds the private relation. */
   fun result_expr(normal :: Syntax):
     if projection | 'if derive | values(view, $projection(checked)) | $normal' | normal
-  def build = 'ir.make_spec(bound.ports.inputs, $(all_states(states)), $(all_initial(initial)),
-                            cycle_outputs, cycle_events, $(all_updates(updates)), ~assumptions: $(map_expr(assumptions)))'
+  def build = 'ir.make_spec(bound.ports.inputs, state_schema, initial_state, cycle_outputs,
+                            (if base | ir.merge_cycle_events(base.events, cycle_events) | cycle_events),
+                            cycle_updates, ~assumptions: input_assumptions)'
   // A passive declaration has no cycle clauses to validate. Even one such clause keeps
   // the full-model path, so requesting a view cannot hide an incomplete cycle spec.
   def no_cycle_clauses = !has_family && !iterates_observations && ignored.length() == 0
@@ -899,16 +930,8 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   def monitor_only = transaction && no_cycle_clauses
   when premise_source && !(monitor_only && (child_specs.length() > 0 || child_family) && !event_source && !rtl_hint)
   | syntax_meta.error("under requires a monitor-only child refinement with no local cycle clauses or assumptions", name)
-  def finish:
+  def full_cycle:
     cond
-    | specialized && passive: '«
-         cond
-         | plan || tx_only:
-             def view = specialized_view(top, fun (): boundary.check_transaction_ports($transaction, bound.ports))
-             if plan | $parent_plan | view
-         | view_only: $bound_events
-         | ~else: error("passive-only spec: request a transaction or event view")
-       »'
     | specialized: '«
          def view = specialized_view(top, fun (): boundary.check_transaction_ports($transaction, bound.ports))
          def cycle_sampler = view.sampler with (assumptions = $(bound_events) . sampler . assumptions)
@@ -918,22 +941,12 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
          | plan: $cycle_plan
          | ~else: $(result_expr('cond | tx_only: view | view_only: $bound_events | ~else: checked'))
        »'
-    | monitor_only: '«
-         unless plan || tx_only | error("monitor-only spec: request ~transaction_view: #true")
-         def view = boundary.check_transaction_ports(attached, bound.ports)
-         if plan | $parent_plan | view
-       »'
     | transaction: '«
          def view = boundary.check_transaction_ports(attached, bound.ports)
          def cycle_events = ir.include_sampled_events(view.sampler, cycle_outputs, $(all_events(events)), ~only: view.cycle_names)
          def checked = check_output_types($build, bound.ports.outputs, [$skip, ...])
          if plan | $cycle_plan | $(result_expr('if tx_only | view | checked'))
        »'
-    | passive:
-        '«
-           unless view_only | error("passive-only spec: request ~event_view: #true")
-           boundary.bind_event_source($event_source, top)
-         »'
     | event_source: '«
          def view = boundary.bind_event_source($event_source, top)
          def cycle_events = ir.include_sampled_events(view.sampler, cycle_outputs, $(all_events(events)))
@@ -944,6 +957,32 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
          def cycle_events = $(all_events(events))
          check_output_types($build, bound.ports.outputs, [$skip, ...])
        »'
+  // A helper can supply the entire cycle even when there are no local state or output clauses.
+  def view_only_body:
+    cond
+    | specialized && passive: '«
+         cond
+         | plan || tx_only:
+             def view = specialized_view(top, fun (): boundary.check_transaction_ports($transaction, bound.ports))
+             if plan | $parent_plan | view
+         | view_only: $bound_events
+         | ~else: error("passive-only spec: request a transaction or event view")
+       »'
+    | monitor_only: '«
+         unless plan || tx_only | error("monitor-only spec: request ~transaction_view: #true")
+         def view = boundary.check_transaction_ports(attached, bound.ports)
+         if plan | $parent_plan | view
+       »'
+    | passive: '«
+         unless view_only | error("passive-only spec: request ~event_view: #true")
+         boundary.bind_event_source($event_source, top)
+       »'
+    | ~else: #false
+  def finish = if view_only_body | 'if base | block: $full_cycle | block: $view_only_body' | full_cycle
+  def check_monitor_only:
+    if premise_source || adjacent_source
+    | 'when base | error("a monitor-only refinement cannot include a cycle")'
+    | '#void'
   def cycle_body = '«
      def bound = boundary.declared_ports(top, $family, $sync)
      def $pin = ir.input_ref($pin_key, bound.ports.inputs[$pin_key])
@@ -954,10 +993,19 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
      ...
      def $arr :: List.of(boundary.Endpoint) = bound.arrays[$arr_key]
      ...
-     $decl
-     ...
-     def cycle_outputs = $(all_outputs(outputs))
-     $finish
+     def context = CycleBoundary(bound)
+     parameterize {current_cycle_builder: context}:
+       $decl
+       ...
+       def base = context.base
+       parameterize {current_cycle_builder: #false}:
+         $check_monitor_only
+         def state_schema = if base | extend_fields(base.state, $(all_states(states))) | $(all_states(states))
+         def initial_state = if base | base.initial ++ $(all_initial(initial)) | $(all_initial(initial))
+         def cycle_updates = if base | base.updates ++ $(all_updates(updates)) | $(all_updates(updates))
+         def cycle_outputs = if base | extend_fields(base.outputs, $(all_outputs(outputs))) | $(all_outputs(outputs))
+         def input_assumptions = if base | extend_fields(base.assumptions, $(map_expr(assumptions))) | $(map_expr(assumptions))
+         $finish
    »'
   cond
   | specialized: '«

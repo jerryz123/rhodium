@@ -30,8 +30,8 @@ spec for rtl.DistributionReceipt:
     batch pulse = present(receipt)
     batch recorded: word = payload(receipt) when pulse
     state pending[recipients]: suffix initially []
-    def mutable push = const(Bool, #false)
-    def mutable incoming = const(word, 0)
+    def mutable push = Bool(#false)
+    def mutable incoming = word(0)
     for (i in 0..lanes):
       batch take = present(accepted[i])
       batch data: word = payload(accepted[i]) when take
@@ -47,14 +47,14 @@ spec for rtl.DistributionReceipt:
       let rest = select(pop, tail(pending[i]), pending[i])
       remaining := remaining ++ [rest]
       active := active || pop
-      next pending[i] = select(rst, const(suffix, []), select(push, append(rest, incoming), rest))
+      next pending[i] = select(rst, suffix([]), select(push, append(rest, incoming), rest))
     // The oldest word completed iff the longest pre-existing suffix shrank.
     // An acceptance on this edge is not one of those pre-existing words.
-    def mutable finished = const(Bool, #false)
-    def mutable oldest = const(word, 0)
+    def mutable finished = Bool(#false)
+    def mutable oldest = word(0)
     for (level in 0..capacity):
-      def mutable before = const(Bool, #false)
-      def mutable after = const(Bool, #false)
+      def mutable before = Bool(#false)
+      def mutable after = Bool(#false)
       for (i in 0..recipients):
         def live = has_word(pending[i], level)
         before := before || live

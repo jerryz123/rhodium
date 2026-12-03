@@ -14,12 +14,17 @@ export:
     rename: Model as LeafModel
   rename: same_type as spec_type_equal
   SpecBool SpecBits SpecSeq
-  literal input_ref state_ref choose_if bool_not bool_and bits_equal bits_slice bits_concat guard_sample
+  literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
-  Observed make_spec include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
+  Observed make_spec merge_cycle_events include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
   cycle_state_projection input_premise_snapshot
 
-interface SpecType
+/* Each spec type constructs checked literals of its own finite domain. */
+interface SpecType:
+  extends Callable
+  /* Calling a descriptor also works through aliases and sampled expressions' type fields. */
+  override method call(value :: Boolean || Nat || List):
+    literal(this, value)
 
 /* Logical values are distinct from one-bit packed naturals. */
 class SpecBool():
@@ -127,6 +132,12 @@ fun bits_concat(high :: Expr, low :: Expr):
   unless high.type is_a SpecBits && low.type is_a SpecBits | error("expected two packed words")
   Expr("bits-concat", SpecBits(high.type.width + low.type.width), [high, low])
 
+/* Build equality on same-sort scalar samples, including logical equivalence on Bool. */
+fun scalar_equal(left :: Expr, right :: Expr):
+  unless same_type(left.type, right.type) && !(left.type is_a SpecSeq)
+  | error("expected matching scalar types for equality")
+  if left.type is_a SpecBool | choose_if(left, right, bool_not(right)) | bits_equal(left, right)
+
 /* Read width bits starting at the least-significant-bit offset of a packed word. */
 fun bits_slice(word :: Expr, offset :: Nat, width :: PosInt):
   unless word.type is_a SpecBits && offset + width <= word.type.width | error("slice outside packed word")
@@ -197,10 +208,7 @@ fun seq_any(seq :: Expr, predicate :: Function.of_arity(1)):
 /* Search for a scalar using logical or packed equality according to its type. */
 fun seq_contains(seq :: Expr, item :: Expr):
   unless same_type(sequence_type(seq).element, item.type) | error("sequence element type mismatch")
-  /* Build equality for the already type-checked needle. */
-  fun matches(element :: Expr):
-    if item.type is_a SpecBool | choose_if(element, item, bool_not(item)) | bits_equal(element, item)
-  seq_any(seq, matches)
+  seq_any(seq, fun (element): scalar_equal(element, item))
 
 /* Omit the named output or event field entirely when its care predicate is false. */
 class Observed(value :: Expr, care :: Expr = literal(SpecBool(), #true)):
@@ -255,6 +263,17 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
     | error("unknown state or update type mismatch")
     link(expr)
   Model(inputs, state, initial, outputs, events, updates, assumptions)
+
+/* Forward cycle events, accepting republication only for the same typed payload and care. */
+fun merge_cycle_events(base :: Map, local :: Map):
+  for ((name, field :: Observed) in local):
+    when base.has_key(name)
+    | block:
+        def old :: Observed = base[name]
+        unless snapshot_expr(old.care) == snapshot_expr(field.care)
+               && snapshot_expr(old.value) == snapshot_expr(field.value)
+        | error("conflicting cycle event: " ++ name)
+  base ++ local
 
 /* Inline the published fields of a stateless sampler in a cycle model. A demanded output must be
    cared for; sampler-domain checks become definedness obligations, never assumptions on the model. */

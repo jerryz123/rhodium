@@ -9,12 +9,11 @@ import:
   "spec.rhm" open
 
 export:
-  SpecExpr Bool select append any all map contains seq_update seq_concat seq_count bool_equal bits_equal bits_slice bits_concat bits_add bits_ule ! && || operand
+  SpecExpr Bool select append any all map contains seq_update seq_concat seq_count bits_slice bits_concat bits_add bits_ule ! && || operand
   === =/= < <= > >= + -
   rename:
     SpecBits as Bits
     SpecSeq as Seq
-    literal as const
     seq_empty as empty
     seq_full as full
     seq_at_least as at_least
@@ -30,20 +29,10 @@ fun operand(v :: Boolean || SpecExpr): if v is_a Boolean | literal(Bool, v) | v
 fun select(test :: Boolean || SpecExpr, yes :: Boolean || SpecExpr, no :: Boolean || SpecExpr):
   choose_if(operand(test), operand(yes), operand(no))
 
-/* Compare two logical predicates; neither operand may be a packed one-bit word. */
-fun bool_equal(left :: Boolean || SpecExpr, right :: Boolean || SpecExpr) :: SpecExpr:
-  def rhs = operand(right)
-  choose_if(operand(left), rhs, bool_not(rhs))
-
-/* Lift Boolean literals, but never silently widen integers or equate Bool and Bits(1). */
+/* Lift Boolean literals for sampled equality and preserve host identity on host operands. */
 fun spec_equal(left :~ matching(_), right :~ matching(_)):
   cond
-  | left is_a SpecExpr || right is_a SpecExpr:
-      def lhs = operand(left)
-      def rhs = operand(right)
-      if lhs.type is_a SpecBits || rhs.type is_a SpecBits
-      | bits_equal(lhs, rhs)
-      | bool_equal(lhs, rhs)
+  | left is_a SpecExpr || right is_a SpecExpr: scalar_equal(operand(left), operand(right))
   | ~else: left rhombus.(===) right
 
 /* Complement the same equality tree used by explicit Boolean negation. */

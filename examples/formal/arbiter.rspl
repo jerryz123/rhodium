@@ -13,9 +13,9 @@ fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
     sample samples
     publish []
     batch ready = present(ready)
-    def mutable requested = const(Bool, #false)
-    def mutable granted = const(Bool, #false)
-    def mutable exclusive = const(Bool, #true)
+    def mutable requested = Bool(#false)
+    def mutable granted = Bool(#false)
+    def mutable exclusive = Bool(#true)
     for (i in 0..count):
       batch req = present(request[i])
       batch grant = present(grant[i])
@@ -44,10 +44,10 @@ def raw_view:
 fun fixed_policy(only_transfers :: Boolean):
   spec for rtl.Arbiter:
     def count = ingress.length()
-    def mutable valid = const(Bool, #false)
+    def mutable valid = Bool(#false)
     def mutable data = ingress[0].bits
     def index = Bits(index_width(count))
-    def mutable winner = const(index, 0)
+    def mutable winner = index(0)
     for (i in 0..count):
       def lane = ingress[i]
       def first = !valid && lane.valid
@@ -55,7 +55,7 @@ fun fixed_policy(only_transfers :: Boolean):
       observe ingress[i].ready = egress.ready && !valid && (if eager_ready | #true | lane.valid)
       event accepted[i] = lane.bits when take
       data := select(first, lane.bits, data)
-      winner := select(first, const(index, i), winner)
+      winner := select(first, index(i), winner)
       valid := valid || lane.valid
     observe egress.valid = valid
     observe egress.bits = data when valid

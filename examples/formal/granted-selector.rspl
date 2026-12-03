@@ -8,11 +8,11 @@ import "capture-history.rspl" open
 spec for rtl.LaneSelector:
   // This selector promises a result only for legal enables. A caller must establish that the two cannot overlap.
   assume exclusive = !(enable_a && enable_b)
-  observe selected = select(enable_a, word_a, select(enable_b, word_b, const(word_a.type, 0)))
+  observe selected = select(enable_a, word_a, select(enable_b, word_b, word_a.type(0)))
 
 spec for rtl.GrantedSelector:
   observe selected = select(accept && request_a, word_a,
-                            select(accept && request_b, word_b, const(word_a.type, 0)))
+                            select(accept && request_b, word_b, word_a.type(0)))
 
 spec for rtl.LaneRouter:
   assume exclusive = !(grant_a && grant_b)
@@ -22,11 +22,11 @@ spec for rtl.LaneRouter:
 spec for rtl.RoutedSelector:
   let active = accept && (request_a || request_b)
   let select_a = select(swap, !request_a, request_a)
-  observe selected = select(active, select(select_a, word_a, word_b), const(word_a.type, 0))
+  observe selected = select(active, select(select_a, word_a, word_b), word_a.type(0))
 
 /* The selector captures whenever either enable is high; reset suppresses capture. */
 fun selector_events(read :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt = 2):
-  capture_sample(read, output, const(Bool, #true),
+  capture_sample(read, output, Bool(#true),
                  sample_pin(read, enable_a, Bool), sample_pin(read, enable_b, Bool), w)
 
 spec for rtl.RegisteredLaneSelector:

@@ -10,7 +10,7 @@ import lib("rhodium/formal/spec.rhm").Observed
 /* Read only parent pins. The transferred word is checked at retirement, not copied from the handoff. */
 fun samples(read :: Function, output :: Function, w :: PosInt):
   def rst = sample_pin(read, reset, Bool)
-  def flag = const(Bool, #true)
+  def flag = Bool(#true)
   def retiring = !rst && sample_pin(output, egress.valid, Bool) && sample_pin(read, egress.ready, Bool)
   event_map(~reset: Observed(flag, rst),
             ~install: Observed(sample_pin(read, update.bits, Bits(w)), !rst && sample_pin(read, update.valid, Bool)),

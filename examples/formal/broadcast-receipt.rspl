@@ -10,7 +10,7 @@ import lib("rhodium/formal/spec.rhm").Observed
 fun receipt_samples(transfers :: Function.of_arity(2)):
   def deliveries = broadcast_events(transfers)
   fun (read :: Function, output :: Function):
-    deliveries(read, output) ++ event_map(~pulse: Observed(const(Bool, #true), sample_pin(output, receipt, Bool)))
+    deliveries(read, output) ++ event_map(~pulse: Observed(Bool(#true), sample_pin(output, receipt, Bool)))
 
 spec for rtl.BroadcastReceipt:
   events transfers = rv_transfers(~accepted: ingress, ~delivery: egress)
@@ -21,8 +21,8 @@ spec for rtl.BroadcastReceipt:
     batch take = present(accepted)
     batch pulse = present(pulse)
     state owed[n]: Bool initially #false
-    def mutable live = const(Bool, #false)
-    def mutable finished = const(Bool, #true)
+    def mutable live = Bool(#false)
+    def mutable finished = Bool(#true)
     for (i in 0..n):
       batch pop = present(delivery[i])
       live := live || owed[i]

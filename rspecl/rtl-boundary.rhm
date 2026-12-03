@@ -23,7 +23,7 @@ export combine_transactions shared_contract shared_expectation check_shared_cont
 export projection_target
 export clocked_pin_schema
 export:
-  only_space annot: TransactionView
+  only_space annot: Boundary TransactionView
   rename: ScalarPins as rv_pins
 
 /* Flat logical field schemas and lexical views, with no RTL drivers or implementation state. */

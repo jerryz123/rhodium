@@ -112,6 +112,17 @@ in a loop; all updates still read the old state. In a cycle or RTL projection,
 `relate (name) = ...` names the target field for that iteration. The proof must
 still cover each field with the correct type.
 
+A forwarding wrapper can call `def rob = use_cycle("rob", TwoTagROB)` inside
+its cycle declaration. The ordinary function binds the spec to that direct RTL
+instance and includes its state, observations, events, updates and input
+assumptions. Inputs must match parent pins by name and sort. The wrapper
+can read `rob.events["retired"]` and declare just its extra state, outputs
+and updates. Both sets of updates sample the same pre-edge state. Each
+declaration can reuse one base. Local field names must be distinct, except
+that a public event may be republished with identical care and payload
+expressions. Specify the RTL proof separately in `refinement`.
+[LoggedTwoTagROB](../examples/formal/logged-two-tag-rob.rspl)
+
 | Inside a spec | Meaning |
 |---|---|
 | `state`, `next` | Declare reference state and its update. All updates read old state and commit together. An unassigned field holds. |
@@ -121,10 +132,12 @@ still cover each field with the correct type.
 | `monitor:`, `transactions` | Describe legal joint event batches and their history, inline or with a monitor returned by a helper. `batch` binds event presence or payload; a named `guarantee` must be proved, not assumed. |
 
 Values include `Bool`, fixed-width `Bits(w)`, and bounded `Seq(element, capacity)`.
+Call the type descriptor to construct a literal, as in `Bool(#true)`, `Bits(8)(3)`,
+or `Seq(Bits(8), 2)([])`. A type alias such as `def Word8 = Bits(8)` supports `Word8(3)`.
 Use `===` and `=/=` to compare two predicates or two equal-width packed words.
 `Bool` and `Bits(1)` are distinct. On equal-width packed words, `<`, `<=`, `>`,
 and `>=` compare unsigned. Addition, subtraction, and unary negation wrap at the
-word width: write `count - const(count.type, 1)`, not `count - 1`.
+word width: write `count - count.type(1)`, not `count - 1`.
 `word[i]` returns `Bits(1)`; `word[low..high]` excludes the high endpoint and
 `word[low..=high]` includes it. Indices are host naturals, and ranges must be
 bounded, nonempty, and inside the word. A sampled index is not a static slice.
@@ -146,7 +159,7 @@ monitor, `Name(top, ~transaction_view: #true)` returns its description,
 **not** a proof. A monitor-only spec need not predict cycle outputs.
 
 A guarded guarantee still returns a verdict on **every** sample:
-`guarantee "left-payload" = bits_equal(incoming, left_word) when take && send_left`
+`guarantee "left-payload" = incoming === left_word when take && send_left`
 passes when the guard is false without evaluating the body. It does not assume
 that the two events coincide; that needs its own guarantee.
 
@@ -342,7 +355,7 @@ forgets which nonzero word was captured:
 
 ```rhombus
 def zero_from_word = history_projection(previous):
-  relate previous_was_zero = bits_equal(previous, const(previous.type, 0))
+  relate previous_was_zero = previous === previous.type(0)
 def zero_gate = project_transactions(GatedCapture, bit_view, ~history: zero_from_word)
 // In the proof driver, with the already proved full-word gate:
 def bit_seal = proof.prove_design(gate, zero_gate, ~from: full_gate_seal)
