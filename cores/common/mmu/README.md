@@ -71,18 +71,20 @@ read. Physical PMA/PMP checks and effective attribute routing remain outside.
 Each `RiscvTranslationTlb` has a power-of-two entry count, default eight, with
 one bank shared by host and guest mappings. Host mappings cover 4 KiB, 2 MiB,
 1 GiB, and optionally 64 KiB NAPOT pages. Guest mappings retain composed 4 KiB
-translations and the guest physical page. Tags distinguish host/guest state,
-both modes/roots, PBMTE, and HS MXR. Demand hits recheck current privilege,
+translations and the guest physical page. The default `TlbRootPolicy.Tagged`
+distinguishes both roots as well as host/guest state, modes, PBMTE, and HS MXR.
+Demand hits recheck current privilege,
 SUM/MXR, access class, and A/D permissions; VS denial precedes G denial.
 HS MXR changes miss because entries do not retain implicit-PTE permission proofs.
 Bare translation bypasses the bank and reports address overflow separately.
 
-The non-H RV5Stage and superscalar harts select
-`RiscvTranslationTlb(~host_root_epoch: #true)`. This mode accepts host Sv39
-fills only. It checks the full incoming VA for canonicality, but stores only
-its 27 VPN bits, not a root tag or guest translation. The caller must invalidate
-both banks on every SATP root write and prevent an older walk from filling
-after invalidation.
+RV5Stage and the superscalar harts own invalidation on every SATP, VSATP, or
+HGATP write and prevent older walks from refilling either bank. They therefore
+select `~root_policy: TlbRootPolicy.GuestEpoch` with H: all non-root tag checks
+remain, including host/guest identity across privilege switches without a fence.
+Without H they use `HostEpoch`, which accepts only host Sv39 fills and stores
+27 VPN bits after full-address canonicality checks. Neither integrated policy
+stores root PPNs in the entries. Walks still use the actual roots.
 
 Both host-only and guest-capable banks accept `~physical_address_width`, the
 width covering every mapped region, including MMIO. A translation beyond

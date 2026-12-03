@@ -243,6 +243,70 @@ void hint(std::uint64_t va, int operation, bool accepted, std::uint64_t pa = 0,
   }
   falling();
 }
+constexpr uint64_t epoch_va = 0x16008, paged = UINT64_C(1) << 63;
+enum class Root { Satp, Vsatp, Hgatp };
+
+void map_epoch_page(unsigned root, unsigned page, unsigned flags) {
+  offer_wb(epoch_va);
+  reply(uint64_t(root) << 12, (17u << 10) | 1);
+  reply(0x11000, (18u << 10) | 1);
+  reply(0x120b0, (page << 10) | flags);
+  for (unsigned i = 0; i < 5; ++i) tick_model();
+}
+
+// A root write invalidates at retirement. The physical return still belongs to
+// the old walk; neither that reply nor a previously resident hit can warm the new root.
+void check_root_write(Root root) {
+  constexpr auto va = epoch_va;
+  auto set_root = [&](unsigned ppn) {
+    switch (root) {
+    case Root::Satp: satp = paged | ppn; break;
+    case Root::Vsatp: guest_state.pvsatp = paged | ppn; break;
+    case Root::Hgatp: guest_state.phgatp = paged | ppn; break;
+    }
+  };
+  guest_state = {};
+  satp = 0;
+  guest_state.pvirtualized = root != Root::Satp;
+  set_root(16);
+  fence();
+  const unsigned leaf = root == Root::Hgatp ? 0xdf : 0xcf;
+  map_epoch_page(16, 22, leaf);
+  hint(va, 2, true, 0x16000);
+
+  // The ITLB is cold even though the DTLB has the same VA.
+  fetch_address = va;
+  fetch_valid = 1;
+  wait_request(0x10000);
+  physical_ready = 1;
+  tick_model();
+  physical_ready = fetch_valid = 0;
+  vector_fast_in.prequest = {1, {va, va + 7, 0}};
+  eval();
+  CHECK(vector_fast_out.presponse.pvalid && vector_fast_out.presponse.pbits.pppn == 22);
+  invalidate = 1;
+  eval();
+  CHECK(!vector_fast_out.presponse.pvalid); // No old proof on the invalidate edge.
+  tick_model(); // CSR state changes at this edge, not before it.
+  invalidate = 0;
+  set_root(20);
+  tick_model();
+  return_data(leaf); // An apparently successful old superpage must not fill.
+  for (unsigned i = 0; i < 4; ++i) tick_model();
+  eval();
+  CHECK(!vector_fast_out.presponse.pvalid);
+  vector_fast_in.prequest.pvalid = 0;
+  hint(va, 2, false);
+  hint(va, 1, false);
+  map_epoch_page(20, 23, leaf);
+  hint(va, 2, true, 0x17000);
+  address = va;
+  wb_valid = 1;
+  eval();
+  CHECK(!wb_fault && physical_valid && physical_address == 0x17008);
+  wb_valid = 0;
+}
+
 int main() {
   return run_test([] {
     request_width = 3;
@@ -273,6 +337,30 @@ int main() {
       tick_model();
     falling();
     reset = 0;
+    for (auto root : {Root::Satp, Root::Vsatp, Root::Hgatp}) check_root_write(root);
+    // Identical VA and paging modes, different host and guest roots in one epoch.
+    satp = paged | 16;
+    guest_state = {};
+    guest_state.pvsatp = paged | 20;
+    fence();
+    map_epoch_page(16, 22, 0xcf);
+    guest_state.pvirtualized = 1;
+    map_epoch_page(20, 23, 0xcf);
+    for (bool guest : {false, true}) {
+      guest_state.pvirtualized = guest;
+      tick_model(); // Discard any hint belonging to the previous privilege context.
+      hint(epoch_va, 2, true, guest ? 0x17000 : 0x16000);
+      address = epoch_va;
+      wb_valid = 1;
+      eval();
+      CHECK(!wb_fault && physical_valid && physical_address == (guest ? 0x17008 : 0x16008));
+      wb_valid = 0;
+    }
+    guest_state = {};
+    satp = UINT64_C(0x8000000000000010);
+    fetch_address = 0x400000;
+    address = 0x500008;
+    fence();
     for (unsigned repeat_index = 0; repeat_index < (2); ++repeat_index)
       tick_model();
     for (int operation = 1; operation <= 3; operation++)

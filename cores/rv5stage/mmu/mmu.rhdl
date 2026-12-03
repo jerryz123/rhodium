@@ -81,8 +81,9 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   def guest_state = tlb.guest_state
 
   def mapped_width = physical_map.address_width_for(fun (_attributes): #true)
-  inst itlb(RiscvTranslationTlb(tlb_entries, ~host_root_epoch: !hypervisor, ~physical_address_width: mapped_width))
-  inst dtlb(RiscvTranslationTlb(tlb_entries, ~host_root_epoch: !hypervisor, ~physical_address_width: mapped_width))
+  def tlb_policy = integrated_tlb_policy(hypervisor)
+  inst itlb(RiscvTranslationTlb(tlb_entries, ~root_policy: tlb_policy, ~physical_address_width: mapped_width))
+  inst dtlb(RiscvTranslationTlb(tlb_entries, ~root_policy: tlb_policy, ~physical_address_width: mapped_width))
   inst walker(RiscvTranslationWalker(~svnapot: svnapot, ~prechecked_va: #true))
   def itlb_result = riscv_host_result(itlb.translation)
   // A detached fetch must not trap, but a completed page fault is reusable

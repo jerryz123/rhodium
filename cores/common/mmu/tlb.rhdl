@@ -20,9 +20,27 @@ fun tlb_tag_address_valid(request :: RiscvTlbLookup()) :~ Bool:
       request.virtual_address.sv39_canonical(),
       request.virtualized & (request.context.g_mode === RiscvGMode.Sv39x4) & sv39x4_address_valid(request.virtual_address))
 
-/* Root-tagged host/guest mapping. The VPN covers VA[40:12] for Sv39x4;
+/* Tagged banks accept independent roots; integrated banks share the hart's root-write invalidation. */
+enum TlbRootPolicy
+| Tagged
+| HostEpoch
+| GuestEpoch
+
+/* Selects the integrated storage format without weakening standalone root-tagged lookups. */
+fun integrated_tlb_policy(hypervisor :: Boolean) :: TlbRootPolicy:
+  if hypervisor | TlbRootPolicy.GuestEpoch | TlbRootPolicy.HostEpoch
+
+/* Controls that can distinguish mappings within a single epoch of the three architectural roots. */
+bundle TlbEpochContext():
+  vs_mode: RiscvVSMode
+  g_mode: RiscvGMode
+  hs_mxr: Bool
+  vs_pbmte: Bool
+  g_pbmte: Bool
+
+/* Host/guest mapping. The VPN covers VA[40:12] for Sv39x4;
    the independent guest PPN covers GPA[55:12], including G-Bare translations. */
-bundle RiscvTlbEntry(ppn_width :: Int.in(1, 44) = 44):
+bundle RiscvTlbEntry(ppn_width :: Int.in(1, 44) = 44, root_epoch :: Boolean = #false):
   valid: Bool
   virtualized: Bool
   page_size: Sv39PageSize
@@ -30,7 +48,7 @@ bundle RiscvTlbEntry(ppn_width :: Int.in(1, 44) = 44):
   ppn: Bits(ppn_width)
   outside_map: Bool
   guest_ppn: Bits(44)
-  context: RiscvGuestTranslationContext()
+  context: (if root_epoch | TlbEpochContext() | RiscvGuestTranslationContext())
   vs_leaf: Sv39Pte()
   g_leaf: Sv39Pte()
 
@@ -46,7 +64,7 @@ bundle RiscvTlbEntry(ppn_width :: Int.in(1, 44) = 44):
     def host_page = sv39_same_page(entry.vpn[0..27] ++ Bits(12)(0), request.virtual_address[0..39], entry.page_size)
     def same_page = mux(entry.virtualized, entry.vpn === request.virtual_address[12..41], host_page)
     def same_modes = (left.vs_mode === right.vs_mode) & (left.g_mode === right.g_mode)
-    def same_roots = (left.vs_root_ppn === right.vs_root_ppn) & (left.g_root_ppn === right.g_root_ppn)
+    def same_roots = if root_epoch | Bool(#true) | (left.vs_root_ppn === right.vs_root_ppn) & (left.g_root_ppn === right.g_root_ppn)
     def same_controls = (left.vs_pbmte === right.vs_pbmte) & (left.g_pbmte === right.g_pbmte) & (left.hs_mxr === right.hs_mxr)
     entry.valid & (entry.virtualized === request.virtualized) & same_page & same_modes & same_roots & same_controls
 
@@ -82,7 +100,7 @@ fun route_tlb_fill(completed :: Endpoint.of(Valid(RiscvTlbMapping())), lookup ::
 
 /* Provides combinational demand and nonfaulting probe lookups over one associative bank.
    Successful fills replace round-robin; invalidation wins over a simultaneous fill. */
-sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~host_root_epoch: host_root_epoch :: Boolean = #false,
+sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: policy :: TlbRootPolicy = TlbRootPolicy.Tagged,
                                  ~physical_address_width: physical_address_width :: Nat = 56):
   input lookup: RiscvTlbLookup()
   input probe: RiscvTlbLookup()
@@ -104,7 +122,9 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~host_root_epoch: h
 
   def index_bits = index_width(entry_count)
   def ppn_width = math.max(1, math.min(44, physical_address_width - 12))
-  def Entry = if host_root_epoch | RiscvHostTlbEntry(ppn_width) | RiscvTlbEntry(ppn_width)
+  def host_root_epoch = policy == TlbRootPolicy.HostEpoch
+  def guest_root_epoch = policy == TlbRootPolicy.GuestEpoch
+  def Entry = if host_root_epoch | RiscvHostTlbEntry(ppn_width) | RiscvTlbEntry(ppn_width, guest_root_epoch)
   def Bank = Vec(entry_count, Entry)
   reg entries(Bank, ~init: literal(Bank, 0))
   reg replacement(~init: Bits(index_bits)(0))
@@ -118,7 +138,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~host_root_epoch: h
         entry.valid & !request.virtualized & (request.context.vs_mode === RiscvVSMode.Sv39) & (entry.pbmte === request.context.vs_pbmte) & same_page
     | entries[index].into(Entry).matches_tag(request)
 
-  /* Host-epoch entries only admit Sv39; the root-tagged bank also admits G-only addresses. */
+  /* Host-only entries admit Sv39; both guest-capable formats also admit G-only addresses. */
   fun address_valid(request :: RiscvTlbLookup()) :~ Bool:
     if host_root_epoch | request.virtual_address.sv39_canonical() | tlb_tag_address_valid(request)
 
@@ -255,6 +275,15 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~host_root_epoch: h
   def guest_address_valid = if host_root_epoch
   | Bool(#true)
   | !fill.bits.request.virtualized ||| mux(fill.bits.request.context.g_mode === RiscvGMode.Sv39x4, sv39x4_address_valid(fill_gpa), riscv_bare_address_fits(fill_gpa))
+  def context = fill.bits.request.context
+  def fill_context = if guest_root_epoch
+  | TlbEpochContext():
+      vs_mode: context.vs_mode
+      g_mode: context.g_mode
+      hs_mxr: context.hs_mxr
+      vs_pbmte: context.vs_pbmte
+      g_pbmte: context.g_pbmte
+  | context
   def next_entry = if host_root_epoch
   | RiscvHostTlbEntry(ppn_width):
       valid: Bool(#true)
@@ -264,7 +293,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~host_root_epoch: h
       outside_map: base_outside
       pbmte: fill.bits.request.context.vs_pbmte
       vs_leaf: fill.bits.result.vs_leaf
-  | RiscvTlbEntry(ppn_width):
+  | RiscvTlbEntry(ppn_width, guest_root_epoch):
       valid: Bool(#true)
       virtualized: fill.bits.request.virtualized
       page_size: fill.bits.result.page_size
@@ -272,7 +301,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~host_root_epoch: h
       ppn: ppn
       outside_map: base_outside
       guest_ppn: fill_gpa[12..56]
-      context: fill.bits.request.context
+      context: fill_context
       vs_leaf: fill.bits.result.vs_leaf
       g_leaf: fill.bits.result.g_leaf
 
@@ -349,6 +378,8 @@ sync_circuit RiscvTlb(entry_count :: Pow2Int = 8):
   probe_pbmt <== bank.probe_pbmt
 
 export:
+  TlbRootPolicy
+  integrated_tlb_policy
   route_tlb_fill
   RiscvPrefetchProbe
   RiscvTlb

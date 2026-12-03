@@ -1006,12 +1006,12 @@ int main() {
     virtual_interrupts();
 
     reset_dut();
-    csr(1, UINT64_C(0x280), UINT64_C(10376275949580998264));
+    csr(1, UINT64_C(0x280), UINT64_C(10376275949580998264), 0, 1);
     csr(0, UINT64_C(0x280), 0, UINT64_C(9223372037160195704));
     csr(1, UINT64_C(0x280), UINT64_C(10376293541461622784));
     csr(0, UINT64_C(0x280), 0, UINT64_C(9223372037160195704));
     // A 44-bit PA implements 32 PPN bits, with PPN[1:0] and VMID zero.
-    csr(1, UINT64_C(0x680), UINT64_C(0x8fffffffffffffff));
+    csr(1, UINT64_C(0x680), UINT64_C(0x8fffffffffffffff), 0, 1);
     csr(0, UINT64_C(0x680), 0, UINT64_C(0x80000000fffffffc));
     // An unsupported mode does not suppress legalization of the written PPN.
     csr(1, UINT64_C(0x680), UINT64_C(0x9000000100000043));

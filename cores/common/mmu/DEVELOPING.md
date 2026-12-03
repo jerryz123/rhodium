@@ -88,10 +88,12 @@ Preserve these invariants when extending the components:
   Drain separate from Idle; zero-latency responses are valid on acceptance.
 - Invalidation wins over refill at the edge. Core-owned flush/retirement
   controls must not feed back through combinational demand-hit qualification.
-- Select the compact host bank only when root writes invalidate both banks
-  and cancel outstanding walks. Test a root change while an old PTE response
-  is in flight; the next walk of the same VA must start at the new root.
-- The root-tagged bank stores input address bits 40:12. Qualify each port
+- Select an epoch policy only when root writes invalidate both banks and cancel
+  outstanding walks. Keep the generic bank root-tagged for independent callers.
+  Test each architectural root write with an old PTE response in flight;
+  a new demand or probe must not see the old mapping. GuestEpoch omits only
+  the roots from the match: host/guest identity, modes, PBMTE and HS MXR remain.
+- The guest-capable banks store input address bits 40:12. Qualify each port
   using its full address: signed-canonical Sv39 for host/VS paging, unsigned
   41-bit GPA for G-only Sv39x4. Host superpages mask VPN bits by page size;
   composed guest entries match individual 4 KiB pages. A malformed address
@@ -105,7 +107,8 @@ Preserve these invariants when extending the components:
   access's superpage offset must not poison other offsets. Recheck the actual
   offset on demand and probe; preserve permission-fault priority. Exercise
   these paths with `riscv-host-tlb` and `riscv-root-tagged-tlb`; use
-  `rv2wide-mmu` for translated device accesses and `rv2wide-mmu-host-fault`
+  `rv2wide-mmu` for translated device accesses, root-write invalidation with an
+  outstanding PTE, and host/guest hits within one epoch. Use `rv2wide-mmu-host-fault`
   for the host-only integration.
 - Vector fallback probes use only the window's registered state and captured
   range. Do not restore admission-to-probe bypass: a live descriptor offer may

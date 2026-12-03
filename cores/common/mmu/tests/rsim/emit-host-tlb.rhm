@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import:
   lib("rhodium/frontend/foundation.rhm").elaborate
-  "../../tlb.rhdl".RiscvTranslationTlb
+  "../../tlb.rhdl" open
 
-def program = elaborate(RiscvTranslationTlb(2, ~host_root_epoch: #true, ~physical_address_width: 20))
+def program = elaborate(RiscvTranslationTlb(2, ~root_policy: TlbRootPolicy.HostEpoch, ~physical_address_width: 20))
 def root_tagged = elaborate(RiscvTranslationTlb(2, ~physical_address_width: 20))
 export:
   program
