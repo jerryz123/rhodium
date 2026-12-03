@@ -406,6 +406,11 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def subordinate_response_slot = mux(subordinate_response_slot_valid, subordinate_response.bits.txn_id[0..slot_width], Bits(slot_width)(0))
   def fill_slot_valid = fill_response.bits.txn_id < Bits(12)(slots)
   def fill_slot = mux(fill_slot_valid, fill_response.bits.txn_id[0..slot_width], Bits(slot_width)(0))
+  def fill_receipt = CHIDataReceipt():
+    expected_ids: chi_transfer_data_ids(Bits(p.request_address_width)(0), CHITransferSize.Bytes64, p)
+    received_ids: received_fill_data_ids[fill_slot]
+  def next_fill_receipt = fill_receipt.record(fill_response.bits.data_id)
+  def final_fill_data = next_fill_receipt.complete()
   def writeback_completion_slot = victim_writebacks.completion.bits.parent_slot
   def writeback_completion_phase = phases[writeback_completion_slot]
   def writeback_completion_error = victim_writebacks.completion.bits.error
@@ -415,12 +420,13 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   victim_writebacks.response.bits <== subordinate_response.bits
 
   /* Ingress-event priority
-     Requester DAT, requester RSP, subordinate RSP, fill DAT, then writeback completion. */
+     Requester DAT, requester RSP, subordinate RSP, final fill DAT, then writeback completion.
+     Earlier fill beats need only their transaction's private packet and receipt state. */
 
   def requester_data_pending = requester_data.valid
   def requester_response_pending = requester_response.valid & !incoming_comp_ack
   def subordinate_response_pending = subordinate_response.valid & !subordinate_response_is_writeback
-  def fill_pending = fill_response.valid
+  def fill_pending = fill_response.valid & final_fill_data
   def writeback_completion_pending = victim_writebacks.completion.valid & writeback_completion_eligible
   def input_pending = requester_data_pending ||| requester_response_pending ||| (subordinate_response_pending) ||| fill_pending ||| writeback_completion_pending
   def input_event = CHIInclusiveHNFInputEvent(slot_width):
@@ -523,7 +529,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def snoop_victim = snoop_victims[work_slot]
   def received_requester_ids = received_requester_data_ids[work_slot]
   def received_snoop_ids = received_snoop_data_ids[work_slot][requester_data_snoop_target]
-  def received_fill_ids = received_fill_data_ids[work_slot]
   def completion_error = completion_errors[work_slot]
   def copyback_state = copyback_states[work_slot]
   def copyback = request.opcode.is_one_of(CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull)
@@ -554,7 +559,8 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   requester_data.ready <== selected_requester_data
   requester_response.ready <== home_active & mux(incoming_comp_ack, comp_acks.acknowledgement.ready, selected_requester_response)
   subordinate_response.ready <== home_active & mux(subordinate_response_is_writeback, victim_writebacks.response.ready, selected_subordinate_response)
-  fill_response.ready <== selected_fill
+  def private_fill_turn = home_active & !final_fill_data & !(work_valid & (work_slot === fill_slot))
+  fill_response.ready <== selected_fill ||| private_fill_turn
   victim_writebacks.completion.ready <== selected_writeback_completion
   comp_acks.acknowledgement.valid <== home_active & requester_response.valid & incoming_comp_ack
   comp_acks.acknowledgement.bits <== requester_response_flit
@@ -789,17 +795,11 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
   /* Fill-data accounting */
 
-  def fill_receipt = CHIDataReceipt():
-    expected_ids: chi_transfer_data_ids(Bits(p.request_address_width)(0), CHITransferSize.Bytes64, p)
-    received_ids: received_fill_ids
-
-  def next_fill_receipt = fill_receipt.record(fill_response.bits.data_id)
-  def final_fill_data = next_fill_receipt.complete()
   when fill_data_fire:
     assert(fill_response.bits.opcode === CHIDatOpcode.CompData, "chi_inclusive_hnf_fill_data_opcode")
     assert(fill_response.bits.src_id === subordinate_id, "chi_inclusive_hnf_fill_data_source")
     assert(fill_response.bits.tgt_id === home_id, "chi_inclusive_hnf_fill_data_target")
-    assert(fill_response.bits.txn_id === slot_txn_id(work_slot), "chi_inclusive_hnf_fill_data_txn")
+    assert(!final_fill_data ||| (fill_slot === work_slot), "chi_inclusive_hnf_final_fill_owner")
     assert(!fill_receipt.duplicate(fill_response.bits.data_id), "chi_inclusive_hnf_fill_data_id_unique")
 
   def request_response_data_ids = chi_transfer_data_ids(request.address, request.size(), p)
@@ -1188,6 +1188,14 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
       when final_response_data:
         occupied[index] <== modified_after_events[index]
         phases[index] <== mux(modified_after_events[index], CHIInclusiveHNFPhase.AwaitDirectoryCommit, CHIInclusiveHNFPhase.Idle)
+    elsewhen (fill_data_fire & (fill_slot === index_tag)):
+      line_buffers[index] <== line_buffers[index].updated(fill_line_packet, fill_response.bits.data)
+      received_fill_data_ids[index] <== next_fill_receipt.received_ids
+      when (fill_response.bits.resp_err =/= CHIRespErr.OK):
+        completion_errors[index] <== fill_response.bits.resp_err
+      when final_fill_data:
+        remaining_response_data_ids[index] <== request_response_data_ids
+        phases[index] <== phase_after_fill
     elsewhen work_index:
       when (requester_output_response_fire & send_requester_dbid):
         phases[index] <== CHIInclusiveHNFPhase.ReceiveRequesterData
@@ -1260,12 +1268,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
           mux(victim_write_successful, CHIInclusiveHNFPhase.SendFillRequest, mux(request_write, CHIInclusiveHNFPhase.SendRequesterCompletion, CHIInclusiveHNFPhase.SendCachedData)))
       elsewhen finish_maintenance:
         phases[index] <== CHIInclusiveHNFPhase.SendRequesterCompletion
-      elsewhen fill_data_fire:
-        line_buffers[index] <== final_fill_line
-        received_fill_data_ids[index] <== next_fill_receipt.received_ids
-        when final_fill_data:
-          remaining_response_data_ids[index] <== request_response_data_ids
-          phases[index] <== phase_after_fill
       elsewhen install_buffered_fill:
         phases[index] <== mux(request_write, CHIInclusiveHNFPhase.MergeRequesterData, CHIInclusiveHNFPhase.SendCachedData)
       elsewhen merge_requester_data:
@@ -1278,9 +1280,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
         occupied[index] <== modified_after_events[index]
         phases[index] <== mux(modified_after_events[index], CHIInclusiveHNFPhase.AwaitDirectoryCommit, CHIInclusiveHNFPhase.Idle)
 
-      when (fill_data_fire & (fill_response.bits.resp_err =/= CHIRespErr.OK)):
-        completion_errors[index] <== fill_response.bits.resp_err
-      elsewhen (slot_subordinate_response_fire & (subordinate_response.bits.resp_err =/= CHIRespErr.OK)):
+      when (slot_subordinate_response_fire & (subordinate_response.bits.resp_err =/= CHIRespErr.OK)):
         completion_errors[index] <== subordinate_response.bits.resp_err
       elsewhen (writeback_completion_fire & (writeback_completion_error =/= CHIRespErr.OK)):
         completion_errors[index] <== writeback_completion_error

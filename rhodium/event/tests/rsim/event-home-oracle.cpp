@@ -151,7 +151,8 @@ extern "C" void event_home_check() {
       // Copyback ends after buffered ingress and internal array work, not a
       // public completion. Check receipt of every packet before retirement.
       // Read/write completion endpoints above are cycle-exact expectations.
-      if(accepted.opcode!=0x1b || accepted.copyback_mask!=15 || *actual_node.end_cycle!=cycle)
+      const bool copyback = accepted.opcode==0x17 || accepted.opcode==0x1b; // WriteCleanFull or WriteBackFull
+      if(!copyback || accepted.copyback_mask!=15 || *actual_node.end_cycle!=cycle)
         fail("premature or unexplained residency end");
       end(accepted); ++copybacks;
     }
