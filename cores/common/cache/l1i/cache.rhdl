@@ -38,10 +38,12 @@ bundle L1ILookup(physical_width :: PosInt):
   hint_fits: Bool
   prefetch: Bool
 
-/* Carries the fixed-cycle lookup outcome and the physical line and way needed to start a miss. */
+/* Carries a hit's touched way or a miss's victim. A resident tag match can
+   still touch PLRU when a retained refill error takes response priority. */
 bundle L1IResolved(line_number_width :: PosInt, way_width :: PosInt, fetch_bits :: PosInt):
   line_number: Bits(line_number_width)
   way: Bits(way_width)
+  line_hit: Bool
   prefetch: Bool
   outcome: L1ILookupOutcome
   data: Bits(fetch_bits)
@@ -234,9 +236,19 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
     retained_error: L1ILookupOutcome.RefillFault
     line_hit: L1ILookupOutcome.Hit
 
+  /* The older S2 hit has not written its tree yet. Forward only to the
+     matching S1 set; invalid-first allocation still wins over tree state. */
+  def s2_hit = lookup.egress.valid & lookup.egress.bits.line_hit
+  def s2_set = lookup.egress.bits.line_number[0..set_width]
+  def s2_way = lookup.egress.bits.way
+  def hit_tree = plru_touch(ways, replacement_state[s2_set], s2_way)
+  def victim_tree = mux(s2_hit & (s2_set === lookup_set), hit_tree, replacement_state[lookup_set])
+  def victim_way = plru_replacement_way(ways, lookup_valids, victim_tree)
+
   def resolved_lookup = L1IResolved(line_number_width, way_width, fetch_bits):
     line_number: lookup_line
-    way: plru_replacement_way(ways, lookup_valids, replacement_state[lookup_set])
+    way: mux(line_hit, lookup_selection.index, victim_way)
+    line_hit: line_hit
     prefetch: array_context.prefetch
     outcome: outcome
     data: cached_fetch_word
@@ -345,10 +357,12 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
     )
   elsewhen install:
     replacement_state <== replacement_state.updated(completion_set, plru_touch(ways, replacement_state[completion_set], completion_way))
-  elsewhen (lookup_issue & line_hit):
-    replacement_state <== replacement_state.updated(lookup_set, plru_touch(ways, replacement_state[lookup_set], lookup_selection.index))
+  elsewhen s2_hit:
+    replacement_state <== replacement_state.updated(s2_set, hit_tree)
 
-  assert(!(install & lookup_issue & line_hit), "l1i_replacement_update_unique")
+  /* Refill ownership blocks new S0 reads. Even the last overlapping lookup
+     drains through S2 before REQ, DAT and final SRAM installation complete. */
+  assert(!(install & s2_hit), "l1i_replacement_update_unique")
 
 
   /* Demand error retention and refill installability

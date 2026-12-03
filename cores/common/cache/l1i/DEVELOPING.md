@@ -44,8 +44,11 @@ separation.
    the fit check made on the original XLEN address. Demand instead uses
    the live, full-width S1 PA and its own fit check.
    Common geometry rejection belongs to `../config.rhm`; fetch width is checked here.
-2. S1 compares the returned tags with the translated address; S2 always captures
-   the selected word, outcome, physical line number, and replacement way. Check
+2. S1 compares the returned tags with the translated address; S2 captures the
+   selected word, outcome, physical line number, tag-hit bit, and one way
+   (hit way or miss victim). A valid S2 tag hit touches PLRU even on a later
+   speculative flush; architectural invalidation takes priority. Forward this
+   touch to same-set S1 victim selection before the tree write takes effect. Check
    the full lookup address before narrowing it. On a miss the line-read engine
    owns the aligned address; its only installation context is the replacement way.
    Bound resident tags, the active refill, and saved demand-error line numbers
@@ -105,13 +108,16 @@ Use the host check for geometry and public protocol contracts:
 
 ```sh
 tools/run-racket-tests.sh cores/common/cache/tests/icache-test.rhm
-FIXTURES='cache-icache cache-icache64 cache-icache-dat256 cache-icache-dat512' python3 tools/testing/rsim/run.py
+FIXTURES='cache-icache cache-icache64 cache-icache-plru cache-icache-dat256 cache-icache-dat512' python3 tools/testing/rsim/run.py
 FIXTURES='cache-compack' python3 tools/testing/rsim/run.py
 moon run rhodium:check-boundaries
 ```
 
 Test 32-bit snapshots, refill, invalidation, and access-error behavior in
-`cache-icache`. `cache-icache64` checks every 64-bit block position, page-end and
+`cache-icache`. The shared driver checks next-cycle eviction after demand,
+prefetch, killed and other-set hits, including redirect and FENCE.I at S2;
+`cache-icache-plru` repeats those cases across a four-way replacement tree.
+`cache-icache64` checks every 64-bit block position, page-end and
 next-page reads, consecutive hits, redirect survival, invalidation, errors, and
 ROM. The 256- and 512-bit DAT fixtures exercise multirow draining, partial
 replacement and fault handling, including ROM completion without CompAck.

@@ -131,8 +131,10 @@ Immutable ROM uses the same arrays and installation path after a 64-byte
 uncached. Prefetch permissions remain the caller's responsibility.
 
 Allocation selects the lowest invalid way before using the set's tree-PLRU
-victim. It invalidates that way before overwriting any row, so a failed
-replacement can evict the victim but cannot expose partial data under either tag.
+victim. A demand or prefetch hit affects the very next lookup to the same set;
+a killed lookup does not. Allocation invalidates its victim before overwriting
+any row, so a failed replacement can evict the victim but cannot expose partial
+data under either tag.
 The first row goes directly to SRAM on packet acceptance; DAT is backpressured
 while the remaining rows are written, one per cycle. DataID places packets
 regardless of arrival order. The new tag becomes valid only after all rows

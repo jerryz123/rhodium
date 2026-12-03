@@ -246,18 +246,87 @@ void expect_block(std::uint64_t expected) {
   cache_tick();
 }
 
+void complete_fill(std::uint64_t address, const Line &line) {
+  accept_read_request(address);
+  auto stalls = return_line(address, line);
+  if (PACKETS > 1)
+    CHECK(stalls > 0);
+  accept_comp_ack();
+  expect_block(line_slice(line, 0, FETCH_BITS));
+}
+
+void fill(std::uint64_t address, const Line &line) {
+  send_core_request(address);
+  complete_fill(address, line);
+}
+
+enum class Touch { Demand, Killed, Prefetch, OtherSet, Flush, FenceI };
+
+void check_next_cycle_victim(Touch touch, bool four_ways) {
+  invalidate_cache(ADDRESS);
+  fill(ADDRESS, LINE);
+  // Fill in way order. B is the first way in the opposite subtree; the
+  // completed tree points at A, but touching A must redirect it to B.
+  if (four_ways)
+    fill(ADDRESS + 3 * 256, LINE);
+  fill(COLLIDE_B_ADDRESS, LINE_B);
+  if (four_ways)
+    fill(ADDRESS + 4 * 256, LINE);
+  if (touch == Touch::OtherSet)
+    fill(SECOND_ADDRESS, LINE);
+  auto hit = touch == Touch::OtherSet ? SECOND_ADDRESS : ADDRESS;
+  lookup_override = true;
+  if (touch == Touch::Prefetch) {
+    send_prefetch(hit);
+  } else {
+    staged_lookup = {.pvalid = 1, .pbits = hit ^ virtual_page_xor};
+    settle();
+    CHECK(virtual_lookup_out.pready);
+    cache_tick();
+    core_in.prequest = {.pvalid = 1, .pbits = {.paddress = hit}};
+  }
+  core_in.ps1_ukill = touch == Touch::Killed;
+  // S1 hit and S0 miss on this edge; resolve the miss on the very next edge.
+  staged_lookup = {.pvalid = 1, .pbits = COLLIDE_C_ADDRESS ^ virtual_page_xor};
+  settle();
+  CHECK(virtual_lookup_out.pready);
+  cache_tick();
+  CHECK(bool(core_out.presponse.pvalid) == (touch != Touch::Killed && touch != Touch::Prefetch));
+  if (core_out.presponse.pvalid)
+    CHECK(!core_out.presponse.pbits.preplay && !core_out.presponse.pbits.paccess_ufault);
+  core_in.ps1_ukill = 0;
+  staged_lookup = {};
+  core_in.prequest = {.pvalid = 1, .pbits = {.paddress = COLLIDE_C_ADDRESS}};
+  core_in.pflush = touch == Touch::Flush;
+  core_in.pinvalidate_uall = touch == Touch::FenceI;
+  cache_tick();
+  core_in.prequest.pvalid = 0;
+  core_in.pflush = core_in.pinvalidate_uall = 0;
+  lookup_override = false;
+  if (touch == Touch::Flush || touch == Touch::FenceI) {
+    CHECK(!core_out.presponse.pvalid && !chi_out.preq.pvalid);
+    send_core_request(COLLIDE_C_ADDRESS);
+  }
+  CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.preplay);
+  complete_fill(COLLIDE_C_ADDRESS, LINE_C);
+  if (touch == Touch::FenceI) {
+    // Both old ways must miss, even with a pending S2 touch at invalidation.
+    fill(ADDRESS, LINE);
+    fill(COLLIDE_B_ADDRESS, LINE_B);
+  } else {
+    bool a_survives = touch != Touch::Killed && touch != Touch::OtherSet;
+    send_core_request(a_survives ? ADDRESS : COLLIDE_B_ADDRESS);
+    CHECK(core_out.presponse.pvalid && !core_out.presponse.pbits.preplay &&
+          !core_out.presponse.pbits.paccess_ufault &&
+          core_out.presponse.pbits.pdata == line_slice(a_survives ? LINE : LINE_B, 0, FETCH_BITS));
+    cache_tick();
+    fill(a_survives ? COLLIDE_B_ADDRESS : ADDRESS, a_survives ? LINE_B : LINE);
+  }
+}
+
 // Keep B resident while C partially overwrites A, then faults on the last DAT.
 void check_failed_replacement() {
   invalidate_cache(ADDRESS);
-  auto fill = [](std::uint64_t address, const Line &line) {
-    send_core_request(address);
-    accept_read_request(address);
-    auto stalls = return_line(address, line);
-    if (PACKETS > 1)
-      CHECK(stalls > 0);
-    accept_comp_ack();
-    expect_block(line_slice(line, 0, FETCH_BITS));
-  };
   fill(ADDRESS, LINE);
   fill(COLLIDE_B_ADDRESS, LINE_B);
   send_core_request(COLLIDE_C_ADDRESS);
@@ -461,7 +530,7 @@ void check_resident_rom_aliases() {
 
     forbid_core_response = true;
     send_prefetch(rom | extra);
-    cache_tick(); // Resolve the hint in S1, including any PLRU touch.
+    cache_tick(); // Resolve the hint in S1; a matching tag will touch PLRU in S2.
     // The within-CHI miss is outside the fixture PMA, so squash its refill.
     // An above-CHI hint must not refill even if S2 runs to completion.
     core_in.pflush = extra == above_map;
@@ -633,7 +702,7 @@ void wide_fetch() {
   expect_block(line_slice(LINE, 448, 64));
 }
 
-void run_case() {
+void initialize_cache() {
   reset = 1;
   node_id = CACHE_ID;
   core_in = {};
@@ -644,6 +713,17 @@ void run_case() {
   reset = UINT64_C(0);
   grant_req_credit();
   grant_rsp_credit();
+}
+
+void check_plru(bool four_ways) {
+  for (auto touch : {Touch::Demand, Touch::Killed, Touch::Prefetch,
+                     Touch::OtherSet, Touch::Flush, Touch::FenceI})
+    check_next_cycle_victim(touch, four_ways);
+}
+
+void run_case() {
+  initialize_cache();
+  check_plru(false);
   check_failed_replacement();
   check_partial_flush(false);
   check_partial_flush(true);
@@ -1058,5 +1138,3 @@ void run_case() {
     CHECK(!chi_out.preq.pvalid);
   }
 }
-
-int main() { return run_test(run_case); }

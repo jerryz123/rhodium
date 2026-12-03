@@ -11,6 +11,7 @@ import:
   "../params.rhdl" open
 
 def program = elaborate(L1ICache(XLen.X64, CacheConfig(4, 2), ~chi: test_instruction_cache_config, ~fetch_bits: 64))
+def four_way = elaborate(L1ICache(XLen.X64, CacheConfig(4, 4), ~chi: test_instruction_cache_config, ~fetch_bits: 64))
 fun wide_dat(data_width):
   def config = RiscvHartCHIConfig(CHIFlitParams(~data_width: data_width), 64, test_instruction_cache_config.regions)
   elaborate(L1ICache(XLen.X64, CacheConfig(4, 2), ~chi: config, ~fetch_bits: 64))
@@ -19,5 +20,6 @@ def dat256 = wide_dat(256)
 def dat512 = wide_dat(512)
 export:
   program
+  four_way
   dat256
   dat512
