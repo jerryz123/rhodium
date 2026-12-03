@@ -1053,6 +1053,9 @@ distributions. This supersedes the pre-normalization SKL measurements from
 The Simple Spike SKL expectations use all 28 functionally successful workloads
 from [CI run 41926781165](https://github.com/jerryz123/rhodium/actions/runs/41926781165),
 which contains the same normalized ELFs as the refreshed RTL SKL suites.
+The affected Simple RV2Wide and RV5Stage expectations were refreshed again
+from 343 functionally successful measurements in
+[CI run 46378026062](https://github.com/jerryz123/rhodium/actions/runs/46378026062).
 Files map workload names directly to counter-name/value maps, matching the
 runtime measurement without additional wrappers. Sort workload and counter names
 deterministically. Missing expectations are collected and reported without a

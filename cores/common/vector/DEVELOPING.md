@@ -250,7 +250,10 @@ Only the head of the four-entry VXDQ can install register work, including any
 paired VPS reader. Thus younger VRF operations cannot overtake a queued
 descriptor; once installed, the row scoreboards enforce cross-sequencer hazards.
 A checked macro waits for precision at the VXDQ head; its resolved address
-commands use VMDQ. There are no per-sequencer input FIFOs.
+commands use VMDQ. A queued launch and a same-page continuation share one
+pre-issue slot. The last physical fragment frees that slot, including for
+same-edge replacement; older replies can still be outstanding. There are no
+per-sequencer input FIFOs.
 The address head can install the next instruction once the cursor issues its
 tail. The drain head releases the footprint independently of VRF writeback.
 Allocation records older overlapping opposite-kind entries, plus older

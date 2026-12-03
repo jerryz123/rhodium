@@ -34,8 +34,9 @@ hardware_enum CheckPhase:
   Translation
   Fault
 
-/* Scan ahead once the VLSU owns an element and its translations. Final cache
-   issue authorizes retirement; precise restart waits for the prefix to drain. */
+/* Scan ahead after handing off an element and its translations. Only its last
+   physical fragment frees the issue slot; precise restart waits for the prefix
+   to drain. */
 sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int):
   def dlen = vector_dlen(vlen)
   def Entry = VectorDispatchEntry(xlen, slots)
@@ -184,8 +185,11 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def limit = mux(unordered, MemoryCreditCount(MemoryRowCredits), MemoryCreditCount(1))
   stream_live <== busy & unordered
   def hot = stream_live & page_hit
+  // The launch queue can accept a new mapping before AGEN finishes the current
+  // element. Both paths share one pre-issue slot; older replies may still drain.
+  def issue_slot_available = !awaiting_issue ||| issued
   def data_offset = element[0..index_width(vlen+1)] << d.state.sew()
-  checked_element.valid <== hot & (checking ||| (sampling & hit & !skip)) & (outstanding < limit)
+  checked_element.valid <== hot & (checking ||| (sampling & hit & !skip)) & (outstanding < limit) & issue_slot_available
   checked_element.bits <== CheckedIndexElement(xlen, vlen):
     address: first
     row: group_row(d.vd(), data_offset[lane_bits..index_width(vlen+1)].zext(RowAddress.packed_width()))
@@ -195,12 +199,11 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   // VSSeq reads the admitted scatter cursor's row on demand; it needs no
   // separate descriptor installation, even on the first page.
   prepare.valid <== (installing & !scatter) ||| (checking & page_hit & !hot & (outstanding < limit))
-  launch.valid <== (phase === CheckPhase.Launch) ||| (installing & scatter)
-  // Exact mappings are captured by the VLSU at launch, never reused as page proofs.
-  // Snapshot ownership passes to the address cursor at launch. Its last
-  // physical fragment can be stalled even after the scanner reaches vl.
+  launch.valid <== ((phase === CheckPhase.Launch) ||| (installing & scatter)) & issue_slot_available
+  // Launch snapshots the exact mapping, not a reusable proof. Whether queued
+  // or installed in the cursor, the element owns the slot through its tail.
   def accepted = launch.fire() ||| checked_element.fire()
-  def issue_pending = accepted ||| (awaiting_issue & !issued)
+  def issue_pending = accepted ||| !issue_slot_available
   def position = element[0..index_width(vlen+1)] << data_eew
   splat.valid <== (phase === CheckPhase.Splat) & !outstanding.any()
   splat.bits <== SplatPosition(dlen):
@@ -279,7 +282,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   when issued: assert(awaiting_issue & outstanding.any(), "checked_last_fragment_has_a_launched_element")
   when drained: assert(outstanding.any(), "checked_drain_has_an_executing_element")
   when accepted:
-    assert(!awaiting_issue ||| issued, "checked_address_cursor_advances_in_order")
+    assert(issue_slot_available, "checked_address_cursor_advances_in_order")
     assert(outstanding < limit, "checked_slice_has_capacity")
 
 export VectorFaultCheck

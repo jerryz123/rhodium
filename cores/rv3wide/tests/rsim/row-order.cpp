@@ -50,6 +50,7 @@ void step() {
                                             : requests != acknowledgements && cycle >= ack_at;
   vector_fast_in.pcandidate_ucurrent = certificate_current;
   eval();
+  auto first_vpn=vector_precheck_in.pfirst_uvpn;
   if(iterative_scatter || checked_gather) {
     vector_precheck_in.prequest.pready=(cycle%4)!=0;
     vector_precheck_in.presponse.pvalid=proof_response;
@@ -61,6 +62,7 @@ void step() {
       CHECK(!proof_response && element_checks==0);
       if (checked_gather) CHECK(!span.pstore && span.pfirst==0 && span.plast==0xfff);
       else CHECK(span.pstore && span.pfirst==0x1000 && span.plast==0x1fff);
+      first_vpn=span.pfirst>>12;
       ++element_checks; proof_response=true;
     }
   }
@@ -186,7 +188,9 @@ void step() {
   scalar_lookup = pipeline_out.prequest.pvalid;
   scalar_pa = pipeline_out.prequest.pbits.pmemory.paddress;
   scalar_store = pipeline_out.prequest.pbits.pmemory.paccess == 2;
-  tick_model(); eval();
+  tick_model();
+  vector_precheck_in.pfirst_uvpn=first_vpn;
+  eval();
 }
 void offer(unsigned insn, std::uint64_t here) {
   instructions_in = {};

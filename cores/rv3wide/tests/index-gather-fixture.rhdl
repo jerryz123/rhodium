@@ -85,7 +85,7 @@ sync_circuit IndexGatherFixture(xlen :: XLen):
   rows.stream_live <== scan.stream_live
   rows.stream_store <== scan.store
   output(install, streamed): Bool
-  (scan.launch |> demux_flow(2, launch => launch.issue.command.store)) <=> rows.launch
+  (scan.launch |> queue(1, ~pipe: #true) |> demux_flow(2, launch => launch.issue.command.store)) <=> rows.launch
   install <== scan.launch.fire()
   streamed <== scan.checked_element.fire()
   rows.stream_owner <== scan.owner

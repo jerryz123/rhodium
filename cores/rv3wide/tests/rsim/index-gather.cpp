@@ -429,6 +429,65 @@ void page_scatter(bool delay_ack, bool deny=false) {
   throw std::runtime_error("same-page scatter did not drain");
 }
 
+// A new page proof can arrive while the previous checked launch sits in AGEN.
+// Stall the first physical request, then keep its ACK pending across the remap.
+void scatter_page_change() {
+  start_in={}; check_in={}; memory_in={}; write_in={};
+  auto& d=start_in.pbits.pchecked.pdescriptor;
+  d.pstate.pvl=3; d.pscalar=0x1000;
+  d.pcontrol.pmemory=1; d.pcontrol.pstore=1; d.pcontrol.pmemory_uaddressing=2;
+  d.pcontrol.pmemory_uindex_ueew=1;
+  d.pinstruction=(4u<<20)|(8u<<7);
+  const std::uint16_t offsets[]={0x11,0x1043,0x1044};
+  std::memset(&indices,0,bytes);
+  std::memcpy(&indices,offsets,sizeof offsets);
+  start_in.pvalid=check_in.prequest.pready=1;
+  unsigned probes=0, release_at=0, sent=0, acked=0, installs=0, streamed_count=0, auth=0;
+  bool reply=false;
+  for(unsigned t=0;t<180;++t) {
+    check_in.presponse.pvalid=reply;
+    check_in.presponse.pbits=1;
+    pages[0]=probes<2 ? 0x80 : 0x91;
+    memory_in.prequest.pready=release_at && t>=release_at;
+    memory_in.presponse.pvalid=sent==3 && acked<sent;
+    memory_in.presponse.pbits.pstore=1;
+    for(unsigned i=0;i<bytes;++i)
+      reinterpret_cast<unsigned char*>(&ports::store_data)[i]=0x50+i;
+    eval();
+    if(check_out.prequest.pvalid && check_in.prequest.pready) {
+      CHECK(probes<2 && check_out.prequest.pbits.pfirst==(probes ? 0x2000u : 0x1000u));
+      if(++probes==2) release_at=t+16;
+      reply=true;
+    }
+    if(check_in.presponse.pvalid && check_out.presponse.pready) reply=false;
+    const bool firing=memory_out.prequest.pvalid && memory_in.prequest.pready;
+    if(install) {
+      CHECK(installs==0 || (installs==1 && (sent==1 || firing)));
+      ++installs;
+    }
+    streamed_count+=streamed;
+    if(memory_out.prequest.pvalid) {
+      CHECK(sent<3);
+      const unsigned offset=offsets[sent]&0xfff, physical=sent ? 0x91000 : 0x80000;
+      const auto& req=memory_out.prequest.pbits;
+      CHECK(req.pstore && req.paddress==physical+(offset&~(bytes-1)));
+      CHECK(req.pbyte_umask==(1u<<(offset%bytes)));
+      CHECK(reinterpret_cast<const unsigned char*>(&req.pdata)[offset%bytes]==0x50+sent);
+      sent+=firing;
+    }
+    acked+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    CHECK(!fault_out.pvalid);
+    auth+=authorized;
+    const bool done=finished;
+    window_edge(); start_in.pvalid=0;
+    if(done) {
+      CHECK(probes==2 && installs==2 && streamed_count==1 && sent==3 && acked==3 && auth==1);
+      return;
+    }
+  }
+  throw std::runtime_error("cross-page scatter did not drain");
+}
+
 // A halfword segment straddles two pages between fields. The final successful
 // field is already out of memory but not yet in the VRF when the next probe faults.
 void fault_first_write_stall(unsigned segment, unsigned fault_field=1, unsigned lmul=0) {
@@ -673,6 +732,7 @@ int main() {
     block_lookahead=1; page_run(false); block_lookahead=0;
     stream_split_beat(false); stream_split_beat(true);
     page_scatter(false); page_scatter(true); page_scatter(true,true);
+    scatter_page_change();
     for(unsigned shape=0;shape<3;++shape) overlapping_restart(shape);
     for(bool store:{false,true}) for(bool ordered:{false,true}) for(unsigned sew=0;(1u<<sew)<=bytes/2;++sew) {
       const unsigned latency=slice_latency(store,ordered,sew,0);
