@@ -553,7 +553,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv5stage-rv32int:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv5stage-rv32int","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rv32int","opt_fast":"-O2","isa":"rv32int","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv5stage-rv32int","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rv32int","opt_fast":"-O2","isa":"rv32int","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -563,7 +563,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-spike-rv32int:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-spike-rv32int","shape":"mini","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"mini-spike-rv32int","opt_fast":"-O2","isa":"rv32int","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-spike-rv32int","shape":"mini","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"mini-spike-rv32int","opt_fast":"-O2","isa":"rv32int","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -573,7 +573,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv5stage-rv32max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv5stage-rv32max","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rv32max","opt_fast":"-O2","isa":"rv32max","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv5stage-rv32max","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rv32max","opt_fast":"-O2","isa":"rv32max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -583,7 +583,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-spike-rv32max:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-spike-rv32max","shape":"mini","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"mini-spike-rv32max","opt_fast":"-O2","isa":"rv32max","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-spike-rv32max","shape":"mini","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"mini-spike-rv32max","opt_fast":"-O2","isa":"rv32max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -593,7 +593,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv5stage-rva23:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv5stage-rva23","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv5stage-rva23","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -603,7 +603,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-spike-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-spike-rva23","shape":"mini","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"mini-spike-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-spike-rva23","shape":"mini","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"mini-spike-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -613,7 +613,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv2wide-rva23:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv2wide-rva23","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv2wide-rva23","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -623,7 +623,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv3wide-rva23:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv3wide-rva23","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv3wide-rva23","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -633,7 +633,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv2wide-rv64imacb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv2wide-rv64imacb","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv2wide-rv64imacb","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -643,7 +643,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv3wide-rv64imacb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv3wide-rv64imacb","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv3wide-rv64imacb","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -653,7 +653,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv5stage-rv64imacb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv5stage-rv64imacb","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv5stage-rv64imacb","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -663,7 +663,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv2wide-rv32int:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv2wide-rv32int","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rv32int","opt_fast":"-O2","isa":"rv32int","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv2wide-rv32int","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rv32int","opt_fast":"-O2","isa":"rv32int","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -673,7 +673,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv3wide-rv32int:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv3wide-rv32int","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rv32int","opt_fast":"-O2","isa":"rv32int","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv3wide-rv32int","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rv32int","opt_fast":"-O2","isa":"rv32int","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -683,7 +683,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv2wide-rv32max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv2wide-rv32max","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rv32max","opt_fast":"-O2","isa":"rv32max","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv2wide-rv32max","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rv32max","opt_fast":"-O2","isa":"rv32max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -693,7 +693,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv3wide-rv32max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv3wide-rv32max","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rv32max","opt_fast":"-O2","isa":"rv32max","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv3wide-rv32max","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rv32max","opt_fast":"-O2","isa":"rv32max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -703,7 +703,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv2wide-rv64imafdcb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv2wide-rv64imafdcb","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv2wide-rv64imafdcb","shape":"mini","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv2wide-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -713,7 +713,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv3wide-rv64imafdcb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv3wide-rv64imafdcb","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv3wide-rv64imafdcb","shape":"mini","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv3wide-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -723,7 +723,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:mini-rv5stage-rv64imafdcb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"mini-rv5stage-rv64imafdcb","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"mini-rv5stage-rv64imafdcb","shape":"mini","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"mini-rv5stage-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -733,7 +733,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv5stage-rv32int:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv5stage-rv32int","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv32int","opt_fast":"-O2","isa":"rv32int","software_tests":"smoke host-mmio-test boot-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv5stage-rv32int","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv32int","opt_fast":"-O2","isa":"rv32int","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -743,7 +743,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-spike-rv32int:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-spike-rv32int","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv32int","opt_fast":"-O2","isa":"rv32int","software_tests":"smoke host-mmio-test boot-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-spike-rv32int","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv32int","opt_fast":"-O2","isa":"rv32int","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -753,7 +753,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv5stage-rv32max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv5stage-rv32max","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv32max","opt_fast":"-O2","isa":"rv32max","software_tests":"smoke host-mmio-test boot-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv5stage-rv32max","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv32max","opt_fast":"-O2","isa":"rv32max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -763,7 +763,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-spike-rv32max:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-spike-rv32max","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv32max","opt_fast":"-O2","isa":"rv32max","software_tests":"smoke host-mmio-test boot-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-spike-rv32max","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv32max","opt_fast":"-O2","isa":"rv32max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -773,7 +773,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv5stage-rv64max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv5stage-rv64max","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv64max","opt_fast":"-O2","isa":"rv64max","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv5stage-rv64max","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv64max","opt_fast":"-O2","isa":"rv64max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -783,7 +783,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-spike-rv64max:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-spike-rv64max","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv64max","opt_fast":"-O2","isa":"rv64max","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-spike-rv64max","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv64max","opt_fast":"-O2","isa":"rv64max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -793,7 +793,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv2wide-rv64max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv2wide-rv64max","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv64max","opt_fast":"-O2","isa":"rv64max","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv2wide-rv64max","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv64max","opt_fast":"-O2","isa":"rv64max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -803,7 +803,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv3wide-rv64max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv3wide-rv64max","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv64max","opt_fast":"-O2","isa":"rv64max","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv3wide-rv64max","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv64max","opt_fast":"-O2","isa":"rv64max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -813,7 +813,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv5stage-rv64imacb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv5stage-rv64imacb","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv5stage-rv64imacb","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -823,7 +823,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-spike-rv64imacb:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-spike-rv64imacb","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-spike-rv64imacb","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -833,7 +833,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv2wide-rv64imacb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv2wide-rv64imacb","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv2wide-rv64imacb","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -843,7 +843,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv3wide-rv64imacb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv3wide-rv64imacb","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv3wide-rv64imacb","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv64imacb","opt_fast":"-O2","isa":"rv64imacb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -853,7 +853,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv2wide-rv32int:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv2wide-rv32int","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv32int","opt_fast":"-O2","isa":"rv32int","software_tests":"smoke host-mmio-test boot-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv2wide-rv32int","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv32int","opt_fast":"-O2","isa":"rv32int","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -863,7 +863,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv3wide-rv32int:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv3wide-rv32int","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv32int","opt_fast":"-O2","isa":"rv32int","software_tests":"smoke host-mmio-test boot-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv3wide-rv32int","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv32int","opt_fast":"-O2","isa":"rv32int","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -873,7 +873,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv2wide-rv32max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv2wide-rv32max","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv32max","opt_fast":"-O2","isa":"rv32max","software_tests":"smoke host-mmio-test boot-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv2wide-rv32max","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv32max","opt_fast":"-O2","isa":"rv32max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -883,7 +883,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv3wide-rv32max:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv3wide-rv32max","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv32max","opt_fast":"-O2","isa":"rv32max","software_tests":"smoke host-mmio-test boot-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv3wide-rv32max","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv32max","opt_fast":"-O2","isa":"rv32max","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -893,7 +893,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv2wide-rv64imafdcb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv2wide-rv64imafdcb","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv2wide-rv64imafdcb","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv2wide-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -903,7 +903,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv3wide-rv64imafdcb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv3wide-rv64imafdcb","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv3wide-rv64imafdcb","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv3wide-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -913,7 +913,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv5stage-rv64imafdcb:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv5stage-rv64imafdcb","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv5stage-rv64imafdcb","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":false,"variant":"cosim","simulator_id":"simple-rv5stage-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -923,7 +923,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-spike-rv64imafdcb:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-spike-rv64imafdcb","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","software_tests":"isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-spike-rv64imafdcb","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rv64imafdcb","opt_fast":"-O2","isa":"rv64imafdcb","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -933,8 +933,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv5stage-rva23:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv5stage-rva23","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv5stage-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test zihintntl-test lrsc-test
-        zicboz-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv5stage-rva23","shape":"simple","core":"rv5stage","backend":"rsim","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv5stage-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -944,7 +943,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-spike-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-spike-rva23","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test zihintntl-test lrsc-test zicboz-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-spike-rva23","shape":"simple","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"simple-spike-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -954,8 +953,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv2wide-rva23:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv2wide-rva23","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv2wide-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test zihintntl-test lrsc-test
-        zicboz-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv2wide-rva23","shape":"simple","core":"rv2wide","backend":"rsim","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv2wide-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -965,8 +963,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv3wide-rva23:rsim') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv3wide-rva23","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv3wide-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test zihintntl-test lrsc-test
-        zicboz-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv3wide-rva23","shape":"simple","core":"rv3wide","backend":"rsim","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv3wide-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -976,7 +973,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:tiled8core-rv5stage-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"tiled8core-rv5stage-rva23","shape":"tiled8core","core":"rv5stage","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled8core-rv5stage-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke tiled-mt-benchmark-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"tiled8core-rv5stage-rva23","shape":"tiled8core","core":"rv5stage","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled8core-rv5stage-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -986,7 +983,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:tiled8core-spike-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"tiled8core-spike-rva23","shape":"tiled8core","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled8core-spike-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke tiled-mt-benchmark-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"tiled8core-spike-rva23","shape":"tiled8core","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled8core-spike-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -996,7 +993,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:tiled8core-rv2wide-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"tiled8core-rv2wide-rva23","shape":"tiled8core","core":"rv2wide","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled8core-rv2wide-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke tiled-mt-benchmark-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"tiled8core-rv2wide-rva23","shape":"tiled8core","core":"rv2wide","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled8core-rv2wide-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1006,7 +1003,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:tiled8core-rv3wide-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"tiled8core-rv3wide-rva23","shape":"tiled8core","core":"rv3wide","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled8core-rv3wide-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke tiled-mt-benchmark-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"tiled8core-rv3wide-rva23","shape":"tiled8core","core":"rv3wide","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled8core-rv3wide-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1016,7 +1013,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:tiled4core-rv5stage-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"tiled4core-rv5stage-rva23","shape":"tiled4core","core":"rv5stage","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled4core-rv5stage-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"tiled4core-rv5stage-rva23","shape":"tiled4core","core":"rv5stage","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled4core-rv5stage-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1026,7 +1023,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:tiled4core-spike-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"tiled4core-spike-rva23","shape":"tiled4core","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled4core-spike-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"tiled4core-spike-rva23","shape":"tiled4core","core":"spike","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled4core-spike-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1036,7 +1033,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:tiled4core-rv2wide-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"tiled4core-rv2wide-rva23","shape":"tiled4core","core":"rv2wide","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled4core-rv2wide-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"tiled4core-rv2wide-rva23","shape":"tiled4core","core":"rv2wide","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled4core-rv2wide-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1046,7 +1043,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:tiled4core-rv3wide-rva23:rsim') }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"tiled4core-rv3wide-rva23","shape":"tiled4core","core":"rv3wide","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled4core-rv3wide-rva23","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test boot-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"tiled4core-rv3wide-rva23","shape":"tiled4core","core":"rv3wide","backend":"rsim","cosim":false,"stats":false,"variant":"normal","simulator_id":"tiled4core-rv3wide-rva23","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1056,7 +1053,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv5stage-rva23:verilog') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv5stage-rva23","shape":"simple","core":"rv5stage","backend":"verilog","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv5stage-rva23-verilog","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv5stage-rva23","shape":"simple","core":"rv5stage","backend":"verilog","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv5stage-rva23-verilog","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1066,7 +1063,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv5stage-rva23:circt') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv5stage-rva23","shape":"simple","core":"rv5stage","backend":"circt","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv5stage-rva23-circt","opt_fast":"-O2","isa":"rva23","software_tests":"smoke boot-test host-mmio-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv5stage-rva23","shape":"simple","core":"rv5stage","backend":"circt","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv5stage-rva23-circt","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1076,7 +1073,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv2wide-rva23:verilog') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv2wide-rva23","shape":"simple","core":"rv2wide","backend":"verilog","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv2wide-rva23-verilog","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv2wide-rva23","shape":"simple","core":"rv2wide","backend":"verilog","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv2wide-rva23-verilog","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1086,7 +1083,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv3wide-rva23:verilog') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv3wide-rva23","shape":"simple","core":"rv3wide","backend":"verilog","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv3wide-rva23-verilog","opt_fast":"-O2","isa":"rva23","software_tests":"smoke host-mmio-test uart-pty-test","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv3wide-rva23","shape":"simple","core":"rv3wide","backend":"verilog","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv3wide-rva23-verilog","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1096,7 +1093,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv2wide-rva23:circt') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv2wide-rva23","shape":"simple","core":"rv2wide","backend":"circt","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv2wide-rva23-circt","opt_fast":"-O2","isa":"rva23","software_tests":"smoke boot-test host-mmio-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv2wide-rva23","shape":"simple","core":"rv2wide","backend":"circt","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv2wide-rva23-circt","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}
@@ -1106,7 +1103,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.targets.result == 'success' && contains(fromJSON(needs.select.outputs.selection).tasks, 'simulator:simple-rv3wide-rva23:circt') && needs.sail.result == 'success' }}
     uses: ./.github/workflows/ci-simulator.yml
     with:
-      config: '{"soc":"simple-rv3wide-rva23","shape":"simple","core":"rv3wide","backend":"circt","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv3wide-rva23-circt","opt_fast":"-O2","isa":"rva23","software_tests":"smoke boot-test host-mmio-test uart-pty-test isa-smoke","smoke_max_cycles":0,"harness_timeout_minutes":60,"run_harness":true}'
+      config: '{"soc":"simple-rv3wide-rva23","shape":"simple","core":"rv3wide","backend":"circt","cosim":true,"stats":true,"variant":"cosim-stats","simulator_id":"simple-rv3wide-rva23-circt","opt_fast":"-O2","isa":"rva23","smoke_max_cycles":0,"harness_timeout_minutes":60}'
       selection: ${{ needs.select.outputs.selection }}
       racket-version: ${{ needs.select.outputs.racket_version }}
       rhombus-checksum: ${{ needs.select.outputs.rhombus_checksum }}

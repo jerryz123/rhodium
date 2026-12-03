@@ -18,7 +18,8 @@ template <class F> void until(F done) {
 }
 
 void request(std::uint64_t address, unsigned op, Row row = {}, unsigned mask = 0xffff, bool raw = true,
-             unsigned context = 0x97, unsigned width = doubleword, unsigned atomic_op = atomic_swap) {
+             unsigned context = 0x97, unsigned width = doubleword, unsigned atomic_op = atomic_swap,
+             unsigned locality = 0) {
   auto &req = core_in.prequest;
   req.pbits = {};
   req.pbits.praw_ubeat = raw;
@@ -26,6 +27,7 @@ void request(std::uint64_t address, unsigned op, Row row = {}, unsigned mask = 0
   req.pbits.paccess = op;
   req.pbits.pwidth = width;
   req.pbits.patomic = atomic_op;
+  req.pbits.plocality = locality;
   req.pbits.pbyte_umask = mask;
   req.pbits.pdata = row;
   req.pbits.pcontext = context;

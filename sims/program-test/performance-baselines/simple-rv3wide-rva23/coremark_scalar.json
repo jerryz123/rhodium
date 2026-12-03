@@ -1,0 +1,20 @@
+{
+  "coremark_scalar.riscv": {
+    "cycles": 271994,
+    "rtl/soc/hart/core/core/issue_1": 61127,
+    "rtl/soc/hart/core/core/issue_2": 79895,
+    "rtl/soc/hart/core/core/issue_3": 42908,
+    "rtl/soc/hart/core/core/mispredict_direct_target": 0,
+    "rtl/soc/hart/core/core/mispredict_direction": 3120,
+    "rtl/soc/hart/core/core/mispredict_indirect_target": 19,
+    "rtl/soc/hart/core/core/mispredict_nonbranch": 0,
+    "rtl/soc/hart/core/core/mispredict_ras_action": 0,
+    "rtl/soc/hart/core/core/mispredict_return_target": 0,
+    "rtl/soc/hart/core/core/retired_slot0": 178770,
+    "rtl/soc/hart/core/core/retired_slot1": 117932,
+    "rtl/soc/hart/core/core/retired_slot2": 39677,
+    "rtl/soc/hart/core/data/storage/dcache_eager_clean": 0,
+    "rtl/soc/hart/core/data/storage/dcache_miss": 166,
+    "rtl/soc/hart/core/instruction/icache_miss": 141
+  }
+}

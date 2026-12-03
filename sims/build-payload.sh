@@ -35,10 +35,7 @@ case "$name" in
     march=rv64gcv; linker=sims/tests/programs/smoke.ld
     flags+=(-Wl,--section-start=.pt=0x80002000) ;;
   zicboz) march=rv64im_zicsr ;;
-  zihintntl|zihintntl-policy)
-    source=sims/tests/programs/zihintntl.S; linker=sims/tests/programs/zihintntl.ld; march=rv64im_zicsr_zicntr
-    read -r -a flags <<< "${NTL_CPPFLAGS:-}"
-    if [[ $name == zihintntl-policy ]]; then flags+=(-DRHODIUM_NTL_CACHE_POLICY=1); fi ;;
+  zihintntl) march=rv64im_zicsr ;;
   cosim-smoke) source=sims/cosim/tests/runtime/scalar.S; linker=sims/tests/programs/smoke.ld; march=${march/i_zicsr/imac_zicsr} ;;
   *) echo "Unknown payload: $name" >&2; exit 2 ;;
 esac

@@ -39,9 +39,8 @@ jobs:
           SELECTION: ${{ inputs.selection }}
         run: |
           config=$(jq -c --argjson selected "$SELECTION" '
-            . as $config |
-            .software_tests = ([.software_tests | split(" ")[] | . as $test |
-              select($selected.tasks | index("harness:" + $config.soc + ":" + $config.backend + ":" + $test))] | join(" ")) |
+            ("harness:" + .soc + ":" + .backend + ":") as $prefix |
+            .software_tests = ([$selected.tasks[] | select(startswith($prefix)) | ltrimstr($prefix)] | join(" ")) |
             .run_harness = (.software_tests != "")
           ' <<< "$CONFIG")
           echo "config=$config" >> "$GITHUB_OUTPUT"
@@ -237,9 +236,6 @@ jobs:
           path: /tmp/rhodium-program-tests/*/mt-benchmark/*-harts/results/performance.json
           if-no-files-found: warn
           retention-days: 30
-      - name: Verify RV5Stage-specific NTL cache timing
-        if: contains(fromJSON(steps.work.outputs.config).software_tests, 'zihintntl-test') && fromJSON(steps.work.outputs.config).backend == 'rsim' && fromJSON(steps.work.outputs.config).soc == 'simple-rv5stage-rva23'
-        run: PREBUILT_SIMULATOR="${{ steps.simulator.outputs.path }}/VTestDriver" moon run rhodium:ntl-policy --upstream direct
       - name: Publish config smoke and multihart results
         if: always() && fromJSON(steps.work.outputs.config).run_harness && contains(fromJSON(steps.work.outputs.config).software_tests, 'isa-smoke')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

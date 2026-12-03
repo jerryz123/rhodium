@@ -1374,9 +1374,31 @@ void check_vector_row_order(const Line& a, const Line& b, StoreConflict conflict
   eval(); CHECK(!core_out.presponse.pvalid);
 }
 
+static void check_nonallocating_loads(const Line& a, const Line& b) {
+  // These three addresses share a set in the four-set, two-way fixture.
+  constexpr auto dirty = base;
+  constexpr auto clean = base + 256;
+  constexpr auto stream = base + 512;
+  request(dirty, store, b[0]); refill(dirty, 7, a); response({});
+  request(clean, load); refill(clean, 2, a); response(a[0]);
+
+  for (unsigned locality : {1u, 2u, 3u, 4u}) { // P1, Pall, S1, All
+    for (unsigned read = 0; read < 2; ++read) {
+      request(stream, load, {}, 0xffff, true, 0x97, doubleword, atomic_swap, locality);
+      refill(stream, 2, b);
+      response(b[0]);
+      until([] { return core_out.pdrained; });
+      hit(dirty, load, b[0]);
+      hit(clean, load, a[0]);
+    }
+  }
+}
+
 int main() {
   rheg::graph().bind_manifest(rheg_generated::manifest());
   return run_wide_l1d([](const Line& a, const Line& b) {
+    reset = 1; tick_model(); reset = 0;
+    check_nonallocating_loads(a, b);
     for (auto conflict : {StoreConflict::None, StoreConflict::Queued, StoreConflict::Retained}) {
       reset = 1; tick_model(); reset = 0;
       check_vector_row_order(a, b, conflict);

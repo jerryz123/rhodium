@@ -91,9 +91,8 @@ tasks:
     script: |
       source sims/run-env.sh
       [[ $RHODIUM_SOC == simple-*-rva23 ]] || { echo 'Zihintntl requires a single-core RVA23 platform' >&2; exit 2; }
-      payload="${RHODIUM_PAYLOAD_NAME:-zihintntl}"
-      "$simulator" "+signature=$sim_dir/$payload.signature" +signature-granularity=8 "$payload_dir/$payload.elf"
-      awk 'NR == 1 && $0 != "123456789abcdef0" { exit 1 } NR == 2 && $0 != "0000000000000008" { exit 1 } NR == 8 && $0 != "0000000000000001" { exit 1 } END { if (NR != 8) exit 1 }' "$sim_dir/$payload.signature"
+      "$simulator" "+signature=$sim_dir/zihintntl.signature" +signature-granularity=8 "$payload_dir/zihintntl.elf"
+      awk 'NR == 1 && $0 != "123456789abcdef0" { exit 1 } NR == 2 && $0 != "0000000000000008" { exit 1 } NR == 8 && $0 != "0000000000000001" { exit 1 } END { if (NR != 8) exit 1 }' "$sim_dir/zihintntl.signature"
     inputs: ["sims/run-env.sh"]
     options: *execution-options
   harness-lrsc-test:

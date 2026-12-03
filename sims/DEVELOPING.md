@@ -915,9 +915,9 @@ CI inventory includes all eight configs. Their ISA and ACT lanes retain
 the same shape/ISA selection policy; selecting a lane does not claim ACT validation.
 
 The architectural `zihintntl-test` checks translated integer/FP hinted loads and
-dirty-data preservation on both single-core implementations. The separately
-named `zihintntl-policy-test` retains RV5Stage's concrete non-allocation timing
-assertions and is a microarchitecture check, not a software-selection exception.
+dirty-data preservation across Simple RVA23 configs. Allocation policy belongs
+in the L1D rsim fixtures: issue repeated hinted loads to the same missing line,
+verify the CHI reads, and check that the existing residents still hit.
 Supervisor payloads open PMP where present before using MPRV or S-mode; absent
 PMP CSRs are handled by a local startup continuation, not core-name dispatch.
 ACT retains exact ISA and implementation parameters, and emits
@@ -1056,6 +1056,10 @@ which contains the same normalized ELFs as the refreshed RTL SKL suites.
 The affected Simple RV2Wide and RV5Stage expectations were refreshed again
 from 343 functionally successful measurements in
 [CI run 46378026062](https://github.com/jerryz123/rhodium/actions/runs/46378026062).
+The same run supplies the first Simple RV3Wide CoreMark, scalar CoreMark, and
+SKL baselines and the Tiled8 RV2Wide and RV3Wide multihart baselines.
+Simple RV3Wide `benchmark`, `embench`, `bringup`, and `highway` still collect
+measurements pending complete functionally passing artifacts.
 Files map workload names directly to counter-name/value maps, matching the
 runtime measurement without additional wrappers. Sort workload and counter names
 deterministically. Missing expectations are collected and reported without a
@@ -1071,9 +1075,9 @@ simulator provenance in uploaded artifacts, not checked-in baselines.
 For new config/suite references, bootstrap
 from successful Linux/rsim CI artifacts, review the complete inventory, and
 repeat representative runs to check stability. Retain the normal CI
-ELF build options and variants: `cosim-stats` for Simple RTL, `normal-stats` for
-Tiled RTL, and `normal` for Spike. Import a single run's complete shards; do not merge repetitions or mix
-results from different commits.
+ELF build options and variants: `cosim-stats` for Simple RTL and `normal` for
+Tiled and Spike. Import a single run's complete shards; do not merge repetitions
+or mix results from different commits.
 
 For intentional changes, inspect the always-collected delta and functional
 result, then explicitly import and review the affected

@@ -1,0 +1,11 @@
+{
+  "mt-matmul.riscv": {
+    "cycles": 129362
+  },
+  "mt-memcpy.riscv": {
+    "cycles": 381623
+  },
+  "mt-vvadd.riscv": {
+    "cycles": 333868
+  }
+}

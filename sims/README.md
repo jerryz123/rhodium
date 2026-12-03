@@ -1087,9 +1087,9 @@ the Spike-backed harness, not predicted hardware performance; compare each
 configuration only to its own baseline.
 
 CI collects `benchmark`, `coremark`, `coremark_scalar`, `embench`, `bringup`,
-`skl`, and `highway` on Simple RVA23 with RV5Stage, RV2Wide, and Spike, plus the
-existing eight-hart benchmarks on Tiled RVA23 with all three cores. Existing
-jobs and shards publish compact `performance-…` artifacts containing
+`skl`, and `highway` on Simple RVA23 with RV5Stage, RV2Wide, RV3Wide, and Spike,
+plus the existing eight-hart benchmarks on the corresponding Tiled RVA23
+configs. Existing jobs and shards publish compact `performance-…` artifacts containing
 `performance.json` and display the per-ELF counts in the job summary. Functional
 failures still fail CI and cannot become baselines.
 
@@ -1120,8 +1120,8 @@ in all measured values from a complete successful run.
 Software, compiler, and RTL changes are compared against these expectations
 without requiring matching hashes or fingerprints. Added or renamed tests require
 a baseline inventory update. Simple RTL runs use
-the CI `cosim-stats` variant; Tiled RTL uses `normal-stats`, and Spike uses
-`normal`. Other platforms/backends/variants
+the CI `cosim-stats` variant. Tiled and Spike use `normal` and compare whole-ELF
+cycles only. Other platforms/backends/variants
 record measurements but do not compare them to canonical expectations.
 
 Download one CI run's compact artifacts and import them explicitly:
@@ -1303,7 +1303,7 @@ path as an external target binary.
 `0x80003000` through one compiled simulator and ROM per SoC. It verifies the
 runtime register value, primary hart ID, and embedded DTB pointer and magic.
 
-The Simple RVA23 software lane checks Zihintntl on both core implementations
+The Simple RVA23 software lane checks Zihintntl across the core configurations
 through the normal ELF loader and coherent HTIF path:
 
 ```sh
@@ -1314,16 +1314,8 @@ SOC=simple CORE=spike ISA=rva23 moon run rhodium:sim-zihintntl-test
 The payload uses Sv39-translated data accesses, checks all four hints and
 compressed aliases when C is available, and tests a hinted FP load when D is
 available. It accepts architecturally valid no-op hints and verifies that dirty
-data remains authoritative after coherent transactions. Separately,
-`SOC=simple CORE=rv5stage ISA=rva23 moon run rhodium:ntl-policy` enables
-relative hit/miss timing assertions for RV5Stage's non-allocating policy.
-The inclusive outer
-cache may invalidate that L1 copy while allocating the hinted line, so the
-SoC test does not claim that the resident remains cached. FESVR reads the final
-dirty signature coherently. Its conflict pattern
-is tied to SingleCoreRV5StageSoC's checked-in four-way L1D, so this is not an assertion about
-other SoC cache geometries, an ISA-mandated timing test, or a claim of locality
-control in outer caches.
+data remains authoritative after coherent transactions. FESVR reads the final
+signature coherently. The payload makes no timing or allocation assertions.
 
 Contributor binding, structural, and lowering checks are documented in
 [`DEVELOPING.md`](DEVELOPING.md#focused-validation).

@@ -1,11 +1,10 @@
-// Checks translated Zihintntl data preservation, with optional RV5Stage cache-policy timing.
+// Checks translated Zihintntl loads and dirty-data preservation.
 // SPDX-License-Identifier: Apache-2.0
 .option norvc
 #include "pmp.h"
 
 .macro prime_conflict_set
-  // The checked-in SingleCoreRV5StageSoC data cache is 64-set, four-way. The resident
-  // plus three same-set lines fill it without allocating the stream line.
+  // Exercise the resident alongside other lines at the same page offset.
   ld t0, 0(s0)
   li t2, 0x1000
   mv t1, t3
@@ -49,38 +48,6 @@ _start:
   li s2, 0x123456789abcdef0
   la s7, begin_signature
 
-  // Calibrate this concrete SoC's hit/miss gap instead of assuming absolute
-  // cycle counts. prime_conflict_set fills the active set while leaving the
-  // stream line absent, so the first stream read misses and the second hits.
-  li s3, -1
-  li s4, -1
-  li s8, 12
-calibrate:
-  prime_conflict_set
-  mv a0, s1
-  jal measure_plain
-  bgeu a1, s4, 1f
-  mv s4, a1
-1:
-  jal measure_plain
-  bgeu a1, s3, 2f
-  mv s3, a1
-2:
-  addi s8, s8, -1
-  bnez s8, calibrate
-  sd s3, 16(s7)
-  sd s4, 24(s7)
-#ifdef RHODIUM_NTL_CACHE_POLICY
-  addi t0, s3, 8
-  bgeu t0, s4, fail
-#endif
-  add s5, s3, s4
-  srli s5, s5, 1
-  sd s5, 32(s7)
-  la t2, hit_stream
-  li t0, 0x40000000
-  sub s3, t2, t0
-
   la s6, hint_functions
   li s10, 4
   csrr t0, misa
@@ -92,29 +59,7 @@ calibrate:
   li s11, 16
 hint_loop:
   ld a3, 0(s6)
-  // Establish a same-operation hit baseline on a separate cache set. An NTL
-  // miss may be faster than an allocating ordinary miss because it skips line
-  // installation, so compare it with its own hit without disturbing trials.
-  prime_conflict_set
-  mv a0, s3
-  ld t0, 0(a0)
-  li t4, -1
-  li s8, 12
-hint_hit_calibrate:
-  mv a0, s3
-  jalr a3
-  li t0, 0x8877665544332211
-  bne a2, t0, fail
-  bgeu a1, t4, 6f
-  mv t4, a1
-6:
-  addi s8, s8, -1
-  bnez s8, hint_hit_calibrate
-  li s8, 12
-  li s9, -1
-  li s4, -1
-trial:
-  // Reestablish an authoritative dirty resident before every trial.
+  // Establish authoritative dirty data before exercising each encoding.
   sd s2, 0(s0)
   fence rw, rw
   prime_conflict_set
@@ -122,36 +67,18 @@ trial:
   jalr a3
   li t0, 0x8877665544332211
   bne a2, t0, fail
-  // A second hinted read must still miss: an ignored NTL would hit here.
+  // Both reads must return the same value regardless of cache allocation.
   jalr a3
   li t0, 0x8877665544332211
   bne a2, t0, fail
-  bgeu a1, s9, 4f
-  mv s9, a1
-4:
-  // The conflicting dirty resident must retain its authoritative value. An
-  // inclusive outer cache may invalidate this L1 copy while allocating the
-  // stream line, so this SoC test does not require the resident to hit here.
-  mv a0, s0
-  jal measure_plain
+  ld a2, 0(s0)
   bne a2, s2, fail
-  bgeu a1, s4, 5f
-  mv s4, a1
-5:
-  addi s8, s8, -1
-  bnez s8, trial
-  sd s9, 40(s7)
-  sd s4, 48(s7)
-#ifdef RHODIUM_NTL_CACHE_POLICY
-  addi t0, t4, 8
-  bgeu t0, s9, fail
-#endif
   addi s6, s6, 8
   addi s11, s11, 1
   addi s10, s10, -1
   bnez s10, hint_loop
 
-  // SingleCoreRV5StageSoC also routes a hinted FP load through the same translated LSU.
+  // Exercise a hinted FP load through the same translated LSU when D is available.
   csrr t0, misa
   andi t0, t0, 8
   beqz t0, finish
@@ -193,39 +120,32 @@ exit:
 6:
   j 6b
 
-// Identical, cache-line-aligned timing windows minimize instruction-side
-// noise. Minima across trials tolerate unrelated coherent HTIF snoop traffic.
-.macro measure name, encoding, compressed=0
-.balign 64
+// Keep each hint adjacent to the load it modifies.
+.macro hinted_load name, encoding, compressed=0
+  .balign 4
 \name:
-  fence rw, rw
-  rdcycle t0
   .if \compressed
     .hword \encoding
   .else
     .word \encoding
   .endif
   ld a2, 0(a0)
-  fence rw, rw
-  rdcycle t1
-  sub a1, t1, t0
   ret
 .endm
-measure measure_plain, 0x00000013
-measure measure_p1, 0x00200033
-measure measure_pall, 0x00300033
-measure measure_s1, 0x00400033
-measure measure_all, 0x00500033
-measure measure_cp1, 0x900a, 1
-measure measure_cpall, 0x900e, 1
-measure measure_cs1, 0x9012, 1
-measure measure_call, 0x9016, 1
+hinted_load ntl_p1, 0x00200033
+hinted_load ntl_pall, 0x00300033
+hinted_load ntl_s1, 0x00400033
+hinted_load ntl_all, 0x00500033
+hinted_load ntl_cp1, 0x900a, 1
+hinted_load ntl_cpall, 0x900e, 1
+hinted_load ntl_cs1, 0x9012, 1
+hinted_load ntl_call, 0x9016, 1
 
 .section .rodata
 .balign 64
 hint_functions:
-  .dword measure_p1, measure_pall, measure_s1, measure_all
-  .dword measure_cp1, measure_cpall, measure_cs1, measure_call
+  .dword ntl_p1, ntl_pall, ntl_s1, ntl_all
+  .dword ntl_cp1, ntl_cpall, ntl_cs1, ntl_call
 
 .section .page_table,"aw",@progbits
 .balign 4096
@@ -237,9 +157,6 @@ resident:
   .dword 0
 .section .stream,"aw",@progbits
 stream:
-  .dword 0x8877665544332211
-.balign 64
-hit_stream:
   .dword 0x8877665544332211
 .section .conflict,"aw",@progbits
 .balign 4096

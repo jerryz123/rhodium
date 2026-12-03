@@ -309,8 +309,10 @@ Moon's assigned `primaryTargets`, never receipts for unassigned candidates.
 The Moon catalog enrolls configs from the
 [`simulator inventory`](../../sims/test-configs.txt); policy selects workloads
 by shape and ISA, independently of core. Static workflow slots must cover that
-inventory. Simulator job configuration additionally carries
-backend, cosim selection, and artifact identity. rsim is the default for every
+inventory. The simulator workflow takes harness endpoints directly from the
+selected Moon tasks for its SoC and backend; static slots do not list tests.
+Simulator job configuration carries backend, cosim selection, and artifact
+identity. rsim is the default for every
 enrolled config; the full shape/ISA workloads remain unchanged.
 `BACKEND_SMOKE_VARIANTS` in `policy.py` adds a Simple RVA23 direct-SV variant
 with three smoke tests and a CIRCT variant with smoke, boot,
@@ -335,8 +337,9 @@ Native shards and Tiled multihart harness jobs upload compact `performance-…`
 artifacts and job summaries even on failure. With no checked-in config/suite
 baseline they collect and report results without comparison; an existing baseline enforces the
 per-ELF ±5% gate by config, suite, and test name, without baseline fingerprints.
-RVA23 Simple/Tiled RTL simulator rows enable statistics in that same binary;
-retirement, issue width, demand cache misses, and classified winning branch
+Simple RVA23 RTL simulator rows enable statistics in that same binary. Tiled
+multihart jobs use the normal simulator and compare whole-ELF cycles only.
+Simple retirement, issue width, demand cache misses, and classified winning branch
 recoveries follow the [counter baseline contract](../../sims/README.md#rtl-statistics).
 The catalog's `simulator_options` owns `cosim`, `stats`, and the exact `variant`.
 Keep static simulator, native, ACT, and firmware job settings aligned with that

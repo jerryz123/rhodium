@@ -19,8 +19,8 @@ SUITES = {'benchmark', 'coremark', 'coremark_scalar', 'embench', 'bringup', 'skl
 def counter_tolerances(soc):
     """Own the counter catalog and tolerances independently of instance names."""
     policy = {'cycles': dict(percent=5, absolute=0)}
-    core = selections()[soc][1]
-    if core not in ('rv5stage', 'rv2wide', 'rv3wide'):
+    shape, core, _ = selections()[soc]
+    if shape != 'simple' or core not in ('rv5stage', 'rv2wide', 'rv3wide'):
         return policy
     width = {'rv5stage': 1, 'rv2wide': 2, 'rv3wide': 3}[core]
     policy.update({f'rtl/{name}': dict(percent=5, absolute=2) for name in (
@@ -123,9 +123,7 @@ def context(manifest, metadata):
 
 def canonical(identity):
     shape, core, _ = selections().get(identity['soc'], ('', '', ''))
-    variant = 'cosim' if shape == 'simple' and core != 'spike' else 'normal'
-    if core in ('rv5stage', 'rv2wide', 'rv3wide'):
-        variant += '-stats'
+    variant = 'cosim-stats' if shape == 'simple' and core != 'spike' else 'normal'
     return (enrolled(identity['soc'], identity['suite']) and identity['backend'] == 'rsim'
             and identity['system'] == 'Linux' and identity['variant'] == variant)
 

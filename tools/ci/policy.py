@@ -123,7 +123,7 @@ def simulator_options(soc):
     """Keep instrumentation and artifact identity identical for every build and consumer."""
     shape, core, isa = SELECTIONS[soc]
     cosim = soc in COSIM_CONFIGS
-    stats = core in ('rv5stage', 'rv2wide', 'rv3wide') and shape in ('simple', 'tiled') and isa == 'rva23'
+    stats = core in ('rv5stage', 'rv2wide', 'rv3wide') and shape == 'simple' and isa == 'rva23'
     return dict(cosim=cosim, stats=stats,
                 variant=model_variant(cosim=cosim, stats=stats))
 

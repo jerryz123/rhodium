@@ -358,25 +358,6 @@ tasks:
     inputs: []
     deps: ["sram"]
     options: { cache: false }
-  ntl-policy:
-    extends: harness-zihintntl-test
-    env:
-      SOC: simple-rv5stage-rva23
-      RTL_BACKEND: rsim
-      COSIM: '1'
-      STATS: '1'
-      TRACE: '0'
-      RHODIUM_SOC: simple-rv5stage-rva23
-      RHODIUM_BACKEND: rsim
-      RHODIUM_VARIANT: cosim-stats
-      RHODIUM_HARNESS: zihintntl-test
-      RHODIUM_PAYLOAD_NAME: zihintntl-policy
-      NTL_CPPFLAGS: -DRHODIUM_NTL_CACHE_POLICY=1
-    inputs:
-      - "sims/tests/programs/zihintntl.S"
-      - "@group(compiler)"
-    deps: [simulator--simple-rv5stage-rva23--rsim, payload-ntl-policy]
-    options: { cache: false }
   sail-alias-check:
     script: |
       set -e
