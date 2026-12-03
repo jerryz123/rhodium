@@ -305,10 +305,14 @@ window in resolution or refill. A free demand-read port can probe that row.
 Revalidate the descriptor, hit, coherence hazards and reply credit on return;
 ordinary completions have priority. Use the selected descriptor to format
 the SRAM row (raw beat or scalar extraction) and echo its context without
-interpreting it. Only enqueueing a response marks a descriptor
-complete. The classifier skips it so younger misses can still acquire a slot;
-the head reclaims it without producing another reply. No row data is stored in
-the window. A bypass miss stays on the ordinary classification/replay path.
+interpreting it. While a probe is in flight, select its successor independently
+of the returning slot. Grant the successor only if the older hit enqueues its
+reply on this edge and space remains for the next result. A miss, lost
+permission, or blocked reply cannot advance the stream. Only enqueueing a
+response marks the returning descriptor complete. The classifier skips it so
+younger misses can still acquire a slot; the head reclaims it without producing
+another reply. No row data is stored in the window. A bypass miss stays on the
+ordinary classification/replay path.
 
 The `cache-banked-l1d` fixture holds A and B outstanding while counting C's tag reads, then frees either slot and checks one fresh read and correct slot reuse. It checks
 ordered data and contexts under backpressure. It also fills the replay window

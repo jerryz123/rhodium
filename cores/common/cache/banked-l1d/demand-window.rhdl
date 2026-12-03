@@ -64,6 +64,9 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   output (bypass_valid, bypass_at_head, head_completed): Bool
   output (bypass_id, bypass_offset): DemandIndex
   output bypass_load: Descriptor
+  interface bypass_return(Valid(DemandIndex), ~role: consumer)
+  output returned_load: Descriptor
+  output (returned_live, returned_at_head): Bool
   input bypass_complete: Bool
   input incoming_line: Bits(address_width - offset_width)
   output (only_stores, incoming_disjoint): Bool
@@ -148,7 +151,15 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def incoming_alias = for List (i in 0..DemandEntries):
     live[i] & ordinary_stores[i] & (entries[i].address[offset_width..address_width] === incoming_line)
   incoming_disjoint <== only_stores & !vec(incoming_alias).any()
-  def choice :: CircularPriorityChoice(DemandEntries, DemandIndex.width) = circular_priority_onehot(unfinished, head)
+  // The outstanding probe was oldest at grant; no new request can insert
+  // ahead of it. Look past that ID for issue, never for completion.
+  def returning = bypass_return.bits
+  returned_load <== entries[returning]
+  returned_live <== live[returning] & !completed[returning]
+  returned_at_head <== returning === head
+  def candidates = for List (i in 0..DemandEntries):
+    unfinished[i] & !(bypass_return.valid & (returning === DemandIndex(i)))
+  def choice :: CircularPriorityChoice(DemandEntries, DemandIndex.width) = circular_priority_onehot(vec(candidates), head)
   def slot = choice.index
   def wrapped = slot < head
   def load :: DemandDescriptor(address_width, Context) = entries[slot]
@@ -164,7 +175,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   bypass_load <== load
   head_completed <== completed[head]
   for (i in 0..DemandEntries):
-    when (bypass_complete & (slot === DemandIndex(i))): completed[i] <== Bool(#true)
+    when (bypass_complete & (returning === DemandIndex(i))): completed[i] <== Bool(#true)
     elsewhen (dequeue & (head === DemandIndex(i))): completed[i] <== Bool(#false)
 
   when enqueue:

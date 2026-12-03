@@ -533,6 +533,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   describe_interface_window_storage(DemandEntries, service_requests.ingress.fire(), dequeue_demand.as_bits().zext(Index.width), service_requests.count, Bool(#false), row_selected, ~name: "oldest-row")
   describe_interface_contract(row_parent, row_issue, "oldest-row", ~trace_model: interface_trace_window(~name: "oldest-row"))
   def row_read = row_issue |> valid_pipe(1)
+  row_read |> service_requests.bypass_return
   def ordinary_requests :: Endpoint = ordinary_endpoint
   def management_requests :: Endpoint = management_endpoint
   service_requests.classified <== classified
@@ -1243,20 +1244,25 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def ordered_reply = replay_reply ||| maintenance_complete ||| immediate_response ||| local_mutation_complete ||| forward_row ||| refill_response
   // A disjoint ordinary store may already have left the window for resolution
   // or acquisition. All other retained operations are ordering barriers.
-  def bypass_load = service_requests.bypass_load
+  def bypass_load = service_requests.returned_load
   def fresh_load = first_read & !first_store
   service_requests.incoming_line <== first_req.address[offset_width..retained_width]
   def row_address = mux(fresh_load, first_req.address, bypass_load.address).zext(width)
   def row_set = row_address[offset_width..tag_start]
   def row_tag = row_address[tag_start..(tag_start + tag_width)]
-  def retained_store = (resolved_access === CacheOperation.Store) & (retained_request.locality === RiscvMemoryLocality.Default) & (retained_line_address =/= row_address.align_down(CacheLineBytes))
-  def row_clear = mux(fresh_load, service_requests.incoming_disjoint, service_requests.bypass_valid) & (!(resolved_valid ||| miss_active) ||| retained_store) & !pending_mutation_valid & !maintenance_active & !snoop_pending & !snoop_metadata_pending & !chi.snoops.valid & !snoop.update.valid & can_probe(row_set, row_address.align_down(CacheLineBytes) =/= clean_target.address) & stores.empty & !store_candidate.egress.valid
+  /* A retained ordinary store permits reads only from a disjoint line. */
+  fun past_store(address :: Bits) :~ Bool:
+    (resolved_access === CacheOperation.Store) & (retained_request.locality === RiscvMemoryLocality.Default) & (retained_line_address =/= address.align_down(CacheLineBytes))
+  /* Check coherence both for the new probe and for the returning bytes. */
+  fun row_safe(address :: Bits) :~ Bool:
+    (!(resolved_valid ||| miss_active) ||| past_store(address)) & !pending_mutation_valid & !maintenance_active & !snoop_pending & !snoop_metadata_pending & !chi.snoops.valid & !snoop.update.valid & can_probe(address[offset_width..tag_start], address.align_down(CacheLineBytes) =/= clean_target.address) & stores.empty & !store_candidate.egress.valid
+  def row_clear = mux(fresh_load, service_requests.incoming_disjoint, service_requests.returned_live) & row_safe(row_address)
   def row_matches = for List (w in 0..ways):
     valid_lines[row_set][w] & (scheduler.spec_result.bits.tags[w] === row_tag) & scheduler.spec_result.bits.states[w].into(CHICacheState).is_valid()
   def row_way = priority_encoder_oh(vec(row_matches))
-  def row_current = row_read.valid & (row_read.bits === service_requests.bypass_id) & row_clear
+  def row_current = row_read.valid & row_clear
   def row_hit = (row_current ||| (fresh_load & row_clear)) & row_way.valid & !(cleaning_set(row_set) & (row_way.index === clean_target.way)) & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data
-  def row_reply = row_hit & !ordered_reply & service_responses.ingress.ready & (fresh_load ||| !(service_requests.bypass_at_head & retire_head))
+  def row_reply = row_hit & !ordered_reply & service_responses.ingress.ready & (fresh_load ||| !(service_requests.returned_at_head & retire_head))
   service_requests.bypass_complete <== row_reply & !fresh_load
   front_done <== capture_first ||| (row_reply & fresh_load)
   def fresh_parent = load_parent |> filter_valid(_req => fresh_load) |> map_valid(_req => Bool(#true))
@@ -1361,9 +1367,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def demand_set = demand_address[offset_width..(offset_width + set_width)]
   def demand_load = mux(first_turn, live.access === CacheOperation.Load, spec_load_offer)
   def fresh_offer = first_turn & stores.empty & !snoop_pending & can_probe(demand_set, demand_load) & (!miss_active ||| demand_load) & !pending_mutation_valid
-  bypass_offer <== !first_read & !fresh_offer & !pipeline_lookup.valid & row_clear & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & retained_store)) & !row_read.valid & !(row_missed & (missed_id === service_requests.bypass_id)) & service_responses.ingress.ready
+  def probe_address = service_requests.bypass_load.address.zext(width)
+  def probe_turn = !row_read.valid ||| row_reply
+  bypass_offer <== !first_read & !fresh_offer & !pipeline_lookup.valid & service_requests.bypass_valid & row_safe(probe_address) & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & past_store(probe_address))) & probe_turn & !(row_missed & (missed_id === service_requests.bypass_id)) & next_reply_free
   scheduler.demand.valid <== fresh_offer ||| spec_offer ||| bypass_offer
-  scheduler.demand.bits <== read_command(mux(bypass_offer, row_address, demand_address), bypass_offer ||| demand_load)
+  scheduler.demand.bits <== read_command(mux(bypass_offer, probe_address, demand_address), bypass_offer ||| demand_load)
   first_read <== fresh_offer & scheduler.demand.ready
   // A speculative load may pass ordinary ordered requests only in other
   // sets. Committed store bytes are checked again at physical resolution.

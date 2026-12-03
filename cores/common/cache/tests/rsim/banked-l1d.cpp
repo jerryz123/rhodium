@@ -1287,7 +1287,19 @@ void check_lookup_before_full_window(const Line& a, const Line& b) {
   for (unsigned i = 0; i < replay_slots-1; ++i)
     request(src + 16*(i%4), load, {}, 0xffff, true, i);
   pipeline_lookup_in.pvalid = 0;
-  for (unsigned i = 0; i < replay_slots-1; ++i) response(a[i%4], i);
+  // Withhold store ownership throughout. Stream eight queued hits, then
+  // drop ready mid-burst and check every remaining context and payload.
+  core_in.presponse.pready = 1;
+  until([] { return core_out.presponse.pvalid; });
+  for (unsigned i = 0; i < 8; ++i) {
+    eval();
+    const auto &rsp = core_out.presponse;
+    CHECK(rsp.pvalid && rsp.pbits.pcontext == i && rsp.pbits.pdata == a[i%4]);
+    CHECK(!rsp.pbits.paccess_ufault);
+    tick_model();
+  }
+  core_in.presponse.pready = 0;
+  for (unsigned i = 8; i < replay_slots-1; ++i) response(a[i%4], i);
   auto& req = core_in.prequest;
   req.pbits.paccess = store; req.pvalid = virtual_lookup_in.pvalid = 1;
   virtual_lookup_in.pbits = req.pbits.paddress;
