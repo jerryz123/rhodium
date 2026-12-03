@@ -12,7 +12,7 @@ import:
   lib("rhodium/std/bits.rhdl") open
   lib("flow/main.rhdl") open
 
-def DemandEntries = 16
+def DemandEntries = 24
 def WriteEntries = 8
 def DemandIndex = Bits(index_width(DemandEntries))
 def WriteIndex = Bits(index_width(WriteEntries))
@@ -98,7 +98,10 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   // Replay starts at the head; an in-flight lookup accounts for one position.
   reg prefix(~init: Count(0))
   def removing = dequeue & prefix.any()
-  def next_class = head + prefix[0..index_width(DemandEntries)]
+  // head + prefix can reach 47; retain the carry before folding at 24.
+  def sum = head +& prefix
+  def limit = Bits(DemandIndex.width + 1)(DemandEntries)
+  def next_class = mux(sum >= limit, sum - limit, sum)[0..DemandIndex.width]
   // A bypassed load needs no bank classification. Count it in the prefix
   // unless it is being removed directly from an empty prefix on this edge.
   def skip = classifying & (prefix < occupancy) & completed[next_class] & !(dequeue & !prefix.any())
@@ -106,7 +109,8 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def advancing = classified ||| skip
   when (advancing ^ removing):
     prefix <== mux(advancing, prefix + Count(1), prefix - Count(1))
-  def current = !completed[lookup_id] & (lookup_id === mux(classifying, next_class, head))
+  def first_issue = mux(classifying, next_class, head)
+  def current = !completed[lookup_id] & (lookup_id === first_issue)
   lookup_current <== current
   def cursor = mux(classifying, prefix, Count(0)) + (lookup_in_flight & current).as_bits().zext(Count.width)
   classified_count <== prefix
@@ -117,7 +121,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   // acquisitions reserve distinct sets, so completion wakes by set even on
   // discard. A woken descriptor still rechecks tag and permission at replay.
   reg waiting(~init: Bits(DemandEntries)(0).as_vec(Bool))
-  def issue_slot = head + cursor[0..index_width(DemandEntries)]
+  def issue_slot = mux(lookup_in_flight & current, wrap_increment(first_issue, DemandEntries), first_issue)
   issue_id <== issue_slot
   // Classification stops at the first unallocated distinct miss. Older
   // prefix replays can still issue; a freed slot only authorizes a fresh read.
@@ -136,7 +140,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def release = dequeue & has_operand(first.access)
 
   // Stop at the first unfinished operation other than an ordinary store.
-  // Subtracting head compares ages across the ring's wrap boundary.
+  // The older slots are the circular half-open interval [head, slot).
   def ordinary_stores = for List (i in 0..DemandEntries):
     (entries[i].locality === RiscvMemoryLocality.Default) & (entries[i].access === CacheOperation.Store)
   def unfinished = (live.as_bits() & !completed.as_bits() & !vec(ordinary_stores).as_bits()).as_vec(Bool)
@@ -146,14 +150,16 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   incoming_disjoint <== only_stores & !vec(incoming_alias).any()
   def choice :: CircularPriorityChoice(DemandEntries, DemandIndex.width) = circular_priority_onehot(unfinished, head)
   def slot = choice.index
-  def age = slot - head
+  def wrapped = slot < head
   def load :: DemandDescriptor(address_width, Context) = entries[slot]
   def aliases = for List (i in 0..DemandEntries):
-    def older = (DemandIndex(i) - head) < age
+    def after_head = DemandIndex(i) >= head
+    def before_load = DemandIndex(i) < slot
+    def older = mux(wrapped, after_head ||| before_load, after_head & before_load)
     live[i] & older & ordinary_stores[i] & (entries[i].address[offset_width..address_width] === load.address[offset_width..address_width])
   bypass_valid <== choice.valid & (load.access === CacheOperation.Load) & (load.locality === RiscvMemoryLocality.Default) & !vec(aliases).any()
   bypass_id <== slot
-  bypass_offset <== age
+  bypass_offset <== slot - head + mux(wrapped, DemandIndex(DemandEntries), DemandIndex(0))
   bypass_at_head <== slot === head
   bypass_load <== load
   head_completed <== completed[head]
@@ -222,8 +228,8 @@ fun describe_replay_waits(source :: Endpoint, observed :: Endpoint, completion :
                           waits :: Bool, request_set :: Bits, retire :: Bool, hit :: Bool):
   reg head(~init: DemandIndex(0))
   reg tail(~init: DemandIndex(0))
-  when retire: head <== head + DemandIndex(1)
-  when classified: tail <== tail + DemandIndex(1)
+  when retire: head <== wrap_increment(head, DemandEntries)
+  when classified: tail <== wrap_increment(tail, DemandEntries)
 
   def arrivals = completion |> fork_valid(DemandEntries)
   wire grants: Vec(DemandEntries, Bool)

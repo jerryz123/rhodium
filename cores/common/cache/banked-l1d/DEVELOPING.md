@@ -250,7 +250,10 @@ probe on the staged line's CompAck. Only clean acquisitions with their demand
 still in the ordered window can discard a line this way.
 
 [`demand-window.rhdl`](demand-window.rhdl) holds descriptors in a circular
-FIFO. Its issue port indexes relative to the retirement head, while speculative
+FIFO. Slot IDs wrap at 24, not at the limit of their five-bit encoding.
+The classified prefix and bypass trace offset are counts relative to the
+retirement head; the replay ancestry ring wraps at the same boundary.
+The issue port indexes relative to the retirement head, while speculative
 set checks examine the live physical slots without rotating the array. Write
 operands occupy a second ring: allocate on accepted Store/SC/AMO, release
 only when that descriptor leaves the head. Classification alone releases

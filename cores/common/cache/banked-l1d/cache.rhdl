@@ -466,7 +466,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def classifying = demand_busy & !miss_prefetch & miss_install & retained_request.access.is_load_or_store() & !replay_head
   def demand_in_lookup = read_tag.egress.valid & !read_tag.egress.bits.prefetch
   service_requests.classifying <== classifying
-  service_requests.lookup_id <== read_tag.egress.bits.key[0..index_width(DemandEntries)]
+  // Prefetch keys are addresses, not indices into the demand window.
+  service_requests.lookup_id <== mux(demand_in_lookup, read_tag.egress.bits.key[0..index_width(DemandEntries)], Bits(index_width(DemandEntries))(0))
   service_requests.lookup_in_flight <== demand_in_lookup
   def current_read = read_tag.egress.valid & (read_tag.egress.bits.prefetch ||| service_requests.lookup_current)
   def issue_index = service_requests.issue_offset

@@ -26,7 +26,7 @@ Their writeback engines share one victim reader and one outgoing CHI data port;
 refills can finish out of order.
 
 Eligible ordinary demands look up the cache before allocating a replay entry.
-A resident load can return even when all 16 replay entries are occupied by
+A resident load can return even when all 24 replay entries are occupied by
 older disjoint stores and already-returned loads. A miss, denied probe or
 blocked hit goes into the ordered window; if it is full, the lookup register
 holds the accepted request until space is available.

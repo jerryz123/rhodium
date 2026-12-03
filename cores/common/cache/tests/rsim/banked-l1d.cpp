@@ -3,6 +3,8 @@
 #include "test-sites.h"
 #include "../../../../../rheg/runtime/rheg.h"
 
+constexpr unsigned replay_slots = 24;
+
 std::vector<std::uint64_t> samples(unsigned site, const char* field) {
   std::vector<std::uint64_t> values;
   const auto &graph = rheg::graph();
@@ -459,16 +461,21 @@ void check_demand_window(const Line &a, Line b) {
     eval(); CHECK(!core_out.prequest.pready);
     req.pvalid = virtual_lookup_in.pvalid = 0;
   };
-  check_full(store); // Operand ring full; seven descriptor slots still free.
+  constexpr unsigned remaining = replay_slots - 1 - 8; // One waiter, eight stores.
+  check_full(store);
   eval(); CHECK(!cached_load_blocked && cached_store_blocked);
-  for (unsigned i = 0; i < 7; ++i)
+  for (unsigned i = 0; i < remaining; ++i)
     request(dst + 16*(i%4), load, {}, 0xffff, true, 10+i);
-  check_full(load); // Sixteen descriptors, across both physical ends of the ring.
+  check_full(load);
   eval(); CHECK(cached_load_blocked && cached_store_blocked);
   for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 1, a[i]);
   response(a[0], 0); response(a[1], 1);
   for (unsigned i = 0; i < 8; ++i) response({}, 2+i);
-  for (unsigned i = 0; i < 7; ++i) response(b[i%4], 10+i);
+  // Refill released physical slots while older loads still occupy the ring.
+  request(dst, load, {}, 0xffff, true, 0x40);
+  request(dst+16, load, {}, 0xffff, true, 0x41);
+  for (unsigned i = 0; i < remaining; ++i) response(b[i%4], 10+i);
+  response(b[0], 0x40); response(b[1], 0x41);
   until([] { return core_out.pdrained; });
   request(dst, store, a[0], 0xffff, true, 17); response({}, 17);
   request(dst, load, {}, 0xffff, true, 18); response(a[0], 18);
@@ -1272,15 +1279,15 @@ void check_lookup_before_full_window(const Line& a, const Line& b) {
   const auto owner = accept_request(base, 7);
   request(base + 16, store, b[1], 0xffff, true, 0xd1);
 
-  // Deny fresh probes. Fifteen loads must spill behind the same-line store
+  // Deny fresh probes. The remaining slots must fill behind the same-line store
   // waiter; none can reclaim its FIFO position until the store retires.
   pipeline_lookup_in.pbits.paddress = src;
   pipeline_lookup_in.pbits.paccess = load;
   pipeline_lookup_in.pvalid = 1;
-  for (unsigned i = 0; i < 15; ++i)
+  for (unsigned i = 0; i < replay_slots-1; ++i)
     request(src + 16*(i%4), load, {}, 0xffff, true, i);
   pipeline_lookup_in.pvalid = 0;
-  for (unsigned i = 0; i < 15; ++i) response(a[i%4], i);
+  for (unsigned i = 0; i < replay_slots-1; ++i) response(a[i%4], i);
   auto& req = core_in.prequest;
   req.pbits.paccess = store; req.pvalid = virtual_lookup_in.pvalid = 1;
   virtual_lookup_in.pbits = req.pbits.paddress;
@@ -1319,7 +1326,7 @@ void check_vector_row_order(const Line& a, const Line& b, StoreConflict conflict
   // opposite sides of its wrap, even though fresh hits no longer allocate.
   pipeline_lookup_in.pbits.paddress = src;
   pipeline_lookup_in.pbits.paccess = load;
-  for (unsigned i = 0; i < 13; ++i) {
+  for (unsigned i = 0; i < replay_slots-3; ++i) {
     pipeline_lookup_in.pvalid = 1; request(src, load); pipeline_lookup_in.pvalid = 0;
     response(a[0]);
   }
@@ -1327,9 +1334,11 @@ void check_vector_row_order(const Line& a, const Line& b, StoreConflict conflict
   const auto txn = accept_request(dst, 7); // Hold the oldest store in acquisition.
   request(conflict == StoreConflict::Queued ? src : dst+16, store, b[1], 0xffff, true, 0xd1);
   // Use a *different row* on the conflicting line, followed by a disjoint hit.
+  pipeline_lookup_in.pvalid = 1; // Force these through the wrapped replay slots.
   request(conflict == StoreConflict::Retained ? dst+48 : src+16, load, {}, 0xffff, true, 0xd2);
   request(src+32, load, {}, 0xffff, true, 0xd3);
   request(src, load, {}, 0xffff, true, 0xd4);
+  pipeline_lookup_in.pvalid = 0;
   if (conflict != StoreConflict::None) {
     for (unsigned n = 0; n < 16; ++n) {
       eval(); CHECK(!core_out.presponse.pvalid); tick_model();
