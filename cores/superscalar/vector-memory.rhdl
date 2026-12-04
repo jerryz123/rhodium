@@ -30,7 +30,7 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   def Context = SuperscalarMemoryContext(xlen, slots)
   /* Keeps the original beat and exact masked address beside its fixed-cycle lookup. */
   bundle Attempt():
-    token: Token
+    token: VectorMemoryAttempt(xlen, Bits(xlen.width), slots)
     request: PhysicalMemoryReq(xlen, Bool)
     misaligned: Bool
 
@@ -72,7 +72,8 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
      The shared issue path supplies the timed beat; Superscalar positions raw cache words. */
 
   def Array(lookup_attempt, retained_attempt) = controller.lookup |> fork_valid(2)
-  def address = mux(controller.lookup.bits.precertified, controller.lookup.bits.physical_address, apply_pointer_mask(xlen, controller.lookup.bits.address, pointer_masking))
+  def lookup_address = controller.lookup.bits.address
+  def address = mux(controller.lookup.bits.precertified, lookup_address, apply_pointer_mask(xlen, lookup_address, pointer_masking))
   pipeline_physical <== controller.lookup.bits.precertified
   def width = controller.lookup.bits.memory_width.into(MemoryWidth)
   inst store_data(StoreGen(xlen, xlen.width / 8))

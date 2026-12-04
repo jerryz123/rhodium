@@ -304,7 +304,23 @@ fun empty_compress_state(xlen :: XLen, vlen :: VectorLength, first :: Bits(index
     count: Bits(vector_lane_count_width(xlen))(0)
     destination: first
 
-/* Carries memory-attempt context and completion identity without retaining SIMD operands. */
+/* Carries one lookup address: an already certified PA or a faultable, unmasked VA. */
+bundle VectorMemoryAttempt(xlen :: XLen, Context :: DataType, slots :: Pow2Int):
+  address: Bits(xlen.width)
+  precertified: Bool
+  packed: Bool
+  store: Bool
+  byte_mask: Bits(vector_word_bytes(xlen))
+  context: Context
+  last: Bool
+  truncate_on_fault: Bool
+  memory: Bool
+  memory_width: Bits(2)
+  enabled: Bool
+  store_data: Bits(xlen.width)
+  completion_tag: Bits(index_width(slots))
+
+/* Supplies the architectural VA for authorization and the translated PA for certified lookup. */
 bundle VectorToken(xlen :: XLen, Context :: DataType, vector_completion_slots :: Pow2Int):
   precertified: Bool
   packed: Bool
@@ -569,6 +585,7 @@ export:
   VectorCompressSuffix
   empty_compress_state
   VectorToken
+  VectorMemoryAttempt
   VectorBeat
   VectorMicroOp
   VectorResultBeat

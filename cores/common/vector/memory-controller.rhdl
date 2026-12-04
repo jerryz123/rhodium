@@ -21,7 +21,7 @@ hardware_enum VectorMemoryAction:
 
 /* Carries a scalar LSU decision and its precise fault or formatted load value. */
 bundle VectorMemoryDecision(xlen :: XLen, slots :: Pow2Int):
-  token: VectorToken(xlen, Bits(xlen.width), slots)
+  token: VectorMemoryAttempt(xlen, Bits(xlen.width), slots)
   action: VectorMemoryAction
   data: Bits(xlen.width)
   cause: ExceptionCause
@@ -59,7 +59,7 @@ fun vector_split_writeback(arrival :: Endpoint, response :: Endpoint, capture ::
 sync_circuit VectorMemoryController(xlen :: XLen, slots :: Pow2Int):
   def Token = VectorToken(xlen, Bits(xlen.width), slots)
   interface issue(Decoupled(Token), ~role: consumer)
-  interface lookup(Valid(Token), ~role: producer)
+  interface lookup(Valid(VectorMemoryAttempt(xlen, Bits(xlen.width), slots)), ~role: producer)
   interface decision(Valid(VectorMemoryDecision(xlen, slots)), ~role: consumer)
   interface returned(Decoupled(VectorCompletion(xlen, slots)), ~role: consumer)
   interface feedback(Valid(VectorCommit(xlen, slots)), ~role: producer)

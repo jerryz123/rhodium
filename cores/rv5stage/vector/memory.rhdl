@@ -27,7 +27,7 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
   def Token = VectorToken(xlen, Bits(xlen.width), slots)
   /* Captures one memory token with its physical/virtual request and alignment decision. */
   bundle Lookup():
-    token: Token
+    token: VectorMemoryAttempt(xlen, Bits(xlen.width), slots)
     request: PhysicalMemoryReq(xlen, RV5StageMemoryContext(slots))
     misaligned: Bool
 
@@ -86,7 +86,8 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
 
   def Array(lookup_path, context_path) = controller.lookup |> fork_valid(2)
   def access = controller.lookup.bits.memory & controller.lookup.bits.enabled
-  def address = mux(controller.lookup.bits.precertified, controller.lookup.bits.physical_address, apply_pointer_mask(xlen, controller.lookup.bits.address[0..xlen.width], pointer_masking))
+  def lookup_address = controller.lookup.bits.address
+  def address = mux(controller.lookup.bits.precertified, lookup_address, apply_pointer_mask(xlen, lookup_address, pointer_masking))
   def lookup_store = mux(controller.lookup.bits.precertified, controller.lookup.bits.store, store)
   pipeline_physical <== controller.lookup.bits.precertified
   def width = controller.lookup.bits.memory_width.into(MemoryWidth)

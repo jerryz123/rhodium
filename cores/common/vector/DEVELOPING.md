@@ -424,6 +424,10 @@ certificate context, or retirement. Validate changes through
 `rv5stage-vector-memory`, `rv2wide-core-vector`, and its RV32 counterpart.
 `VectorMemoryIssue` composes `VectorReplay` with certified/direct arbitration,
 the ordinary lookup register, packed-load bypass, and delayed capture feedback.
+On a certified transfer, capture feedback takes the original VA and PC from the
+live offer. The replay slots retain only the physical lookup address; retries
+must neither resample translation nor repeat authorization. Faultable attempts
+bypass those slots and retain the full VA through lookup.
 Do not add buffering or flush the durable-feedback pipe during recovery. An
 older registered lookup wins over a packed bypass; the latter retains ready-valid
 backpressure until it can launch. Both adapters use `VectorMemoryController`,

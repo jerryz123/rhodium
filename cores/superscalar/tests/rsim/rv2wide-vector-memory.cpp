@@ -228,23 +228,26 @@ int main() {
 
     // Split service owns the attempt until its outcome; it receives unshifted data.
     lookup_outcome = 0;
-    address = 0x1fff;
+    const auto page = word_bytes == 8 ? UINT64_C(0xffffffc100000000) : UINT64_C(0x81000000);
+    address = page + 0x1fff;
     width = 1;
     store_data = 0x1234;
     launch();
     CHECK(!lookup);
     step(2);
-    CHECK(split_requested && !feedback_valid && split_store == 0x1234);
+    CHECK(split_requested && !feedback_valid && split_store == 0x1234 && split_address == page + 0x1fff);
     step();
     eval();
     CHECK(!issue_ready && !idle);
+    address = 0x6001;
+    pc = 0x8000;
     step(4);
     split_valid = 1;
     split_page_fault = 1;
-    split_fault_address = 0x2000;
+    split_fault_address = page + 0x2000;
     eval();
     CHECK(feedback_valid && outcome_valid && feedback.pdisposition == 2);
-    CHECK(feedback.pcause == 15 && feedback.pfault_uaddress == 0x2000);
+    CHECK(feedback.pcause == 15 && feedback.pfault_uaddress == page + 0x2000 && feedback.ppc == 0x4000);
     CHECK(!completion_valid);
     step();
     split_valid = split_page_fault = 0;
@@ -253,12 +256,13 @@ int main() {
     // Fault-first guest failure keeps the faulting fragment, not the element base.
     is_store = 0;
     truncate = 1;
+    address = page + 0x1fff;
     launch();
     step(3);
     split_valid = split_guest_fault = 1;
     eval();
     CHECK(feedback_valid && feedback.pdisposition == 3 && feedback.pcause == 21);
-    CHECK(feedback.pfault_uaddress == 0x2000 && guest.pguest_uvirtual_uaddress);
+    CHECK(feedback.pfault_uaddress == page + 0x2000 && guest.pguest_uvirtual_uaddress);
     CHECK(guest.pguest_uphysical_uaddress == 0x2345);
     step();
     split_valid = split_guest_fault = truncate = 0;
@@ -312,6 +316,54 @@ int main() {
     CHECK(completion_valid && completed.pdata == ((raw >> 8) & 255));
     completion_ready = 1;
     step();
+    drain();
+
+    // Only capture reports the VA. Both rejected physical attempts and the
+    // accepted store must use the original owner and payload, not the live offer.
+    initialize();
+    const auto pa = word_bytes == 8 ? UINT64_C(0x12345678000) : UINT64_C(0xabcdef00);
+    const auto va = page + (pa & 0xfff);
+    const unsigned owner = capacity - 1;
+    const unsigned mask = word_bytes == 8 ? 0xa5 : 0x5;
+    certified = packed = is_store = 1;
+    lookup_outcome = request_ready = 0;
+    tag = owner;
+    byte_mask = mask;
+    width = word_bytes == 8 ? 3 : 2;
+    physical_address = pa;
+    address = va;
+    store_data = full_word;
+    launch();
+    pc = 0x5100;
+    tag = 0;
+    address = 0x6002;
+    physical_address = 0x7002;
+    store_data = width = byte_mask = certified = is_store = packed = 0;
+    // In the one-slot fixture keep a second certified offer live but unaccepted.
+    if (capacity == 1) certified = issue_valid = 1;
+    eval();
+    CHECK(feedback_valid && feedback.pslow && feedback.pdisposition == 0);
+    CHECK(feedback.ptag == owner && feedback.ppc == 0x4000 && feedback.pfault_uaddress == va);
+    CHECK(lookup && lookup_physical && lookup_address == pa);
+    unsigned offers = 0;
+    for (unsigned cycle = 0; cycle < 24 && offers < 3; ++cycle) {
+      step();
+      CHECK(!feedback_valid && !outcome_valid && !completion_valid);
+      if (capacity == 1) CHECK(!issue_ready);
+      if (requested) {
+        CHECK(request_physical && request_is_store && request_address == pa);
+        CHECK(request_store == full_word && request_mask == mask);
+        if (++offers == 3) request_ready = 1;
+      }
+    }
+    CHECK(offers == 3);
+    issue_valid = 0;
+    step();
+    response_valid = 1;
+    eval();
+    CHECK(response_ready && completion_valid && completed.ptag == owner);
+    step();
+    response_valid = 0;
     drain();
 
     // Store-hit completion bypasses load-return backpressure entirely.

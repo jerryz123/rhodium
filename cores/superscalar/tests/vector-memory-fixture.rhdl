@@ -6,6 +6,7 @@ import:
   "../vector-memory.rhdl" open
   "../bundles.rhdl" open
   lib("cores/common/vector/bundles.rhdl") open
+  lib("cores/common/cache/operation.rhdl").CacheOperation
   lib("cores/common/cache/protocol.rhdl") open
   lib("cores/common/load-store.rhdl") open
   lib("cores/common/misaligned-access.rhdl") open
@@ -31,8 +32,8 @@ sync_circuit SuperscalarVectorMemoryFixture(xlen :: XLen, slots :: Pow2Int):
   input fault_address: Bits(xlen.width)
   input(split_ready, split_valid, split_page_fault, split_access_fault, split_guest_fault): Bool
   input(split_data, split_fault_address): Bits(xlen.width)
-  output(lookup, lookup_physical, committed, requested, request_physical, response_ready, split_requested): Bool
-  output(lookup_address, lookup_store, request_address, request_store, split_store): Bits(xlen.width)
+  output(lookup, lookup_physical, committed, requested, request_physical, request_is_store, response_ready, split_requested): Bool
+  output(lookup_address, lookup_store, request_address, request_store, split_address, split_store): Bits(xlen.width)
   output request_mask: Bits(xlen.width / 8)
   output(feedback_valid, outcome_valid, completion_valid, idle, memory_start_ready): Bool
   output feedback: VectorCommit(xlen, slots)
@@ -96,6 +97,7 @@ sync_circuit SuperscalarVectorMemoryFixture(xlen :: XLen, slots :: Pow2Int):
   dut.memory.reservation_valid <== Bool(#false)
   requested <== dut.memory.request.valid
   request_physical <== dut.request_physical
+  request_is_store <== dut.memory.request.bits.memory.access === CacheOperation.Store
   request_address <== dut.memory.request.bits.memory.address
   request_store <== dut.memory.request.bits.memory.data
   request_mask <== dut.memory.request.bits.memory.byte_mask
@@ -121,6 +123,7 @@ sync_circuit SuperscalarVectorMemoryFixture(xlen :: XLen, slots :: Pow2Int):
             access: RiscvGuestFaultAccess.Explicit
 
   split_requested <== dut.split.request.valid
+  split_address <== dut.split.request.bits.address
   split_store <== dut.split.request.bits.data
   feedback_valid <== dut.feedback.valid
   feedback <== dut.feedback.bits

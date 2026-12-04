@@ -16,8 +16,9 @@ import:
    The caller resolves/retries retained requests and owns split and response state. */
 sync_circuit VectorMemoryIssue(xlen :: XLen, slots :: Pow2Int):
   def Token = VectorToken(xlen, Bits(xlen.width), slots)
+  def Attempt = VectorMemoryAttempt(xlen, Bits(xlen.width), slots)
   interface issue(Decoupled(Token), ~role: consumer)
-  interface lookup(Valid(Token), ~role: producer)
+  interface lookup(Valid(Attempt), ~role: producer)
   interface durable(Valid(VectorCommit(xlen, slots)), ~role: producer)
   input(blocked, recover, retry, skip, release): Bool
   output(occupied, empty_after_release): Bool
@@ -27,7 +28,24 @@ sync_circuit VectorMemoryIssue(xlen :: XLen, slots :: Pow2Int):
   /* Certified retention and direct issue.
      A faultable beat cannot pass retained work or a caller-owned split. */
 
-  inst replay(VectorReplay(Token, slots))
+  /* Selects one address per route. Only the precise route can retire or truncate at WB. */
+  fun lookup_attempt(token :: VectorToken(xlen, Bits(xlen.width), slots), ~certified: certified :: Boolean) :~ VectorMemoryAttempt(xlen, Bits(xlen.width), slots):
+    VectorMemoryAttempt(xlen, Bits(xlen.width), slots):
+      address: if certified | token.physical_address | token.address
+      precertified: Bool(certified)
+      packed: token.packed
+      store: token.store
+      byte_mask: token.byte_mask
+      context: token.context
+      last: if certified | Bool(#false) | token.last
+      truncate_on_fault: if certified | Bool(#false) | token.truncate_on_fault
+      memory: token.memory
+      memory_width: token.memory_width
+      enabled: token.enabled
+      store_data: token.store_data
+      completion_tag: token.completion_tag
+
+  inst replay(VectorReplay(Attempt, slots))
   replay.blocked <== blocked
   replay.recover <== recover
   replay.retry <== retry
@@ -37,8 +55,8 @@ sync_circuit VectorMemoryIssue(xlen :: XLen, slots :: Pow2Int):
   empty_after_release <== replay.empty_after_release
   oldest_tag <== replay.oldest.completion_tag
   def Array(certified, faultable) = issue |> demux_flow(2, token => !token.precertified)
-  certified |> replay.request
-  def direct = faultable |> gate_flow(!replay.occupied & !recover & !blocked)
+  certified |> map_flow(token => lookup_attempt(token, ~certified: #true)) |> replay.request
+  def direct = faultable |> gate_flow(!replay.occupied & !recover & !blocked) |> map_flow(token => lookup_attempt(token, ~certified: #false))
 
 
   /* Lookup scheduling.
@@ -53,7 +71,7 @@ sync_circuit VectorMemoryIssue(xlen :: XLen, slots :: Pow2Int):
   /* Durable authorization.
      Report capture one cycle later, independently of lookup recovery or completion. */
 
-  (replay.captured |> valid_pipe(1) |> map_valid(token => VectorCommit(xlen, slots)):
+  (observe_transfer(certified) |> map_valid(token => VectorCommit(xlen, slots)):
     tag: token.completion_tag
     pc: token.context
     disposition: VectorDisposition.Authorized
@@ -61,6 +79,6 @@ sync_circuit VectorMemoryIssue(xlen :: XLen, slots :: Pow2Int):
     data: Bits(xlen.width)(0)
     cause: dont_care(ExceptionCause)
     fault_address: token.address
-  ) |> durable
+  ) |> valid_pipe(1) |> durable
 
 export VectorMemoryIssue
