@@ -265,8 +265,24 @@ required by cacheable data regions; zero-extend for wider tag comparisons.
 The window owns the classified-prefix count and indexes the next unclassified
 entry in FIFO order for the same tag lookup used by the head. The prefix stays in the
 request window until retirement. An ordinary request attaches to a covering
-line acquisition, observes a sufficient hit, or allocates an MSHR. A conflicting
-set, incompatible upgrade, or nonordinary request cannot be skipped. Each dirty
+MSHR without a tag read, observes a sufficient hit, or allocates an MSHR.
+A conflicting set, incompatible upgrade, or nonordinary request cannot be
+skipped by the prefix. A replayable
+head takes the service lookup first. If the already-classified head is waiting on a
+reserved set, the classifier can use that turn even when only background work is
+active.
+
+Independently of that prefix, enqueue nominates an ordinary demand if no
+older unfinished entry is in its set or is an ordering barrier. The oldest
+nominee may probe tags and state through the auxiliary bank port. A miss
+can allocate after foreground clients, leaving one MSHR free for ordered
+progress. Recheck set ownership, victim state and outstanding mutations
+before allocating. A rejected probe falls back to ordinary service; it
+cannot mark a descriptor classified, consume data, write bytes or issue an
+acknowledgement. The eager-writeback fixture pins the head's set and tests
+acquisition before its release, both with and without an intervening LR.
+
+Each dirty
 miss can start its writeback before the other is granted. Replay the ordered head against current permissions before consuming data or writing bytes: snoops
 can invalidate previously acquired lines. A descriptor attached to an
 acquisition sleeps until its set publishes or discards that acquisition;

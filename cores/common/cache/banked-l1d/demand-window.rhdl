@@ -43,6 +43,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def Descriptor = DemandDescriptor(address_width, Context)
   interface ingress(Decoupled(Request), ~role: consumer)
   interface egress(Irrevocable(Request), ~role: producer)
+  interface discover(Decoupled(Descriptor), ~role: producer)
   input (classifying, classified, lookup_in_flight): Bool
   input lookup_id: DemandIndex
   output issue_id: DemandIndex
@@ -139,6 +140,31 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   head_waiting <== waiting[head]
   issue_waiting <== waiting[issue_slot]
   def first :: DemandDescriptor(address_width, Context) = entries[head]
+  // Only the earliest live descriptor for a line needs an independent probe.
+  // Defer a second tag in an older demand's set to ordinary service, too:
+  // picking its victim early could evict the very line the head needs.
+  reg nominations(~init: Bits(DemandEntries)(0).as_vec(Bool))
+  def incoming_set = request.address.zext(math.max(address_width, offset_width + set_width))[offset_width..(offset_width + set_width)]
+  def older_conflicts = for List (i in 0..DemandEntries):
+    def e :: DemandDescriptor(address_width, Context) = entries[i]
+    def set = e.address.zext(math.max(address_width, offset_width + set_width))[offset_width..(offset_width + set_width)]
+    live[i] & !completed[i] & ((set === incoming_set) ||| !e.access.is_load_or_store() ||| (e.locality =/= RiscvMemoryLocality.Default))
+  def nominate = request.access.is_load_or_store() & (request.locality === RiscvMemoryLocality.Default) & occupancy.any() & !vec(older_conflicts).any()
+  def representative = circular_priority_onehot(nominations, head)
+  def rep = representative.index
+  def rep_offset = rep - head + mux(rep < head, DemandIndex(DemandEntries), DemandIndex(0))
+  discover.bits <== entries[rep]
+  // The head and the current classification result already have owners.
+  discover.valid <== representative.valid & (rep_offset > prefix) & !completed[rep]
+  for (i in 0..DemandEntries):
+    def id = DemandIndex(i)
+    when (enqueue & (tail === id)):
+      nominations[i] <== nominate
+    elsewhen ((representative.valid & (rep === id) & (!discover.valid ||| discover.ready)) ||| (classified & (next_class === id)) ||| (dequeue & (head === id))):
+      nominations[i] <== Bool(#false)
+  def rep_selected = for List (i in 0..DemandEntries): rep_offset === DemandIndex(i)
+  describe_interface_window_storage(DemandEntries, enqueue, dequeue.as_bits().zext(Count.width), occupancy, Bool(#false), rep_selected, ~name: "line-representative")
+  describe_interface_contract(observe_transfer(ingress), discover, "line-discovery", ~trace_model: interface_trace_window(~name: "line-representative"))
   def allocate = enqueue & writing
   def release = dequeue & has_operand(first.access)
 

@@ -44,9 +44,11 @@ Stores, store-conditionals and AMOs also reserve one of sixteen write-operand
 slots. Loads need no operand slot, so a full write pool alone does not block
 a load. Neither limit changes the one-request-per-cycle demand port.
 
-Same-line loads can share an acquisition. A younger store may acquire a
-distinct line early, but its byte mask, data, and acknowledgement stay in
-store order. A probe that revokes its ownership forces a fresh lookup.
+Same-line loads can share an acquisition. Even when the oldest store cannot
+replay, a younger ordinary demand in a different set can use a spare tag bank
+and MSHR to acquire its line. This moves permission, not data: a store's byte
+mask, data, and acknowledgement stay in store order. A probe that revokes its
+ownership forces a fresh lookup.
 The oldest unfinished ordinary load can return a resident hit before older
 ordinary store ACKs when their physical lines differ. It cannot pass an older
 unreturned load, a same-line store, or a nonordinary operation such as an

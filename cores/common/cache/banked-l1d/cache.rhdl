@@ -45,6 +45,11 @@ bundle L1DReadTag(address_width :: PosInt):
   prefetch: Bool
   prefetch_write: Bool
 
+/* Identifies an early demand acquisition; no store bytes or reply destination travel here. */
+bundle L1DLineProbe(line_width :: PosInt):
+  line: Bits(line_width)
+  store: Bool
+
 /* Captures hit, coherence, and victim metadata for the ordered resolution slot. */
 bundle L1DResolved(way_width :: PosInt):
   prefetch: Bool
@@ -446,8 +451,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   def maintenance_active = !maintenance.command.ready
   // Multi-MSHR service has independent issue and retirement positions. Entries
-  // retain the store operand slot through replay. The classifier examines the next demand,
-  // never searches younger queue entries for a convenient miss.
+  // retain the store operand slot through replay. The ordered classifier owns
+  // the prefix; independent line probes never advance it or retire a demand.
   wire dequeue_demand: Bool
   wire retire_head: Bool
   wire classified: Bool
@@ -463,7 +468,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def head_load = service_requests.egress.bits.access === CacheOperation.Load
   def leader_released = !miss_active ||| (miss_replied & head_load)
   def replay_head = miss_busy & leader_released & parked.any() & !service_requests.head_waiting & replayable_demand(service_requests.egress.bits)
-  def classifying = demand_busy & !miss_prefetch & miss_install & retained_request.access.is_load_or_store() & !replay_head
+  // A classified head can wait on a set reserved by background work alone.
+  // Use that idle turn for acquisition; only replay may write or ACK a store.
+  def behind_miss = demand_busy & !miss_prefetch & miss_install & retained_request.access.is_load_or_store()
+  def blocked_prefix = miss_busy & !miss_active & parked.any() & !service_requests.head_completed
+  def classifying = !replay_head & (behind_miss ||| blocked_prefix)
   def demand_in_lookup = read_tag.egress.valid & !read_tag.egress.bits.prefetch
   service_requests.classifying <== classifying
   // Prefetch keys are addresses, not indices into the demand window.
@@ -835,9 +844,19 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def head_read_turn = resolve_available
   def classify_turn = classifying & !misses.protect & !snoop_pending & !snoop_reading & !snoop_lookup_start & !writeback_complete & !reservation_valid
   def standard = !read_tag.egress.bits.prefetch & lookup_request.access.into(CacheOperation).is_load_or_store() & (lookup_request.locality === RiscvMemoryLocality.Default)
-  def covering = for List (i in 0..mshr_count):
-    misses.occupied[i] & (misses.targets[i].address === lookup_address.align_down(CacheLineBytes).zext(width)) & (!lookup_request.access.is_store() ||| misses.acquiring_unique[i])
-  def covered = vec(covering).any()
+  /* An installing owner covers another read, or a store if acquiring unique permission. */
+  fun covers_line(address :: Bits, store :: Bool) :~ Bool:
+    def line = address.zext(width).align_down(CacheLineBytes)
+    def owners = for List (i in 0..mshr_count):
+      misses.occupied[i] & misses.targets[i].install & (misses.targets[i].address === line) & (!store ||| misses.acquiring_unique[i])
+    vec(owners).any()
+  def covered = covers_line(lookup_address, lookup_request.access.is_store())
+  // A matching MSHR is already the tag proof. Attach the FIFO waiter without
+  // reading tags; it still sleeps until publication and rechecks at replay.
+  def next_access = next_request.access.into(CacheOperation)
+  def join_miss = classify_turn & !current_read & ordinary_endpoint.valid & next_access.is_load_or_store() & (
+    next_request.locality === RiscvMemoryLocality.Default
+  ) & covers_line(next_request.address, next_access.is_store())
   def independent = !reserved_set(lookup_set)
   def plain_load = !read_tag.egress.bits.prefetch & (lookup_request.access === CacheOperation.Load)
   def other_way_load = plain_load & lookup_hit_way.valid & lookup_state.is_valid() & (lookup_hit_way.index =/= clean_target.way)
@@ -885,8 +904,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
         way: lookup_allocation_way
         ordered: Bool(#false)
         install: Bool(#true)
-  classified <== held.fire()
-  service_requests.wait_for_acquisition <== covered ||| !can_park
+  classified <== held.fire() ||| join_miss
+  def wait_on_line = join_miss ||| covered ||| !can_park
+  service_requests.wait_for_acquisition <== wait_on_line
   def permitted_hit = lookup_hit_way.valid & mux(lookup_plain_store, lookup_state.is_unique(), lookup_state.is_valid())
   // An ordinary hit claims next-cycle capacity; a miss books no reply.
   // Stores retain their existing write/ACK admission at the ordered head.
@@ -950,7 +970,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def accept_resolution = resolution_slot.ingress.fire()
   retire_head <== replay_reply ||| (replay_result.fire() & !read_tag.egress.bits.prefetch) ||| forward_waiter
   describe_replay_waits(read_tag.egress, lookup, completed_paths[1], install_set, publish_line,
-                        classified ||| service_requests.skipped_completed, classified & (covered ||| !can_park), lookup_set, remove_parked,
+                        classified ||| service_requests.skipped_completed, classified & wait_on_line, mux(join_miss, next_request.address[offset_width..tag_start], lookup_set), remove_parked,
                         (replay_reply ||| replay_result.fire()) & parked.any() & standard & permitted_hit)
   when accept_resolution:
     assert(!pending_mutation_valid & !miss_active & !maintenance_active & !maintenance.command.fire(), "l1d_resolution_request_not_owned_by_slow_service")
@@ -988,28 +1008,68 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   wire replacing_clean: Bool
   wire candidate_command: L1DMissAllocation(width, ways)
   inst cleaner(L1DEagerWriteback(cache, width, tag_width))
+  def representative = service_requests.discover
+  def rep_address = representative.bits.address.zext(width)
+  def rep_set = rep_address[offset_width..tag_start]
+  // A reserved set needs ordinary arbitration when it wakes; don't pin the
+  // discovery port behind it. The demand descriptor itself is never dropped.
+  def free_rep_set = !reserved_set(rep_set)
+  def probes = representative |> filter_flow(_entry => free_rep_set) |> gate_flow(background_capacity) |> map_flow(entry => L1DLineProbe(retained_width - offset_width)):
+    line: entry.address[offset_width..retained_width]
+    store: entry.access === CacheOperation.Store
+  probes.ready <== scheduler.prefetch.ready
+  def inspect_line = probes.valid
+  def inspected = observe_transfer(probes) |> valid_pipe(1)
+  def early_address = (inspected.bits.line ++ Bits(offset_width)(0)).zext(width)
+  def early_set = early_address[offset_width..tag_start]
+  def early_tags = scheduler.prefetch_result.bits.tags
+  def early_valids = valid_lines[early_set]
+  def early_matches = for List (i in 0..ways):
+    early_valids[i] & (early_tags[i] === early_address[tag_start..(tag_start + tag_width)])
+  def early_way = plru_replacement_way(ways, early_valids, replacement_state[early_set])
+  def early_dirty = early_valids[early_way] & scheduler.prefetch_result.bits.unique_dirty.as_vec(Bool)[early_way]
+  def victim_known = !early_valids[early_way] ||| early_dirty ||| scheduler.prefetch_result.bits.clean.as_vec(Bool)[early_way]
+  // Never displace an in-flight access's way, or decide clean/dirty from a
+  // snapshot that races an authorized write. Failed probes fall back to replay.
+  def retained_barrier = (miss_active ||| resolved_valid) & (!retained_request.access.is_load_or_store() ||| (retained_request.locality =/= RiscvMemoryLocality.Default) ||| (retained_set === early_set))
+  def using_set = (first_read & (first_set === early_set)) ||| (read_tag.egress.valid & (lookup_set === early_set)) ||| (pipeline.request.valid & (spec_phys_set === early_set))
+  def early_safe = background_capacity & !reserved_set(early_set) & !retained_barrier & !using_set & stores.empty & !store_candidate.egress.valid & !pending_mutation_valid & !reservation_valid & !maintenance_active & !management_waiting & !chi.snoops.valid & !snoop_pending & !snoop_reading & !snoop.update.valid & !misses.protect & !install_line & !writeback_complete
+  def early = inspected |> filter_valid(_probe => scheduler.prefetch_result.valid & !vec(early_matches).any() & victim_known & early_safe) |> offer_decoupled() |> map_flow(probe => L1DMissAllocation(width, ways)):
+    victim:
+      L1DLineState(width):
+        address: (early_tags[early_way] ++ early_set ++ Bits(offset_width)(0)).zext(width)
+        state: mux(early_dirty, CHICacheState.UniqueDirty, CHICacheState.Invalid)
+    opcode: mux(probe.store, CHIReqOpcode.ReadUnique, CHIReqOpcode.ReadClean)
+    target:
+      L1DMissTarget(width, ways):
+        address: early_address
+        way: early_way
+        ordered: Bool(#false)
+        install: Bool(#true)
+  def early_miss = early |> trace_event("dcache/discover.acquire", ~fields: command):
+    address: command.target.address
   def background_admit = if prefetcher && line_allowed
   | block:
       wire ready: Bool
       def background = inject_interface(Decoupled(L1DMissAllocation(width, ways)), ~valid: candidate_valid, ~bits: candidate_command, ~ready: ready)
-      Array(head_acquisition, next_miss, background, cleaner.allocate) |> arbiter() |> misses.allocate
+      Array(head_acquisition, next_miss, early_miss, background, cleaner.allocate) |> arbiter() |> misses.allocate
       observe_transfer(background) |> trace_valid_event("dcache/prefetch.acquire", ~fields: miss):
         address: miss.target.address
         clean_victim: replacing_clean
       background.fire()
   | block:
-      Array(head_acquisition, next_miss, cleaner.allocate) |> arbiter() |> misses.allocate
+      Array(head_acquisition, next_miss, early_miss, cleaner.allocate) |> arbiter() |> misses.allocate
       Bool(#false)
   resolved_refill_accepted <== head_acquisition.fire() & !resolved_dirty_victim
   resolved_refill_opcode <== head_acquisition.bits.opcode
   def younger = next_miss.fire()
-  stat_count("dcache_miss", (head_acquisition.fire() & !resolved_prefetch) ||| younger)
+  stat_count("dcache_miss", (head_acquisition.fire() & !resolved_prefetch) ||| younger ||| early_miss.fire())
 
   def older_stores_clear = stores.empty ||| ((stores.count === Bits(index_width(5))(1)) & stores.drain.fire())
   // Do not look past a result that failed to advance the window this edge.
   // The tag pulse expires regardless, leaving the same cursor to retry.
   def can_issue_next = !current_read ||| consumed
-  def issue_turn = can_issue_next & !capture_first & !management_waiting & (head_read_turn ||| classify_turn) & older_stores_clear & !store_candidate.egress.valid
+  def issue_turn = !join_miss & can_issue_next & !capture_first & !management_waiting & (head_read_turn ||| classify_turn) & older_stores_clear & !store_candidate.egress.valid
   def demand_lookup = ordinary_requests |> map_flow(request => L1DLookup(xlen, Context, beat_bytes, retained_width)):
     request: request
     prefetch: Bool(#false)
@@ -1044,12 +1104,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   wire prediction_probe: Bool
   wire prediction_set: Bits(set_width)
   wire prediction_state: Bool
-  def choose_clean = cleaner.probe.valid & !prediction_probe
-  scheduler.prefetch.valid <== prediction_probe ||| cleaner.probe.valid
-  scheduler.prefetch.bits.set <== mux(choose_clean, cleaner.probe.bits, prediction_set)
-  scheduler.prefetch.bits.with_state <== choose_clean ||| prediction_state
-  cleaner.probe.ready <== scheduler.prefetch.ready & !prediction_probe
-  def probe_prediction = scheduler.prefetch.fire() & !choose_clean
+  def choose_clean = cleaner.probe.valid & !prediction_probe & !inspect_line
+  scheduler.prefetch.valid <== inspect_line ||| prediction_probe ||| cleaner.probe.valid
+  scheduler.prefetch.bits.set <== mux(inspect_line, rep_set, mux(choose_clean, cleaner.probe.bits, prediction_set))
+  scheduler.prefetch.bits.with_state <== inspect_line ||| choose_clean ||| prediction_state
+  cleaner.probe.ready <== scheduler.prefetch.ready & !inspect_line & !prediction_probe
+  def probe_prediction = scheduler.prefetch.fire() & !choose_clean & !inspect_line
   scheduler.prefetch_result |> filter_valid(_result => cleaner.awaiting_result) |> cleaner.result
   if prefetcher
   | block:
@@ -1059,7 +1119,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       def allocation = misses.allocate.bits
       def ordinary = mux(allocation.target.ordered,
                          !resolved_prefetch & (resolved_access === CacheOperation.Load),
-                         lookup_request.access === CacheOperation.Load)
+                         allocation.opcode === CHIReqOpcode.ReadClean)
       // Only admitted demands train here; a predictor's candidate has no such width guarantee.
       def miss_sample = observe_transfer(misses.allocate) |> filter_valid(a => (a.opcode =/= CHIReqOpcode.WriteCleanFull) & !background_admit & a.target.install & ordinary) |> map_valid(a):
         a.target.address[0..retained_width].zext(physical_width)[offset_width..physical_width]
@@ -1120,7 +1180,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           // Report the eligible tag return independently of this cycle's arbitration:
           // ordered IO consults drained before it can issue. Its offer can veto this
           // allocation and further probes without waiting for its own acceptance.
-          background_reservation <== scheduler.prefetch_result.valid & !cleaner.awaiting_result & !background_active & background_capacity & !reserved_set(set) & feedback_free & !resident & victim_available & physical.ordinary_memory & physical.permitted & line_allowed(inspected_address)
+          background_reservation <== scheduler.prefetch_result.valid & !inspected.valid & !cleaner.awaiting_result & !background_active & background_capacity & !reserved_set(set) & feedback_free & !resident & victim_available & physical.ordinary_memory & physical.permitted & line_allowed(inspected_address)
           candidate_valid <== background_reservation & allow_background & !maintenance_active & !management_waiting & !demand_set_busy & !snoop_set_busy & !store_race
           candidate_command <== L1DMissAllocation(width, ways):
             victim:
@@ -1539,6 +1599,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     valid_lines <== snooped_valid_lines.updated(retained_set, snooped_valid_lines[retained_set].updated(direct_way, Bool(#false)))
   elsewhen (younger & !younger_dirty):
     valid_lines <== snooped_valid_lines.updated(lookup_set, snooped_valid_lines[lookup_set].updated(lookup_allocation_way, Bool(#false)))
+  elsewhen (early_miss.fire() & !early_dirty):
+    valid_lines <== snooped_valid_lines.updated(early_set, snooped_valid_lines[early_set].updated(early_way, Bool(#false)))
   elsewhen (snoop_invalidates ||| background_publish):
     valid_lines <== snooped_valid_lines
   elsewhen install_line:

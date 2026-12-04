@@ -85,6 +85,85 @@ int main() {
       }
     };
 
+    // Park a store hit behind an ordered miss. Touch its sibling to start
+    // cleaning the store's set, then finish the ordered miss but not the clean.
+    reset = 1; tick_model(); reset = 0;
+    request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+    request(base+stride, load); refill(base+stride, 2, other); response(other[0]);
+    request(base+64, store, other[0], 0xffff, true, 1);
+    const auto leader = accept_request(base+64, 7);
+    request(base, store, other[1], 0xffff, true, 2);
+    request(base+stride, load); response(other[0]);
+    const auto cleaning = accept_request(base, 0x17);
+    for (unsigned i = 0; i < 4; ++i) refill_packet(leader, i, 2, other[i]);
+    response({}, 1);
+
+    // Only background work is left. The younger store can acquire ownership
+    // now, but cannot write its bytes or ACK ahead of the parked store.
+    request(base+128, store, other[2], 0xffff, true, 3);
+    for (unsigned i = 0; i < 32; ++i) {
+      eval(); CHECK(!core_out.presponse.pvalid);
+      if (chi_out.prequests.pvalid) break;
+      tick_model();
+    }
+    eval(); CHECK(chi_out.prequests.pvalid && "independent store must acquire before cleaner grant");
+    refill(base+128, 7, dirty);
+    for (unsigned i = 0; i < 8; ++i) {
+      eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid); tick_model();
+    }
+    offer_snoop(base+128, 0x52, 3); accept_snoop(); // SnpOnce: still UniqueClean.
+    until([] { return chi_out.prequester_uresponses.pvalid; });
+    CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x52);
+    CHECK(chi_out.prequester_uresponses.pbits.presp == 2 && !chi_out.prequest_udata.pvalid);
+    tick_model();
+    finish_clean(cleaning);
+    response({}, 2); response({}, 3);
+    request(base+128, load); response(other[2]);
+    request(base, load); response(other[1]);
+
+    // The head has not been classified: its set is already pinned by the
+    // cleaner. Four older store rows must not hide a distinct line. An
+    // intervening LR, however, must bar discovery until ordered service.
+    for (bool barrier : {false, true}) {
+      reset = 1; tick_model(); reset = 0;
+      request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+      request(base+stride, load); refill(base+stride, 2, other); response(other[0]);
+      hit(base+stride, load, other[0]);
+      const auto pinned = accept_request(base, 0x17);
+      for (unsigned i = 0; i < 4; ++i)
+        request(base+16*i, store, other[i], 0xffff, true, 0x20+i);
+      if (barrier) request(base+64, lr, {}, 0xff, false, 0x28);
+      request(base+128, store, other[2], 0xffff, true, 0x30);
+      request(base+144, store, other[3], 0xffff, true, 0x31);
+      if (!barrier) {
+        for (unsigned n = 0; n < 32; ++n) {
+          eval(); CHECK(!core_out.presponse.pvalid);
+          if (chi_out.prequests.pvalid) break;
+          tick_model();
+        }
+        eval(); CHECK(chi_out.prequests.pvalid && "disjoint store miss hidden by unclassified rows");
+        refill(base+128, 7, dirty);
+        offer_snoop(base+128, 0x53, 3); accept_snoop();
+        until([] { return chi_out.prequester_uresponses.pvalid; });
+        CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x53);
+        CHECK(chi_out.prequester_uresponses.pbits.presp == 2); // UniqueClean.
+        tick_model();
+      }
+      for (unsigned n = 0; n < 16; ++n) {
+        eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid); tick_model();
+      }
+      finish_clean(pinned);
+      for (unsigned i = 0; i < 4; ++i) response({}, 0x20+i);
+      if (barrier) {
+        refill(base+64, 7, dirty);
+        response(Row{{dirty[0].words[0], dirty[0].words[1], 0, 0}}, 0x28);
+        refill(base+128, 7, dirty);
+      }
+      response({}, 0x30); response({}, 0x31);
+      request(base+128, load); response(other[2]);
+      request(base+144, load); response(other[3]);
+    }
+
     // The second set becomes eligible only while the first clean is stalled.
     for (bool retouch : {false, true}) {
       reset = 1; tick_model(); reset = 0;

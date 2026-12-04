@@ -190,9 +190,15 @@ void check_prefetch_probe_filters(const Line &a, const Line &b) {
 
 void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
   constexpr unsigned trigger = 0x1d00, first = 0x11c0, next = 0x12c0, dst = 0x1040;
-  request(trigger, load); refill(trigger, 2, a); response(a[0]);
+  request(trigger, load);
+  const auto trigger_txn = accept_request(trigger, 2);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(trigger_txn, i, 2, a[i]); // UniqueClean: the LR below hits.
+  response(a[0]);
   // Fill the reply FIFO and keep an unrelated head ahead of both waiters.
   for (unsigned i = 0; i < 4; ++i) request(trigger, load, {}, 0xffff, true, i);
+  // Hold discovery until the one-shot prefetch owns the line. This case
+  // tests first use by an already-queued waiter, not demand acquisition.
+  request(trigger, lr, {}, 0xff, false, 0xcf);
   if (row_bypass) request(dst, store, a[0], 0xffff, true, 0xd0);
   request(first+16, load, {}, 0xffff, true, 0xd1);
   request(first+32, load, {}, 0xffff, true, 0xd2);
@@ -204,6 +210,7 @@ void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
   CHECK(samples(TrainSite, "line") == std::vector<std::uint64_t>{trigger/64});
   CHECK(samples(AcquireSite, "address") == std::vector<std::uint64_t>{first});
   for (unsigned i = 0; i < 4; ++i) response(a[0], i);
+  response(Row{{a[0].words[0], a[0].words[1], 0, 0}}, 0xcf);
   // No new demand. Both queued loads use the line, but train it only once,
   // even though the receiver is still holding the first reply.
   const auto store_txn = row_bypass ? accept_request(dst, 7) : 0;
@@ -728,16 +735,25 @@ void check_miss_barrier(const Line &a, const Line &b, bool reservation_barrier) 
   const auto ta = accept_request(base, 2);
   request(middle, reservation_barrier ? lr : load, {}, reservation_barrier ? 0xff : 0xffff, !reservation_barrier, 2);
   request(last + 32, load, {}, 0xffff, true, 3);
-  // Neither LR nor a distinct tag in A's set may be skipped to reach C.
+  // An LR is a barrier; with only one spare MSHR, discovery cannot take
+  // the last slot while the middle demand waits for A's set either.
   for (unsigned i = 0; i < 12; ++i) {
     eval(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid);
     tick_model();
   }
   for (unsigned i = 0; i < 4; ++i) refill_packet(ta, i, 1, a[i]);
   response(a[0], 1);
+  until([] { return chi_out.prequests.pvalid; });
+  const bool last_first = chi_out.prequests.pbits.paddress == last;
+  if (last_first) {
+    CHECK(!reservation_barrier);
+    refill(last, 2, a);
+    eval(); CHECK(!core_out.presponse.pvalid);
+  }
   refill(middle, reservation_barrier ? 7 : 2, b);
   response(reservation_barrier ? Row{{b[0].words[0], b[0].words[1], 0, 0}} : b[0], 2);
-  refill(last, 2, a); response(a[2], 3);
+  if (!last_first) refill(last, 2, a);
+  response(a[2], 3);
 }
 
 void check_store_miss_admission(Line a, Line b, bool invalidate) {
