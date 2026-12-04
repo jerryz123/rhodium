@@ -55,22 +55,27 @@ sync_circuit SuperscalarIssueWindow(xlen :: XLen = XLen.X64, ~group_width: group
     count <== Bits(4)(0)
   otherwise:
     count <== remaining + added
-    for (index in 0..8):
-      def position = Bits(4)(index)
-      def append = ingress.fire() & (position >= remaining) & (position < (remaining + added))
-      def incoming = position - remaining
-      when append:
-        entries[index] <== ingress.bits.entries[incoming[0..index_width(group_width)]]
-      elsewhen ((consume =/= Bits(2)(0)) & (position < remaining)):
-        // Only a consumed prefix can move a survivor. Wire the reachable
-        // neighbors at elaboration; no tail row ever wraps to the head.
-        def reach = math.min(group_width, 7 - index)
-        if reach > 0
-        | block:
-            def first = entries[index + 1]
-            def others = for List (distance in 2 .. (reach + 1)): [distance, entries[index + distance]]
-            entries[index] <== (if reach == 1 | first | mux_lookup(consume, ~default: first, others))
-        | #void
+
+
+  /* An occupied row holds unless the oldest lane issues. Empty rows may
+     prewrite; only an accepted append extends the live prefix, and clear empties it. */
+
+  for (index in 0..8):
+    def position = Bits(4)(index)
+    def write_row = admitted[0] ||| (position >= count)
+    def packet_lane = (position - remaining)[0..index_width(group_width)]
+    // Unused rows can address the unused fourth encoding of a three-lane packet.
+    def lanes = for List (lane in 1..group_width): [lane, ingress.bits.entries[lane]]
+    def incoming = mux_lookup(packet_lane, ~default: ingress.bits.entries[0], lanes)
+    def reach = math.min(group_width, 7 - index)
+
+    when write_row:
+      if reach == 0
+      | entries[index] <== incoming
+      | block:
+          def others = for List (distance in 2 .. (reach + 1)): [distance, entries[index + distance]]
+          def shifted = if reach == 1 | entries[index + 1] | mux_lookup(consume, ~default: entries[index + 1], others)
+          entries[index] <== mux(position < remaining, shifted, incoming)
 
   assert(count <= Bits(4)(8), "superscalar_instruction_capacity")
   assert(consume <= head.count, "superscalar_issue_prefix")

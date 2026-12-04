@@ -328,7 +328,10 @@ form an oldest-first prefix. Keep the encoded issue count off ingress ready.
 On consume, a surviving window entry moves at most `group_width` rows toward
 the head. Wire only the in-bounds neighbors for each destination. Appends
 start at the remaining count, clear discards the old owners, and zero consume
-holds every survivor. The oldest entries remain directly wired to decode.
+holds every occupied row. Empty rows may prewrite even under backpressure or
+on clear: only the count update on a transfer admits those payloads. Keep the
+exact issue distance and packet lane on the data mux, not the row enable.
+The oldest entries remain directly wired to decode.
 
 At the assembler input, shared `FetchBlockFault` from `cores/common/fetch/fault.rhdl` reports the exact failed
 block VA. At packet formation the assembler asserts that it matches the
@@ -1859,8 +1862,9 @@ and source selectors independently of register data. Pair these fixtures with th
 when changing admission or WB routing.
 
 The issue-window fixtures check two-entry RV32 and two/three-entry compact RV64 with and without H.
-They fill all eight entries, retain mixed normal/fault owners under backpressure,
-consume every supported prefix length while appending, and clear live offers. An independent
+They fill all eight entries, vary unaccepted payloads under backpressure,
+consume every supported prefix length while appending, and collide clear with
+a simultaneous issue prefix and packet offer. An independent
 queue checks raw/canonical encodings, exact PC/successor and fault addresses,
 guest provenance, sign-extended predicted targets, and direction/RAS checkpoints.
 Distinct saved rows and histories check PC-derived training indices through

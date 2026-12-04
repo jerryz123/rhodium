@@ -62,13 +62,13 @@ void issue_prefix(unsigned count) {
   for (unsigned lane = 0; lane < group_width; ++lane) admitted[lane] = lane < count;
 }
 
-void cycle(unsigned remove, unsigned append, bool clear = false) {
+void cycle(unsigned remove, unsigned append, bool clear = false, unsigned offer_offset = 0) {
   issue_prefix(remove);
   clear_in.pvalid = clear;
   ingress_in.pvalid = append != 0;
   ingress_in.pbits.pcount = append ? append : 1;
   for (unsigned lane = 0; lane < group_width; ++lane)
-    ingress_in.pbits.pentries[lane] = token(sequence + lane);
+    ingress_in.pbits.pentries[lane] = token(sequence + offer_offset + lane);
   eval();
   CHECK(available == 8 - expected.size());
   CHECK(head.pcount == std::min<std::size_t>(group_width, expected.size()));
@@ -134,6 +134,28 @@ int main() {
     CHECK(expected.size() == 8);
     for (unsigned remove = 1; remove <= group_width; ++remove) cycle(remove, group_width);
     while (!expected.empty()) cycle(std::min<std::size_t>(group_width, expected.size()), 0);
+
+    // Seven live rows leave a writable tail, but not enough room to accept a
+    // packet. Change both the length and payload of the stalled offer.
+    cycle(0, 7 % group_width);
+    while (expected.size() < 7) cycle(0, group_width);
+    for (unsigned i = 0; i < 6; ++i) {
+      cycle(0, 1 + i % group_width, false, 1000 + 17 * i);
+      CHECK(expected.size() == 7);
+    }
+    cycle(group_width - 1, group_width, false, 2000);
+    CHECK(expected.size() == 8);
+    while (!expected.empty()) cycle(1, 0);
+
+    // A pop and push could both proceed here without clear. Flush wins, and
+    // neither the old suffix nor the coincident offer may reach the next group.
+    cycle(0, group_width);
+    cycle(0, group_width);
+    cycle(group_width, group_width, true, 3000);
+    cycle(0, 0, false, 4000);
+    cycle(0, group_width, false, 5000);
+    while (!expected.empty()) cycle(1, 0);
+
     // Exercise every legal survivor distance and append length at every
     // occupancy. Draining exposes ordering mistakes even at the last row.
     for (unsigned occupancy = 0; occupancy <= 8; ++occupancy)
