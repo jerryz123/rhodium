@@ -26,10 +26,11 @@ Their writeback engines share one victim reader and one outgoing CHI data port;
 refills can finish out of order.
 
 Eligible ordinary demands look up the cache before allocating a replay entry.
-A resident load can return even when all 24 replay entries are occupied by
-older disjoint stores and already-returned loads. A miss, denied probe or
-blocked hit goes into the ordered window; if it is full, the lookup register
-holds the accepted request until space is available.
+A fresh hit can return without taking a replay entry. A miss, denied probe
+or blocked hit goes into the 24-entry ordered window; if it is full, the lookup
+register holds the accepted request until space is available. When a queued
+load bypasses older disjoint stores, its descriptor becomes available for a
+new request on the cycle after its reply enters the response FIFO.
 
 For arbitration before the demand port, `cached_load_blocked` and
 `cached_store_blocked` report whether an ordinary, default-locality request

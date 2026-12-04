@@ -1297,13 +1297,14 @@ void check_lookup_before_full_window(const Line& a, const Line& b) {
   const auto owner = accept_request(base, 7);
   request(base + 16, store, b[1], 0xffff, true, 0xd1);
 
-  // Deny fresh probes. The remaining slots must fill behind the same-line store
-  // waiter; none can reclaim its FIFO position until the store retires.
+  // Deny fresh probes. Fill the window with genuinely outstanding loads
+  // behind a store whose ownership DAT will remain withheld.
   pipeline_lookup_in.pbits.paddress = src;
   pipeline_lookup_in.pbits.paccess = load;
   pipeline_lookup_in.pvalid = 1;
   for (unsigned i = 0; i < replay_slots-1; ++i)
     request(src + 16*(i%4), load, {}, 0xffff, true, i);
+  eval(); CHECK(cached_store_blocked);
   pipeline_lookup_in.pvalid = 0;
   // Withhold store ownership throughout. Stream eight queued hits, then
   // drop ready mid-burst and check every remaining context and payload.
@@ -1317,33 +1318,26 @@ void check_lookup_before_full_window(const Line& a, const Line& b) {
     tick_model();
   }
   core_in.presponse.pready = 0;
-  for (unsigned i = 8; i < replay_slots-1; ++i) response(a[i%4], i);
-  auto& req = core_in.prequest;
-  req.pbits.paccess = store; req.pvalid = virtual_lookup_in.pvalid = 1;
-  virtual_lookup_in.pbits = req.pbits.paddress;
-  eval(); CHECK(!core_out.prequest.pready);
-  req.pvalid = virtual_lookup_in.pvalid = 0;
-
-  // With DAT still withheld and the window full, resident hits can transfer
-  // repeatedly. response() stalls each reply and checks its data and identity.
-  for (unsigned i = 0; i < 5; ++i) {
-    eval(); CHECK(!cached_load_blocked && cached_store_blocked);
+  // Keep the old head pinned and the response sink blocked. New descriptors
+  // occupy slots just freed by the interior hits; older loads retain priority.
+  pipeline_lookup_in.pvalid = 1;
+  request(base + 32, store, b[2], 0xffff, true, 0xd2);
+  for (unsigned i = 0; i < 7; ++i)
     request(src + 16*(i%4), load, {}, 0xffff, true, 0x80+i);
-    response(a[i%4], 0x80+i);
-  }
-  // A miss at the same admission point has no slot to spill into yet.
-  // Retain it without accepting another request or issuing spurious replies.
+  pipeline_lookup_in.pvalid = 0;
+  for (unsigned i = 8; i < replay_slots-1; ++i) response(a[i%4], i);
+  for (unsigned i = 0; i < 7; ++i) response(a[i%4], 0x80+i);
+  // A same-line read must wait for all three stores, and the later cold
+  // load must not pass that read even if it acquires its line independently.
+  request(base + 32, load, {}, 0xffff, true, 0xdf);
   request(cold, load, {}, 0xffff, true, 0xe0);
-  req.pvalid = virtual_lookup_in.pvalid = 1;
-  virtual_lookup_in.pbits = req.pbits.paddress;
   for (unsigned i = 0; i < 8; ++i) {
-    eval(); CHECK(cached_load_blocked && cached_store_blocked);
-    CHECK(!core_out.prequest.pready && !core_out.presponse.pvalid);
+    eval(); CHECK(!core_out.presponse.pvalid);
     tick_model();
   }
-  req.pvalid = virtual_lookup_in.pvalid = 0;
   for (unsigned i = 0; i < 4; ++i) refill_packet(owner, i, 2, b[i]);
-  response({}, 0xd0); response({}, 0xd1);
+  response({}, 0xd0); response({}, 0xd1); response({}, 0xd2);
+  response(b[2], 0xdf);
   refill(cold, 2, a); response(a[0], 0xe0);
   until([] { return core_out.pdrained; });
   eval(); CHECK(!core_out.presponse.pvalid);

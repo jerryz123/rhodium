@@ -416,6 +416,7 @@ cache-snoop-gather	cores-cache	cores/common/cache/tests/rsim/emit-wide-l1d.rhm	g
 cache-eager-writeback	cores-cache	cores/common/cache/tests/rsim/emit-eager-l1d.rhm	program	cores/common/cache/tests/rsim/eager-writeback.cpp	target	rheg/runtime/rheg.cc
 cache-banked-l1d	cores-cache	cores/common/cache/tests/rsim/emit-banked-l1d.rhm	program	cores/common/cache/tests/rsim/banked-l1d.cpp	target	rheg/runtime/rheg.cc
 cache-banked-l1d-rv32	cores-cache	cores/common/cache/tests/rsim/emit-banked-l1d.rhm	rv32	cores/common/cache/tests/rsim/banked-l1d-rv32.cpp
+cache-demand-window	cores-cache	cores/common/cache/tests/rsim/emit-demand-window.rhm	program	cores/common/cache/tests/rsim/demand-window.cpp
 cache-mlop	cores-cache	cores/common/cache/tests/rsim/emit-mlop.rhm	standalone	cores/common/cache/tests/rsim/mlop.cpp
 cache-mlop-acquisition	cores-cache	cores/common/cache/tests/rsim/emit-mlop.rhm	integrated	cores/common/cache/tests/rsim/mlop-acquisition.cpp	target	rheg/runtime/rheg.cc
 cache-banked-l1d-states	cores-cache	cores/common/cache/tests/rsim/emit-banked-l1d.rhm	state_arrays	cores/common/cache/tests/rsim/banked-l1d-states.cpp

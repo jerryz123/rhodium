@@ -249,16 +249,16 @@ or an accepted snoop to the unpublished line discards it. Never block a victim
 probe on the staged line's CompAck. Only clean acquisitions with their demand
 still in the ordered window can discard a line this way.
 
-[`demand-window.rhdl`](demand-window.rhdl) holds descriptors in a circular
-FIFO. Slot IDs wrap at 24, not at the limit of their five-bit encoding.
-The classified prefix and bypass trace offset are counts relative to the
-retirement head; the replay ancestry ring wraps at the same boundary.
-The issue port indexes relative to the retirement head, while speculative
-set checks examine the live physical slots without rotating the array. Write
-operands occupy a second ring: allocate on accepted Store/SC/AMO, release
+[`demand-window.rhdl`](demand-window.rhdl) holds descriptors in 24 fixed slots.
+A packed list of five-bit slot IDs gives their acceptance order. A normal head
+transfer and an interior load reply may release distinct slots on one edge;
+compact only their IDs, then append any newly accepted ID. Reuse is from the
+registered free mask, not that edge's releases. Shrink the classified prefix
+only for removals within it, including a descriptor classified on that edge.
+Bank lookups, deferred misses and trace ownership use physical IDs. Write
+operands occupy a separate FIFO: allocate on accepted Store/SC/AMO, release
 only when that descriptor leaves the head. Classification alone releases
-neither resource. Both use registered capacity; a full ring cannot borrow
-space from a simultaneous retirement. Check the full physical byte address
+neither resource. Both use registered capacity. Check the full physical byte address
 before admitting a demand. Window ports and descriptors carry only the width
 required by cacheable data regions; zero-extend for wider tag comparisons.
 
@@ -325,15 +325,17 @@ interpreting it. While a probe is in flight, select its successor independently
 of the returning slot. Grant the successor only if the older hit enqueues its
 reply on this edge and space remains for the next result. A miss, lost
 permission, or blocked reply cannot advance the stream. Only enqueueing a
-response marks the returning descriptor complete. The classifier skips it so
-younger misses can still acquire a slot; the head reclaims it without producing
-another reply. No row data is stored in the window. A bypass miss stays on the
+response releases the returning descriptor. The response FIFO owns its data,
+context and ancestry from then on. No row data is stored in the window. A bypass miss stays on the
 ordinary classification/replay path.
 
+Run `cache-demand-window` for simultaneous head retirement, interior-load
+release, enqueue, and classification at the removal boundary.
 The `cache-banked-l1d` fixture holds A and B outstanding while counting C's tag reads, then frees either slot and checks one fresh read and correct slot reuse. It checks
 ordered data and contexts under backpressure. It also fills the replay window
-behind a held store, verifies repeated fresh hits without freeing a slot,
-and checks that a fresh miss waits for space and produces exactly one reply.
+behind a held store, recycles interior slots while the reply sink is stalled,
+and checks that younger loads neither pass an older load nor read a same-line
+store's old bytes.
 For stores it also snoops B
 before mutation, invalidates it, and checks masked writes after reacquisition.
 The two-dirty-victim case retries B, grants it first, and checks

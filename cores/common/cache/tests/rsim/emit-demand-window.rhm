@@ -1,0 +1,8 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("riscv/isa/xlen.rhm").XLen
+  "../../banked-l1d/demand-window.rhdl".L1DDemandWindow
+
+def program = elaborate(L1DDemandWindow(XLen.X64, Bits(8), 16, 32, 6, 6))
+export program

@@ -34,19 +34,20 @@ bundle WriteOperand(beat_bytes :: Pow2Int):
   byte_mask: Bits(beat_bytes)
   atomic: RiscvAtomicOperation
 
-/* A head-relative issue port can classify younger descriptors without freeing
-   either ring. Only removal of the ordered head releases its operand slot. */
+/* Holds descriptors at stable physical IDs in acceptance order. Classification
+   changes no ownership; a returned load or ordered head can release a slot. */
 sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Pow2Int,
                              address_width :: PosInt, offset_width :: PosInt, set_width :: PosInt):
   def Request = AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, address_width)
   def raw = beat_bytes > xlen.width / 8
   def Descriptor = DemandDescriptor(address_width, Context)
   interface ingress(Decoupled(Request), ~role: consumer)
-  interface egress(Irrevocable(Request), ~role: producer)
+  interface egress(Decoupled(Request), ~role: producer)
   interface discover(Decoupled(Descriptor), ~role: producer)
+  interface issue(Valid(DemandIndex), ~role: producer)
+  interface row_candidate(Valid(DemandIndex), ~role: producer)
   input (classifying, classified, lookup_in_flight): Bool
   input lookup_id: DemandIndex
-  output issue_id: DemandIndex
   output lookup_request: Request
   output lookup_current: Bool
   input (no_mshr, defer_miss): Bool
@@ -57,13 +58,12 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def Count = Bits(index_width(DemandEntries + 1))
   output count: Count
   output (classified_count, issue_offset): Count
-  output retired_classified: Bool
-  output skipped_completed: Bool
+  output classification_id: DemandIndex
+  output releases: Vec(DemandEntries, Bool)
   input wait_for_acquisition: Bool
   interface wake(Valid(Bits(set_width)), ~role: consumer)
   output (head_waiting, issue_waiting): Bool
-  output (bypass_valid, bypass_at_head, head_completed): Bool
-  output (bypass_id, bypass_offset): DemandIndex
+  output bypass_at_head: Bool
   output bypass_load: Descriptor
   interface bypass_return(Valid(DemandIndex), ~role: consumer)
   output returned_load: Descriptor
@@ -73,12 +73,14 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   output (only_stores, incoming_disjoint): Bool
   output (read_room, write_room): Bool
 
-  reg head(~init: DemandIndex(0))
-  reg tail(~init: DemandIndex(0))
+  // Only narrow IDs shift when an interior load leaves. SRAM results always
+  // name a physical slot, never an age position that can move under them.
+  reg order(Vec(DemandEntries, DemandIndex))
   reg occupancy(~init: Count(0))
   reg entries(Vec(DemandEntries, Descriptor))
   reg live(~init: Bits(DemandEntries)(0).as_vec(Bool))
-  reg completed(~init: Bits(DemandEntries)(0).as_vec(Bool))
+  def head = order[0]
+  def free_slot = priority_encoder_oh((!live.as_bits()).as_vec(Bool)).index
   def Operand = WriteOperand(beat_bytes)
   mem operands(WriteEntries, Operand)
   def WriteCount = Bits(index_width(WriteEntries + 1))
@@ -101,42 +103,58 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   // Classification advances issue without retiring an entry or its operand.
   // Replay starts at the head; an in-flight lookup accounts for one position.
   reg prefix(~init: Count(0))
-  def removing = dequeue & prefix.any()
-  // head + prefix can reach 47; retain the carry before folding at 24.
-  def sum = head +& prefix
-  def limit = Bits(DemandIndex.width + 1)(DemandEntries)
-  def next_class = mux(sum >= limit, sum - limit, sum)[0..DemandIndex.width]
-  // A bypassed load needs no bank classification. Count it in the prefix
-  // unless it is being removed directly from an empty prefix on this edge.
-  def skip = classifying & (prefix < occupancy) & completed[next_class] & !(dequeue & !prefix.any())
-  skipped_completed <== skip
-  def advancing = classified ||| skip
-  when (advancing ^ removing):
-    prefix <== mux(advancing, prefix + Count(1), prefix - Count(1))
-  def first_issue = mux(classifying, next_class, head)
-  def current = !completed[lookup_id] & (lookup_id === first_issue)
+  def returning = bypass_return.bits
+  def reclaim = bypass_complete
+  def removed = for List (i in 0..DemandEntries):
+    def id = DemandIndex(i)
+    (dequeue & (head === id)) ||| (reclaim & (returning === id))
+  releases <== vec(removed)
+  def ranks = for List (i in 0..DemandEntries):
+    (Count(i) < occupancy) & (order[i] === returning)
+  def returned_rank = priority_encoder_oh(vec(ranks)).index
+  def next_class = order[prefix]
+  classification_id <== next_class
+  def extended = prefix + classified.as_bits().zext(Count.width)
+  def head_drop = dequeue.as_bits().zext(Count.width)
+  def survivors = occupancy - head_drop - reclaim.as_bits().zext(Count.width)
+  def remove_first = dequeue & extended.any()
+  def remove_row = reclaim & (returned_rank < extended)
+  prefix <== extended - remove_first.as_bits().zext(Count.width) - remove_row.as_bits().zext(Count.width)
+  assert(!(dequeue & reclaim & (head === returning)), "l1d_descriptor_released_once")
+  assert(!reclaim ||| (bypass_return.valid & live[returning]), "l1d_reclaim_live_return")
+  for (i in 0..DemandEntries):
+    def rank = Count(i)
+    def after_head = rank + head_drop
+    def shifted = reclaim & (after_head >= returned_rank)
+    def one = order[math.min(i + 1, DemandEntries - 1)]
+    def two = order[math.min(i + 2, DemandEntries - 1)]
+    when (enqueue & (rank === survivors)): order[i] <== free_slot
+    elsewhen (dequeue & shifted): order[i] <== two
+    elsewhen (dequeue ||| shifted): order[i] <== one
+  def first_rank = mux(classifying, prefix, Count(0))
+  def current = (first_rank < occupancy) & (lookup_id === order[first_rank])
   lookup_current <== current
   def cursor = mux(classifying, prefix, Count(0)) + (lookup_in_flight & current).as_bits().zext(Count.width)
   classified_count <== prefix
-  retired_classified <== removing
   issue_offset <== cursor
   assert(prefix <= occupancy, "l1d_classified_prefix_within_window")
   // The queue, not a reusable MSHR number, owns each waiter. Distinct live
   // acquisitions reserve distinct sets, so completion wakes by set even on
   // discard. A woken descriptor still rechecks tag and permission at replay.
   reg waiting(~init: Bits(DemandEntries)(0).as_vec(Bool))
-  def issue_slot = mux(lookup_in_flight & current, wrap_increment(first_issue, DemandEntries), first_issue)
-  issue_id <== issue_slot
+  def issue_slot = order[cursor]
+  issue.valid <== cursor < occupancy
+  issue.bits <== issue_slot
   // Classification stops at the first unallocated distinct miss. Older
   // prefix replays can still issue; a freed slot only authorizes a fresh read.
   reg sleeping(~init: Bool(#false))
   reg sleeper(DemandIndex)
-  when defer_miss:
+  when (defer_miss & !releases[lookup_id]):
     sleeping <== Bool(#true)
     sleeper <== lookup_id
-  elsewhen (!no_mshr ||| (dequeue & (head === sleeper))):
+  elsewhen (!no_mshr ||| releases[sleeper]):
     sleeping <== Bool(#false)
-  issue_asleep <== completed[issue_slot] ||| (sleeping & no_mshr & (sleeper === issue_slot))
+  issue_asleep <== sleeping & no_mshr & (sleeper === issue_slot)
   head_waiting <== waiting[head]
   issue_waiting <== waiting[issue_slot]
   def first :: DemandDescriptor(address_width, Context) = entries[head]
@@ -148,65 +166,54 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def older_conflicts = for List (i in 0..DemandEntries):
     def e :: DemandDescriptor(address_width, Context) = entries[i]
     def set = e.address.zext(math.max(address_width, offset_width + set_width))[offset_width..(offset_width + set_width)]
-    live[i] & !completed[i] & ((set === incoming_set) ||| !e.access.is_load_or_store() ||| (e.locality =/= RiscvMemoryLocality.Default))
+    live[i] & ((set === incoming_set) ||| !e.access.is_load_or_store() ||| (e.locality =/= RiscvMemoryLocality.Default))
   def nominate = request.access.is_load_or_store() & (request.locality === RiscvMemoryLocality.Default) & occupancy.any() & !vec(older_conflicts).any()
-  def representative = circular_priority_onehot(nominations, head)
-  def rep = representative.index
-  def rep_offset = rep - head + mux(rep < head, DemandIndex(DemandEntries), DemandIndex(0))
+  def nominated = for List (i in 0..DemandEntries): (Count(i) < occupancy) & nominations[order[i]]
+  def representative = priority_encoder_oh(vec(nominated))
+  def rep_offset = representative.index
+  def rep = order[rep_offset]
   discover.bits <== entries[rep]
   // The head and the current classification result already have owners.
-  discover.valid <== representative.valid & (rep_offset > prefix) & !completed[rep]
+  discover.valid <== representative.valid & (rep_offset > prefix)
   for (i in 0..DemandEntries):
     def id = DemandIndex(i)
-    when (enqueue & (tail === id)):
+    when (enqueue & (free_slot === id)):
       nominations[i] <== nominate
-    elsewhen ((representative.valid & (rep === id) & (!discover.valid ||| discover.ready)) ||| (classified & (next_class === id)) ||| (dequeue & (head === id))):
+    elsewhen ((representative.valid & (rep === id) & (!discover.valid ||| discover.ready)) ||| (classified & (next_class === id)) ||| releases[i]):
       nominations[i] <== Bool(#false)
-  def rep_selected = for List (i in 0..DemandEntries): rep_offset === DemandIndex(i)
-  describe_interface_window_storage(DemandEntries, enqueue, dequeue.as_bits().zext(Count.width), occupancy, Bool(#false), rep_selected, ~name: "line-representative")
-  describe_interface_contract(observe_transfer(ingress), discover, "line-discovery", ~trace_model: interface_trace_window(~name: "line-representative"))
   def allocate = enqueue & writing
   def release = dequeue & has_operand(first.access)
 
   // Stop at the first unfinished operation other than an ordinary store.
-  // The older slots are the circular half-open interval [head, slot).
+  // Older slots are exactly the IDs preceding the selected rank.
   def ordinary_stores = for List (i in 0..DemandEntries):
     (entries[i].locality === RiscvMemoryLocality.Default) & (entries[i].access === CacheOperation.Store)
-  def unfinished = (live.as_bits() & !completed.as_bits() & !vec(ordinary_stores).as_bits()).as_vec(Bool)
+  def unfinished = (live.as_bits() & !vec(ordinary_stores).as_bits()).as_vec(Bool)
   only_stores <== !unfinished.as_bits().any()
   def incoming_alias = for List (i in 0..DemandEntries):
     live[i] & ordinary_stores[i] & (entries[i].address[offset_width..address_width] === incoming_line)
   incoming_disjoint <== only_stores & !vec(incoming_alias).any()
   // The outstanding probe was oldest at grant; no new request can insert
   // ahead of it. Look past that ID for issue, never for completion.
-  def returning = bypass_return.bits
   returned_load <== entries[returning]
-  returned_live <== live[returning] & !completed[returning]
+  returned_live <== live[returning]
   returned_at_head <== returning === head
   def candidates = for List (i in 0..DemandEntries):
-    unfinished[i] & !(bypass_return.valid & (returning === DemandIndex(i)))
-  def choice :: CircularPriorityChoice(DemandEntries, DemandIndex.width) = circular_priority_onehot(vec(candidates), head)
-  def slot = choice.index
-  def wrapped = slot < head
+    def id = order[i]
+    (Count(i) < occupancy) & unfinished[id] & !(bypass_return.valid & (returning === id))
+  def choice = priority_encoder_oh(vec(candidates))
+  def slot = order[choice.index]
   def load :: DemandDescriptor(address_width, Context) = entries[slot]
+  def store_matches = vec(for List (i in 0..DemandEntries): ordinary_stores[i] & (entries[i].address[offset_width..address_width] === load.address[offset_width..address_width]))
   def aliases = for List (i in 0..DemandEntries):
-    def after_head = DemandIndex(i) >= head
-    def before_load = DemandIndex(i) < slot
-    def older = mux(wrapped, after_head ||| before_load, after_head & before_load)
-    live[i] & older & ordinary_stores[i] & (entries[i].address[offset_width..address_width] === load.address[offset_width..address_width])
-  bypass_valid <== choice.valid & (load.access === CacheOperation.Load) & (load.locality === RiscvMemoryLocality.Default) & !vec(aliases).any()
-  bypass_id <== slot
-  bypass_offset <== slot - head + mux(wrapped, DemandIndex(DemandEntries), DemandIndex(0))
+    (Count(i) < choice.index) & store_matches[order[i]]
+  row_candidate.valid <== choice.valid & (load.access === CacheOperation.Load) & (load.locality === RiscvMemoryLocality.Default) & !vec(aliases).any()
+  row_candidate.bits <== slot
   bypass_at_head <== slot === head
   bypass_load <== load
-  head_completed <== completed[head]
-  for (i in 0..DemandEntries):
-    when (bypass_complete & (returning === DemandIndex(i))): completed[i] <== Bool(#true)
-    elsewhen (dequeue & (head === DemandIndex(i))): completed[i] <== Bool(#false)
 
   when enqueue:
-    tail <== wrap_increment(tail, DemandEntries)
-    entries[tail] <== DemandDescriptor(address_width, Context):
+    entries[free_slot] <== DemandDescriptor(address_width, Context):
       address: request.address
       access: request.access
       width: request.width
@@ -215,8 +222,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
       locality: request.locality
       write_slot: write_tail
       raw_beat: if raw | request.raw_beat | Bool(#false)
-  when dequeue: head <== wrap_increment(head, DemandEntries)
-  when (enqueue ^ dequeue): occupancy <== mux(enqueue, occupancy + Count(1), occupancy - Count(1))
+  occupancy <== survivors + enqueue.as_bits().zext(Count.width)
   when allocate: write_tail <== wrap_increment(write_tail, WriteEntries)
   when (allocate ^ release): write_count <== mux(allocate, write_count + WriteCount(1), write_count - WriteCount(1))
   def operand = WriteOperand(beat_bytes):
@@ -239,34 +245,39 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   issue_request <== expand(entries[issue_slot])
   lookup_request <== expand(entries[lookup_id])
   for (i in 0..DemandEntries):
-    when (enqueue & (tail === DemandIndex(i))): live[i] <== Bool(#true)
-    elsewhen (dequeue & (head === DemandIndex(i))): live[i] <== Bool(#false)
+    def id = DemandIndex(i)
+    when (enqueue & (free_slot === id)): live[i] <== Bool(#true)
+    elsewhen (releases[i]): live[i] <== Bool(#false)
   def compatible = for List (i in 0..DemandEntries):
     def entry :: DemandDescriptor(address_width, Context) = entries[i]
     def set = entry.address.zext(math.max(address_width, offset_width + set_width))[offset_width..(offset_width + set_width)]
     def woke = wake.valid & (wake.bits === set)
-    when (classified & (next_class === DemandIndex(i))):
+    when (releases[i]): waiting[i] <== Bool(#false)
+    elsewhen (classified & (next_class === DemandIndex(i))):
       waiting[i] <== wait_for_acquisition & !woke
-    elsewhen (woke ||| (dequeue & (head === DemandIndex(i)))):
+    elsewhen woke:
       waiting[i] <== Bool(#false)
     !live[i] ||| (entry.access.is_load_or_store() & (set =/= probe_set))
   independent <== vec(compatible).as_bits().all()
 
-  describe_interface_queue_storage(DemandEntries, enqueue, dequeue, head, tail, occupancy.any(), Bool(#false))
-  describe_interface_contract(ingress, egress, "demand-head", ~kind: "queue", ~trace_model: interface_trace_queue())
+  // The queue trace model is an indexed reference RAM: write the allocated
+  // ID, read the selected ID and mask stale references with functional valid.
+  // No shadow FIFO pointers or per-slot provenance branches are necessary.
+  def arrivals = observe_transfer(ingress) |> fork_valid(4)
+  for (arrival in arrivals, outlet in [egress, discover, issue, row_candidate],
+       selected in [head, rep, issue_slot, slot], name in ["head", "discover", "issue", "row"]):
+    describe_interface_queue_storage(DemandEntries, enqueue, outlet.valid & releases[selected],
+                                     selected, free_slot, outlet.valid, Bool(#false), ~name: name)
+    describe_interface_contract(arrival, outlet, name, ~trace_model: interface_trace_queue(~name: name))
 
 /* Add the completed acquisition as a second parent of the successful SRAM replay.
-   This companion ring follows the *classified prefix*: only an allocation or
-   a covered demand waits for an owner. At most one live MSHR owns a set. Take
+   Track each waiter by physical descriptor ID until release. Only an allocation
+   or covered demand waits for an owner. At most one live MSHR owns a set. Take
    its reference on completion, before the slot can be reused. None of these
    controls drive functional valid, ready or payload. */
 fun describe_replay_waits(source :: Endpoint, observed :: Endpoint, completion :: Endpoint,
                           completed_set :: Bits, installed :: Bool, classified :: Bool,
-                          waits :: Bool, request_set :: Bits, retire :: Bool, hit :: Bool):
-  reg head(~init: DemandIndex(0))
-  reg tail(~init: DemandIndex(0))
-  when retire: head <== wrap_increment(head, DemandEntries)
-  when classified: tail <== wrap_increment(tail, DemandEntries)
+                          waits :: Bool, request_set :: Bits, classified_id :: Bits, releases :: Vec(DemandEntries, Bool), lookup_id :: Bits, hit :: Bool):
 
   def arrivals = completion |> fork_valid(DemandEntries)
   wire grants: Vec(DemandEntries, Bool)
@@ -277,20 +288,21 @@ fun describe_replay_waits(source :: Endpoint, observed :: Endpoint, completion :
   fun pulse(valid :: Bool):
     inject_interface(Valid(Bool), ~valid: valid, ~bits: Bool(#true))
   def parents :: Array.later_of(Endpoint) = for Array (i in 0..DemandEntries):
-    def push = classified & (tail === DemandIndex(i))
-    def pop = retire & (head === DemandIndex(i))
+    def push = classified & (classified_id === DemandIndex(i))
+    def pop = releases[i]
     def completed = arrivals[i].valid
     def old_match = waiting[i] & !pop & (waiting_set[i] === completed_set)
-    def new_match = push & waits & (request_set === completed_set)
+    def new_match = push & !pop & waits & (request_set === completed_set)
     def capture = completed & installed & (old_match ||| new_match)
-    when push:
+    when pop: waiting[i] <== Bool(#false)
+    elsewhen push:
       waiting[i] <== waits & !(completed & new_match)
       waiting_set[i] <== request_set
-    elsewhen (pop ||| (completed & old_match)):
+    elsewhen (completed & old_match):
       waiting[i] <== Bool(#false)
     when capture: saved[i] <== Bool(#true)
     elsewhen pop: saved[i] <== Bool(#false)
-    grants[i] <== hit & (head === DemandIndex(i)) & saved[i]
+    grants[i] <== hit & (lookup_id === DemandIndex(i)) & saved[i]
     def parent = pulse(grants[i])
     def name = "parked-wait-" ++ to_string(i)
     describe_interface_retained_storage(capture, pop & saved[i], saved[i], ~name: name)
