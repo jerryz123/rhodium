@@ -139,6 +139,27 @@ void check_queued_data_epoch(bool cancel_pending) {
   tick_model(); // A one-cycle WB miss behind the active instruction walk.
   wb_valid = 0;
   address = 0x4000;
+  if (!cancel_pending) {
+    constexpr auto probe = (UINT64_C(2) << 30) + 0x3000;
+    vector_precheck_in.prequest = {1, {probe, probe + 7, 1}};
+    eval();
+    CHECK(vector_precheck_out.prequest.pready);
+    tick_model();
+    vector_precheck_in.prequest = {};
+    // Alternate a younger WB store and the waiting vector store while the
+    // instruction PTE is stalled. Neither can overwrite the queued load.
+    address = (UINT64_C(3) << 30) + 0x4000;
+    access = 2;
+    for (unsigned cycle = 0; cycle < 4; ++cycle) {
+      wb_valid = cycle & 1;
+      eval();
+      CHECK(physical_valid && physical_address == 0x10000);
+      CHECK(!wb_valid || !wb_ready);
+      tick_model();
+    }
+    wb_valid = 0;
+    access = 1;
+  }
   reply_pte(0x10, 0x4b);
   if (!cancel_pending) {
     reply_pte(0x10, 0, 1); // Captured VA, not the now-idle WB port.
@@ -147,13 +168,24 @@ void check_queued_data_epoch(bool cancel_pending) {
     address = va;
     for (unsigned cycle = 0; cycle < 3; ++cycle) {
       eval();
-      CHECK(wb_fault && wb_fault_bits.pcause == 13 && wb_fault_bits.pvalue == va && !physical_valid);
+      CHECK(wb_fault && wb_fault_bits.pcause == 13 && wb_fault_bits.pvalue == va);
+      CHECK(!physical_valid || physical_address == 0x10010); // Independent vector PTE, not WB data.
       tick_model();
     }
     access = 2;
     eval();
     CHECK(!wb_fault); // Same VA, but the retained load failure cannot satisfy a store.
     wb_valid = 0;
+    reply_pte(0x10, 0, 2); // Only now may the waiting vector probe report its own fault.
+    for (unsigned cycle = 0; cycle < 8 && !vector_precheck_out.presponse.pvalid; ++cycle)
+      tick_model();
+    CHECK(vector_precheck_out.presponse.pvalid && !vector_precheck_out.presponse.pbits);
+    vector_precheck_in.presponse.pready = 1;
+    tick_model();
+    vector_precheck_in.presponse.pready = 0;
+    vector_precheck_in.prelease.pvalid = 1;
+    tick_model();
+    vector_precheck_in.prelease.pvalid = 0;
   }
   invalidate = 1;
   tick_model();
@@ -175,6 +207,30 @@ void check_queued_data_epoch(bool cancel_pending) {
   wb_valid = 1;
   eval();
   CHECK(!wb_fault && physical_valid && physical_address == UINT64_C(0x100002000));
+  wb_valid = 0;
+}
+
+void check_direct_walk_once() {
+  reset_host();
+  address = (UINT64_C(1) << 30) + 0x2000;
+  access = 1;
+  request_width = 2;
+  wb_valid = 1;
+  tick_model();
+  for (unsigned cycle = 0; cycle < 4; ++cycle) {
+    eval();
+    CHECK(physical_valid && physical_address == 0x10008 && !wb_ready);
+    tick_model(); // The repeated, active miss must not reserve a second walk.
+  }
+  wb_valid = 0;
+  reply_pte(0x10, 0, 1);
+  for (unsigned cycle = 0; cycle < 8; ++cycle) {
+    tick_model();
+    CHECK(!physical_valid); // No duplicate PTE offer, even with its port stalled.
+  }
+  wb_valid = 1;
+  eval();
+  CHECK(wb_fault && wb_fault_bits.pcause == 13 && wb_fault_bits.pvalue == address);
   wb_valid = 0;
 }
 
@@ -232,6 +288,7 @@ int main() {
       check_data_alias(outside);
     }
     check_fetch_cursor_faults();
+    check_direct_walk_once();
     for (bool cancel_pending : {false, true})
       check_queued_data_epoch(cancel_pending);
     check_vector_range_without_element_checks();

@@ -1074,9 +1074,14 @@ and uncached transport do not use the SRAM row size for access alignment.
 Run `superscalar-wide-cache-rv32` and `superscalar-wide-cache-rv64` for changes
 to this conversion.
 WB data demand wins DTLB contention over MEM, whose token receives Replay.
-Only WB data misses enter the retained pending-walk slot. An instruction walk
-already in progress finishes first, and the pending WB lookup wins next admission.
-The walker captures its request context, independent of subsequent live CSRs.
+The empty pending-walk slot samples the DTLB lookup every cycle. Only an
+authorized data miss (WB, split, or a registered vector probe) that neither
+launches directly nor duplicates the active data walk can claim it. While
+claimed, the key stays frozen until launch or invalidation. When the walker
+is free, it selects the queued lookup first, then a live data miss, then
+fetch. Keep this priority separate from the pending register's hold mux so
+synthesis can prune constant HGATP bits without narrowing standalone lookup
+keys. Speculative MEM lookups cannot claim the slot.
 
 Each port retains its lookup key, fault class, and guest provenance. The data
 key keeps the full effective address. The instruction key stores the signed

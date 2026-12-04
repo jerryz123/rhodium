@@ -207,6 +207,52 @@ void data_page_fault(std::uint64_t va, int operation = 1) {
   falling();
   wb_valid = 0;
 }
+
+void check_queued_guest_root() {
+  constexpr auto first = UINT64_C(0x8000000000000010);
+  constexpr auto aligned = UINT64_C(0x8000000000000014);
+  constexpr auto high = UINT64_C(1) << 40;
+  constexpr auto va = (UINT64_C(1) << 30) + 0x6000;
+  // The standalone resolver sees raw contexts, not just CSR-legalized roots.
+  for (auto queued : {aligned, aligned | high, aligned | UINT64_C(1)}) {
+    fence();
+    guest_state.phgatp = first;
+    fetch_address = 0x2000;
+    fetch_valid = 1;
+    tick_model();
+    fetch_valid = 0;
+    wait_request(0x10000);
+
+    guest_state.phgatp = queued;
+    offer_wb(va);
+    guest_state.phgatp = first;
+    fetch_valid = queued == aligned; // Compete for the next walk with a fresh fetch.
+    fetch_address = (UINT64_C(2) << 30) + 0x2000;
+    reply(0x10000, 0);
+    if (fetch_valid) {
+      wait_request(0x14008); // Queued HGATP and data VPN, not the new fetch or live root.
+      fetch_valid = 0;
+      reply(0x14008, 0);
+    }
+    for (unsigned cycle = 0; cycle < 16; ++cycle) {
+      eval();
+      CHECK(!physical_valid); // Neither a misaligned nor an unmapped root may alias RAM.
+      tick_model();
+    }
+
+    wb_valid = 1;
+    guest_state.phgatp = queued ^ high;
+    eval();
+    CHECK(!wb_fault);
+    guest_state.phgatp = queued;
+    eval();
+    CHECK(wb_fault && wb_fault_bits.pcause == ((queued & high) ? 5 : 21) &&
+          wb_fault_bits.pvalue == va);
+    wb_valid = 0;
+  }
+  guest_state.phgatp = first;
+}
+
 void hint(std::uint64_t va, int operation, bool accepted, std::uint64_t pa = 0,
           int cancel_stage = 0) {
   // Two registered stages; neither a dropped hint nor a successful probe walks.
@@ -1048,6 +1094,7 @@ int main() {
     guest_state = {};
     guest_state.pvirtualized = 1;
     guest_state.phgatp = UINT64_C(0x8000000000000010);
+    check_queued_guest_root();
     // Both physical pages have the same low bits as the device above 4 GiB.
     // Only the real device can leave WB; neither translation permits a prefetch.
     constexpr uint64_t mmio = UINT64_C(0x100002000);
