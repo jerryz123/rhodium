@@ -4,8 +4,8 @@
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
-version=5.048
-archive_sha256=02d934b3f972c6d9b792350634d81eadfc9e61f347e3f3bdcaad40960b9fcb53
+version=5.054
+archive_sha256=18658731b46922ef660bcb650be0aa503d751e5c17eb9d4644fdfabb11835198
 install_dir="$repo_dir/.tools/verilator"
 source "$repo_dir/tools/build/paths.sh"
 path_policy=$(

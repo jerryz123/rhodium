@@ -65,7 +65,7 @@ release into the ignored `.tools` directory:
 moon run rhodium:setup-circt
 ```
 
-For Verilator-based simulation, build the pinned Verilator 5.048 (requires a C++
+For Verilator-based simulation, build the pinned Verilator 5.054 (requires a C++
 toolchain, Autoconf, Bison, Flex, Make, Perl, Python 3, and zlib/LZ4 development
 libraries):
 
