@@ -10,6 +10,7 @@
 
 using Word = std::uint64_t;
 constexpr unsigned metadata_entries = 16; // VLSU load-metadata slots (MemoryRequestEntries).
+constexpr unsigned store_ack_entries = 16;
 unsigned cycle_limit=16000; // Aggregate watchdog; row cadence is checked at the grants.
 unsigned cycles, finishes, releases, narrow, scalar_returns;
 Word scalar_value;
@@ -244,7 +245,7 @@ void step() {
       CHECK(req.pbyte_umask != 0);
       pending.push_back({req.paddress,req.pbyte_umask,bool(req.pstore),req.pdata.words,cycles+latency});
       const auto stores = std::count_if(pending.begin(), pending.end(), [](const auto& r) { return r.store; });
-      CHECK(stores <= 5 && pending.size() - stores <= metadata_entries);
+      CHECK(stores <= store_ack_entries && pending.size() - stores <= metadata_entries);
       masks.push_back(req.pbyte_umask);
       services.push_back(req.pservice);
       addresses.push_back(req.paddress);

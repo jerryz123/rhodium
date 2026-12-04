@@ -1,44 +1,44 @@
 {
   "dhrystone.riscv": {
-    "cycles": 72124
+    "cycles": 68077
   },
   "median.riscv": {
-    "cycles": 18333
+    "cycles": 17069
   },
   "memcpy.riscv": {
-    "cycles": 44450
+    "cycles": 37870
   },
   "mm.riscv": {
-    "cycles": 77015
+    "cycles": 71623
   },
   "multiply.riscv": {
-    "cycles": 16904
+    "cycles": 15937
   },
   "qsort.riscv": {
-    "cycles": 30635
+    "cycles": 25753
   },
   "rsort.riscv": {
-    "cycles": 55515
+    "cycles": 43714
   },
   "spmv.riscv": {
-    "cycles": 41018
+    "cycles": 35651
   },
   "towers.riscv": {
-    "cycles": 16740
+    "cycles": 15795
   },
   "vec-daxpy.riscv": {
-    "cycles": 31919
+    "cycles": 28199
   },
   "vec-memcpy.riscv": {
-    "cycles": 43366
+    "cycles": 37019
   },
   "vec-sgemm.riscv": {
-    "cycles": 25592
+    "cycles": 23260
   },
   "vec-strcmp.riscv": {
-    "cycles": 14232
+    "cycles": 13467
   },
   "vvadd.riscv": {
-    "cycles": 17273
+    "cycles": 16103
   }
 }

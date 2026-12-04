@@ -1,326 +1,326 @@
 {
   "ackermann": {
-    "cycles": 4309
+    "cycles": 3742
   },
   "aes": {
-    "cycles": 4273
+    "cycles": 3667
   },
   "anagram": {
-    "cycles": 41888
+    "cycles": 34657
   },
   "audio-codec": {
-    "cycles": 2274
+    "cycles": 2015
   },
   "avl-tree": {
-    "cycles": 10969
+    "cycles": 9632
   },
   "banner": {
-    "cycles": 10490
+    "cycles": 10008
   },
   "bit-kernels": {
-    "cycles": 5638
+    "cycles": 4970
   },
   "blake2b": {
-    "cycles": 6209
+    "cycles": 5667
   },
   "bloom-filter": {
-    "cycles": 8996
+    "cycles": 8085
   },
   "boyer-moore-search": {
-    "cycles": 4878
+    "cycles": 4168
   },
   "bubble-sort": {
-    "cycles": 11965
+    "cycles": 11443
   },
   "c-interp": {
-    "cycles": 851500
+    "cycles": 707756
   },
   "ccmac": {
-    "cycles": 8500
+    "cycles": 7914
   },
   "checkers": {
-    "cycles": 22313
+    "cycles": 20298
   },
   "chi-squared": {
-    "cycles": 12986
+    "cycles": 10997
   },
   "cipher": {
-    "cycles": 2082
+    "cycles": 1858
   },
   "congrad": {
-    "cycles": 307424
+    "cycles": 204024
   },
   "connect4-minimax": {
-    "cycles": 21707
+    "cycles": 19655
   },
   "convex-hull": {
-    "cycles": 4044
+    "cycles": 3545
   },
   "dhrystone": {
-    "cycles": 9458
+    "cycles": 8177
   },
   "distinctness": {
-    "cycles": 3112
+    "cycles": 2747
   },
   "donut": {
-    "cycles": 16635
+    "cycles": 15637
   },
   "edit-distance": {
-    "cycles": 51101
+    "cycles": 41823
   },
   "eulers-approx": {
-    "cycles": 5043
+    "cycles": 4412
   },
   "fft-int": {
-    "cycles": 15834
+    "cycles": 15023
   },
   "flood-fill": {
-    "cycles": 4001
+    "cycles": 3542
   },
   "frac-calc": {
-    "cycles": 5832
+    "cycles": 5015
   },
   "fuzzy-match": {
-    "cycles": 11845
+    "cycles": 11181
   },
   "fy-shuffle": {
-    "cycles": 7116
+    "cycles": 6577
   },
   "gcd-list": {
-    "cycles": 4551
+    "cycles": 4055
   },
   "gemm": {
-    "cycles": 213426
+    "cycles": 158561
   },
   "grad-descent": {
-    "cycles": 5490
+    "cycles": 5094
   },
   "graph-tests": {
-    "cycles": 3642
+    "cycles": 3145
   },
   "hanoi": {
-    "cycles": 4344
+    "cycles": 3870
   },
   "heapsort": {
-    "cycles": 13859
+    "cycles": 12027
   },
   "heat-calc": {
-    "cycles": 13574
+    "cycles": 13057
   },
   "heldkarp-tsp": {
-    "cycles": 61498
+    "cycles": 44765
   },
   "highlife": {
-    "cycles": 12635
+    "cycles": 11618
   },
   "huff-encode": {
-    "cycles": 55408
+    "cycles": 45275
   },
   "idct-alg": {
-    "cycles": 12471
+    "cycles": 11806
   },
   "indirect-test": {
-    "cycles": 1786
+    "cycles": 1581
   },
   "k-means": {
-    "cycles": 16830
+    "cycles": 15520
   },
   "kadane": {
-    "cycles": 3267
+    "cycles": 2829
   },
   "kepler": {
-    "cycles": 4549
+    "cycles": 3969
   },
   "knapsack": {
-    "cycles": 40883
+    "cycles": 33867
   },
   "knights-tour": {
-    "cycles": 6148
+    "cycles": 5725
   },
   "lda": {
-    "cycles": 100190
+    "cycles": 78773
   },
   "life": {
-    "cycles": 19719
+    "cycles": 18841
   },
   "longdiv": {
-    "cycles": 4905
+    "cycles": 4322
   },
   "lu-decomp": {
-    "cycles": 4702
+    "cycles": 4163
   },
   "lz-compress": {
-    "cycles": 4605
+    "cycles": 4192
   },
   "mandelbrot": {
-    "cycles": 9999
+    "cycles": 9757
   },
   "matmult": {
-    "cycles": 40955
+    "cycles": 34070
   },
   "max-subseq": {
-    "cycles": 6083
+    "cycles": 5161
   },
   "mersenne": {
-    "cycles": 5937
+    "cycles": 5495
   },
   "minspan": {
-    "cycles": 6358
+    "cycles": 5657
   },
   "monte-carlo": {
-    "cycles": 7425
+    "cycles": 6864
   },
   "moving-average": {
-    "cycles": 6953
+    "cycles": 6426
   },
   "murmur-hash": {
-    "cycles": 2402
+    "cycles": 2124
   },
   "n-queens": {
-    "cycles": 14514
+    "cycles": 14232
   },
   "natlog": {
-    "cycles": 7062
+    "cycles": 6791
   },
   "nbody-sim": {
-    "cycles": 13764
+    "cycles": 13223
   },
   "nonlinear-nn": {
-    "cycles": 12427
+    "cycles": 11746
   },
   "nr-solver": {
-    "cycles": 5511
+    "cycles": 5147
   },
   "ntt-kernel": {
-    "cycles": 11890
+    "cycles": 10869
   },
   "packet-filter": {
-    "cycles": 6932
+    "cycles": 6024
   },
   "parrondo": {
-    "cycles": 10097
+    "cycles": 9344
   },
   "partition-equal": {
-    "cycles": 14187
+    "cycles": 13528
   },
   "pascal": {
-    "cycles": 7927
+    "cycles": 7420
   },
   "pca-analysis": {
-    "cycles": 11214
+    "cycles": 9707
   },
   "pi-calc": {
-    "cycles": 3357
+    "cycles": 3051
   },
   "primal-test": {
-    "cycles": 7571
+    "cycles": 6768
   },
   "priority-queue": {
-    "cycles": 17126
+    "cycles": 15919
   },
   "qsort-demo": {
-    "cycles": 5381
+    "cycles": 4783
   },
   "qsort-test": {
-    "cycles": 8343
+    "cycles": 7570
   },
   "quartile-stats": {
-    "cycles": 4373
+    "cycles": 3960
   },
   "quaternions": {
-    "cycles": 3994
+    "cycles": 3437
   },
   "quine": {
-    "cycles": 1134
+    "cycles": 1045
   },
   "rabinkarp-search": {
-    "cycles": 7123
+    "cycles": 6180
   },
   "rad-to-deg": {
-    "cycles": 9732
+    "cycles": 9191
   },
   "rand-test": {
-    "cycles": 8851
+    "cycles": 7923
   },
   "randshell-sort": {
-    "cycles": 16095
+    "cycles": 15403
   },
   "ransac": {
-    "cycles": 16552
+    "cycles": 15848
   },
   "regex-parser": {
-    "cycles": 5778
+    "cycles": 5024
   },
   "rho-factor": {
-    "cycles": 5436
+    "cycles": 4750
   },
   "rle-compress": {
-    "cycles": 3652
+    "cycles": 3254
   },
   "rsa-cipher": {
-    "cycles": 3381
+    "cycles": 2969
   },
   "sat-solver": {
-    "cycles": 4310
+    "cycles": 3754
   },
   "shortest-path": {
-    "cycles": 3055
+    "cycles": 2762
   },
   "sieve": {
-    "cycles": 6041
+    "cycles": 5176
   },
   "simple-grep": {
-    "cycles": 15229
+    "cycles": 14406
   },
   "skeleton": {
-    "cycles": 2692
+    "cycles": 2352
   },
   "spelt2num": {
-    "cycles": 2417
+    "cycles": 2192
   },
   "spirograph": {
-    "cycles": 14407
+    "cycles": 13535
   },
   "strange": {
-    "cycles": 1799
+    "cycles": 1595
   },
   "sudoku-solver": {
-    "cycles": 12886
+    "cycles": 12027
   },
   "tea-cipher": {
-    "cycles": 2219
+    "cycles": 1976
   },
   "tetris-sim": {
-    "cycles": 19164
+    "cycles": 18115
   },
   "tiny-NN": {
-    "cycles": 17141
+    "cycles": 16129
   },
   "topo-sort": {
-    "cycles": 2656
+    "cycles": 2313
   },
   "totient": {
-    "cycles": 1863
+    "cycles": 1655
   },
   "transcend": {
-    "cycles": 9393
+    "cycles": 8612
   },
   "triangle-count": {
-    "cycles": 6323
+    "cycles": 5388
   },
   "uniquify": {
-    "cycles": 4531
+    "cycles": 4106
   },
   "variability-sample": {
-    "cycles": 9500
+    "cycles": 8555
   },
   "vectors-3d": {
-    "cycles": 4262
+    "cycles": 3701
   },
   "verlet": {
-    "cycles": 11091
+    "cycles": 10144
   },
   "weekday": {
-    "cycles": 2349
+    "cycles": 2063
   }
 }

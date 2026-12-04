@@ -137,13 +137,15 @@ int main() {
     send(0x001022f3); CHECK(regs[5]==16);
 
     // A scalar multiply can follow a vector admitted on real credit. Repeat
-    // with the sole credit occupied: neither member may retire twice on replay.
+    // with the dispatch queue and its admission latch full to force replay.
     send(0x00300393); // addi x7,x0,3
     send(0x04000413); // x8 = 64 elements, long enough to fill the credit before the pair
     send((19u<<20)|(8u<<15)|0x7057); // vsetvli x0,x8,e32,m8
     for (bool full : {false,true}) {
-      send(op(0,1,8,8,0,24)); // vadd.vv occupies execute
-      if (full) send(op(0,1,8,8,0,24)); // second descriptor waits in admission
+      if (full) {
+        send(op(32,1,8,7,6,24)); // Long vdivu.vx holds the execute sequencer.
+        for (unsigned n=0;n<5;++n) send(op(0,1,8,8,0,24)); // Four queue entries and the admission latch.
+      } else send(op(0,1,8,8,0,24));
       pair_pc=pc; pc+=8;
       pair_in_mem=false;
       pair_retire[0]=pair_retire[1]=pair_products=pair_replays=0;
@@ -161,7 +163,8 @@ int main() {
         if (replay==pair_pc) { instructions_in.pvalid=1; replay=0; }
       }
       for (unsigned n=0;n<48;++n) step();
-      CHECK(pair_in_mem && bool(pair_replays)==full);
+      CHECK(pair_in_mem);
+      CHECK(bool(pair_replays)==full);
       CHECK(pair_retire[0]==1 && pair_retire[1]==1 && pair_products==1 && regs[6]==9);
       pair_pc=0;
     }

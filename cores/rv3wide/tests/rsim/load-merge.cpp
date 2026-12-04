@@ -4,7 +4,12 @@
 
 enum IssueKind : unsigned { contiguous, stride_kind, inline_index, inline_ordered, resolved, resolved_ordered_index };
 constexpr unsigned bytes=sizeof(memory_in.presponse.pbits.pdata);
-constexpr unsigned row_credits=5;
+constexpr unsigned load_credits=5;
+constexpr unsigned store_ack_entries=16;
+
+static unsigned indexed_limit(bool store, bool ordered) {
+  return ordered ? 1 : store ? store_ack_entries : load_credits;
+}
 unsigned byte_at(unsigned va) { return (va*13u+(va>>8))&255; }
 
 void exercise(unsigned shift,unsigned first,unsigned limit,unsigned eew,unsigned vd=8,
@@ -63,7 +68,7 @@ void exercise(unsigned shift,unsigned first,unsigned limit,unsigned eew,unsigned
       sent+=memory_in.prequest.pready;
     }
     returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
-    CHECK(sent-returned<=row_credits);
+    CHECK(sent-returned<=load_credits);
     if (issued_out.pvalid) { ++issued; CHECK(sent==count && issued_out.pbits==2); }
     if (delivered_out.pvalid) { ++delivered; CHECK(returned==count); }
     if (write_out.pvalid) {
@@ -243,7 +248,7 @@ static void strided_peer(bool store,int stride,bool masked) {
       sent+=memory_in.prequest.pready;
     }
     replies+=memory_in.presponse.pvalid && memory_out.presponse.pready;
-    CHECK(sent-replies<=row_credits);
+    CHECK(sent-replies<=(store ? store_ack_entries : load_credits));
     done+=finished_out.pvalid; tick_model();
     if(launch) { peer.pvalid=0; admitted=true; }
   }
@@ -290,7 +295,7 @@ static void indexed_bytes(bool store, bool ordered, bool mask_hole) {
       }
     }
     memory_in.prequest.pready=sent<2 || t%3!=0;
-    // Delay unordered replies until all five active bytes have reserved credits.
+    // Delay unordered replies until every active byte has reserved a credit.
     memory_in.presponse.pvalid=acks<sent && t>=last_issue+8 && (ordered || sent==live.size());
     memory_in.presponse.pbits.pstore=store;
     const unsigned response_pa=physical+offsets[acks%offsets.size()];
@@ -305,7 +310,7 @@ static void indexed_bytes(bool store, bool ordered, bool mask_hole) {
       if(prior_row<16) { CHECK(prior_row==8+index_reads && t>=(index_reads ? 18u : 8u)); ++index_reads; }
       else { CHECK(store && prior_row==16+data_reads); ++data_reads; }
     }
-    const unsigned limit=ordered ? 1 : row_credits;
+    const unsigned limit=indexed_limit(store,ordered);
     if(sent-acks==limit && !memory_in.presponse.pvalid) { CHECK(!memory_out.prequest.pvalid); blocked=true; }
     if(memory_out.prequest.pvalid) {
       CHECK(sent<live.size() && sent-acks<limit);
@@ -334,7 +339,8 @@ static void indexed_bytes(bool store, bool ordered, bool mask_hole) {
     }
     done+=finished_out.pvalid; tick_model();
   }
-  CHECK(done==1 && !unread && blocked && sent==live.size() && acks==sent && index_reads==2);
+  CHECK(done==1 && !unread && sent==live.size() && acks==sent && index_reads==2);
+  if(live.size()>=indexed_limit(store,ordered)) CHECK(blocked);
   CHECK(data_reads==(store?2u:0u) && writes==(store?0u:2u) && (store || write_stalls==5));
 }
 
@@ -357,6 +363,8 @@ static void wide_indexed(bool store,bool ordered,unsigned eew) {
     }
     if(destinations.empty() || destinations.back()!=logical/bytes) destinations.push_back(logical/bytes);
   }
+  const unsigned limit=indexed_limit(store,ordered);
+  const unsigned expected_peak=std::min(limit,static_cast<unsigned>(expected.size()));
   launch_0_in={}; launch_1_in={}; prepare_in={}; memory_in={}; read_result_in={};
   chain_in={}; store_reads_in={}; index_chain_in={}; mask_0_in={}; mask_1_in={};
   auto& start=store ? launch_1_in : launch_0_in;
@@ -398,7 +406,7 @@ static void wide_indexed(bool store,bool ordered,unsigned eew) {
       if(prior<16) { CHECK(prior==8+indices); ++indices; }
     }
     if(memory_out.prequest.pvalid) {
-      CHECK(sent<expected.size() && sent-acks<(ordered?1u:row_credits));
+      CHECK(sent<expected.size() && sent-acks<limit);
       const auto& f=expected[sent]; const auto& req=memory_out.prequest.pbits;
       unsigned lane=f.pa%bytes;
       CHECK(req.paddress==f.pa-lane && req.pbyte_umask==((1u<<f.count)-1)<<lane && bool(req.pstore)==store);
@@ -406,7 +414,7 @@ static void wide_indexed(bool store,bool ordered,unsigned eew) {
         CHECK(reinterpret_cast<const unsigned char*>(&req.pdata)[lane+b]==0x40+f.logical+b);
       if(memory_in.prequest.pready) ++sent; else ++suffix_stalls;
     }
-    if(t==39) CHECK(acks==0 && sent==(ordered?1u:row_credits));
+    if(t==39) CHECK(acks==0 && sent==expected_peak);
     acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
     peak=std::max(peak,sent-acks);
     if(write_out.pvalid) {
@@ -424,7 +432,7 @@ static void wide_indexed(bool store,bool ordered,unsigned eew) {
     if(finished_out.pvalid) { CHECK(acks==expected.size()); ++done; }
     tick_model();
   }
-  CHECK(done && !unread_indices && indices==2 && sent==expected.size() && suffix_stalls==5 && peak==(ordered?1u:row_credits));
+  CHECK(done && !unread_indices && indices==2 && sent==expected.size() && suffix_stalls==5 && peak==expected_peak);
   CHECK(store ? grant==0 : grant==destinations.size() && stalls==5);
 }
 

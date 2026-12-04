@@ -1,86 +1,86 @@
 {
   "skl_depthwise_conv2d_f16_f16_f16_zvfh": {
-    "cycles": 29355
+    "cycles": 23997
   },
   "skl_depthwise_conv2d_f32_f32_f32_zve32f": {
-    "cycles": 46918
+    "cycles": 37207
   },
   "skl_depthwise_conv2d_i8_i8_i32_zve32x": {
-    "cycles": 21908
+    "cycles": 17389
   },
   "skl_exp_bf16_zve32f": {
-    "cycles": 9942
+    "cycles": 8416
   },
   "skl_exp_f16_zvfh": {
-    "cycles": 9808
+    "cycles": 8285
   },
   "skl_exp_f32_zve32f": {
-    "cycles": 10196
+    "cycles": 8602
   },
   "skl_gelu_f32_zve32f": {
-    "cycles": 16553
+    "cycles": 13369
   },
   "skl_gemm_f16_f16_f16_zvfh": {
-    "cycles": 53574
+    "cycles": 40712
   },
   "skl_gemm_f16_f16_f32_zvfh": {
-    "cycles": 26069
+    "cycles": 21416
   },
   "skl_gemm_f32_f32_f32_zve32f": {
-    "cycles": 31516
+    "cycles": 25019
   },
   "skl_gemm_f64_f64_f64_zve64d": {
-    "cycles": 25703
+    "cycles": 21017
   },
   "skl_gemm_i8_i8_i32_zve32x": {
-    "cycles": 26992
+    "cycles": 21339
   },
   "skl_pack_e16rc_e16rcprc_zve32x": {
-    "cycles": 223759
+    "cycles": 169162
   },
   "skl_pack_e32rc_e32rcprc_zve32x": {
-    "cycles": 468922
+    "cycles": 359802
   },
   "skl_pack_e8rc_e8rcprc_zve32x": {
-    "cycles": 77188
+    "cycles": 57969
   },
   "skl_sigmoid_bf16_zve32f": {
-    "cycles": 16446
+    "cycles": 13696
   },
   "skl_sigmoid_f16_zvfh": {
-    "cycles": 14880
+    "cycles": 12462
   },
   "skl_sigmoid_f32_zve32f": {
-    "cycles": 16922
+    "cycles": 14061
   },
   "skl_softmax_bf16_zve32f": {
-    "cycles": 27166
+    "cycles": 21995
   },
   "skl_softmax_f16_zvfh": {
-    "cycles": 25144
+    "cycles": 19999
   },
   "skl_softmax_f32_zve32f": {
-    "cycles": 22238
+    "cycles": 17035
   },
   "skl_softmax_f32r_zve32f": {
-    "cycles": 91168
+    "cycles": 63973
   },
   "skl_transpose_e16_zve32x": {
-    "cycles": 170716
+    "cycles": 130069
   },
   "skl_transpose_e32_zve32x": {
-    "cycles": 453380
+    "cycles": 346741
   },
   "skl_transpose_e8_zve32x": {
-    "cycles": 76933
+    "cycles": 59627
   },
   "skl_unpack_e16rcprc_e16rc_zve32x": {
-    "cycles": 243099
+    "cycles": 183242
   },
   "skl_unpack_e32rcprc_e32rc_zve32x": {
-    "cycles": 483320
+    "cycles": 373129
   },
   "skl_unpack_e8rcprc_e8rc_zve32x": {
-    "cycles": 83503
+    "cycles": 61059
   }
 }

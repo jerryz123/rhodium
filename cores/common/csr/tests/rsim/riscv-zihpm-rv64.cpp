@@ -125,12 +125,11 @@ int main() {
                             : word_t(UINT64_C(0x8000000000141103)));
     }
 
-    access_csr(UINT64_C(0x300), 1, word_t(UINT64_C(0x1c0000)), 1, 0, 0, 0);
-    CHECK((mstatus & word_t(UINT64_C(0x1c0000))) == word_t(UINT64_C(0x180000)));
-    access_csr(UINT64_C(0x100), 1, word_t(UINT64_C(0xc0000)), 1, 0, 0, 0);
-    access_csr(UINT64_C(0x100), 2, 0, 0, 0,
-               (XLEN == 32 ? word_t(0) : word_t(UINT64_C(0x200000000))) |
-                   word_t(UINT64_C(0x80000)));
+    constexpr word_t translation_controls = 7u << 18; // SUM, MXR, TVM are read-only zero in Bare.
+    access_csr(UINT64_C(0x300), 1, translation_controls, 1, 0, 0, 0);
+    CHECK((mstatus & translation_controls) == 0);
+    access_csr(UINT64_C(0x100), 1, 3u << 18, 1, 0, 0, 0); // Supervisor view exposes SUM and MXR only.
+    access_csr(UINT64_C(0x100), 2, 0, 0, 0, UINT64_C(0x200000000)); // UXL remains fixed at 64.
     readonly_zero(UINT64_C(0xf15));
     if (XLEN == 32) {
       writable_zero(UINT64_C(0x310));

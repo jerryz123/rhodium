@@ -1,32 +1,32 @@
 {
   "highway_algo": {
-    "cycles": 59449
+    "cycles": 54064
   },
   "highway_btree": {
-    "cycles": 93407
+    "cycles": 72597
   },
   "highway_delta": {
-    "cycles": 18880
+    "cycles": 16301
   },
   "highway_dot": {
-    "cycles": 16539
+    "cycles": 14281
   },
   "highway_hash": {
-    "cycles": 15383
+    "cycles": 13184
   },
   "highway_iguana": {
-    "cycles": 887599
+    "cycles": 746045
   },
   "highway_lemac": {
-    "cycles": 114943
+    "cycles": 94664
   },
   "highway_math": {
-    "cycles": 71124
+    "cycles": 61890
   },
   "highway_phast": {
-    "cycles": 2862756
+    "cycles": 2470420
   },
   "highway_sort": {
-    "cycles": 176046
+    "cycles": 150931
   }
 }
