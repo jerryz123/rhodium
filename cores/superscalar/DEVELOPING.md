@@ -321,6 +321,10 @@ half from the canonical word only when the raw low bits are `11`; otherwise
 it is zero. Use the raw parcel, not the successor distance or legality, for
 this decision so traces and illegal-instruction trap values stay exact.
 
+Decode the room needed for a full fetch group from registered occupancy. When
+`k` more slots are needed, the grant for lane `k-1` suffices: grants always
+form an oldest-first prefix. Keep the encoded issue count off ingress ready.
+
 On consume, a surviving window entry moves at most `group_width` rows toward
 the head. Wire only the in-bounds neighbors for each destination. Appends
 start at the remaining count, clear discards the old owners, and zero consume

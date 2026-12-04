@@ -210,8 +210,9 @@ only when the packet transfers. The existing three-block storage and credits are
 independent of group width.
 
 The issue window still stores eight compact entries. It exposes up to
-`group_width` oldest candidates and accepts a `consume` count from zero through
-`head.count`, coalescing retained suffixes with later packets. Ingress readiness
+`group_width` oldest candidates. Drive `admitted` with the contiguous prefix
+of lanes that issue (none through `head.count`); the window coalesces the
+surviving suffix with later packets. Ingress readiness
 reserves space for a full group after same-cycle consumption, independently of
 the offered count. Clear suppresses admission/candidates and discards retained
 entries. These standalone options do not enable three-wide execution in either

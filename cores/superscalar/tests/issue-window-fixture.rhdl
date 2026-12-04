@@ -15,7 +15,7 @@ sync_circuit IssueWindowFixture(xlen :: XLen = XLen.X64, ~group_width: group_wid
   output head_steps: Vec(group_width, SuperscalarPcStep(xlen))
   interface candidates[group_width](Valid(InstructionObservation(xlen, hypervisor)), ~role: producer)
   output available: Bits(4)
-  input consume: Bits(2)
+  input admitted: Vec(group_width, Bool)
 
   inst window(SuperscalarIssueWindow(xlen, ~group_width: group_width, ~hypervisor: hypervisor))
   def packet :: PacketObservation(xlen, hypervisor, group_width) = ingress.bits
@@ -24,9 +24,9 @@ sync_circuit IssueWindowFixture(xlen :: XLen = XLen.X64, ~group_width: group_wid
   head <== observe_packet(xlen, hypervisor, group_width, window.head)
   head_steps <== window.head_steps
   available <== window.available
-  window.consume <== consume
+  window.admitted <== admitted
   for (lane in 0..group_width):
-    def issued = window.candidates[lane] |> trace_valid_event("lane" ++ to_string(lane), ~when: consume > Bits(2)(lane))
+    def issued = window.candidates[lane] |> trace_valid_event("lane" ++ to_string(lane), ~when: admitted[lane])
     (issued |> map_valid(token => observe_instruction(xlen, hypervisor, token))) |> candidates[lane]
 
 export IssueWindowFixture

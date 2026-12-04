@@ -58,8 +58,12 @@ void check_entry(const Instruction &actual, const Instruction &want) {
   CHECK(actual.pdirection.pgshare_utaken == want.pdirection.pgshare_utaken);
 }
 
+void issue_prefix(unsigned count) {
+  for (unsigned lane = 0; lane < group_width; ++lane) admitted[lane] = lane < count;
+}
+
 void cycle(unsigned remove, unsigned append, bool clear = false) {
-  consume = remove;
+  issue_prefix(remove);
   clear_in.pvalid = clear;
   ingress_in.pvalid = append != 0;
   ingress_in.pbits.pcount = append ? append : 1;
@@ -101,7 +105,7 @@ int main() {
     reset = 1;
     ingress_in = {};
     clear_in = {};
-    consume = 0;
+    issue_prefix(0);
     eval();
     tick_model();
     reset = 0;
@@ -112,6 +116,22 @@ int main() {
     }
     CHECK(expected.size() == 8);
     for (unsigned i = 0; i < 12; ++i) cycle(0, group_width);
+    // At capacity, a short offer still needs a whole group's worth of room.
+    // Probe every prefix on the same registered occupancy, without a clock.
+    ingress_in.pbits.pcount = 1;
+    for (unsigned issued = 0; issued <= group_width; ++issued) {
+      issue_prefix(issued);
+      eval();
+      CHECK(bool(ingress_out.pready) == (issued == group_width));
+    }
+    // Replace a full group twice without a bubble, then use the same edge
+    // for a partial append. The scoreboard checks survivors before new lanes.
+    cycle(group_width, group_width);
+    cycle(group_width, group_width);
+    cycle(group_width, 1);
+    CHECK(expected.size() == 8 - group_width + 1);
+    cycle(1, group_width);
+    CHECK(expected.size() == 8);
     for (unsigned remove = 1; remove <= group_width; ++remove) cycle(remove, group_width);
     while (!expected.empty()) cycle(std::min<std::size_t>(group_width, expected.size()), 0);
     // Exercise every legal survivor distance and append length at every
@@ -133,6 +153,17 @@ int main() {
     }
     while (!expected.empty()) cycle(1, 0);
     cycle(0, 0);
+    // A younger grant without its older neighbor is not an issue prefix.
+    cycle(0, group_width);
+    ingress_in.pvalid = 0;
+    admitted[1] = 1;
+    expect_failure("superscalar_issue_contiguous_1", [] { eval(); tick_model(); });
+    issue_prefix(0);
+    reset = 1;
+    tick_model();
+    reset = 0;
+    expected.clear();
+
     // A producer cannot supply an independent high parcel for either length.
     for (unsigned id : {2u, 3u}) {
       auto invalid = token(id);

@@ -17,13 +17,26 @@ sync_circuit SuperscalarIssueWindow(xlen :: XLen = XLen.X64, ~group_width: group
   output head_steps: Vec(group_width, SuperscalarPcStep(xlen))
   interface candidates[group_width](Valid(SuperscalarInstruction(xlen, hypervisor)), ~role: producer)
   output available: Bits(4)
-  input consume: Bits(2)
+  input admitted: Vec(group_width, Bool)
 
   reg count(~init: Bits(4)(0))
   reg entries(Vec(8, SuperscalarInstruction(xlen, hypervisor)))
+  def consume = popcount(admitted)
   def remaining = count - consume.zext(4)
   available <== Bits(4)(8) - count
-  ingress.ready <== !clear.valid & (remaining <= Bits(4)(8 - group_width))
+
+
+  /* Full-group admission. Decode the registered occupancy in parallel with
+     issue. If k more slots are needed, lane k-1 alone certifies their release;
+     the encoded count and survivor arithmetic only feed compaction. */
+
+  def no_issue_limit = 8 - group_width
+  def room_now = count <= Bits(4)(no_issue_limit)
+  def room_from_issue = for List (lane in 0..group_width):
+    (count === Bits(4)(no_issue_limit + lane + 1)) & admitted[lane]
+
+  ingress.ready <== !clear.valid & (room_now ||| any(room_from_issue))
+
   head.count <== mux(count >= Bits(4)(group_width), Bits(2)(group_width), count[0..2])
   def visible = vec(for List (lane in 0..group_width): entries[lane])
   head.entries <== visible
@@ -61,6 +74,9 @@ sync_circuit SuperscalarIssueWindow(xlen :: XLen = XLen.X64, ~group_width: group
 
   assert(count <= Bits(4)(8), "superscalar_instruction_capacity")
   assert(consume <= head.count, "superscalar_issue_prefix")
+  for (lane in 1..group_width):
+    assert(!admitted[lane] ||| admitted[lane - 1], "superscalar_issue_contiguous_" ++ to_string(lane))
+
   when (ingress.valid):
     assert(ingress.bits.count.any() & (ingress.bits.count <= Bits(2)(group_width)), "superscalar_packet_count")
 

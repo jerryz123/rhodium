@@ -747,7 +747,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     ex_pc_region <== rr_older_region
     ex_younger_next_region <== rr_next_pc_region
 
-  rr_window.consume <== issued
+  rr_window.admitted <== rr_decision.admitted
   stat_count("issue_1", issued === Bits(2)(1))
   stat_count("issue_2", issued === Bits(2)(2))
   if issue_width == 3 | stat_count("issue_3", issued === Bits(2)(3)) | #void
