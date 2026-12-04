@@ -227,16 +227,18 @@ by virtual page parity. Keep the service per field: two fields on the same
 page can have different PMAs. Issue the first device access only after the
 remaining fields have passed their checks.
 
-The VLSU has sixteen load metadata entries and buffers five returned load beats.
+The VLSU has sixteen load metadata entries and buffers eight returned load beats.
 Store acknowledgements use a separate sixteen-entry FIFO of owners and element-boundary
 bits so an ACK still belongs to its instruction after the store cursor advances. Replies
 echo the request kind and are ordered within that kind: a cached load hit can precede
 an older disjoint vector store's ACK. Check each cursor's capacity before arbitrating;
 neither a store ACK nor a masked skip needs a load slot. Normally a load reserves
-return space at request acceptance so a blocked VRF cannot strand a later store ACK. Only an
-oldest, direct, unmasked, single-field contiguous cached load may use free
-metadata without reserved data space. Compare the resident cursor with the
-live reclamation frontier so an already-issued load can qualify as it ages.
+return space at request acceptance. An unmasked, single-field contiguous cached
+load may use free metadata without reserving return space if it is oldest,
+or if it owns VLSeq and no older VRF access conflicts with its remaining
+destination rows. Recheck the live owners and claims as the cursor ages. The
+banked L1D can deliver an older store ACK around blocked load data; a store
+that still needs a conflicting operand read is a distinct dependency.
 A displaced prefix can enter the merger without its suffix; a completed row
 needs only the fair VRF grant, never a later cache reply. Keep every accepted
 load in the [pending count](distributed/mem/load-return.rhdl) until the merger

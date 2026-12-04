@@ -65,8 +65,11 @@ acquisition that has already accepted a request.
 Book an ordinary head load's read against space in the two-entry reply FIFO
 **after this edge's actual enqueue and dequeue**. Never assume that the sink
 stays ready next cycle. The scalar speculative hit
-does not use this FIFO. Keep store write/ACK admission and refill publication
-with their transaction owners. In `cache-banked-l1d`, the four-row replay
+does not use this FIFO. Plain store hits and ordered store fills check the
+separate two-entry ACK FIFO before committing their write. It retains only
+the context; arbitrate its head ahead of data without locking a stalled
+offer. Neither queue may be omitted from fence or management drain. In
+`cache-banked-l1d`, the four-row replay
 case checks uninterrupted returns with one physical row-6 read, then holds
 the first return for eight cycles and requires exactly one row-6 read
 across the entire stalled run.

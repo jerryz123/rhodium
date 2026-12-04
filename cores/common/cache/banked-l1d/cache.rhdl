@@ -223,6 +223,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Registered-only input capacity keeps response backpressure out of request
   // admission and the core's translation-flush ready path.
   inst service_responses(Queue(PhysicalMemoryBeatResp(xlen, Context, beat_bytes), 2))
+  // An ordinary store has no return data. Its ACK must be able to pass a
+  // stalled load without taking a data slot (including at refill completion).
+  inst store_acks(Queue(Context, 2))
 
 
   /* Persistent cache and engine state.
@@ -442,7 +445,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      Retained requests and coherence are independent of core-stage progress;
      maintenance waits for older arrays, stores, and responses to drain. */
 
-  service_responses.egress |> core.response
+  def ack_response = store_acks.egress |> map_flow(ctx => PhysicalMemoryBeatResp(xlen, Context, beat_bytes)):
+    access_fault: Bool(#false)
+    data: Bits(beat_width)(0)
+    context: ctx
+  Array(ack_response, service_responses.egress) |> arbiter() |> core.response
+  def replies_empty = !store_acks.egress.valid & !service_responses.egress.valid
   core.request_fault <== Bool(#false)
   def demand_fits = service_address_fits(core.request.bits.address)
   core.request_access_fault <== core.request.valid & !demand_fits
@@ -540,7 +548,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def management_address = management_requests.bits.address.align_down(CacheLineBytes).zext(p.request_address_width)
   def management_home = config.home_map.lookup(management_address)
   def maintenance_engines_drained = !miss_busy & !pending_mutation_valid & !snoop_reading
-  def maintenance_lookups_drained = !store_candidate.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & !service_responses.egress.valid
+  def maintenance_lookups_drained = !store_candidate.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & replies_empty
   (
     management_requests |> gate_flow(stores.empty & maintenance_engines_drained & maintenance_lookups_drained)
       |> map_flow(request => CHICacheMaintenanceCommand(p, Bool)):
@@ -636,7 +644,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Installation owns replacement state. A store also needs the data port
   // on the actual write/ACK cycle, not merely on its earlier tag lookup.
   wire install_line: Bool
-  def can_resolve = service_responses.ingress.ready & !install_line
+  def retained_reply_room = mux(resolved_access.is_store(), store_acks.ingress.ready, service_responses.ingress.ready)
+  def can_resolve = retained_reply_room & !install_line
   def needs_store_write = resolved_store & resolved_owned_mutation
   scheduler.store.valid <== resolved_hit_path.valid & can_resolve & needs_store_write
   def resolved_local = resolved_hit_path |> gate_flow(can_resolve & (!needs_store_write ||| scheduler.store.ready)) |> to_valid()
@@ -682,7 +691,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def refill_packet_last = if rows_per_packet == 1 | Bool(#true) | refill_row[0..packet_offset_bits].all()
   def packet_capacity = !refill_packet_live ||| (refill_install_word & refill_packet_last)
   def refill_can_complete = !snoop_pending & !snoop_reading & !refill_packet_live & !pending_mutation_valid
-  misses.ordered_ready <== miss_prefetch ||| miss_replied ||| service_responses.ingress.ready
+  misses.ordered_ready <== miss_prefetch ||| miss_replied ||| retained_reply_room
   def completed = misses.complete.bits
   def background_done = background_active & (completed.context.address === background_address)
   def publish_line = completed.context.install & !(background_done & discard_background)
@@ -897,8 +906,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def permitted_hit = lookup_hit_way.valid & mux(lookup_plain_store, lookup_state.is_unique(), lookup_state.is_valid())
   // An ordinary hit claims next-cycle capacity; a miss books no reply.
   // Stores retain their existing write/ACK admission at the ordered head.
-  def store_slot_claimed = replay_head & resolved_valid & service_responses.count.any()
-  def store_wait = parked.any() & lookup_plain_store & (!service_responses.ingress.ready ||| store_slot_claimed)
+  def store_slot_claimed = replay_head & resolved_store & store_acks.count.any()
+  def store_wait = parked.any() & lookup_plain_store & (!store_acks.ingress.ready ||| store_slot_claimed)
   def load_wait = plain_load & permitted_hit & !next_reply_free
   def replay_hit = replay_head & permitted_hit
   // An ordinary ordered hit already has its bytes and permission. Return
@@ -1347,21 +1356,24 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     context: mux(row_reply, mux(fresh_load, first_req.context, bypass_load.context), load_source.context)
 
   def reply = inject_interface(Valid(PhysicalMemoryBeatResp(xlen, Context, beat_bytes)), ~valid: produces_response, ~bits: response)
-  reply |> to_decoupled() |> service_responses.ingress
+  def store_reply = store_hit_write ||| (refill_response & refill_access.is_store())
+  def Array(data_reply, ack_reply) = reply |> to_decoupled() |> demux_flow(2, _reply => store_reply)
+  data_reply |> service_responses.ingress
+  ack_reply |> map_flow(r => r.context) |> store_acks.ingress
   // Requests can enter the window before a prefetch starts tracking their
   // line. Credit the hit that actually supplies the reply, not a tag probe.
   queued_load_hit <== service_responses.ingress.fire() & (replay_reply ||| row_reply ||| (resolved_load_hit & (resolved_access === CacheOperation.Load)))
   queued_hit_line <== mux(row_reply, row_address, load_source.address.zext(width))[offset_width..physical_width]
   def reply_count = service_responses.count
-  next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!(ordered_reply ||| row_read.valid ||| fresh_load) ||| !reply_count.any()))
+  next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!((ordered_reply & !store_reply) ||| row_read.valid ||| fresh_load) ||| !reply_count.any()))
   when produces_response:
-    assert(service_responses.ingress.ready, "l1d_slow_response_capacity")
+    assert(mux(store_reply, store_acks.ingress.ready, service_responses.ingress.ready), "l1d_slow_response_capacity")
 
   // A fence observes accepted or queued requests, lookup work, active refills,
   // and the backing store buffer. Same-cycle acceptance is included so no
   // request can cross the reported quiescent boundary.
   def store_buffer_quiet = stores.empty & !stores.enqueue.fire()
-  def service_drained = !front_valid & !service_requests.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & !service_responses.egress.valid
+  def service_drained = !front_valid & !service_requests.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & replies_empty
   def backing_work_drained = retained_array_work_idle & !miss_active & !miss_busy & !background_reservation & !cleaner.reserving
   core.drained <== store_buffer_quiet & !service_request_accept & service_drained & backing_work_drained
 

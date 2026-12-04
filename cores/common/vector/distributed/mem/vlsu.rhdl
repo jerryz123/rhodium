@@ -52,6 +52,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   input drain_active: Bool
   load_return.drain_active <== drain_active
   input drain_owner: Owner
+  input drain_independent: Bool
   load_return.drain_owner <== drain_owner
   load_setup |> load_return.setup
   splat |> load_return.splat
@@ -144,8 +145,9 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
     owner: Owner
     element_end: Bool
   inst store_acks(Queue(StoreAck(), MemoryStoreAckEntries))
-  def oldest_load = independent_load & (owners[LoadPath] === oldest_owner)
-  def load_room = load_metadata.ingress.ready & (oldest_load ||| (load_credits < MemoryPendingCount(MemoryRowCredits)))
+  def active_direct = drain_active & drain_independent & (owners[LoadPath] === drain_owner)
+  def direct_load = independent_load & ((owners[LoadPath] === oldest_owner) ||| active_direct)
+  def load_room = load_metadata.ingress.ready & (direct_load ||| (load_credits < MemoryPendingCount(MemoryRowCredits)))
   // Same-page elements replace the current address and operand lane, not its
   // translation or owner. Split beats hold both fields until their suffix fires.
   reg gathered(~init: Bool(#false))

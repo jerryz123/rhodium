@@ -5,7 +5,7 @@
 #include <cstring>
 
 unsigned cycle, ack_at, acknowledgements, requests, retire_cycle;
-constexpr unsigned row_credits = 5;
+constexpr unsigned row_credits = 8;
 std::uint64_t pc = 0x8000, retired_pc, replay_pc, data, returned, staged;
 bool scalar_lookup, scalar_store, load_run, hold_loads;
 std::uint64_t scalar_pa;

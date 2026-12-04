@@ -219,10 +219,12 @@ void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
   eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0xd1);
   // With DAT withheld on the older store, only a bypass hit could have
   // supplied the reply. Free its MSHR before asking for another prefetch.
-  if (row_bypass)
+  if (row_bypass) {
     for (unsigned i = 0; i < 4; ++i) refill_packet(store_txn, i, 2, a[i]);
+    until([] { return core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0xd0; });
+    response({}, 0xd0);
+  }
   response(b[1], 0xd1); response(b[2], 0xd2);
-  if (row_bypass) response({}, 0xd0);
   refill(next, 2, a);
   until([] { return core_out.pdrained; });
   CHECK((samples(TrainSite, "line") == std::vector<std::uint64_t>{trigger/64, first/64}));
@@ -478,8 +480,25 @@ void check_demand_window(const Line &a, Line b) {
   check_full(load);
   eval(); CHECK(cached_load_blocked && cached_store_blocked);
   for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 1, a[i]);
-  response(a[0], 0); response(a[1], 1);
-  for (unsigned i = 0; i < write_slots; ++i) response({}, 2+i);
+  // The two forwarded rows and the following stores have separate reply
+  // queues. Check the accepted transfer, not a stalled arbitration winner.
+  unsigned loads = 0, acks = 0;
+  for (unsigned n = 0; n < 256 && (loads < 2 || acks < write_slots); ++n) {
+    core_in.presponse.pready = n % 3 == 2;
+    eval();
+    if (core_in.presponse.pready && core_out.presponse.pvalid) {
+      const auto &r = core_out.presponse.pbits;
+      CHECK(!r.paccess_ufault);
+      if (r.pcontext < 2) {
+        CHECK(loads < 2 && r.pcontext == loads && r.pdata == a[loads]); ++loads;
+      } else {
+        CHECK(acks < write_slots && r.pcontext == 2+acks && r.pdata == Row{}); ++acks;
+      }
+    }
+    tick_model();
+  }
+  CHECK(loads == 2 && acks == write_slots);
+  core_in.presponse.pready = 0;
   // Refill released physical slots while older loads still occupy the ring.
   request(dst, load, {}, 0xffff, true, 0x40);
   request(dst+16, load, {}, 0xffff, true, 0x41);
@@ -1374,14 +1393,18 @@ void check_vector_row_order(const Line& a, const Line& b, StoreConflict conflict
       eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0xd2 &&
                     core_out.presponse.pbits.pdata == a[1]); tick_model();
     }
-    response(a[1], 0xd2); response(a[2], 0xd3); response(a[0], 0xd4);
+    // Keep load data blocked across the store refill. Both ACKs must
+    // displace the offered load while its bytes remain queued and ordered.
   }
   for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 2, a[i]);
-  response({}, 0xd0); response({}, 0xd1);
-  if (conflict != StoreConflict::None) {
-    response(conflict == StoreConflict::Retained ? a[3] : a[1], 0xd2);
-    response(a[2], 0xd3); response(conflict == StoreConflict::Queued ? b[1] : a[0], 0xd4);
-  }
+  if (conflict == StoreConflict::None)
+    until([] { return core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0xd0; });
+  response({}, 0xd0);
+  if (conflict == StoreConflict::None)
+    until([] { return core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0xd1; });
+  response({}, 0xd1);
+  response(conflict == StoreConflict::Retained ? a[3] : a[1], 0xd2);
+  response(a[2], 0xd3); response(conflict == StoreConflict::Queued ? b[1] : a[0], 0xd4);
   until([] { return core_out.pdrained; });
   eval(); CHECK(!core_out.presponse.pvalid);
 }

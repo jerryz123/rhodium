@@ -110,7 +110,7 @@ several data rows before another VRF read is needed. Gather and scatter share
 one index sequencer: it can read the next index row on an unused VRF port cycle,
 without issuing memory or taking the port from store data. A masked element uses no
 credit. An active element crossing a DLEN boundary issues two masked beats.
-Unordered accesses can have up to five beats outstanding; ordered accesses wait for
+Unordered gathers normally reserve up to eight physical load beats; ordered accesses wait for
 the preceding load response or store ACK.
 Single-field wider-index instructions do not need this certificate. At WB the
 checker reads unsigned VS2 offsets at their encoded width and checks only the
@@ -119,7 +119,7 @@ active elements, in order. Consecutive accesses wholly inside the same certified
 probe nor replace the page; an element crossing a page boundary uses an exact
 two-page check. Once the VLSU accepts an element and its translations, the
 checker can probe the next active element without waiting for L1D to grant
-the first one. For ordinary cacheable mappings, up to five checked
+the first one. For ordinary cacheable mappings, up to eight checked
 unordered elements can be in flight. Within a certified page, unordered
 gathers and scatters can issue adjacent elements on consecutive cycles when
 their operands are resident and credits are available. Scatters reuse each
@@ -137,17 +137,19 @@ VLAQ and VSAQ each hold four physical memory instructions and advance separate
 address cursors over one L1D port. VLSeq holds one active destination through VRF writeback. A younger unmasked,
 single-field contiguous load can issue requests and buffer replies without taking
 that destination. Loads normally
-reserve one of five return slots; stores independently track up to sixteen outstanding
+reserve one of eight return slots; stores independently track up to sixteen outstanding
 ACKs. The banked L1D reports ingress capacity separately for cached loads and
 stores. When both cursors have work but only one can enter, it gets the port;
 otherwise they arbitrate round-robin. These hints do not predict a cache hit or
 reserve a bank, and uncached requests and masked skips do not need them. Priority
 rotates on an accepted physical request, not on a stalled offer or a masked
 skip. A newly eligible cursor can therefore displace an unaccepted offer.
-An oldest, direct, unmasked, single-field contiguous
-cached load can use the sixteen-entry request metadata FIFO without reserving
-return slots. A maximum-size group spans 16 rows, or 17 physical beats if
-displaced. The VLSU still buffers only five returned beats. Admission uses registered
+A direct, unmasked, single-field contiguous cached load can use the sixteen
+request metadata entries without reserving return slots if it is oldest, or
+if it owns VLSeq and its remaining destination rows have no older VRF
+conflicts. An older disjoint store awaiting an ACK does not by itself limit
+the load to eight requests. A maximum-size group spans 16 rows, or 17 physical beats if
+displaced. The VLSU still buffers only eight returned beats. Admission uses registered
 occupancy, not same-cycle credit release. Once in VLAQ or VSAQ, a blocked
 address head cannot hide an eligible head of the other kind. VMDQ itself
 drains in order. Delivery of the final physical load reply

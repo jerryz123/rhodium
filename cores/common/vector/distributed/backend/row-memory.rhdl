@@ -87,6 +87,9 @@ sync_circuit VectorRowEngine(xlen :: XLen, vlen :: VectorLength, slots :: Pow2In
   loads.return_setup |> vlsu.load_setup
   vlsu.drain_active <== loads.busy
   vlsu.drain_owner <== loads.chain.owner
+  // A younger load may borrow return space when draining its remaining
+  // destination rows needs only VRF arbitration, not an older operand read.
+  vlsu.drain_independent <== !(loads.chain.unwritten_vd & chain.older_accesses).any()
   vlsu.load_result |> loads.result
   vlsu.load_visit |> loads.visit
   loads.returns_pending <== vlsu.returns_pending

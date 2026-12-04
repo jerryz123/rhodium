@@ -15,7 +15,7 @@ import:
   "segment.rhdl" open
 
 /* Track accepted load fragments through merger consumption, including those
-   still at L1D. Only the five already-returned rows require local data slots. */
+   still at L1D. Only beats that have returned occupy this FIFO. */
 sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataType):
   def dlen = vector_dlen(vlen)
   def lane_bits = index_width(dlen div 8)

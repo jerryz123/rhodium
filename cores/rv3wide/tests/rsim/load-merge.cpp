@@ -4,7 +4,7 @@
 
 enum IssueKind : unsigned { contiguous, stride_kind, inline_index, inline_ordered, resolved, resolved_ordered_index };
 constexpr unsigned bytes=sizeof(memory_in.presponse.pbits.pdata);
-constexpr unsigned load_credits=5;
+constexpr unsigned load_credits=8;
 constexpr unsigned store_ack_entries=16;
 
 static unsigned indexed_limit(bool store, bool ordered) {
@@ -264,8 +264,8 @@ static void indexed_bytes(bool store, bool ordered, bool mask_hole) {
   auto& start=store ? launch_1_in : launch_0_in;
   auto& d=start.pbits.pdescriptor;
   const unsigned base=0x4203, physical=0x60203, vl=bytes+3;
-  const std::vector<unsigned> live{0,mask_hole?2u:1u,3,bytes,bytes+2};
-  const std::array<unsigned,5> offsets{0x81,4,0xb8,0xff,0x81};
+  const std::vector<unsigned> live{0,mask_hole?2u:1u,3,4,5,6,bytes,bytes+2};
+  const std::array<unsigned,8> offsets{0x81,4,0xb8,0x28,0x10,0xc4,0xff,0x81};
   unsigned predicate=0; for(auto i:live) predicate|=1u<<i;
   auto& tap=store ? mask_1_in : mask_0_in;
   std::memcpy(&tap.pdata,&predicate,sizeof(predicate));
@@ -295,7 +295,7 @@ static void indexed_bytes(bool store, bool ordered, bool mask_hole) {
       }
     }
     memory_in.prequest.pready=sent<2 || t%3!=0;
-    // Delay unordered replies until every active byte has reserved a credit.
+    // Delay unordered replies until every active byte has issued.
     memory_in.presponse.pvalid=acks<sent && t>=last_issue+8 && (ordered || sent==live.size());
     memory_in.presponse.pbits.pstore=store;
     const unsigned response_pa=physical+offsets[acks%offsets.size()];
@@ -348,8 +348,8 @@ static void wide_indexed(bool store,bool ordered,unsigned eew) {
   const unsigned size=1u<<eew, base=0x4203, physical=0x60203, vl=bytes+2;
   // The first credit is occupied when the next element needs two fragments.
   // Its first byte ends a cache row. A later element repeats the split address.
-  const std::vector<unsigned> live{1,2,3,bytes+1};
-  const std::array<unsigned,4> offsets{0x80,bytes-4,0x50,bytes-4};
+  const std::vector<unsigned> live{1,2,3,4,5,bytes+1};
+  const std::array<unsigned,6> offsets{0x80,bytes-4,0x50,0x1d,0x2d,bytes-4};
   struct Fragment { unsigned pa, logical, count; };
   std::vector<Fragment> expected;
   std::vector<unsigned> destinations;
@@ -392,7 +392,7 @@ static void wide_indexed(bool store,bool ordered,unsigned eew) {
       }
     }
     memory_in.prequest.pready=sent!=2 || suffix_stalls>=5;
-    memory_in.presponse.pvalid=acks<sent && (acks || t>=40) && t%4==0;
+    memory_in.presponse.pvalid=acks<sent && (acks || t>=80) && t%4==0;
     memory_in.presponse.pbits.pstore=store;
     const auto& response=expected[acks%expected.size()];
     auto* data=reinterpret_cast<unsigned char*>(&memory_in.presponse.pbits.pdata);
@@ -414,7 +414,7 @@ static void wide_indexed(bool store,bool ordered,unsigned eew) {
         CHECK(reinterpret_cast<const unsigned char*>(&req.pdata)[lane+b]==0x40+f.logical+b);
       if(memory_in.prequest.pready) ++sent; else ++suffix_stalls;
     }
-    if(t==39) CHECK(acks==0 && sent==expected_peak);
+    if(t==79) CHECK(acks==0 && sent==expected_peak);
     acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
     peak=std::max(peak,sent-acks);
     if(write_out.pvalid) {

@@ -558,7 +558,7 @@ void splat_lineage() {
 // Feed three-cycle L1 hit replies, or hold the VRF to fill the registered window.
 enum class Window { hit_stream, cold_oldest, younger, promote, masked_oldest };
 void writeback_window(Window scenario) {
-  constexpr unsigned credits=5, metadata=16, rows=16, claims=(1u<<rows)-1;
+  constexpr unsigned credits=8, metadata=16, rows=16, claims=(1u<<rows)-1;
   const bool cold=scenario==Window::cold_oldest;
   const bool block_write=scenario!=Window::hit_stream, masked=scenario==Window::masked_oldest;
   oldest_owner=(masked || cold) ? 2 : 1;
@@ -605,7 +605,7 @@ void writeback_window(Window scenario) {
     }
     finishes+=finished_out.pvalid;
     CHECK(requests-responses<=metadata && responses-grants<=credits);
-    if (oldest_owner!=2 || masked) CHECK(requests-grants<=credits);
+    if (masked || (oldest_owner!=2 && chain_in.polder_uaccesses)) CHECK(requests-grants<=credits);
     CHECK(!finishes || grants==rows);
     tick_model(); ++cycle;
   };
@@ -626,8 +626,8 @@ void writeback_window(Window scenario) {
   for (unsigned t=0;t<24;++t) edge();
   CHECK(requests==credits && responses==credits && !grants);
   chain_in.polder_uaccesses=0; write_in.pready=0;
-  if (scenario==Window::promote) {
-    oldest_owner=2;
+  if (!masked) {
+    if (scenario==Window::promote) oldest_owner=2;
     for (unsigned t=0;t<metadata+3;++t) edge();
     CHECK(requests==rows && responses==credits && !grants && denied_replies>1);
     CHECK(next_event(reply)==first_return+responses);
@@ -816,11 +816,10 @@ void round_robin_rows(bool hold_store, Admission admission=Admission::both) {
   CHECK(stalled_results > stalled_before && granted_results == granted_before + 2);
 }
 
-// Fill the older store's ACK window with more VS3 rows available. A disjoint
-// younger load can use all five reserved data slots with writeback stopped;
-// the remaining stores and their ACKs must subsequently pass those held rows.
+// Younger hits fill all return slots before the older store's refill. A ninth
+// load reply must not pin the shared cache port ahead of the older store ACK.
 void independent_row_credits() {
-  constexpr unsigned ack_slots=16, store_beats=ack_slots+1, load_beats=5;
+  constexpr unsigned ack_slots=16, store_beats=ack_slots+1, load_beats=16, return_slots=8;
   launch_0_in={}; launch_1_in={}; prepare_in={}; chain_in={}; read_result_in={};
   memory_in={}; write_in={}; read_in.pready=memory_in.prequest.pready=1;
   oldest_owner=3;
@@ -831,31 +830,30 @@ void independent_row_credits() {
   launch_1_in.pbits.ppages[0]=0x60;
   auto& l=launch_0_in.pbits.pissue;
   l.powner=0; l.pdescriptor.pinstruction=16u<<7;
-  l.pdescriptor.pstate.pvl=80; l.pdescriptor.pstate.pvtype=2;
+  l.pdescriptor.pstate.pvl=16*load_beats; l.pdescriptor.pstate.pvtype=3;
   launch_0_in.pbits.ppages[0]=0x70;
   unsigned stores=0, loads=0, acks=0, returns=0, writes=0, finished=0;
-  std::array<bool,store_beats+load_beats> kinds{};
-  bool respond=false;
+  bool respond=false, allow_ack=false, blocked_load=false;
   auto edge=[&] {
-    const auto head=acks+returns;
-    memory_in.presponse.pvalid=respond && head<stores+loads;
-    memory_in.presponse.pbits.pstore=memory_in.presponse.pvalid && kinds[head];
+    // Independent result queues share a Decoupled output. A ready ACK wins;
+    // the unaccepted data remains at its FIFO head and must transfer once.
+    const bool store_reply=allow_ack && acks<stores;
+    const bool load_reply=!store_reply && respond && returns<loads;
+    memory_in.presponse.pvalid=load_reply || store_reply;
+    memory_in.presponse.pbits.pstore=store_reply;
     memory_in.presponse.pbits.pdata.words=data(returns);
     eval();
     if (memory_out.prequest.pvalid) {
       const auto& req=memory_out.prequest.pbits;
-      CHECK(stores+loads<kinds.size());
-      kinds[stores+loads]=req.pstore;
       if (req.pstore) {
         CHECK(stores<store_beats && req.paddress==0x60000+16*stores);
         CHECK(req.pbyte_umask==(stores==0 ? 0xff00 : stores==store_beats-1 ? 0x00ff : 0xffff));
         ++stores;
       } else { CHECK(loads<load_beats && req.paddress==0x70000+16*loads); ++loads; }
     }
-    if (memory_in.presponse.pvalid) {
-      CHECK(memory_out.presponse.pready);
-      if (kinds[head]) ++acks; else ++returns;
-    }
+    if (load_reply && !memory_out.presponse.pready) blocked_load=true;
+    if (load_reply && memory_out.presponse.pready) ++returns;
+    if (store_reply && memory_out.presponse.pready) ++acks;
     if (write_out.pvalid && write_in.pready) {
       CHECK(write_out.pbits.pdata.words==data(writes)); ++writes;
     }
@@ -878,10 +876,13 @@ void independent_row_credits() {
   for (unsigned n=0;n<25;++n) edge();
   CHECK(stores==ack_slots && loads==load_beats && !acks && !writes);
   respond=true;
+  for (unsigned n=0;n<32;++n) edge();
+  CHECK(returns==return_slots && blocked_load && !acks && !writes);
+  allow_ack=true;
   edge(); CHECK(acks==1 && stores==ack_slots); // No same-cycle credit reuse.
   edge(); CHECK(stores==store_beats);
   for (unsigned n=0;n<60 && !(finished&(1u<<3));++n) edge();
-  CHECK(stores==store_beats && acks==store_beats && returns==load_beats && !writes && finished==(1u<<3));
+  CHECK(stores==store_beats && acks==store_beats && returns==return_slots && !writes && finished==(1u<<3));
   write_in.pready=1;
   for (unsigned n=0;n<30 && writes<load_beats;++n) edge();
   for (unsigned n=0;n<4;++n) edge();

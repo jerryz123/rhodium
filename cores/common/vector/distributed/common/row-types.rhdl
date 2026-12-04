@@ -69,8 +69,8 @@ interface VectorPredicateTap(dlen :: PosInt):
   shadow -> reader:
     data: Bits(dlen)
 
-// Load credits reserve data slots; store ACK entries retain only owner and element-end.
-def MemoryRowCredits = 5
+// Ordinary loads reserve one entry in the returned-beat FIFO per physical request.
+def MemoryRowCredits = 8
 def MemoryStoreAckEntries = 16
 def MemoryCreditCount = Bits(index_width(MemoryRowCredits + 1))
 def MemoryRequestEntries = 16

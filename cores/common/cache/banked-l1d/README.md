@@ -54,7 +54,10 @@ The oldest unfinished ordinary load can return a resident hit before older
 ordinary store ACKs when their physical lines differ. It cannot pass an older
 unreturned load, a same-line store, or a nonordinary operation such as an
 atomic or cache-management request. Load data stays in load order and store
-ACKs stay in store order, including under backpressure. This rule applies
+ACKs stay in store order, including under backpressure. A plain store ACK
+uses a separate context-only queue and has priority on the shared Decoupled
+reply port. It can displace a load offer that has not transferred; the data
+stays queued. SC status and AMO results are data, not plain store ACKs. This rule applies
 equally to scalar and raw-beat requests; response context is opaque.
 These are properties of the banked cache, not configuration options on the
 [simple L1D](../l1d/README.md).
