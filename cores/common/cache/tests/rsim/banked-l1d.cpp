@@ -256,6 +256,8 @@ void check_drop_candidate(const Line &a, bool full_set) {
 
 enum class VictimRace { None, Commit, Drain };
 
+void replace_dirty_sibling(unsigned demand, unsigned dirty, const Line &fill, const Line &victim);
+
 void check_clean_victim(const Line &a, const Line &b, VictimRace race) {
   constexpr unsigned dirty = 0x10c0, clean = 0x12c0, prediction = 0x11c0, trigger = 0x1c00;
   request(dirty, store, b[0]); refill(dirty, 7, a); response({});
@@ -278,6 +280,7 @@ void check_clean_victim(const Line &a, const Line &b, VictimRace race) {
       eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
     }
     hit(clean, load, b[0]);
+    hit(dirty, load, b[0]);
   } else {
     // PLRU prefers the dirty line. Select the *other* way with no copyback.
     txn = accept_request(prediction, 2);
@@ -287,11 +290,14 @@ void check_clean_victim(const Line &a, const Line &b, VictimRace race) {
       eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid); tick_model();
     }
     for (unsigned i : {0u, 2u, 3u}) refill_packet(txn, i, 1, b[i]);
-    // The evicted tag cannot hit partial DAT. Cold insertion makes the unused
-    // prediction, not the surviving dirty line, the next demand victim.
-    refill(clean, 2, a); response(a[1]);
+    // The pending demand misses the evicted tag. Its refill must retain the
+    // newly installed prediction and write back the older dirty sibling.
+    Line victim = a;
+    victim[0] = b[0];
+    replace_dirty_sibling(clean, dirty, a, victim);
+    response(a[1]);
+    hit(prediction, load, b[0]);
   }
-  hit(dirty, load, b[0]);
 }
 
 void check_reserved_victim(const Line &a, const Line &b) {
@@ -949,6 +955,16 @@ void drain_copyback(unsigned dbid, const Line &line, bool valid, unsigned first 
     if (valid) CHECK(d.pbits.pdata == line[i]);
     chi_in.prequest_udata.pready = 1; tick_model(); chi_in.prequest_udata.pready = 0;
   }
+}
+
+void replace_dirty_sibling(unsigned demand, unsigned dirty, const Line &fill, const Line &victim) {
+  until([] { return chi_out.prequests.pvalid; });
+  const bool read_first = chi_out.prequests.pbits.popcode == 2;
+  auto read = read_first ? accept_request(demand, 2) : 0;
+  grant_copyback(accept_request(dirty, 0x1b), 0x51);
+  if (!read_first) read = accept_request(demand, 2);
+  drain_copyback(0x51, victim, true);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(read, i, 1, fill[i]);
 }
 
 std::pair<unsigned, unsigned> accept_buffered_pair() {

@@ -67,7 +67,7 @@ signed line offsets from load misses and first uses of prefetched lines.
 For a readable, idempotent, data-cacheable physical line, the L1D can issue one background
 `ReadClean`. It prefers an invalid way; in a full set it may silently evict a
 clean, unreserved victim selected by tree PLRU. An all-dirty set is left alone.
-The fill enters cold and becomes recently used on a demand hit. While its data is outstanding, a hit in
+Installing a prefetch marks its way recently used, just like a demand fill. While its data is outstanding, a hit in
 another way can return and a miss to another set can retire. A different
 miss to the reserved set may still wait. Same-line loads share the fill;
 a snoop before installation can force them to reacquire the line.

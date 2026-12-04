@@ -130,7 +130,8 @@ with no competing set owner and at least two free MSHRs. Prefer an invalid way,
 then walk PLRU among clean ways excluding the LR reservation. A race with a
 store resolving, awaiting commit, or in the committed FIFO vetoes eviction of
 its line. Only a granted allocation invalidates the victim, before any refill
-row can change. Insert background lines at the cold end of the PLRU tree.
+row can change. Touch PLRU on installation for both background and demand fills;
+issuing a prediction alone does not change recency.
 An unordered `ReadClean` may overlap distinct-set demand misses; at most
 one background acquisition is live. Track at most one unused prediction per set;
 do not overwrite that line's feedback if a miss wins the train port. The

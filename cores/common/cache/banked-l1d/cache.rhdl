@@ -1635,7 +1635,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     def serviced = transaction_replacement_touch & (service_touch_set === index)
     def touched = (pipeline_replacement_touch & (spec_phys_set === index)) ||| (row_reply & (row_set === index))
     def original = replacement_state[s]
-    def after_install = mux(installed, plru_touch(ways, original, install_way, ~cold: background_done), original)
+    def after_install = mux(installed, plru_touch(ways, original, install_way), original)
     def after_service = mux(serviced, plru_touch(ways, after_install, service_touch_way), after_install)
     when (installed ||| serviced ||| touched):
       replacement_state[s] <== mux(touched, plru_touch(ways, after_service, mux(row_reply, row_way.index, spec_hit_way.index)), after_service)
