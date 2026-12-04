@@ -481,7 +481,7 @@ static void scalar_integer_claim(bool empty, bool fractional, bool divide=false)
   // setting must leave vs2 and signed division untouched on the shared port.
   d.pcontrol.pproduct.pvd_urole=divide ? VdFactor : VdUnused; d.pcontrol.pproduct.psubtract=divide;
   d.pstate.pvtype=divide ? 0 : 8*(bytes==8 ? 2 : 3);
-  d.pstate.pvl=divide ? bytes : 2; d.pstate.pvstart=d.pstate.pvl-1;
+  d.pstate.pvl=divide ? bytes : 2; d.pstate.pvstart=1;
   launch_in.pbits.pcontext=2; launch_in.pvalid=1;
   read_in.pready=read_credit=fixed_write_credit=reserve_in.pready=shared_write_in.pready=0;
   chain_in.polder_uwrites=chain_in.polder_uaccesses=0;
@@ -496,8 +496,10 @@ static void scalar_integer_claim(bool empty, bool fractional, bool divide=false)
   CHECK(read_out.pvalid && launch_out.pready && !reserve_out.pvalid && issued_out.pvalid && issued_out.pbits==2);
   tick_model(); operands_in.pvalid=1; std::memset(&operands_in.pbits.ppredicate,empty?0:0xff,bytes);
   if (divide) {
-    std::memset(&operands_in.pbits.pdata[0],0x81,bytes);
-    std::memset(&operands_in.pbits.pdata[1],0xfe,bytes);
+    const unsigned predicate=empty ? 0 : (1u<<1)|(1u<<3)|(1u<<(bytes-1));
+    std::memcpy(&operands_in.pbits.ppredicate,&predicate,sizeof(predicate));
+    for(unsigned b=0;b<bytes;++b) reinterpret_cast<unsigned char*>(&operands_in.pbits.pdata[0])[b]=0x80+b;
+    std::memset(&operands_in.pbits.pdata[1],0xe0,bytes);
   }
   eval(); CHECK(chain_out.pinteger_upending.pvalid && launch_out.pready && !issued_out.pvalid);
   tick_model(); operands_in.pvalid=0;
@@ -506,20 +508,27 @@ static void scalar_integer_claim(bool empty, bool fractional, bool divide=false)
       eval(); CHECK(bool(divide_request_out.pvalid)==divide && bool(multiply_request_out.pvalid)==!divide);
       if (divide) {
         auto &args=divide_request_out.pbits.poperands;
-        CHECK(args.psigned_umode && args.pdividend==decltype(args.pdividend)(-127) && args.pdivisor==decltype(args.pdivisor)(-2));
+        CHECK(args.psigned_umode && args.pdividend==decltype(args.pdividend)(-127) && args.pdivisor==decltype(args.pdivisor)(-32));
         CHECK(divide_request_out.pbits.ptag.pslot==2 && !divide_request_out.pbits.ptag.psew && divide_request_out.pbits.ptag.premainder);
       }
       CHECK(!issued_out.pvalid && launch_out.pready); tick_model();
     }
-    divide_request_in.pready=multiply_request_in.pready=1; eval(); CHECK(!issued_out.pvalid);
-    if(divide) divide_result_in.pbits.ptag=divide_request_out.pbits.ptag;
-    tick_model();
-    eval(); CHECK(launch_out.pready && !divide_request_out.pvalid && !multiply_request_out.pvalid && !shared_write_out.pvalid);
     if(divide) {
-      divide_result_in.pbits.pvalue.pquotient=63;
-      divide_result_in.pbits.pvalue.premainder=0xff;
-      divide_result_in.pvalid=1; eval(); CHECK(divide_result_out.pready); tick_model(); divide_result_in.pvalid=0;
+      // Two different results in one XLEN word, then a late return in the other.
+      for(unsigned b:{1u,3u,bytes-1}) {
+        divide_request_in.pready=1; eval();
+        const auto &args=divide_request_out.pbits.poperands;
+        CHECK(divide_request_out.pvalid && args.pdividend==decltype(args.pdividend)(int(b)-128));
+        divide_result_in.pbits.ptag=divide_request_out.pbits.ptag;
+        tick_model(); divide_request_in.pready=0;
+        for(unsigned t=0;t<2;++t) { eval(); CHECK(!shared_write_out.pvalid); tick_model(); }
+        divide_result_in.pbits.pvalue.pquotient=(int(b)-128)/-32;
+        divide_result_in.pbits.pvalue.premainder=(int(b)-128)%-32;
+        divide_result_in.pvalid=1; eval(); CHECK(divide_result_out.pready); tick_model(); divide_result_in.pvalid=0;
+      }
     } else {
+      multiply_request_in.pready=1; tick_model();
+      eval(); CHECK(launch_out.pready && !multiply_request_out.pvalid && !shared_write_out.pvalid);
       multiply_result_in.pbits.ptag.pslot=2;
       auto& product=multiply_result_in.pbits.pvalue;
       product={}; reinterpret_cast<unsigned char*>(&product)[sizeof(product)-1]=0x40; // MIN * MIN
@@ -531,9 +540,12 @@ static void scalar_integer_claim(bool empty, bool fractional, bool divide=false)
     CHECK(!reserve_out.pvalid && !chain_out.preserved && !write_out.pvalid);
     CHECK(!saturate_out.pvalid);
     CHECK(chain_out.pinteger_upending.pvalid && chain_out.pinteger_upending.pbits.powner==2 && chain_out.pinteger_upending.pbits.prow==32);
-    for(unsigned b=0;b<bytes;++b)
-      CHECK(reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pmask)[b]==(!empty && b>=(divide?bytes-1:bytes/2) ? 0xff : 0));
-    if(divide && !empty) CHECK(reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pdata)[bytes-1]==0xff);
+    for(unsigned b=0;b<bytes;++b) {
+      const bool active=!empty && (divide ? (b==1 || b==3 || b==bytes-1) : b>=bytes/2);
+      CHECK(reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pmask)[b]==(active ? 0xff : 0));
+      if(divide && active)
+        CHECK(reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pdata)[b]==static_cast<unsigned char>((int(b)-128)%-32));
+    }
     tick_model();
   }
   shared_write_in.pready=1; eval(); CHECK(finished_out.pvalid && finished_out.pbits==2 && chain_out.pinteger_upending.pvalid);
@@ -546,7 +558,7 @@ static void delayed_mac(ProductVdRole role, bool scalar, bool subtract) {
   reset=1; launch_in={}; operands_in={}; multiply_result_in={}; tick_model(); reset=0;
   auto &d=launch_in.pbits.pdescriptor;
   d.pinstruction=(8u<<20)|(12u<<15)|(16u<<7);
-  d.pstate.pvl=1; d.pstate.pvtype=8*(sizeof(Word)==4 ? 2 : 3); d.pscalar=5;
+  d.pstate.pvl=2; d.pstate.pvtype=8*(sizeof(Word)==4 ? 2 : 3); d.pscalar=5;
   d.pcontrol.pcompute_ufamily=IntProduct; d.pcontrol.pmultiply_udivide=1;
   d.pcontrol.poperand=scalar; d.pcontrol.preads.pvs1=!scalar;
   d.pcontrol.preads.pvs2=d.pcontrol.preads.pold_uvd=1;
@@ -565,13 +577,16 @@ static void delayed_mac(ProductVdRole role, bool scalar, bool subtract) {
   }
   read_credit=read_in.pready=1; eval(); CHECK(issued_out.pvalid && issued_out.pbits==2);
   tick_model(); operands_in.pvalid=1;
-  const Word inputs[]={3,Word(scalar ? 7 : 5),7}; // vs2, RHS or old vd, third read
-  for(unsigned i=0;i<3;++i) std::memcpy(&operands_in.pbits.pdata[i],&inputs[i],sizeof(Word));
+  const Word inputs[][2]={{3,11},{Word(scalar ? 7 : 5),Word(scalar ? 17 : 13)},{7,17}};
+  for(unsigned i=0;i<3;++i) std::memcpy(&operands_in.pbits.pdata[i],inputs[i],bytes);
   tick_model(); operands_in={}; eval();
   const Word factor=role==VdFactor ? 7 : 3, addend=role==VdFactor ? 3 : 7;
   CHECK(multiply_request_out.pvalid && multiply_request_out.pbits.poperands.pleft==factor && multiply_request_out.pbits.poperands.pright==5);
   multiply_result_in.pbits.ptag=multiply_request_out.pbits.ptag;
   tick_model();
+  const Word factor2=role==VdFactor ? 17 : 11, rhs2=scalar ? 5 : 13, addend2=role==VdFactor ? 11 : 17;
+  eval(); CHECK(multiply_request_out.pvalid && multiply_request_out.pbits.poperands.pleft==factor2 && multiply_request_out.pbits.poperands.pright==rhs2);
+  CHECK(multiply_request_out.pbits.ptag.pslot==2); tick_model();
 
   // Issue and finish an independent add before returning the product.
   d={}; d.pstate.pvl=1; d.pinstruction=(2u<<20)|(4u<<15)|(6u<<7);
@@ -586,13 +601,21 @@ static void delayed_mac(ProductVdRole role, bool scalar, bool subtract) {
   std::memcpy(&multiply_result_in.pbits.pvalue,&product,sizeof(Word));
   multiply_result_in.pvalid=1; eval(); CHECK(multiply_result_out.pready);
   tick_model(); multiply_result_in.pvalid=0;
+  for(unsigned t=0;t<3;++t) {
+    eval(); CHECK(!shared_write_out.pvalid && !finished_out.pvalid && chain_out.pinteger_upending.pvalid); tick_model();
+  }
+  const Word product2=factor2*rhs2;
+  std::memcpy(&multiply_result_in.pbits.pvalue,&product2,sizeof(Word));
+  multiply_result_in.pvalid=1; eval(); CHECK(multiply_result_out.pready);
+  tick_model(); multiply_result_in.pvalid=0;
   for(unsigned t=0;t<4;++t) {
     shared_write_in.pready=t==3; eval();
     CHECK(shared_write_out.pvalid && shared_write_out.pbits.paddress==32);
-    Word result; std::memcpy(&result,&shared_write_out.pbits.pdata,sizeof result);
-    CHECK(result==(subtract ? addend-product : addend+product));
+    Word result[2]; std::memcpy(result,&shared_write_out.pbits.pdata,sizeof result);
+    CHECK(result[0]==(subtract ? addend-product : addend+product));
+    CHECK(result[1]==(subtract ? addend2-product2 : addend2+product2));
     for(unsigned i=0;i<bytes;++i)
-      CHECK(reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pmask)[i]==(i<sizeof(Word) ? 0xff : 0));
+      CHECK(reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pmask)[i]==0xff);
     CHECK(chain_out.pinteger_upending.pvalid && chain_out.pinteger_upending.pbits.powner==2);
     CHECK(bool(finished_out.pvalid)==(t==3) && (t!=3 || finished_out.pbits==2));
     tick_model();

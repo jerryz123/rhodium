@@ -64,7 +64,6 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
   reg destination(Dest)
   reg lhs(Vec(lanes, Word))
   reg rhs(Vec(lanes, Word))
-  reg addends(Vec(lanes, Word))
   reg mode(MultiplierMode())
   reg control(SimdMultiplyControl())
   reg dividing(Bool)
@@ -74,7 +73,9 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
   reg enabled(Bits(dlen))
   reg unsent(~init: Enables(0))
   reg unreturned(~init: Enables(0))
-  reg results(Vec(row_bytes, Bits(8)))
+  // Each product consumes its lane's addend on the edge that replaces it.
+  // Subword divides ignore the seed and replace only their returned bytes.
+  reg row_data(Vec(row_bytes, Bits(8)))
   /* Each bitmap names only the first byte of an active element. Clearing one
      bit advances directly to the next request, including across masked holes. */
   def formats = if width == 64 | [0, 1, 2, 3] | [0, 1, 2]
@@ -117,7 +118,7 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
   write.valid <== occupied & captured & !unreturned.any()
   write.bits <== VectorRegisterWrite(dlen, vlen):
     address: destination.row
-    data: results.as_bits()
+    data: row_data.as_bits()
     mask: enabled
   saturate.valid <== write.fire() & row_saturated
 
@@ -127,7 +128,7 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
     element_width: if width == 64 | SimdElementWidth.E64 | SimdElementWidth.E32
     data: response.bits.value
   def context = SimdMultiplyContext(width):
-    addend: target.mux(for List (i in 0..lanes): addends[i], ~default: Word(0))
+    addend: target.mux(for List (i in 0..lanes): row_data.as_bits().as_vec(Word)[i], ~default: Word(0))
     control: control
   def formatted = simd_multiply_result(width, full_product, context)
   def value = mux(dividing, vector_divide_value(xlen, slots, divide_result.bits) << (return_byte ++ Bits(3)(0)), formatted.data)
@@ -151,13 +152,13 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
     dividing <== operands.bits.divide
     division <== operands.bits.division
     sew <== operands.bits.sew
-    addends <== operands.bits.multiply_context.addend.as_vec(Word)
     control <== operands.bits.multiply_context.control
     enabled <== operands.bits.mask
   when (operands.valid):
     unsent <== live
   elsewhen sent: unsent <== unsent ^ send_lane
   when (operands.valid):
+    for (i in 0..row_bytes): row_data[i] <== operands.bits.multiply_context.addend[8*i..8*(i+1)]
     unreturned <== live
     row_saturated <== Bool(#false)
   elsewhen received:
@@ -167,6 +168,6 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
     assert(unreturned.any() & !(return_lane & unsent).any() & (owner === destination.owner), "scalar_integer_return_has_issued_lane")
     for (i in 0..row_bytes):
       def byte = i mod word_bytes
-      when (target[i div word_bytes] & written_bytes[byte].into(Bool)): results[i] <== value[8*byte..8*(byte+1)]
+      when (target[i div word_bytes] & written_bytes[byte].into(Bool)): row_data[i] <== value[8*byte..8*(byte+1)]
 
 export VectorScalarIntegerRow ScalarIntegerRowOperands
