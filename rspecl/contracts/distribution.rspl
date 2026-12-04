@@ -20,7 +20,7 @@ fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt,
       let take = ev.accepted[i].present
       let data = ev.accepted[i].data
       guarantee ("only-winner-" ++ to_string(i)) = !push when take
-      incoming := select(take, data, incoming)
+      incoming := mux(take, data, incoming)
       push := push || take
     def mutable active = push
     for (i in 0..recipients):
@@ -29,8 +29,8 @@ fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt,
       // A delivery must consume this recipient's old head, even on a new acceptance.
       guarantee ("ordered-" ++ to_string(i)) = !empty(owed[i]) && (out === front(owed[i])) when pop
       guarantee ("space-" ++ to_string(i)) = pop || !full(owed[i]) when push
-      let rest = select(pop, tail(owed[i]), owed[i])
-      next owed[i] = select(rst, suffix([]), select(push, append(rest, incoming), rest))
+      let rest = mux(pop, tail(owed[i]), owed[i])
+      next owed[i] = mux(rst, suffix([]), mux(push, append(rest, incoming), rest))
       active := active || pop
     guarantee "quiet-reset" = !active when rst
 

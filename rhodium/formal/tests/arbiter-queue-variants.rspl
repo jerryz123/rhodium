@@ -22,7 +22,7 @@ fun count_only(inputs :: Map):
     let ga = ev.grant[0].present
     let gb = ev.grant[1].present
     let send = ev.sent.present
-    guarantee "count" = select(ga || gb, send, !send)
+    guarantee "count" = mux(ga || gb, send, !send)
 
 def count_producer = extend_leaf_transactions(arb.Arbiter, count_only)
 

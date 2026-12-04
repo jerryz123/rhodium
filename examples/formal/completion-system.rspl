@@ -9,7 +9,7 @@ import rhombus.bits as bits
 
 /* Update a reservation count on unmatched events; simultaneous acquisition and release cancel. */
 fun balance(n :: SpecExpr, acquire :: SpecExpr, release :: SpecExpr):
-  select(acquire, select(release, n, n + 1), select(release, n - 1, n))
+  mux(acquire, mux(release, n, n + 1), mux(release, n - 1, n))
 
 export balance
 
@@ -26,7 +26,7 @@ fun reservation(samples :: Function, depth :: PosInt):
     guarantee "reserved-completion" = (unpaid =/= zero) || start when !rst && finish
     // Saturation never grants an extra credit and does not constrain the bridge's own issue output.
     let grow = start && (finish || (unpaid =/= depth))
-    next unpaid = select(rst, zero, balance(unpaid, grow, finish))
+    next unpaid = mux(rst, zero, balance(unpaid, grow, finish))
 
 spec for rtl.CompletionProducer:
   events exchange:
@@ -36,7 +36,7 @@ spec for rtl.CompletionProducer:
   transactions reservation(exchange, depth)
   refinement:
     local (pending): Bool
-    relate unpaid = select(pending, Bits(bits.length(depth))(1), 0)
+    relate unpaid = mux(pending, Bits(bits.length(depth))(1), 0)
 
 /* Track reservations separately from completed words: a stalled valid response still owns its slot. */
 fun bridge_monitor(samples :: Function, depth :: PosInt, pipe :: Boolean, rq :: Bits, rs :: Bits):
@@ -65,9 +65,9 @@ fun bridge_monitor(samples :: Function, depth :: PosInt, pipe :: Boolean, rq :: 
     guarantee "response-valid" = valid === (!empty(responses)) when !rst
     guarantee "response-payload" = word === front(responses) when !rst && valid
     guarantee "space-for-completion" = !full(responses) || retire when !rst && complete
-    next reserved = select(rst, zero, balance(reserved, accept, retire))
-    let rest = select(retire, tail(responses), responses)
-    next responses = select(rst, cleared, select(complete, append(rest, result), rest))
+    next reserved = mux(rst, zero, balance(reserved, accept, retire))
+    let rest = mux(retire, tail(responses), responses)
+    next responses = mux(rst, cleared, mux(complete, append(rest, result), rest))
 
 spec for flow.CompletionQueue:
   events samples:

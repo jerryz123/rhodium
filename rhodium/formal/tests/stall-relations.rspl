@@ -28,7 +28,7 @@ spec for rtl.StallConsumer:
     local (saved): Bits(2)
     required (pending): Bool
     required (last): Bits(2)
-    invariant same_stall = select(tracking, pending, !pending)
+    invariant same_stall = mux(tracking, pending, !pending)
     invariant first_word = !tracking || (saved === last)
     // True after reset; false on the first stall carrying any nonzero word.
     invariant stalled_zero = !tracking || (last === Bits(2)(0))

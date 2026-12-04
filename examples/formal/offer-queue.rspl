@@ -12,7 +12,7 @@ spec for rtl.OfferQueue:
     event reset = #true when reset
     event install = update.bits when !reset && update.valid
     event ready = #true when !reset && handoff_ready
-    event retire = egress.bits when !reset && egress.valid && egress.ready
+    event retire = egress.bits when !reset && egress.fire()
   monitor as ev:
     publish []
     let rst = ev.reset.present
@@ -30,9 +30,9 @@ spec for rtl.OfferQueue:
     guarantee "retire-committed-head" = !empty(committed) && (outgoing === front(committed)) when retire
     guarantee "space-for-handoff" = !full(committed) || retire when handoff
     // On a handoff plus a new update, the old pending word enters the FIFO and the new word stays pending.
-    let rest = select(retire, tail(committed), committed)
-    next committed = select(rst, vacant, select(handoff, append(rest, front(pending)), rest))
-    next pending = select(rst, vacant, select(install, append(vacant, incoming), select(handoff, vacant, pending)))
+    let rest = mux(retire, tail(committed), committed)
+    next committed = mux(rst, vacant, mux(handoff, append(rest, front(pending)), rest))
+    next pending = mux(rst, vacant, mux(install, append(vacant, incoming), mux(handoff, vacant, pending)))
 
   refinement:
     child offer: OfferRegister

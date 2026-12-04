@@ -19,7 +19,7 @@ spec for rtl.Broadcast:
     let live = !empty(slot[i])
     observe egress[i].valid = live when !reset
     observe egress[i].bits = front(slot[i]) when !reset && live
-    next slot[i] = select(reset, vacant, select(accept, arrival, select(egress[i].ready, vacant, slot[i])))
+    next slot[i] = mux(reset, vacant, mux(accept, arrival, mux(egress[i].ready, vacant, slot[i])))
 
   events transfers:
     include broadcast_events(reset, rv_event_set(~accepted: ingress, ~delivery: egress))
@@ -35,7 +35,7 @@ spec for rtl.Broadcast:
     pin rst from reset
     care ingress.ready = !rst
     for (i in 0..n):
-      relate slot[i] = select(pending[i] === 1, copy, vacant)
+      relate slot[i] = mux(pending[i] === 1, copy, vacant)
       pin offered from egress[i].valid
       care egress[i].valid = !rst
       care egress[i].bits = !rst && offered

@@ -54,8 +54,8 @@ fun fixed_policy(only_transfers :: Boolean):
       def take = egress.ready && first
       observe ingress[i].ready = egress.ready && !valid && (if eager_ready | #true | lane.valid)
       event accepted[i] = lane.bits when take
-      data := select(first, lane.bits, data)
-      winner := select(first, i, winner)
+      data := mux(first, lane.bits, data)
+      winner := mux(first, i, winner)
       valid := valid || lane.valid
     observe egress.valid = valid
     observe egress.bits = data when valid

@@ -60,7 +60,7 @@ spec for rtl.ArbitratedCapture:
     guarantee "readback-pair" = ev.readback.present === fire
     state previous: Bits(2) initially 0
     guarantee "new-on-capture" = !fire || (readback === winner)
-    next previous = select(reset, Bits(2)(0), select(fire, winner, previous))
+    next previous = mux(reset, Bits(2)(0), mux(fire, winner, previous))
 
   refinement:
     relate previous = saved
@@ -114,13 +114,13 @@ def exact_from_bit:
       child arb: grants.Arbiter
       child gate: public.zero_gate
       history was_zero from gate.previous_was_zero: Bool
-      relate previous = select(was_zero, Bits(2)(0), Bits(2)(1))
+      relate previous = mux(was_zero, Bits(2)(0), Bits(2)(1))
   ArbitratedCapture
 export exact_from_bit
 
 // Try reconstructing a full word, or raw grants, using only a weaker public monitor.
 def guess_word = history_projection(previous_was_zero):
-  relate previous = select(previous_was_zero, Bits(2)(0), Bits(2)(1))
+  relate previous = mux(previous_was_zero, Bits(2)(0), Bits(2)(1))
 def reverse_gate = project_transactions(public.zero_gate, public.GatedCapture, ~history: guess_word)
 def reverse_grants = project_transactions(grants.queue_transfers, grants.Arbiter)
 def inverted = history_projection(previous):

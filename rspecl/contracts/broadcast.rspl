@@ -31,7 +31,12 @@ fun broadcast_monitor(n :: PosInt, width :: PosInt, transfers :: Function.of_ari
       any_transfer := any_transfer || pop
       guarantee ("delivery-" ++ to_string(i)) = !empty(owed[i]) && (out === front(owed[i])) when pop
       guarantee ("space-" ++ to_string(i)) = empty(owed[i]) || pop when take
-      next owed[i] = select(rst, vacant, select(take, replacement, select(pop, vacant, owed[i])))
+      when (rst):
+        next owed[i] = vacant
+      elsewhen (take):
+        next owed[i] = replacement
+      elsewhen (pop):
+        next owed[i] = vacant
     guarantee "quiet-reset" = !any_transfer when rst
 
 /* Bind the same contract to an implementation's actual ready/valid groups.

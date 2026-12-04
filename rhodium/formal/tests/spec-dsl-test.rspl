@@ -9,6 +9,7 @@ import:
   "../spec.rhm".input_ref
   "../spec.rhm".make_spec
   "spec-helper.rhm".both as handshake
+  "spec-helper.rhm".routed_pair
   lib("rhodium/frontend/foundation.rhm").elaborate
   lib("rhodium/frontend/tests/sync-composed.rhdl") as sync
   "spec-dsl-fixture.rhdl" as rtl
@@ -29,6 +30,69 @@ import:
   lib("flow/offer-register.rhdl") as offers
   lib("rhodium/frontend/tests/as-bits-fixture.rhdl") as vectors
 
+spec for rtl.RoutedPair:
+  observe result = routed_pair(swap, a, b)
+def routed = elaborate(rtl.RoutedPair()).top
+def routed_spec = RoutedPair(routed)
+for (swap in [#false, #true]):
+  for (a in 0..4):
+    for (b in 0..4):
+      def inputs = {"a": a, "b": b}
+      def expected = if swap | 4 * b + a | 4 * a + b
+      check:
+        step_spec(routed_spec, {}, inputs ++ {"swap": swap}).outputs["result"] ~is expected
+
+// If both guards match, the first arm leaves y alone. All reads use the old x and y.
+def priority_model:
+  spec for rtl.Swap:
+    state x: Bits(word_width) initially 1
+    state y: Bits(word_width) initially 2
+    observe old = x
+    when (width):
+      next x = y
+    elsewhen (enable):
+      next x = y
+      next y = x
+    else:
+      next y = Bits(word_width)(0)
+  Swap(elaborate(rtl.Swap(2)).top)
+fun after_priority(first, second):
+  step_spec(priority_model, priority_model.initial, {"width": first, "enable": second}).next_state
+check:
+  after_priority(#true, #true) ~is {"x": 2, "y": 2}
+  after_priority(#false, #true) ~is {"x": 2, "y": 1}
+  after_priority(#false, #false) ~is {"x": 1, "y": 0}
+  concat([Bits(1)(1)]) ~throws "at least two"
+  concat(Bits(1)(1), Seq(Bool, 1)([])) ~throws "packed words"
+check:
+  block:
+    spec for offers.OfferRegister:
+      observe egress.valid = egress.fire()
+    OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top)
+  ~throws "fire() requires a sampled endpoint"
+
+check:
+  ~eval
+  import lib("rspecl/language.rhm") as s
+  import lib("rhodium/formal/tests/spec-dsl-fixture.rhdl") as rtl
+  s.spec for rtl.Swap:
+    state x: s.Bool initially #false
+    when (width):
+      next x = enable
+      next x = width
+  ~throws "duplicate next in guarded arm"
+check:
+  ~eval
+  import lib("rspecl/language.rhm") as s
+  import lib("rhodium/formal/tests/spec-dsl-fixture.rhdl") as rtl
+  s.spec for rtl.Swap:
+    state x: s.Bool initially #false
+    when (width):
+      next x = enable
+    when (enable):
+      next x = width
+  ~throws "duplicate spec declaration"
+
 def inner_record = hw.RecordType([
   hw.RecordField("valid", rtl_types.Bool), hw.RecordField("tag", rtl_types.Bits(1)), hw.RecordField("type", rtl_types.Bits(3))])
 def record_sort = sampled_type(hw.RecordType([
@@ -47,9 +111,9 @@ check:
   packet.item.missing ~throws "unknown record field"
   packet[0..9].item ~throws "without a record layout"
   (packet + Bits(9)(1)).item ~throws "without a record layout"
-  select(#false, packet, packet[0..9]).item ~throws "without a record layout"
-  select(#true, packet, reversed_sort(0)).item ~throws "without a record layout"
-  select(#false, packet, record_sort(0)).item.tag.type.width ~is 1
+  mux(#false, packet, packet[0..9]).item ~throws "without a record layout"
+  mux(#true, packet, reversed_sort(0)).item ~throws "without a record layout"
+  mux(#false, packet, record_sort(0)).item.tag.type.width ~is 1
   record_view(packet[0..8], record_sort) ~throws "width mismatch"
 
 // An author's field order sets the encoding; the order of the keyword arguments does not.
@@ -65,7 +129,7 @@ def nested = Nested(~write: pending, ~valid: #true)
 check:
   PendingWrite(0).data.type.width ~is 8
   PendingWrite(0, ~dest: 1) ~throws "packed literal or exactly"
-  field_snapshot(pending) ~is field_snapshot(bits_concat(Bits(2)(2), bits_concat(Bits(8)(0xa5), Bits(1)(1))))
+  field_snapshot(pending) ~is field_snapshot(concat(Bits(2)(2), concat(Bits(8)(0xa5), Bits(1)(1))))
   field_snapshot(nested.write.data) ~is field_snapshot(nested[1..9])
   field_snapshot(nested.valid) ~is field_snapshot(nested[11] === 1)
   PendingWrite(~data: 1) ~throws "exactly the declared"
@@ -89,6 +153,8 @@ fun read_result(expr, inputs = {}, pins = {}):
   step_spec(make_spec(inputs, {}, {}, {"word": Observed(expr)}, {}, {}), {}, pins).outputs["word"]
 fun lookup_through_helper(xs, i): xs.lookup(i, ~default: 0x55)
 check:
+  read_result(concat(#true, Bits(2)(2), #false)) ~is 12
+  read_result(concat([Bits(2)(2), Bits(3)(1), Bits(1)(1)])) ~is 35
   read_result(rom[0]) ~is 0xaa
   read_result(rom[2]) ~is 0xcc
   read_result(rom[4..12]) ~is 0xba
@@ -100,11 +166,11 @@ check:
   rom.lookup(addr, ~default: Bits(3)(7)) ~throws "default type mismatch"
   rom.lookup(addr, ~default: 256) ~throws "does not fit"
   read_result(Vec(1, Bits(5))(31)[Bits(1)(1)]) ~throws "vector index out of range"
-  read_result(select(#true, rom, 0)[0]) ~is 0xaa
-  read_result(select(#true, 0, rom)[1]) ~is 0
-  read_result(select(#false, rom, Vec(3, Bits(8))(0))[1]) ~is 0
-  select(#true, rom, Vec(2, Bits(12))(0))[addr] ~throws "requires a Vec"
-  select(#false, Bits(24)(0), rom)[addr] ~throws "requires a Vec"
+  read_result(mux(#true, rom, 0)[0]) ~is 0xaa
+  read_result(mux(#true, 0, rom)[1]) ~is 0
+  read_result(mux(#false, rom, Vec(3, Bits(8))(0))[1]) ~is 0
+  mux(#true, rom, Vec(2, Bits(12))(0))[addr] ~throws "requires a Vec"
+  mux(#false, Bits(24)(0), rom)[addr] ~throws "requires a Vec"
   Vec(2, record_sort)(0)[Bits(1)(1)].item.tag.type.width ~is 1
   read_result(Vec(1, bytes3)(0xccbbaa)[0][1]) ~is 0xbb
   read_result(Vec(3, Bool)(2).lookup(addr, ~default: #true), {"addr": Bits(2)}, {"addr": 3}) ~is #true
@@ -491,7 +557,7 @@ def probe_monitor:
       guarantee "can-take" = !take || !empty(q)
       guarantee "can-put" = take || !full(q)
       let accepted_value = handshake(!take, value)
-      next q = select(take, tail(q), append(q, accepted_value))
+      next q = mux(take, tail(q), append(q, accepted_value))
       next previous = value
       next older = previous
     observe bad = #false
@@ -761,8 +827,8 @@ check:
   (unit <= three) ~is bits_ule(unit, three)
   (three === unit) ~is ir_bits_equal(three, unit)
   (three =/= unit) ~is !ir_bits_equal(three, unit)
-  (logical === #false) ~is select(logical, #false, !Bool(#false))
-  (#false =/= logical) ~is !select(#false, logical, !logical)
+  (logical === #false) ~is mux(logical, #false, !Bool(#false))
+  (#false =/= logical) ~is !mux(#false, logical, !logical)
   (three + Bits(1)(1)) ~throws "equal-width"
   (unit <= logical) ~throws "equal-width"
   (logical === Bits(1)(1)) ~throws "matching scalar types"
@@ -774,17 +840,17 @@ check:
   (unit < 3) ~is (unit < three)
   (3 > unit) ~is (three > unit)
   (3 - unit) ~is (three - unit)
-  select(logical, 1, three) ~is select(logical, unit, three)
-  select(logical, three, 1) ~is select(logical, three, unit)
-  select(logical, 0, 1) ~throws "explicit width"
-  select(#true, unit, 4) ~throws "does not fit"
-  select(#false, -1, unit) ~throws "does not fit"
+  mux(logical, 1, three) ~is mux(logical, unit, three)
+  mux(logical, three, 1) ~is mux(logical, three, unit)
+  mux(logical, 0, 1) ~throws "explicit width"
+  mux(#true, unit, 4) ~throws "does not fit"
+  mux(#false, -1, unit) ~throws "does not fit"
   (4 === unit) ~throws "does not fit"
   (unit + 4) ~throws "does not fit"
   (logical === 1) ~throws "packed peer"
-  select(#true, 1, logical) ~throws "packed peer"
-  select(#true, packet, 0).item ~throws "without a record layout"
-  select(#true, 0, packet).item ~throws "without a record layout"
+  mux(#true, 1, logical) ~throws "packed peer"
+  mux(#true, packet, 0).item ~throws "without a record layout"
+  mux(#true, 0, packet).item ~throws "without a record layout"
   (3 + 1 <= 4) ~is #true
   (#false =/= #true) ~is #true
 
@@ -837,7 +903,7 @@ spec for rtl.Swap:
   let active = width || enable && !held
   output old = x when active
   event old = y when active
-  next x = select(active, y, start_x)
+  next x = mux(active, y, start_x)
   next y = x
 
 fun swap(width): Swap(elaborate(rtl.Swap(width)).top)

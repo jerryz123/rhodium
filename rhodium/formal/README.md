@@ -513,7 +513,7 @@ form can attach an already-built monitor instead.
 
 Use `Bool`, `Bits(width)` or `Seq(element, capacity)` for types. For host
 configuration decisions, ordinary `if` runs at construction time. For a
-sampled condition, use `select(test, yes, no)`: a model node is a Rhombus
+sampled condition, use `mux(test, yes, no)`: a model node is a Rhombus
 object, not a host Boolean. Helpers defined in `#lang rspecl` get the spec
 operators automatically. A helper in an ordinary `.rhm` module can import
 them from [spec-dsl.rhm](spec-dsl.rhm) or use typed IR constructors such
@@ -521,7 +521,7 @@ as `bool_and` directly; its host Boolean operators use host truthiness.
 `SpecExpr` is a type
 annotation for their nodes, not an unchecked constructor.
 
-Packed comparisons, arithmetic, and `select` infer an integer’s width from the other
+Packed comparisons, arithmetic, and `mux` infer an integer’s width from the other
 packed operand or branch. Use a type descriptor such as `Bits(8)(3)` when the width is ambiguous.
 Build sequence expressions with
 `empty`, `full`, `front`, `tail`, `append`, or `seq_concat`. Concatenation preserves

@@ -54,14 +54,14 @@ fun read_physical(reads :: MutableMap, ports :: SampledPorts, key :: String):
   input_ref(key, sort)
 
 /* Keep endpoint identity separate from the member reads permitted in this lexical scope. */
-class Group(top :: Module, name :: String, read_member :: Function.of_arity(1), input_member :: Function.of_arity(1))
+class Group(top :: Module, name :: String, read_member :: Function.of_arity(1), input_member :: Function.of_arity(1), sampled :: Boolean = #false)
 
 /* A detached endpoint has only public sampled fields, never an RTL occurrence or internal state. */
 class SignatureEndpoint(read_member :: Function.of_arity(1), input_member :: Function.of_arity(1))
 
 /* Give a sampler both directions of this endpoint, registering each member only when referenced. */
 fun sampling_endpoint(group :: Group, read :: Function.of_arity(1)):
-  Group(group.top, group.name, (fun (key :: String): read(group.name ++ "." ++ key)), group.input_member)
+  Group(group.top, group.name, (fun (key :: String): read(group.name ++ "." ++ key)), group.input_member, #true)
 
 /* Resolve a real interface member in either direction, without reading its signal. */
 fun member_type(group :: Group, member :: String):
@@ -86,7 +86,17 @@ fun group_member(group :: Group || SignatureEndpoint, key :: String): group.read
 annot.macro 'Endpoint':
   annot_meta.pack_predicate('fun (v): v is_a Group || v is_a SignatureEndpoint', '(($(statinfo_meta.dot_provider_key), endpoint_dot))')
 dot.macro 'endpoint_dot $left $dot $right':
-  'group_member($left, $(right.to_source_string()))'
+  ~tail: '$tail ...'
+  match '$right $tail ...'
+  | 'fire() $rest ...': values('sampled_fire($left)', '$rest ...')
+  | ~else: values('group_member($left, $(right.to_source_string()))', '$tail ...')
+
+/* Only a passive sample can observe both sides of a handshake; reset is a separate policy. */
+fun sampled_fire(port :: Group || SignatureEndpoint):
+  unless port is_a SignatureEndpoint || port.sampled | error("fire() requires a sampled endpoint")
+  unless port.input_member("valid") != port.input_member("ready")
+  | error("fire() requires oppositely directed valid and ready pins")
+  bool_and(group_member(port, "valid"), group_member(port, "ready"))
 
 /* Resolve group array indices once for both lexical references and netlist cuts. */
 fun group_prefixes(top :: Module):
@@ -162,7 +172,7 @@ fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):
 /* Keep group provenance; explicit descriptors may name only real scalar pins, not flattened aliases. */
 fun endpoint_members(top :: Module, endpoint :: ReadyValidEndpoint):
   match endpoint
-  | Group(owner, name, _, _):
+  | Group(owner, name, _, _, _):
       unless owner === top | error("ready/valid endpoint belongs to a different elaboration")
       [name ++ ".valid", name ++ ".ready", name ++ ".bits"]
   | ScalarPins(v, r, w):
@@ -202,11 +212,11 @@ fun rv_event_set(~& named :: Map):
     when fields.has_key(name) | error("duplicate transfer name: " ++ name)
     def is_input:
       match port
-      | Group(_, _, _, direction): direction
+      | Group(_, _, _, direction, _): direction
       | SignatureEndpoint(_, direction): direction
     unless is_input("valid") == is_input("bits") && is_input("valid") != is_input("ready")
     | error("invalid valid/ready/payload pins for transfer: " ++ name)
-    fields[name] := Observed(port.bits, bool_and(port.valid, port.ready))
+    fields[name] := Observed(port.bits, port.fire())
   for ((key, port) in named):
     def name = to_string(key)
     if port is_a List

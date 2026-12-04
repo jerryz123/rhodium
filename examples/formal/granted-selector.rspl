@@ -8,21 +8,21 @@ import "capture-history.rspl" open
 spec for rtl.LaneSelector:
   // This selector promises a result only for legal enables. A caller must establish that the two cannot overlap.
   assume exclusive = !(enable_a && enable_b)
-  observe selected = select(enable_a, word_a, select(enable_b, word_b, 0))
+  observe selected = mux(enable_a, word_a, mux(enable_b, word_b, 0))
 
 spec for rtl.GrantedSelector:
-  observe selected = select(accept && request_a, word_a,
-                            select(accept && request_b, word_b, 0))
+  observe selected = mux(accept && request_a, word_a,
+                         mux(accept && request_b, word_b, 0))
 
 spec for rtl.LaneRouter:
   assume exclusive = !(grant_a && grant_b)
-  observe route_a = select(swap, grant_b, grant_a)
-  observe route_b = select(swap, grant_a, grant_b)
+  observe route_a = mux(swap, grant_b, grant_a)
+  observe route_b = mux(swap, grant_a, grant_b)
 
 spec for rtl.RoutedSelector:
   let active = accept && (request_a || request_b)
-  let select_a = select(swap, !request_a, request_a)
-  observe selected = select(active, select(select_a, word_a, word_b), 0)
+  let select_a = mux(swap, !request_a, request_a)
+  observe selected = mux(active, mux(select_a, word_a, word_b), 0)
 
 spec for rtl.RegisteredLaneSelector:
   def w = word_a.type.width
@@ -30,7 +30,12 @@ spec for rtl.RegisteredLaneSelector:
   assume exclusive = reset || !(enable_a && enable_b)
   // Unlike the combinational selector above, this output shows the previous capture, not the word now being selected.
   observe selected = last_word when !reset
-  next last_word = select(reset, cleared, select(enable_a, word_a, select(enable_b, word_b, last_word)))
+  when (reset):
+    next last_word = cleared
+  elsewhen (enable_a):
+    next last_word = word_a
+  elsewhen (enable_b):
+    next last_word = word_b
   events samples:
     include capture_sample(reset, #true, enable_a, enable_b, word_a, word_b, selected)
   transactions capture_monitor(samples, w)
@@ -46,6 +51,9 @@ spec for rtl.RegisteredLaneSelector:
 spec for rtl.RegisteredRoutedSelector:
   state retained: word_a.type initially 0 as cleared
   let active = accept && (request_a || request_b)
-  let select_a = select(swap, !request_a, request_a)
+  let select_a = mux(swap, !request_a, request_a)
   observe selected = retained when !reset
-  next retained = select(reset, cleared, select(active, select(select_a, word_a, word_b), retained))
+  when (reset):
+    next retained = cleared
+  elsewhen (active):
+    next retained = mux(select_a, word_a, word_b)

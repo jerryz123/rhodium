@@ -17,7 +17,7 @@ spec for rtl.GatedArbiterQueue:
   for (i in 0..ingress.length()):
     def grant = room && !push && ingress[i].valid
     observe ingress[i].ready = grant when !reset
-    winner := select(grant, ingress[i].bits, winner)
+    winner := mux(grant, ingress[i].bits, winner)
     push := push || grant
   let valid = !empty(pending)
   let pop = valid && egress.ready
@@ -29,7 +29,7 @@ spec for rtl.GatedArbiterQueue:
 
   // This edge samples enable for the next cycle.
   next admitting = !reset && enable
-  next pending = select(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+  next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
 
   refinement:
     // To reuse the child's ordering promise, the proof must show that parent and child see the same transfers.

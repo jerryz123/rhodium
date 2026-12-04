@@ -103,7 +103,7 @@ the [clocking plan](CLOCKING_PLAN.md).
 
 The frontend Boolean and combinational layers and the formal `spec-dsl` import
 [`support/expression-operators.rhm`](../support/expression-operators.rhm) for
-the comparison, addition, and subtraction declarations. Frontend field indexing
+the comparison, addition, and subtraction declarations and concat argument normalization. Frontend field indexing
 and formal spec IR reuse its host-range bounds. Only the consuming layer builds IR:
 neither language imports the other's operator implementations.
 
@@ -123,6 +123,7 @@ neither language imports the other's operator implementations.
 | [`frontend/standard.rhm`](frontend/standard.rhm) | Aggregation only; defines no feature behavior | Foundation and all standard layers |
 | [`language.rhm`](language.rhm), [`base/language.rhm`](base/language.rhm) | Compose ordinary Rhombus host control with one public Rhodium profile | Standard or foundation |
 | [`../rspecl/language.rhm`](../rspecl/language.rhm) | Compile `spec for` declarations over elaborated RTL | Rhombus macro support, the core module type, formal spec IR, expression operators, port-type checks and the RTL boundary adapter; no solver |
+| [`../rspecl/packed.rhm`](../rspecl/packed.rhm) | Opt-in operators for ordinary helpers called with either RTL or spec values | Frontend Boolean and combinational builders, formal spec DSL and neutral concat normalization; neither language frontend imports this adapter |
 | [`../rspecl/rtl-boundary.rhm`](../rspecl/rtl-boundary.rhm) | Project a circuit specialization into samples, bind a passive FIFO view, or check a transaction sampler's directional pins | Core IR/types, frontend kernel, foundation and interface metadata, formal port types, spec IR and the scalar/grouped FIFO view binder |
 | [FIFO](../rspecl/contracts/fifo.rspl), [broadcast](../rspecl/contracts/broadcast.rspl), and [arbitration](../rspecl/contracts/arbitration.rspl) contracts | Check bounded FIFO order, one outstanding copy per recipient, or transport of exactly one winning lane | Ordinary RSPECL monitors over sampled events; broadcast and arbitration use RSPECL event sets for reset-qualified sampling. Arbitration selects the sampling epoch via wiring's `leaf_protocol`. None imports Flow RTL or the proof engine. |
 | [Ordered distribution contract](../rspecl/contracts/distribution.rspl) | Bind per-recipient outstanding word sequences at a subsystem boundary | Uses the broadcast helper's reset-qualified sampler, not the subsystem's RTL, refinement, or proof entry point. |

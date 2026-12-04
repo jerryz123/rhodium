@@ -9,7 +9,7 @@ import rhombus.bits as bits
 fun storage_view(regs :: Map, depth :: PosInt, word :: Bits):
   def vacant = Seq(word, 1)([])
   if depth == 1
-  | values(select(regs["occupied"], append(vacant, regs["payload"]), vacant), #true)
+  | values(mux(regs["occupied"], append(vacant, regs["payload"]), vacant), #true)
   | block:
       def n = regs["occupancy"]
       def rd = regs["read_pointer.state"]
@@ -20,12 +20,12 @@ fun storage_view(regs :: Map, depth :: PosInt, word :: Bits):
         for (base in 0..depth):
           def here = rd === base
           def address = (base + offset) mod depth
-          data := select(here, regs["storage[" ++ to_string(address) ++ "]"], data)
+          data := mux(here, regs["storage[" ++ to_string(address) ++ "]"], data)
           def distance = n === offset
           // Empty and full have the same pointers, but distinct counts.
           def at_offset = distance || ((offset == 0) && (n === depth))
           ring := ring || (here && at_offset && (wr === address))
-        select((offset + 1) <= n, append(vacant, data), vacant)
+        mux((offset + 1) <= n, append(vacant, data), vacant)
       def mutable live = slices[0]
       for (s in slices.drop(1)): live := seq_concat(live, s)
       values(live, ring)
@@ -57,8 +57,8 @@ spec for rtl.Queue:
     guarantee "offer" = valid === (!empty(q)) when !rst
     guarantee "oldest" = head === front(q) when !rst && valid
     guarantee "occupancy" = counted && (n === seq_count(q)) when !rst
-    let rest = select(valid && consume, tail(q), q)
-    next q = select(rst, cleared, select(ready && offered, append(rest, data), rest))
+    let rest = mux(valid && consume, tail(q), q)
+    next q = mux(rst, cleared, mux(ready && offered, append(rest, data), rest))
   refinement:
     def fields:
       if depth == 1

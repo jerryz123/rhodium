@@ -9,7 +9,7 @@ import:
   "spec.rhm" open
 
 export:
-  SpecExpr Bool select append any all map contains seq_update seq_concat seq_count bits_slice bits_concat bits_add bits_ule ! && || operand
+  SpecExpr Bool mux concat append any all map contains seq_update seq_concat seq_count bits_slice bits_add bits_ule ! && || operand
   === =/= < <= > >= + -
   rename:
     SpecBits as Bits
@@ -41,13 +41,25 @@ fun packed_binary(make :: Function.of_arity(2), left :: Boolean || Int || SpecEx
   make(peer_operand(left, right), peer_operand(right, left))
 
 /* Both arms are type-checked at construction; only the selected arm must be defined on an edge. */
-fun select(test :: Boolean || SpecExpr, yes :: Boolean || Int || SpecExpr, no :: Boolean || Int || SpecExpr):
+fun mux(test :: Boolean || SpecExpr, yes :: Boolean || Int || SpecExpr, no :: Boolean || Int || SpecExpr):
   /* A numeric vector initializer takes its packed layout from the other arm. */
   fun branch(v :: Boolean || Int || SpecExpr, other :: Boolean || Int || SpecExpr):
     if v is_a Nat && other is_a SpecExpr && other.type is_a SpecVec
     | literal(other.type, v)
     | peer_operand(v, other)
   choose_if(operand(test), branch(yes, no), branch(no, yes))
+
+/* Pack Boolean samples as one bit; sequences have no fixed packed representation. */
+fun packed_part(value :: Boolean || SpecExpr):
+  def part = operand(value)
+  if part.type is_a SpecBool | choose_if(part, literal(SpecBits(1), 1), literal(SpecBits(1), 0)) | part
+
+/* Concatenation puts the first operand at the high end, just like the hardware builder. */
+fun concat(value :: Boolean || SpecExpr || List, ...):
+  def parts = concat_operands([value, ...]).map(packed_part)
+  def mutable word = parts[0]
+  for (part in parts.drop(1)): word := bits_concat(word, part)
+  word
 
 /* Lift Boolean literals for sampled equality and preserve host identity on host operands. */
 fun spec_equal(left :~ matching(_), right :~ matching(_)):
@@ -133,7 +145,7 @@ fun map(seq :: SpecExpr, transform :: Function.of_arity(1)):
   fun slot(rest :: SpecExpr, threshold :: PosInt):
     def item = operand(transform(seq_front(rest)))
     def vacant = literal(SpecSeq(item.type, 1), [])
-    select(seq_at_least(seq, threshold), seq_append(vacant, item), vacant)
+    mux(seq_at_least(seq, threshold), seq_append(vacant, item), vacant)
   def mutable rest = seq
   def mutable result = slot(rest, 1)
   for (i in 1..source_type.capacity):
@@ -148,8 +160,8 @@ fun contains(seq :: SpecExpr, item :: Boolean || SpecExpr): seq_contains(seq, op
    and demand its item only on a selected append with room. */
 fun seq_update(seq :: SpecExpr, ~pop: pop :: Boolean || SpecExpr, ~push: push :: Boolean || SpecExpr,
                ~item: item :: Boolean || SpecExpr):
-  def retained = select(pop, seq_tail(seq), seq)
-  select(push, append(retained, item), retained)
+  def retained = mux(pop, seq_tail(seq), seq)
+  mux(push, append(retained, item), retained)
 
 /* Short-circuit static Boolean decisions during construction. A sampled left operand
    builds a guarded expression; the construction thunk never enters the IR. */
@@ -160,7 +172,7 @@ fun combine(left :: Boolean || SpecExpr, right :: Function.of_arity(0), disjoin 
       def rhs = right()
       cond
       | (left is_a Boolean) rhombus.(&&) (rhs is_a Boolean): rhs
-      | disjoin: select(left, #true, rhs)
+      | disjoin: mux(left, #true, rhs)
       | ~else: bool_and(operand(left), operand(rhs))
 
 expr.macro '! $v':

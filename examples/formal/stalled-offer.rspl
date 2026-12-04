@@ -28,7 +28,7 @@ fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
     guarantee "stable-valid" = offered when !rst && pending
     guarantee "stable-payload" = last === word when !rst && pending
     next pending = offered && !ready
-    next last = select(offered && !ready, word, 0)
+    next last = mux(offered && !ready, word, 0)
 
 export stable_offer receipt offer_events
 
@@ -75,7 +75,7 @@ spec for rtl.StallConsumer:
     required (pending): Bool
     // This word belongs to the input assumption. The receipt itself remembers only whether a stall is pending.
     required (last): Bits(w)
-    invariant same_stall = select(tracking, pending, !pending)
+    invariant same_stall = mux(tracking, pending, !pending)
     invariant first_word = !tracking || (saved === last)
     relate pending = tracking
 

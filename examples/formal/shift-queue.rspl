@@ -16,7 +16,7 @@ fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: P
     compact := compact && (!live || previous)
     previous := live
     def low = i * width
-    select(live, append(vacant, words[low..(low + width)]), vacant)
+    mux(live, append(vacant, words[low..(low + width)]), vacant)
   def mutable contents = slots[0]
   for (slot in slots.drop(1)): contents := seq_concat(contents, slot)
   values(contents, compact)
@@ -40,7 +40,7 @@ spec for rtl.ShiftQueue:
   transactions fifo_monitor(depth, ingress.bits.type.width, transfers)
 
   // If both transfers happen, remove the old head and append the arriving word after the survivors.
-  next q = select(reset, cleared, seq_update(q, ~pop: pop, ~push: push, ~item: ingress.bits))
+  next q = mux(reset, cleared, seq_update(q, ~pop: pop, ~push: push, ~item: ingress.bits))
 
   refinement:
     relate q = q

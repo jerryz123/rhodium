@@ -19,7 +19,7 @@ spec for rtl.ArbiterQueue:
   for (i in 0..ingress.length()):
     def grant = room && !push && ingress[i].valid
     observe ingress[i].ready = grant when !reset
-    winner := select(grant, ingress[i].bits, winner)
+    winner := mux(grant, ingress[i].bits, winner)
     push := push || grant
   let valid = !empty(pending)
   let pop = valid && egress.ready
@@ -30,7 +30,7 @@ spec for rtl.ArbiterQueue:
   events transfers = ready_valid_events(reset, ingress, egress)
   transactions fifo_monitor(depth, ingress[0].bits.type.width, transfers)
 
-  next pending = select(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+  next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
 
   refinement:
     child arbiter_stage: arbitrated_transfers

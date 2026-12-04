@@ -12,8 +12,8 @@ spec for rtl.GatedCapture:
   assume capture_exclusive = reset || !capture || !(grant_a && grant_b)
   state held: Bits(w) initially 0 as cleared
   observe selected = held when !reset
-  let grant_word = select(grant_b, word_b, select(grant_a, word_a, held))
-  next held = select(reset, cleared, select(capture, grant_word, held))
+  let grant_word = mux(grant_b, word_b, mux(grant_a, word_a, held))
+  next held = mux(reset, cleared, mux(capture, grant_word, held))
 
   events samples:
     include capture_sample(reset, capture, grant_a, grant_b, word_a, word_b, selected)
@@ -26,7 +26,7 @@ spec for rtl.ArbitratedCapture:
   state saved: Bits(w) initially 0 as cleared
   observe selected = saved when !reset
   let take = capture && (request_a || request_b)
-  next saved = select(reset, cleared, select(take, select(request_a, word_a, word_b), saved))
+  next saved = mux(reset, cleared, mux(take, mux(request_a, word_a, word_b), saved))
 
   events samples:
     include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
@@ -52,7 +52,7 @@ fun zero_monitor(sampler :: Function.of_arity(2)):
     let read_zero = readback === 0
     // If the previous winner was 3, this promise rules out reading 0, but cannot distinguish a read of 1 from 3.
     guarantee "previous-was-zero" = read_zero === previous_was_zero when fire
-    next previous_was_zero = reset || select(fire, winner === 0, previous_was_zero)
+    next previous_was_zero = reset || mux(fire, winner === 0, previous_was_zero)
 
 /* Forget the exact nonzero value using only the gate's sealed history, never its selector. */
 def bit_view:

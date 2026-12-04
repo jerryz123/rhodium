@@ -11,6 +11,17 @@ import:
   lib("rhodium/frontend/foundation.rhm").elaborate
   "../../../examples/formal/shift-queue.rspl".ShiftQueue
   "spec-symbolic-checks.rkt" as solver
+  "spec-dsl-fixture.rhdl" as shared_fixture
+  "../snapshot.rhm".formal_snapshot
+  "../engine.rkt".interpret_snapshot
+
+// The same ordinary helper also builds RTL. Check all inputs against the independent packing oracle.
+def packed_rtl = formal_snapshot(elaborate(shared_fixture.RoutedPair()).top)
+for (swap in 0..2):
+  for (a in 0..4):
+    for (b in 0..4):
+      check:
+        interpret_snapshot(packed_rtl, {"swap": swap, "a": a, "b": b})["result"] ~is (if swap == 1 | 4 * b + a | 4 * a + b)
 
 def lanes = input_ref("lanes", SpecVec(3, SpecBits(8)))
 def ix = input_ref("i", SpecBits(2))

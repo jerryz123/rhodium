@@ -64,34 +64,34 @@ spec for rtl.TwoTagROB:
 
   let live = !empty(history)
   let two = full(history)
-  let head_b = select(live, front(history), #false)
+  let head_b = mux(live, front(history), #false)
   let has_a = contains(history, #false)
   let has_b = contains(history, #true)
   let a = issue_a && !has_a && !two
   let b = issue_b && !has_b && !two && !a
   // Completion can arrive out of order, but only the oldest tag's completion makes the output valid.
-  let available = live && select(head_b, finished_b, finished_a)
+  let available = live && mux(head_b, finished_b, finished_a)
   let pop = available && retire.ready
 
   // Completions echo the live generation, the opposite of the next generation.
   let response_a = complete_a && (next_gen_a =/= complete_gen_a)
   let response_b = complete_b && (next_gen_b =/= complete_gen_b)
-  let issued_bit = select(b, next_gen_b, next_gen_a)
+  let issued_bit = mux(b, next_gen_b, next_gen_a)
   observe issue_gen = issued_bit when !reset && (a || b)
   observe grant_a = a when !reset
   observe grant_b = b when !reset
   observe retire.valid = available when !reset
   observe retire.bits = head_b when !reset && available
-  let result = select(head_b, value_b, value_a)
+  let result = mux(head_b, value_b, value_a)
   observe retire_result = result when !reset && available
 
-  next history = select(reset, cleared, seq_update(history, ~pop: pop, ~push: a || b, ~item: b))
-  next next_gen_a = !reset && select(a, !next_gen_a, next_gen_a)
-  next next_gen_b = !reset && select(b, !next_gen_b, next_gen_b)
+  next history = mux(reset, cleared, seq_update(history, ~pop: pop, ~push: a || b, ~item: b))
+  next next_gen_a = !reset && mux(a, !next_gen_a, next_gen_a)
+  next next_gen_b = !reset && mux(b, !next_gen_b, next_gen_b)
   next finished_a = !reset && has_a && !(pop && !head_b) && (finished_a || response_a)
   next finished_b = !reset && has_b && !(pop && head_b) && (finished_b || response_b)
   // Canonicalize inactive spec values; the RTL banks need not hold zero there.
-  next value_a = select(reset || !has_a || (pop && !head_b), unused,
-                        select(!finished_a && response_a, result_a, value_a))
-  next value_b = select(reset || !has_b || (pop && head_b), unused,
-                        select(!finished_b && response_b, result_b, value_b))
+  next value_a = mux(reset || !has_a || (pop && !head_b), unused,
+                     mux(!finished_a && response_a, result_a, value_a))
+  next value_b = mux(reset || !has_b || (pop && head_b), unused,
+                     mux(!finished_b && response_b, result_b, value_b))

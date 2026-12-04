@@ -30,8 +30,13 @@ spec for rtl.RegisteredLaneSelector:
   state saved: word_a.type initially 0 as cleared
   assume exclusive = reset || !(enable_a && enable_b)
   observe selected = saved when !reset
-  event captured = select(enable_a, word_a, word_b) when !reset && (enable_a || enable_b)
-  next saved = select(reset, cleared, select(enable_a, word_a, select(enable_b, word_b, saved)))
+  event captured = mux(enable_a, word_a, word_b) when !reset && (enable_a || enable_b)
+  when (reset):
+    next saved = cleared
+  elsewhen (enable_a):
+    next saved = word_a
+  elsewhen (enable_b):
+    next saved = word_b
 
 module main:
   def model = RegisteredLaneSelector(elaborate(rtl.RegisteredLaneSelector()).top)
@@ -138,10 +143,10 @@ Use `===` and `=/=` to compare two predicates or two equal-width packed words.
 and `>=` compare unsigned. Addition, subtraction, and unary negation wrap at the
 word width. With a packed operand, write `count - 1`, `0 < count`, or
 `count <= depth`: a host integer on either side must fit that width, even
-though the arithmetic result may wrap. `select(reset, 0, data)` likewise uses
+though the arithmetic result may wrap. `mux(reset, 0, data)` likewise uses
 `data`’s width. Integers do not coerce to `Bool` or inherit record field names.
-With no packed peer, give the width explicitly, e.g. `select(flag, Bits(w)(0), 1)`
-or `bits_concat(tag, Bits(4)(0))`.
+With no packed peer, give the width explicitly, e.g. `mux(flag, Bits(w)(0), 1)`
+or `concat(tag, Bits(4)(0))`.
 `word[i]` returns `Bits(1)`; `word[low..high]` excludes the high endpoint and
 `word[low..=high]` includes it. Indices are host naturals, and ranges must be
 bounded, nonempty, and inside the word. A sampled index is not a static slice.
@@ -161,8 +166,22 @@ Unlike a `Seq`, a vector has no live length. See the
 With only host operands these operators keep their Rhombus meaning
 (`=/=` negates identity). When inspecting the IR itself, use `a host.(===) b`
 with `import rhombus as host` to test node identity rather than build a predicate.
-Use `select` on sampled conditions. `bits_concat(high, low)` joins two packed words
-without widening or truncating either operand. For sequences use `front`, `tail`, `append`,
+Use `mux(condition, yes, no)` on sampled conditions. Like RHDL, `concat(high, ..., low)`
+or `concat(parts)` joins at least two packed values, most significant first.
+Inside a sampler, `port.fire()` means `port.valid && port.ready`; add a reset guard
+if the protocol requires one. Cycle expressions cannot use it to read back DUT outputs.
+An ordinary Rhombus helper used by **both languages** can import
+[`rspecl/packed.rhm`](packed.rhm) for `mux` and `concat`: one call builds either
+RTL or spec expressions, without mixing the two domains.
+
+In a cycle or monitor, use `when (guard): next ...` with optional `elsewhen`
+arms and a final `else:` for state updates. All right-hand sides read pre-edge
+state. The first matching arm wins **as a whole**; an omitted target holds,
+even if a lower-priority arm would write it. If no arm matches, all targets
+hold. Two separate writers for the same state are an error. A rejected monitor
+batch still holds the entire history.
+
+For sequences use `front`, `tail`, `append`,
 `seq_concat`, or `seq_count` (the live length, wide enough for capacity). Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `guarantee` example, and the

@@ -37,8 +37,9 @@ fun last_record(samples :: Function, w :: PosInt):
     guarantee "record-value" = (last_tag === tag) && (last_payload === data) when !reset && valid
     // Reset invalidates the record. An offered retirement with ready low leaves the last captured tag and data alone.
     next occupied = !reset && (occupied || retire)
-    next tag = select(retire, retire_tag, tag)
-    next data = select(retire, retire_data, data)
+    when (retire):
+      next tag = retire_tag
+      next data = retire_data
 
 spec for rtl.LoggedTwoTagROB:
   def w = result_a.type.width
@@ -54,8 +55,8 @@ spec for rtl.LoggedTwoTagROB:
   observe last_tag = recorded_tag when recorded
   observe last_payload = recorded_data when recorded
   next recorded = !reset && (recorded || tag.care)
-  next recorded_tag = select(tag.care, tag.value, recorded_tag)
-  next recorded_data = select(data.care, data.value, recorded_data)
+  next recorded_tag = mux(tag.care, tag.value, recorded_tag)
+  next recorded_data = mux(data.care, data.value, recorded_data)
 
   events samples:
     include ordered_events(reset, retire, retire_result, grant_a, grant_b, issue_gen,

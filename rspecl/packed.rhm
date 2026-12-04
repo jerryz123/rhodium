@@ -1,0 +1,26 @@
+#lang rhombus
+/* Lets ordinary Rhombus helpers construct packed expressions in either RHDL or RSPECL. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/formal/spec-dsl.rhm") as spec
+  lib("rhodium/frontend/layers/bool.rhm") as rtl
+  lib("rhodium/frontend/layers/comb.rhm") as comb
+  lib("support/expression-operators.rhm").concat_operands
+
+export mux concat
+
+/* The operands choose the builder, not an ambient elaboration or simulation mode. */
+fun mux(condition :: comb.HardwareEntity || Boolean || spec.SpecExpr,
+        yes :: comb.HardwareEntity || Boolean || Int || spec.SpecExpr,
+        no :: comb.HardwareEntity || Boolean || Int || spec.SpecExpr):
+  if condition is_a spec.SpecExpr || yes is_a spec.SpecExpr || no is_a spec.SpecExpr || condition is_a Boolean
+  | spec.mux(condition, yes, no)
+  | rtl.mux(condition, yes, no)
+
+/* Preserve operand order and let the chosen builder reject mixed-domain values. */
+fun concat(value :: comb.HardwareEntity || Boolean || spec.SpecExpr || List, ...):
+  def parts = concat_operands([value, ...])
+  if (for any (v in parts): v is_a spec.SpecExpr || v is_a Boolean)
+  | spec.concat(parts)
+  | comb.concat(parts)

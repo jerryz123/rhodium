@@ -29,7 +29,7 @@ spec for rtl.DistributionReceipt:
       let take = ev.accepted[i].present
       let data = ev.accepted[i].data
       guarantee ("one-input-" ++ to_string(i)) = !push when take
-      incoming := select(take, data, incoming)
+      incoming := mux(take, data, incoming)
       push := push || take
     def mutable remaining = []
     def mutable active = push
@@ -37,10 +37,10 @@ spec for rtl.DistributionReceipt:
       let pop = ev.delivery[i].present
       guarantee ("can-deliver-" ++ to_string(i)) = !empty(pending[i]) when pop
       guarantee ("room-" ++ to_string(i)) = pop || !full(pending[i]) when push
-      let rest = select(pop, tail(pending[i]), pending[i])
+      let rest = mux(pop, tail(pending[i]), pending[i])
       remaining := remaining ++ [rest]
       active := active || pop
-      next pending[i] = select(rst, suffix([]), select(push, append(rest, incoming), rest))
+      next pending[i] = mux(rst, suffix([]), mux(push, append(rest, incoming), rest))
     // The oldest word completed iff the longest pre-existing suffix shrank.
     // An acceptance on this edge is not one of those pre-existing words.
     def mutable finished = #false
@@ -52,7 +52,7 @@ spec for rtl.DistributionReceipt:
         def live = has_word(pending[i], level)
         before := before || live
         after := after || has_word(remaining[i], level)
-        oldest := select(live, front(pending[i]), oldest)
+        oldest := mux(live, front(pending[i]), oldest)
       finished := finished || (before && !after)
     guarantee "quiet-reset" = !active when rst
     guarantee "receipt-edge" = pulse === (!rst && finished)

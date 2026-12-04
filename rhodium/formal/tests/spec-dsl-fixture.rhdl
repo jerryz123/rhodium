@@ -1,6 +1,14 @@
 #lang rhodium
 // SPDX-License-Identifier: Apache-2.0
 
+import "spec-helper.rhm".routed_pair
+
+circuit RoutedPair():
+  input swap: Bool
+  input (a, b): Bits(2)
+  output result: Bits(4)
+  result <== routed_pair(swap, a, b)
+
 circuit Qualified():
   input (offered, ready): Bool
   output (transfer, offered_only, prior, stalled_or_idle): Bool
@@ -26,4 +34,4 @@ circuit ParamProbe(seed :: Int, ~amount: offset :: Int = seed + 1,
   output bad: Bool
   bad <== Bool(_fault)
 
-export Qualified Swap LazyView ParamProbe
+export Qualified Swap LazyView ParamProbe RoutedPair

@@ -6,7 +6,7 @@ export ordered_retirement ordered_events retirement_events
 
 /* A retirement is a non-reset handshake; its tag and payload are one observation. */
 fun retirement_events(rst :: SpecExpr, retire :: Endpoint, result :: SpecExpr):
-  def take = !rst && retire.valid && retire.ready
+  def take = !rst && retire.fire()
   events:
     event reset = #true when rst
     event retired = retire.bits when take
@@ -65,18 +65,18 @@ fun ordered_retirement(samples :: Function, w :: PosInt):
 
     let live = !empty(order)
     let two = full(order)
-    let head = select(live, front(order), #false)
-    let second = select(two, front(tail(order)), #false)
+    let head = mux(live, front(order), #false)
+    let second = mux(two, front(tail(order)), #false)
 
     guarantee "epoch" = !(grant || retire || complete_a || complete_b) when reset
     guarantee "history" = head =/= second when !reset && two
     guarantee "fresh-grant" = !contains(order, grant_tag) && (!two || retire) when grant
     // If B finishes before an older A, B must wait. These checks constrain a retirement if it happens, not when it happens.
     guarantee "oldest-tag" = live && (retire_tag === head) when retire
-    guarantee "completed-before-retirement" = select(head, done_b, done_a) when retire
-    guarantee "retired-payload" = retire_data === select(head, saved_b, saved_a) when retire
+    guarantee "completed-before-retirement" = mux(head, done_b, done_a) when retire
+    guarantee "retired-payload" = retire_data === mux(head, saved_b, saved_a) when retire
 
-    next order = select(reset, cleared, seq_update(order, ~pop: retire, ~push: grant, ~item: grant_tag))
+    next order = mux(reset, cleared, seq_update(order, ~pop: retire, ~push: grant, ~item: grant_tag))
 
     /* Only the first matching response for an already live allocation writes its result. */
     fun captures(tag :: Boolean, done :: SpecExpr, pulse :: SpecExpr, echo :: SpecExpr, gen :: SpecExpr):
@@ -86,9 +86,9 @@ fun ordered_retirement(samples :: Function, w :: PosInt):
     let capture_b = captures(#true, done_b, complete_b, echo_b, gen_b)
     let allocate_a = grant && !grant_tag
     let allocate_b = grant && grant_tag
-    next gen_a = select(allocate_a, grant_gen, gen_a)
-    next gen_b = select(allocate_b, grant_gen, gen_b)
+    next gen_a = mux(allocate_a, grant_gen, gen_a)
+    next gen_b = mux(allocate_b, grant_gen, gen_b)
     next done_a = !allocate_a && (done_a || capture_a)
     next done_b = !allocate_b && (done_b || capture_b)
-    next saved_a = select(capture_a, data_a, saved_a)
-    next saved_b = select(capture_b, data_b, saved_b)
+    next saved_a = mux(capture_a, data_a, saved_a)
+    next saved_b = mux(capture_b, data_b, saved_b)

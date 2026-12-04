@@ -199,13 +199,72 @@ meta:
       if used | 'merge_fields($(map_expr(fixed)), $table)' | map_expr(fixed)
     values(put, finish)
 
+  /* Lower a contiguous guarded-next chain to one simultaneous update per target.
+     The first matching arm owns the edge, even for cells it leaves unchanged. */
+  fun guarded_updates(lines :: List):
+    def mutable result = []
+    def mutable arms = []
+    def mutable targets = []
+    def mutable refs = {}
+    /* Capture each guard once; targets keep source order for deterministic elaboration. */
+    fun arm(guard :: maybe(Syntax), entries :: List):
+      def id = guard && Syntax.make_temp_id("guard")
+      when id | result := result ++ ['def $id = operand($guard)']
+      def mutable assignments = {}
+      for (entry in entries):
+        match entry
+        | 'next $target ... = $rhs ...':
+            def ref = '$target ...'
+            def key = ref.to_source_string()
+            when assignments.has_key(key) | syntax_meta.error("duplicate next in guarded arm: " ++ key, entry)
+            unless refs.has_key(key)
+            | block:
+                targets := targets ++ [key]
+                refs := refs ++ {key: ref}
+            assignments := assignments ++ {key: '($rhs ...)'}
+        | ~else: syntax_meta.error("a guarded next arm contains only next assignments", entry)
+      arms := arms ++ [[id, assignments]]
+    /* Omitted targets hold pre-edge state; no priority is implied between distinct chains. */
+    fun finish():
+      for (key in targets):
+        def target = refs[key]
+        def mutable value = target
+        for (entry in arms.reverse()):
+          def assigned = entry[1].get(key, target)
+          value := if entry[0] | 'mux($(entry[0]), $assigned, $value)' | assigned
+        result := result ++ ['next $target = $value']
+      arms := []
+      targets := []
+      refs := {}
+    /* Ordinary Rhombus when expressions remain elaboration-time code. */
+    fun is_next(entry :: Syntax):
+      match entry
+      | 'next $tail ...': #true
+      | ~else: #false
+    for (line in lines):
+      match line
+      | 'when ($guard ...): $body; ...' when [body, ...].find(is_next):
+          finish()
+          arm('($guard ...)', [body, ...])
+      | 'elsewhen ($guard ...): $body; ...' when arms.length() > 0:
+          arm('($guard ...)', [body, ...])
+      | 'else: $body; ...' when arms.length() > 0:
+          arm(#false, [body, ...])
+          finish()
+      | ~else:
+          finish()
+          result := result ++ [line]
+    finish()
+    result
+
   /* Preserve Rhombus iteration, local bindings and evaluation order; rewrite only declaration lines. */
-  fun elaboration_loop(loop :: Syntax, translate :: Function):
+  fun elaboration_loop(loop :: Syntax, translate :: Function, ~updates: updates :: Boolean = #false):
     match loop
     | 'for ($(args :: Group), ...): $line; ...':
-        let [lowered, ...] = for List (entry in [line, ...]):
+        def lines = [line, ...]
+        let [lowered, ...] = for List (entry in (if updates | guarded_updates(lines) | lines)):
           match entry
-          | 'for ($(inner :: Group), ...): $body; ...': elaboration_loop(entry, translate)
+          | 'for ($(inner :: Group), ...): $body; ...': elaboration_loop(entry, translate, ~updates: updates)
           | ~else: translate(entry)
         'for ($args, ...): $lowered; ...'
 
@@ -355,15 +414,15 @@ expr.macro 'monitor_view: $line; ...':
         loop_goals := #true
         def predicate:
           match '($rhs ...)':
-          | '($v ... when $c ...)': 'select(($c ...), ($v ...), #true)'
+          | '($v ... when $c ...)': 'mux(($c ...), ($v ...), #true)'
           | ~else: 'operand($rhs ...)'
         add_goal('($label ...)', predicate)
     | ~else: line
-  for (clause in [line, ...]):
+  for (clause in guarded_updates([line, ...])):
     match clause
     | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
         model_clause(declare_family(id, '($names ...)', '($t ...)', '($v ...)'))
-    | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, monitor_line))
+    | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, monitor_line, ~updates: #true))
     | 'guarantee $label = $rhs ...':
         def key = label.unwrap()
         unless key is_a String && key != "" | syntax_meta.error("expected a nonempty guarantee string", label)
@@ -371,7 +430,7 @@ expr.macro 'monitor_view: $line; ...':
         // A disabled guarantee passes. Its body need not be defined on that sample.
         def predicate:
           match '($rhs ...)':
-          | '($v ... when $c ...)': 'select(($c ...), ($v ...), #true)'
+          | '($v ... when $c ...)': 'mux(($c ...), ($v ...), #true)'
           | ~else: 'operand($rhs ...)'
         record(guarantees, key, predicate, clause)
     | 'sample $s ... as $(ns :: Identifier)':
@@ -826,7 +885,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
     | 'for ($(args :: Group), ...): $items; ...': [items, ...].find(cycle_clause)
     | ~else: has_head(entry, {"state", "observe", "output"})
   def has_cycle = clauses.find(cycle_clause)
-  for (original in clauses):
+  for (original in guarded_updates(clauses)):
     def clause:
       match original
       | 'events: $entry; ...': 'events $(Syntax.make_temp_id("primary_events")): $entry; ...'
@@ -835,7 +894,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
     | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
         has_family := #true
         model_clause(declare_family(id, '($names ...)', '($t ...)', '($v ...)'))
-    | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, cycle_line))
+    | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, cycle_line, ~updates: #true))
     | 'specialize $(id :: Identifier) = $rhs ... ~default: $v ...':
         when dimension | syntax_meta.error("duplicate monitor specialization", clause)
         dimension := id

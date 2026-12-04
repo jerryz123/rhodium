@@ -4,6 +4,13 @@
 
 import rhombus/meta open
 export equality_operators ordering_operator addition_operator subtraction_operator packed_slice_bounds
+export concat_operands
+
+/* Preserve high-to-low order for both the variadic and single-list forms of concat. */
+fun concat_operands(supplied :: List):
+  def parts = if supplied.length() == 1 && supplied[0] is_a List | supplied[0] | supplied
+  unless parts.length() >= 2 | error(~who: #'concat, "concat requires at least two operands")
+  parts
 
 /* Bind each comparison to its language's lowering and result surface. */
 defn.macro 'equality_operators ($eq, $ne) ($ann ...) ($equal, $unequal)':

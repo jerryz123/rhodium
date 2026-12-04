@@ -7,6 +7,7 @@ import:
   rhombus.(!) as host_invert
   rhombus/meta open
   "../../../support/expression-operators.rhm".addition_operator
+  "../../../support/expression-operators.rhm".concat_operands
   "../../../support/expression-operators.rhm".subtraction_operator
   "../../../support/hardware-enum.rhm".enum_descriptor_static_info_key
   "../../core/ir.rhm".Location
@@ -269,16 +270,7 @@ fun concat_operand(entity :: HardwareEntity):
 
 /* Accepts operands or one host list and concatenates at least two packed images. */
 fun concat(entity :: HardwareEntity || List.of(HardwareEntity), ...) :~ HardwareFields:
-  def supplied = [entity, ...]
-  def entities:
-    if supplied.length() == 1 && supplied[0] is_a List
-    | supplied[0]
-    | supplied
-
-  unless entities.length() >= 2
-  | error(~who: #'concat, "concat requires at least two operands")
-
-  kernel_concat(entities.map(concat_operand))
+  kernel_concat(concat_operands([entity, ...]).map(concat_operand))
 
 /* Delegates low-bit truncation to the kernel while retaining the common hardware result surface. */
 fun trunc(entity :: HardwareEntity,

@@ -8,7 +8,7 @@ export capture_sample capture_monitor
 fun capture_sample(rst :: SpecExpr, enabled :: Boolean || SpecExpr, a :: SpecExpr, b :: SpecExpr,
                    word_a :: SpecExpr, word_b :: SpecExpr, selected :: SpecExpr):
   def fire = !rst && enabled && (a || b)
-  def winner = select(a, word_a, word_b)
+  def winner = mux(a, word_a, word_b)
   events:
     event reset = #true when rst
     event captured = winner when fire
@@ -28,4 +28,4 @@ fun capture_monitor(sampler :: Function.of_arity(2), w :: PosInt = 2):
     state previous: Bits(w) initially 0
     guarantee "previous-on-capture" = readback === previous when fire
     // The 3 becomes the expected readback for the next capture, unless reset clears the history first.
-    next previous = select(reset, 0, select(fire, winner, previous))
+    next previous = mux(reset, 0, mux(fire, winner, previous))

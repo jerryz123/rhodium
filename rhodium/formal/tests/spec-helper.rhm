@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "../spec.rhm" open
+import lib("rspecl/packed.rhm") open
 export both
+export routed_pair
 
 fun both(left :: SpecExpr, right :: SpecExpr): bool_and(left, right)
+
+fun routed_pair(swap, a, b):
+  mux(swap, concat(b, a), concat(a, b))

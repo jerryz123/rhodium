@@ -14,7 +14,12 @@ spec for rtl.OfferRegister:
   // Ready controls delivery, not replacement: a new update can change the offered word even while the output stalls.
   let keep = live && !egress.ready
   next live = !reset && (update.valid || keep)
-  next stored = select(reset, unused, select(update.valid, update.bits, select(keep, stored, unused)))
+  when (reset):
+    next stored = unused
+  elsewhen (update.valid):
+    next stored = update.bits
+  elsewhen (!keep):
+    next stored = unused
 
   // Sample the actual offer, including stalls; a simultaneous update is a separate event.
   events:
@@ -24,7 +29,7 @@ spec for rtl.OfferRegister:
     event reset = #true when rst
     event installed = update.bits when !rst && update.valid
     event offered = outgoing when has_offer
-    event delivered = outgoing when has_offer && egress.ready
+    event delivered = outgoing when !rst && egress.fire()
 
   monitor:
     publish [installed, delivered]
@@ -32,22 +37,27 @@ spec for rtl.OfferRegister:
     state slot: Seq(word, 1) initially [] as vacant
 
     guarantee "reset-quiets-events" = !(installed.present || offered.present || delivered.present) when reset.present
-    guarantee "offer-presence" = select(empty(slot), !offered.present, offered.present) when !reset.present
+    guarantee "offer-presence" = mux(empty(slot), !offered.present, offered.present) when !reset.present
     guarantee "offer-word" = !empty(slot) && (offered.data === front(slot)) when offered.present
     guarantee "deliver-old-word" = offered.present && !empty(slot) && (delivered.data === front(slot)) when delivered.present
     // Judge delivery against the pre-edge slot; a simultaneous install wins ownership of the next slot.
-    next slot = select(reset.present, vacant, select(installed.present, append(vacant, installed.data), select(delivered.present, vacant, slot)))
+    when (reset.present):
+      next slot = vacant
+    elsewhen (installed.present):
+      next slot = append(vacant, installed.data)
+    elsewhen (delivered.present):
+      next slot = vacant
 
   refinement:
     let vacant = Seq(word, 1)([])
-    relate slot = select(live, append(vacant, stored), vacant)
+    relate slot = mux(live, append(vacant, stored), vacant)
 
   rtl_refinement:
     register occupied: Bool
     register payload: word
     relate live = occupied
     // When the slot is empty the register bits do not matter, so the model represents them by zero.
-    relate stored = select(occupied, payload, 0)
+    relate stored = mux(occupied, payload, 0)
     pin rst from reset
     pin valid from egress.valid
     care egress.valid = !rst

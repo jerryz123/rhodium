@@ -71,7 +71,10 @@ typed IR crosses the interpreter boundary. The [surface tests](tests/spec-dsl-te
 exercise a separately imported helper, lexical shadowing, host short-circuiting
 and partial sequence reads; the proof bindings use the same model unchanged.
 
-Cycle and monitor bodies share the lexical `state`/`next` lowering. For a
+Cycle and monitor bodies share the lexical `state`/`next` lowering. A sampled
+`when` chain expands to an ordinary mux per target, with a pre-edge hold for
+every omitted assignment. Preserve arm priority and duplicate-writer checks;
+neither the interpreter nor the solver needs a conditional-statement opcode. For a
 `monitor:`, lower referenced event properties to private spec inputs, emit every guarantee as an
 always-present Boolean output, and guard each update with their conjunction.
 Keep this in the language profile: both rspecsim and Rosette already implement

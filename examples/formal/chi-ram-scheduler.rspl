@@ -25,8 +25,8 @@ fun backend(samples :: Function, rd :: PosInt, wd :: PosInt):
     guarantee "write-tag" = ev.write_offer.data.write when !ev.reset.present && ev.write_offer.present
     guarantee "read-return-credit" = read_due =/= rz when !ev.reset.present && read_return
     guarantee "write-return-credit" = write_due =/= wz when !ev.reset.present && write_return
-    next read_due = select(ev.reset.present, rz, balance(read_due, read_issue && (read_return || (read_due =/= rd)), read_return))
-    next write_due = select(ev.reset.present, wz, balance(write_due, write_issue && (write_return || (write_due =/= wd)), write_return))
+    next read_due = mux(ev.reset.present, rz, balance(read_due, read_issue && (read_return || (read_due =/= rd)), read_return))
+    next write_due = mux(ev.reset.present, wz, balance(write_due, write_issue && (write_return || (write_due =/= wd)), write_return))
 
 /* Check the whole offered head even when stalled; an empty history must not offer a response. */
 fun oldest(words :: SpecExpr, word :: SpecExpr, valid :: SpecExpr):
@@ -44,8 +44,8 @@ spec for rtl.CHIRamOperationScheduler:
     event completed = completion.bits when completion.valid
     event read_offer = read_request.bits when read_request.valid
     event write_offer = write_request.bits when write_request.valid
-    event read_take = read_request.bits when read_request.valid && read_request.ready
-    event write_take = write_request.bits when write_request.valid && write_request.ready
+    event read_take = read_request.bits when read_request.fire()
+    event write_take = write_request.bits when write_request.fire()
     event read_head = read_response.bits when read_response.valid
     event write_head = write_response.bits when write_response.valid
     event read_ready = #true when read_response.ready
@@ -70,10 +70,10 @@ spec for rtl.CHIRamOperationScheduler:
     guarantee "write-retirement-reserved" = writes =/= wz when !reset.present && pop_w
     guarantee "read-oldest" = oldest(read_q, read_head.data, read_head.present) when !reset.present
     guarantee "write-oldest" = oldest(write_q, write_head.data, write_head.present) when !reset.present
-    next reads = select(reset.present, rz, balance(reads, read_take.present, pop_r))
-    next writes = select(reset.present, wz, balance(writes, write_take.present, pop_w))
-    next read_q = select(reset.present, re, seq_update(read_q, ~pop: pop_r, ~push: completed.present && !to_write, ~item: completed.data))
-    next write_q = select(reset.present, we, seq_update(write_q, ~pop: pop_w, ~push: to_write, ~item: completed.data))
+    next reads = mux(reset.present, rz, balance(reads, read_take.present, pop_r))
+    next writes = mux(reset.present, wz, balance(writes, write_take.present, pop_w))
+    next read_q = mux(reset.present, re, seq_update(read_q, ~pop: pop_r, ~push: completed.present && !to_write, ~item: completed.data))
+    next write_q = mux(reset.present, we, seq_update(write_q, ~pop: pop_w, ~push: to_write, ~item: completed.data))
   refinement:
     child read_completions: CompletionQueue
     child write_completions: CompletionQueue
@@ -111,13 +111,13 @@ spec for rtl.CHIRamReturnPath:
     state flight: Seq(op, 1) initially [] as vacant
     guarantee "return-valid" = returned.present === (!empty(flight)) when !reset.present
     guarantee "retained-operation" = returned.data.memory_operation === front(flight) when !reset.present && returned.present
-    guarantee "return-data" = returned.data.data === select(front(flight).write, 0, memory.data) when !reset.present && returned.present
-    next flight = select(!reset.present && sent.present, append(vacant, sent.data), vacant)
+    guarantee "return-data" = returned.data.data === mux(front(flight).write, 0, memory.data) when !reset.present && returned.present
+    next flight = mux(!reset.present && sent.present, append(vacant, sent.data), vacant)
   refinement:
     local valid from valid_pipe_stage.stage_valid: Bits(1)
     local word from valid_pipe_stage.stage_bits: op
     def vacant = Seq(op, 1)([])
-    relate flight = select(valid === 1, append(vacant, word), vacant)
+    relate flight = mux(valid === 1, append(vacant, word), vacant)
 
 /* The closed loop needs only a caller's direction tags, never an assumption about a return. */
 fun request_tags(samples :: Function):
@@ -138,7 +138,7 @@ export request_tags tag_events
 
 /* A lane owns either no operation in the return pipe or the one issued on the previous edge. */
 fun lane_flight(pipe :: SpecExpr, write :: Boolean):
-  select(!empty(pipe) && (front(pipe).write === write), pipe, pipe.type([]))
+  mux(!empty(pipe) && (front(pipe).write === write), pipe, pipe.type([]))
 
 /* Relate a bounded reservation count to returned records plus at most one in-flight operation. */
 fun accounted(n :: SpecExpr, q :: SpecExpr, due :: SpecExpr, depth :: PosInt):
@@ -151,10 +151,10 @@ spec for rtl.CHIRamScheduledBackend:
   def wc = Bits(bits.length(write_depth))
   events:
     event reset = #true when reset
-    event read_take = read_request.bits when read_request.valid && read_request.ready
-    event write_take = write_request.bits when write_request.valid && write_request.ready
-    event retire_read = read_response.bits when read_response.valid && read_response.ready
-    event retire_write = write_response.bits when write_response.valid && write_response.ready
+    event read_take = read_request.bits when read_request.fire()
+    event write_take = write_request.bits when write_request.fire()
+    event retire_read = read_response.bits when read_response.fire()
+    event retire_write = write_response.bits when write_response.fire()
     event issue = issue.bits when issue.valid
     event returning = #true when returning
     event memory = read_data when #true
@@ -169,7 +169,7 @@ spec for rtl.CHIRamScheduledBackend:
     state reads: Seq(Completion, read_depth) initially [] as re
     state writes: Seq(Completion, write_depth) initially [] as we
     guarantee "exclusive-issue" = !(read_take.present && write_take.present) && (issue.present === (read_take.present || write_take.present)) when !reset.present
-    guarantee "storage-issue" = issue.data === select(read_take.present, read_take.data, write_take.data) when !reset.present && issue.present
+    guarantee "storage-issue" = issue.data === mux(read_take.present, read_take.data, write_take.data) when !reset.present && issue.present
     guarantee "status-enable" = returning.present === (!empty(flight)) when !reset.present
     let read_return = !empty(flight) && !front(flight).write
     let write_return = !empty(flight) && front(flight).write
@@ -177,9 +177,9 @@ spec for rtl.CHIRamScheduledBackend:
     guarantee "write-bound" = !full(writes) when !reset.present && write_return
     guarantee "read-order" = !empty(reads) && (retire_read.data === front(reads)) when !reset.present && retire_read.present
     guarantee "write-order" = !empty(writes) && (retire_write.data === front(writes)) when !reset.present && retire_write.present
-    next flight = select(!reset.present && (read_take.present || write_take.present), append(vacant, select(read_take.present, read_take.data, write_take.data)), vacant)
-    next reads = select(reset.present, re, seq_update(reads, ~pop: retire_read.present, ~push: read_return, ~item: Completion(~memory_operation: front(flight), ~data: memory.data)))
-    next writes = select(reset.present, we, seq_update(writes, ~pop: retire_write.present, ~push: write_return, ~item: Completion(~memory_operation: front(flight), ~data: 0)))
+    next flight = mux(!reset.present && (read_take.present || write_take.present), append(vacant, mux(read_take.present, read_take.data, write_take.data)), vacant)
+    next reads = mux(reset.present, re, seq_update(reads, ~pop: retire_read.present, ~push: read_return, ~item: Completion(~memory_operation: front(flight), ~data: memory.data)))
+    next writes = mux(reset.present, we, seq_update(writes, ~pop: retire_write.present, ~push: write_return, ~item: Completion(~memory_operation: front(flight), ~data: 0)))
   refinement:
     child scheduler: CHIRamOperationScheduler
     child feedback: CHIRamReturnPath
@@ -188,8 +188,8 @@ spec for rtl.CHIRamScheduledBackend:
     required wu from scheduler.write_due: wc
     def read_pipe = lane_flight(pipe, #false)
     def write_pipe = lane_flight(pipe, #true)
-    invariant read_credit = ru === select(empty(read_pipe), rc(0), 1)
-    invariant write_credit = wu === select(empty(write_pipe), wc(0), 1)
+    invariant read_credit = ru === mux(empty(read_pipe), rc(0), 1)
+    invariant write_credit = wu === mux(empty(write_pipe), wc(0), 1)
     invariant read_count = accounted(scheduler.reads, scheduler.read_q, ru, read_depth)
     invariant write_count = accounted(scheduler.writes, scheduler.write_q, wu, write_depth)
     relate flight = pipe

@@ -3,7 +3,7 @@
 
 import "parallel-monitors.rhdl" as rtl
 
-fun same(a, b): select(a, b, !b)
+fun same(a, b): mux(a, b, !b)
 fun mark_events(input, output):
   events:
     event reset = #true when sample_pin(input, reset, Bool)
@@ -19,7 +19,7 @@ fun mark_monitor(toggle :: Boolean):
     let marked = ev.marked.present
     state seen: Bool initially #false
     guarantee "marked" = reset || same(marked, seen)
-    next seen = !reset && select(mark, (if toggle | !seen | Bool(#true)), seen)
+    next seen = !reset && mux(mark, (if toggle | !seen | Bool(#true)), seen)
 
 spec for rtl.StickyMark:
   transactions mark_monitor(#false)
@@ -72,7 +72,7 @@ spec for rtl.ParallelMarks:
     guarantee "marked-a" = reset || same(marked_a, left_seen)
     guarantee "marked-b" = reset || same(marked_b, right_seen)
     next left_seen = !reset && (left_seen || mark_a)
-    next right_seen = !reset && select(mark_b, !right_seen, right_seen)
+    next right_seen = !reset && mux(mark_b, !right_seen, right_seen)
   refinement:
     child a: StickyMark
     child b: ToggleMark
