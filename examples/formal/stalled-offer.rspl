@@ -5,100 +5,70 @@
 import lib("flow/shift-queue.rhdl") as queues
 import "shift-queue.rspl" as cycle
 import "stalled-offer.rhdl" as rtl
-import lib("rhodium/formal/spec.rhm").Observed
 
 /* Payload is observable whenever valid, not just on retirement; reset starts a new epoch. */
 fun offer_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr):
-  def one = Bool(#true)
-  event_map(~reset: Observed(one, rst), ~offer: Observed(word, !rst && valid), ~ready: Observed(one, !rst && ready))
-
-/* Read a producer's grouped egress pins, including samples before any transfer. */
-fun egress_sample(read :: Function, output :: Function, w :: PosInt = 2):
-  offer_events(sample_pin(read, reset, Bool), sample_pin(output, egress.valid, Bool),
-               sample_pin(read, egress.ready, Bool), sample_pin(output, egress.bits, Bits(w)))
-
-/* Select the sink's word at the recorder boundary. */
-fun recorder_word(read :: Function, w :: PosInt): sample_pin(read, word, Bits(w))
-
-/* The enclosing wrapper exposes the same data on its payload input. */
-fun wrapper_word(read :: Function, w :: PosInt): sample_pin(read, payload, Bits(w))
-
-/* The consumer assumption samples only inputs, never its remembered output. */
-fun input_sample(read_word :: Function.of_arity(2), w :: PosInt = 2):
-  fun (read :: Function, output :: Function):
-    offer_events(sample_pin(read, reset, Bool), sample_pin(read, valid, Bool),
-                 sample_pin(read, ready, Bool), read_word(read, w))
+  events:
+    event reset = #true when rst
+    event offer = word when !rst && valid
+    event ready = #true when !rst && ready
 
 /* A stalled offer remains visible and unchanged on the very next non-reset edge, even if accepted. */
 fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
   monitor:
-    sample sampler
+    sample sampler as ev
     publish []
-    batch rst = present(reset)
-    batch offered = present(offer)
-    batch ready = present(ready)
-    batch word: Bits(w) = payload(offer) when offered
+    let rst = ev.reset.present
+    let offered = ev.offer.present
+    let ready = ev.ready.present
+    let word = ev.offer.data
     state pending: Bool initially #false
     // After a stall, compare the next sample with this remembered word. Reset cancels the comparison.
     state last: Bits(w) initially 0
     guarantee "stable-valid" = offered when !rst && pending
     guarantee "stable-payload" = last === word when !rst && pending
     next pending = offered && !ready
-    next last = select(offered && !ready, word, Bits(w)(0))
+    next last = select(offered && !ready, word, 0)
 
-export stable_offer egress_sample
+export stable_offer receipt offer_events
 
 spec for queues.ShiftQueue:
-  specialize w = ingress.bits.type.width ~default: 2
-  transactions stable_offer(fun (read, output): egress_sample(read, output, w),
-                            w)
+  def w = ingress.bits.type.width
+  events offers:
+    include offer_events(reset, egress.valid, egress.ready, egress.bits)
+  transactions stable_offer(offers, w)
   refinement:
     // Transfers alone skip stalled cycles; use consecutive samples of the queue's cycle spec to prove stability.
     adjacent_samples from cycle.ShiftQueue
 
-/* Reuse the same public requirement at matching widths, including detached oracle calls. */
-def offers = MutableMap{}
-fun input_requirement(read_word :: Function.of_arity(2), width :: PosInt):
-  def key = [read_word, width]
-  unless offers.has_key(key) | offers[key] := stable_offer(input_sample(read_word, width), width)
-  offers[key]
-def required_offer = input_requirement(recorder_word, 2)
-def wrapper_offer = input_requirement(wrapper_word, 2)
-export required_offer wrapper_offer
-
 /* The recorder output is meaningful for this theorem only when the sink actually transfers. */
 fun receipt_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr, saved :: SpecExpr):
-  offer_events(rst, valid, ready, word) ++ event_map(~receipt: Observed(saved, !rst && valid && ready))
-
-/* Bind the same receipt to the word input exposed by either recorder boundary. */
-fun sink_receipt(read_word :: Function.of_arity(2), w :: PosInt = 2):
-  fun (read :: Function, output :: Function):
-    receipt_events(sample_pin(read, reset, Bool), sample_pin(read, valid, Bool),
-                   sample_pin(read, ready, Bool), read_word(read, w), sample_pin(output, remembered, Bits(w)))
-
-/* Bind that same receipt to the public wrapper; valid and word now come from outputs. */
-fun wrapper_receipt(read :: Function, output :: Function, w :: PosInt = 2):
-  receipt_events(sample_pin(read, reset, Bool), sample_pin(output, valid, Bool), sample_pin(read, consume, Bool),
-                 sample_pin(output, word, Bits(w)), sample_pin(output, remembered, Bits(w)))
+  events:
+    include offer_events(rst, valid, ready, word)
+    event receipt = saved when !rst && valid && ready
 
 /* Check pre-edge readback on a handshake following a stall; do not require a handshake to occur. */
 fun receipt(sampler :: Function.of_arity(2), w :: PosInt = 2):
   monitor:
-    sample sampler
+    sample sampler as ev
     publish []
-    batch offered = present(offer)
-    batch ready = present(ready)
-    batch word: Bits(w) = payload(offer) when offered
-    batch fire = present(receipt)
-    batch saved: Bits(w) = payload(receipt) when fire
+    let offered = ev.offer.present
+    let ready = ev.ready.present
+    let word = ev.offer.data
+    let fire = ev.receipt.present
+    let saved = ev.receipt.data
     state pending: Bool initially #false
     guarantee "first-stalled-word" = saved === word when pending && fire
     next pending = offered && !ready
 
 spec for rtl.StallConsumer:
-  specialize w = word.type.width ~default: 2
-  requires input_requirement(recorder_word, w)
-  transactions receipt(sink_receipt(recorder_word, w), w)
+  def w = word.type.width
+  events transfers:
+    include receipt_events(reset, valid, ready, word, remembered)
+  sampler offers:
+    include offer_events(reset, valid, ready, word)
+  requires stable_offer(offers, w)
+  transactions receipt(transfers, w)
   refinement:
     local (tracking): Bool
     local (saved): Bits(w)
@@ -110,20 +80,24 @@ spec for rtl.StallConsumer:
     relate pending = tracking
 
 spec for rtl.StallConsumerWrapper:
-  specialize w = payload.type.width ~default: 2
-  requires input_requirement(wrapper_word, w)
-  transactions receipt(sink_receipt(wrapper_word, w), w)
+  def w = payload.type.width
+  events transfers:
+    include receipt_events(reset, valid, ready, payload, remembered)
+  sampler offers:
+    include offer_events(reset, valid, ready, payload)
+  requires stable_offer(offers, w)
+  transactions receipt(transfers, w)
   refinement:
     forward recorder: StallConsumer
 
 spec for rtl.BufferedStallConsumer:
-  specialize w = data.type.width ~default: 2
-  transactions receipt(fun (read, output): wrapper_receipt(read, output, w),
-                       w)
+  def w = data.type.width
+  events transfers:
+    include receipt_events(reset, valid, consume, word, remembered)
+  transactions receipt(transfers, w)
   refinement:
     child fifo: ShiftQueue
     child sink: StallConsumerWrapper
     // The wrapper must prove the queue supplies stable valid and data at the sink's pins; its caller need not assume it.
     supply sink from fifo
-    history held from sink.pending: Bool
-    relate pending = held
+    relate pending = sink.pending

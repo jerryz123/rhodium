@@ -2,7 +2,28 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "../spec-engine.rkt")
-(provide check_fifo check_guard check_concat check_membership check_any check_subtraction)
+(provide check_fifo check_guard check_concat check_membership check_any check_subtraction check_vec)
+
+;; The spare selector must be reachable, not removed from the solver's input domain.
+(define (check_vec snapshot total?)
+  (define e (symbolic-spec-edge snapshot))
+  (define i (hash-ref (edge-inputs e) "i"))
+  (define care (hash-ref (edge-inputs e) "care"))
+  (define packed (hash-ref (edge-inputs e) "lanes"))
+  (define invalid (bveq i (bv 3 2)))
+  (define witness (solve (assert (&& care (edge-legal e) (! (edge-defined e))))))
+  (if total?
+      (check-true (unsat? witness))
+      (begin (check-true (sat? witness)) (check-equal? (evaluate i witness) (bv 3 2))))
+  (define out (hash-ref (edge-outputs e) "read"))
+  (define expected (cond [(bveq i (bv 0 2)) (extract 7 0 packed)]
+                         [(bveq i (bv 1 2)) (extract 15 8 packed)]
+                         [(bveq i (bv 2 2)) (extract 23 16 packed)]
+                         [else (bv #x55 8)]))
+  (define ok (&& (edge-legal e) (equal? (observation-care out) care)
+                 (equal? (edge-defined e) (|| total? (! care) (! invalid)))
+                 (=> (&& care (edge-defined e)) (bveq (observation-value out) expected))))
+  (check-true (unsat? (solve (assert (! ok))))))
 
 ;; Invert subtraction with addition (independent of the opcode under test), and check
 ;; the old decrement tree, including its concrete wrapped result when x is zero.

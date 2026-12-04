@@ -1,5 +1,5 @@
 #lang rhombus/and_meta
-/* Publishes lexical input, interface and configuration names for consumers of a circuit declaration. */
+/* Publishes lexical port, interface and configuration names for consumers of a circuit declaration. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -13,6 +13,7 @@ meta:
   fun expand_boundary(tail :: Syntax, family :: Syntax, sync :: Boolean, groups :: List):
     match tail
     | '$consumer $(name :: Identifier): $body; ...':
+        // Outputs have no cycle binding: they may share a spelling with a cycle configuration.
         def names = groups[0] ++ groups[1] ++ groups[2] ++ groups[3]
         def unique = for Set (n in names): n
         unless names.length() == unique.length() | syntax_meta.error("ambiguous public boundary name", name)
@@ -25,6 +26,7 @@ meta:
 /* Describe only names declared directly in source; never run a circuit to discover lexical names. */
 defn.macro 'declare_boundary $name($family, $sync) ($arg, ...): $body; ...':
   def mutable pins = if sync.unwrap() | ["reset"] | []
+  def mutable outputs = []
   def args = [arg.to_source_string(), ...]
   def slots = for List (i in 0..args.length()):
     keep_when !args[i].starts_with("_")
@@ -35,10 +37,13 @@ defn.macro 'declare_boundary $name($family, $sync) ($arg, ...): $body; ...':
     match item
     | 'input $(id :: Identifier): $t': pins := pins ++ [id.to_source_string()]
     | 'input ($(id :: Identifier), ...): $t': pins := pins ++ [id.to_source_string(), ...]
+    | 'output $(id :: Identifier): $t': outputs := outputs ++ [id.to_source_string()]
+    | 'output ($(id :: Identifier), ...): $t': outputs := outputs ++ [id.to_source_string(), ...]
     | 'interface $(id :: Identifier)[$n]($arg, ...)': arrays := arrays ++ [id.to_source_string()]
     | 'interface $(id :: Identifier)($arg, ...)': endpoints := endpoints ++ [id.to_source_string()]
     | ~else: #void
   let [p, ...] = pins
+  let [o, ...] = outputs
   let [index, ...] = slots
   let [c, ...] = slots.map(fun (i :: Nat): args[i])
   let [e, ...] = endpoints
@@ -47,7 +52,7 @@ defn.macro 'declare_boundary $name($family, $sync) ($arg, ...): $body; ...':
      def $family = CircuitIdentity($(name.to_source_string()), Map{$c: $index, ...})
      defn.macro 'request $('$')consumer $('$')local: $('$')clause; $('...')':
        expand_boundary('$('$')consumer $('$')local: $('$')clause; $('...')', '$family', $sync,
-                       [[$p, ...], [$c, ...], [$e, ...], [$a, ...]])
+                       [[$p, ...], [$c, ...], [$e, ...], [$a, ...], [$o, ...]])
      namespace $name:
        export:
          rename: request as describe_boundary

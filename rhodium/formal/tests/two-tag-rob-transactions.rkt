@@ -7,7 +7,8 @@
          "../../../rspecl/proof.rkt" (only-in "../../../examples/formal/two-tag-rob.rspl" TwoTagROB)
          (only-in "../refinement.rkt" symbolic-fifo-cut fifo-cut-inputs fifo-cut-outputs fifo-cut-locals
                   fifo-cut-batch fifo-cut-domain fresh-fifo-history fifo-allows?)
-         (only-in "../spec-engine.rkt" edge-state edge-next)
+         (only-in "../spec-engine.rkt" edge-state edge-next spec-initial-state)
+         (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts) (only-in "../spec.rhm" spec_snapshot)
          (only-in "../../frontend/layers/bool.rhm" Bool)
          (only-in "composition-binding.rhm" rob faulty_rob unchecked_rob swapped_rob noncanonical_rob parent_at pin_layout))
 (provide verified-rob-transactions)
@@ -81,7 +82,26 @@
   (require (only-in "../../../examples/formal/arbiter-queue.rspl" ArbiterQueue)
            (only-in "refinement-hints.rspl" bad_hint)
            (only-in "arbiter-queue-transactions.rkt" verified-arbiter-queue-transactions-at))
+  (require (only-in "rob-sampler-fixture.rhm" faulty_generation_view))
   (define cuts (hash "order" (prove-design (parent_at 2) ArbiterQueue)))
+  (test-case "present false is a grant of A in generation zero; either missing partner rejects and holds"
+    (define-values (_ model _i _o) (transaction_parts view))
+    (define empty (spec-initial-state (spec_snapshot model)))
+    (define false-value (event-value #t #f))
+    (define (step sample) (transaction-step verified-rob-transactions view empty sample))
+    (define-values (valid live) (step (hash "issued" false-value "issued_gen" false-value)))
+    (check-true valid)
+    (check-not-equal? empty live)
+    (for ([key '("issued" "issued_gen")])
+      (define-values (allowed held) (step (hash key false-value)))
+      (check-false allowed)
+      (check-equal? held empty))
+    (check-exn #rx"unknown event" (lambda () (step (hash "issuedd" false-value))))
+    (check-exn #rx"mistyped event" (lambda () (step (hash "issued" (event-value #f (bv 0 1))))))
+    (check-exn #rx"mistyped event" (lambda () (step (hash "issued" #f)))))
+  (test-case "losing generation fails the public guarantee during certification"
+    (check-exn #rx"grant-generation-pair not proved"
+               (lambda () (prove-transaction rob (faulty_generation_view view) cuts))))
   ;; Only the independent trace oracle uses the old FIFO transition.
   (define child (verified-arbiter-queue-transactions-at 2))
   (test-case "the same real RTL cannot certify an incorrect reset or successor relation"

@@ -5,43 +5,36 @@
 import "distribution-receipt.rhdl" as rtl
 import lib("rspecl/contracts/distribution.rspl").distribution_contract
 import lib("rspecl/contracts/broadcast.rspl").broadcast_events
-import lib("rhodium/formal/spec.rhm").Observed
 
 /* Is there a word at this offset? Never inspect a tail past the live prefix. */
 fun has_word(q :: SpecExpr, offset :: Nat):
   if offset == 0 | !empty(q) | !empty(q) && has_word(tail(q), offset - 1)
 
-/* Sample receipt even during reset so a spurious reset pulse is observable. */
-fun receipt_events(transfers :: Function, width :: PosInt):
-  def public = broadcast_events(transfers)
-  fun (read :: Function, output :: Function):
-    def result = Observed(sample_pin(output, receipt_word, Bits(width)), sample_pin(output, receipt, Bool))
-    public(read, output) ++ event_map(~receipt: result)
-
 spec for rtl.DistributionReceipt:
   def capacity = depth + 1
   def word = Bits(width)
   def suffix = Seq(word, capacity)
-  events transfers = rv_transfers(~accepted: ingress, ~delivery: egress)
-  monitor:
-    sample receipt_events(transfers, width)
+  events:
+    include broadcast_events(reset, rv_event_set(~accepted: ingress, ~delivery: egress))
+    event receipt = receipt_word when receipt
+  monitor as ev:
     publish [reset, accepted[0..lanes], delivery[0..recipients], receipt]
-    batch rst = present(reset)
-    batch pulse = present(receipt)
-    batch recorded: word = payload(receipt) when pulse
+    let rst = ev.reset.present
+    let pulse = ev.receipt.present
+    let recorded = ev.receipt.data
     state pending[recipients]: suffix initially []
-    def mutable push = Bool(#false)
-    def mutable incoming = word(0)
+    def mutable push = #false
+    def mutable incoming = 0
     for (i in 0..lanes):
-      batch take = present(accepted[i])
-      batch data: word = payload(accepted[i]) when take
+      let take = ev.accepted[i].present
+      let data = ev.accepted[i].data
       guarantee ("one-input-" ++ to_string(i)) = !push when take
       incoming := select(take, data, incoming)
       push := push || take
     def mutable remaining = []
     def mutable active = push
     for (i in 0..recipients):
-      batch pop = present(delivery[i])
+      let pop = ev.delivery[i].present
       guarantee ("can-deliver-" ++ to_string(i)) = !empty(pending[i]) when pop
       guarantee ("room-" ++ to_string(i)) = pop || !full(pending[i]) when push
       let rest = select(pop, tail(pending[i]), pending[i])
@@ -50,11 +43,11 @@ spec for rtl.DistributionReceipt:
       next pending[i] = select(rst, suffix([]), select(push, append(rest, incoming), rest))
     // The oldest word completed iff the longest pre-existing suffix shrank.
     // An acceptance on this edge is not one of those pre-existing words.
-    def mutable finished = Bool(#false)
-    def mutable oldest = word(0)
+    def mutable finished = #false
+    def mutable oldest = 0
     for (level in 0..capacity):
-      def mutable before = Bool(#false)
-      def mutable after = Bool(#false)
+      def mutable before = #false
+      def mutable after = #false
       for (i in 0..recipients):
         def live = has_word(pending[i], level)
         before := before || live
@@ -67,8 +60,7 @@ spec for rtl.DistributionReceipt:
   refinement:
     child distribution: distribution_contract(capacity)
     for (i in 0..recipients):
-      history owed from distribution.owed[i]: suffix
-      relate pending[i] = owed
+      relate pending[i] = distribution.owed[i]
       for (level in 0..capacity):
         local bit(rtl.backlog_site(i, level)): Bool
-        invariant (rtl.backlog_site(i, level)) = bit === has_word(owed, level)
+        invariant (rtl.backlog_site(i, level)) = bit === has_word(distribution.owed[i], level)

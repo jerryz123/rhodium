@@ -3,6 +3,7 @@
 
 import:
   "../spec.rhm".bits_equal as ir_bits_equal
+  "composition-binding.rhm".rob
   "../spec.rhm".step_spec
   "../spec.rhm".spec_snapshot
   "../spec.rhm".input_ref
@@ -15,11 +16,125 @@ import:
   "queue-pair.rspl" as views
   lib("examples/formal/queue-pair-series.rspl").QueuePairSeries
   "../fifo-view.rhm".sample_fifo_events
-  "../fifo-monitor.rhm".step_fifo_monitor
+  lib("rspecl/rtl-boundary.rhm").step_events
+  lib("rspecl/contracts/broadcast.rspl").broadcast_events
   "../../../examples/formal/two-tag-rob.rspl" as rob_specs
   "../../../examples/formal/logged-two-tag-rob.rhdl" as logged_rtl
   lib("rspecl/rtl-boundary.rhm").transaction_parts
+  lib("rspecl/rtl-boundary.rhm").event_projection_model
   "../spec.rhm".Observed
+  "../port-types.rhm".sampled_type
+  lib("rhodium/core/types.rhm") as hw
+  lib("rhodium/frontend/foundation.rhm") as rtl_types
+  lib("flow/offer-register.rhdl") as offers
+  lib("rhodium/frontend/tests/as-bits-fixture.rhdl") as vectors
+
+def inner_record = hw.RecordType([
+  hw.RecordField("valid", rtl_types.Bool), hw.RecordField("tag", rtl_types.Bits(1)), hw.RecordField("type", rtl_types.Bits(3))])
+def record_sort = sampled_type(hw.RecordType([
+  hw.RecordField("prefix", rtl_types.Bits(2)), hw.RecordField("item", inner_record), hw.RecordField("suffix", rtl_types.Bits(2))]), rtl_types.Bool)
+def packet = input_ref("packet", record_sort)
+def reversed_sort = sampled_type(hw.RecordType([
+  hw.RecordField("suffix", rtl_types.Bits(2)), hw.RecordField("item", inner_record), hw.RecordField("prefix", rtl_types.Bits(2))]), rtl_types.Bool)
+fun item_tag(x): x.item.tag
+fun field_snapshot(x): spec_snapshot(make_spec({"packet": record_sort}, {}, {}, {"f": Observed(x)}, {}, {}))
+check:
+  field_snapshot(item_tag(packet)) ~is field_snapshot(packet[5])
+  field_snapshot(packet.item.valid) ~is field_snapshot(packet[6] === Bits(1)(1))
+  field_snapshot(record_field(packet.item, "type")) ~is field_snapshot(packet[2..5])
+  item_tag(front(Seq(record_sort, 1)([0]))).type.width ~is 1
+  record_view(packet[0..9], record_sort).item.tag.type.width ~is 1
+  packet.item.missing ~throws "unknown record field"
+  packet[0..9].item ~throws "without a record layout"
+  (packet + Bits(9)(1)).item ~throws "without a record layout"
+  select(#false, packet, packet[0..9]).item ~throws "without a record layout"
+  select(#true, packet, reversed_sort(0)).item ~throws "without a record layout"
+  select(#false, packet, record_sort(0)).item.tag.type.width ~is 1
+  record_view(packet[0..8], record_sort) ~throws "width mismatch"
+
+// An author's field order sets the encoding; the order of the keyword arguments does not.
+def PendingWrite = Record:
+  dest: Bits(2)
+  data: Bits(8)
+  byte_enable: Bits(1)
+def Nested = Record:
+  valid: Bool
+  write: PendingWrite
+def pending = PendingWrite(~byte_enable: 1, ~dest: 2, ~data: 0xa5)
+def nested = Nested(~write: pending, ~valid: #true)
+check:
+  PendingWrite(0).data.type.width ~is 8
+  PendingWrite(0, ~dest: 1) ~throws "packed literal or exactly"
+  field_snapshot(pending) ~is field_snapshot(bits_concat(Bits(2)(2), bits_concat(Bits(8)(0xa5), Bits(1)(1))))
+  field_snapshot(nested.write.data) ~is field_snapshot(nested[1..9])
+  field_snapshot(nested.valid) ~is field_snapshot(nested[11] === 1)
+  PendingWrite(~data: 1) ~throws "exactly the declared"
+  PendingWrite(~dest: 0, ~data: 1, ~byte_enable: 0, ~extra: 0) ~throws "exactly the declared"
+  PendingWrite(~dest: 0, ~data: 1, ~mask: 0) ~throws "missing record field"
+  PendingWrite(~dest: 4, ~data: 1, ~byte_enable: 0) ~throws "does not fit"
+  PendingWrite(~dest: Bits(1)(0), ~data: 1, ~byte_enable: 0) ~throws "field type mismatch"
+  Nested(~valid: #true, ~write: Bits(11)(3)) ~throws "field type mismatch"
+check:
+  block:
+    Record:
+      x: Bool
+      x: Bits(1)
+  ~throws "duplicate record field"
+
+// Brackets require a valid lane; explicit lookup handles spare selector encodings.
+def bytes3 = Vec(3, Bits(8))
+def rom = bytes3(0xccbbaa)
+def addr = input_ref("addr", Bits(2))
+fun read_result(expr, inputs = {}, pins = {}):
+  step_spec(make_spec(inputs, {}, {}, {"word": Observed(expr)}, {}, {}), {}, pins).outputs["word"]
+fun lookup_through_helper(xs, i): xs.lookup(i, ~default: 0x55)
+check:
+  read_result(rom[0]) ~is 0xaa
+  read_result(rom[2]) ~is 0xcc
+  read_result(rom[4..12]) ~is 0xba
+  rom[3] ~throws "constant index outside vector"
+  rom[Bool(#true)] ~throws "selector must be Bits"
+  rom[Bits(1)(1)] ~throws "selector width mismatch"
+  rom[Bits(3)(1)] ~throws "selector width mismatch"
+  read_result(rom.lookup(Bits(4)(9), ~default: 0x55)) ~is 0x55
+  rom.lookup(addr, ~default: Bits(3)(7)) ~throws "default type mismatch"
+  rom.lookup(addr, ~default: 256) ~throws "does not fit"
+  read_result(Vec(1, Bits(5))(31)[Bits(1)(1)]) ~throws "vector index out of range"
+  read_result(select(#true, rom, 0)[0]) ~is 0xaa
+  read_result(select(#true, 0, rom)[1]) ~is 0
+  read_result(select(#false, rom, Vec(3, Bits(8))(0))[1]) ~is 0
+  select(#true, rom, Vec(2, Bits(12))(0))[addr] ~throws "requires a Vec"
+  select(#false, Bits(24)(0), rom)[addr] ~throws "requires a Vec"
+  Vec(2, record_sort)(0)[Bits(1)(1)].item.tag.type.width ~is 1
+  read_result(Vec(1, bytes3)(0xccbbaa)[0][1]) ~is 0xbb
+  read_result(Vec(3, Bool)(2).lookup(addr, ~default: #true), {"addr": Bits(2)}, {"addr": 3}) ~is #true
+for (i in 0..4):
+  def pins = {"addr": i}
+  def inputs = {"addr": Bits(2)}
+  if i == 3
+  | check read_result(rom[addr], inputs, pins) ~throws "vector index out of range"
+  | check read_result(rom[addr], inputs, pins) ~is [0xaa, 0xbb, 0xcc][i]
+  check read_result(lookup_through_helper(rom, addr), inputs, pins) ~is [0xaa, 0xbb, 0xcc, 0x55][i]
+
+// Read both sides of an actual RHDL vector boundary. Nothing here redeclares the lane types.
+def sampled_vectors:
+  spec for vectors.AsBits:
+    events:
+      event selected = lanes[1] when bool_lanes[0]
+    monitor:
+      publish [selected]
+      guarantee "nonzero" = selected.data =/= 0 when selected.present
+  AsBits(elaborate(vectors.AsBits()).top, ~transaction_view: #true)
+check step_spec(event_projection_model(sampled_vectors), {}, {"lanes": 42, "bool_lanes": 1}).events ~is {"selected": 5}
+
+def nested_t = sampled_type(hw.RecordType([hw.RecordField("lanes", hw.VectorType(3, inner_record))]), rtl_types.Bool)
+check read_result(nested_t(0).lanes[addr].tag, {"addr": Bits(2)}, {"addr": 0}) ~is 0
+
+class DotCell(mutable value)
+fun mutate(cell):
+  cell.value := 7
+  cell.value
+check mutate(DotCell(0)) ~is 7
 
 // Aliased and derived types use the same checked constructor as explicit descriptors.
 def Word8 = Bits(8)
@@ -57,15 +172,23 @@ check:
   step_spec(raw_pair.sampler, {}, one_sided ++ {"ready": #true}).events ~is {"arrived": 3, "departed": 0}
   rv_transfers({"wrong_direction": rv_ports(offer, consume, data)})(pair_top) ~throws "invalid valid/ready/payload"
   rv_transfers({"wrong_control": rv_ports(data, ready, offer)})(pair_top) ~throws "invalid valid/ready/payload"
-def tx = rob_specs.TwoTagROB(~transaction_view: #true)
-def values(_, ref_monitor, _, _) = transaction_parts(tx)
+def tx = rob_specs.TwoTagROB(rob, ~transaction_view: #true)
+
+// Detached and elaborated helpers obey the same directional handshake rules.
+fun detached_transfer(p): rv_event_set(~retired: port_ref(p, retire))
+def controls = {"retire.ready": Bool}
+def offered = {"retire.valid": Bool, "retire.bits": Bits(8)}
+check:
+  sampler_from_signature(SampledPorts(controls, offered), detached_transfer) is_a Function.of_arity(2) ~is #true
+  sampler_from_signature(SampledPorts(controls ++ offered, {}), detached_transfer) ~throws "invalid valid/ready/payload"
+  sampler_from_signature(SampledPorts(controls, controls ++ offered), detached_transfer) ~throws "duplicate directional pin"
 
 // Agreement is on the event definition, not just the batch name and sort.
 fun misbound_retirement():
   monitor:
-    sample fun (read, _write): {"retired": Observed(sample_pin(read, retire.ready, Bool))}
+    sample (fun (read, _write): (events: event retired = sample_pin(read, retire.ready, Bool))) as ev
     publish []
-    batch retire = present(retired)
+    let retire = ev.retired.present
     guarantee "other" = #true
 check:
   combine_transactions(tx, misbound_retirement()) ~throws "conflicting public field: retired"
@@ -77,9 +200,9 @@ check:
   block:
     spec for rtl.ParamProbe:
       monitor:
-        sample fun (_read, write): {"value": Observed(sample_pin(write, bad, Bool))}
+        sample (fun (_read, write): (events: event value = sample_pin(write, bad, Bool))) as ev
         publish []
-        batch sampled = present(value)
+        let sampled = ev.value.present
         state flag: Bool initially #true
         guarantee "ok" = #true
       refinement:
@@ -89,7 +212,47 @@ check:
     ParamProbe(~transaction_view: #true)
   ~throws "undeclared or mistyped spec reference: output.bad"
 
-fun one_event(_read, write): {"item": Observed(sample_pin(write, bad, Bool))}
+fun one_event(_read, write):
+  events:
+    event item = sample_pin(write, bad, Bool)
+
+// Read the same event through a helper and its lexical name, including an indexed family.
+fun occurred(event_value): event_value.present
+def typed_events:
+  spec for offers.OfferRegister:
+    events:
+      event item = egress.bits when egress.valid
+      for (i in 0..1):
+        event flag[i] = reset when egress.valid
+    // Even a later, incompatible sampler must not replace the primary event scope.
+    sampler diagnostic:
+      event item = #true when reset
+    monitor:
+      publish [item, flag[0..1]]
+      guarantee "zero" = item.data === Bits(2)(0) when occurred(item)
+      guarantee "together" = flag[0].present === item.present
+      guarantee "false" = !flag[0].data when occurred(flag[0])
+  OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
+def values(_, typed_monitor, _, _) = transaction_parts(typed_events)
+fun typed_sample(valid, word, flag):
+  step_spec(event_projection_model(typed_events), {}, {"egress.valid": valid, "egress.bits": word, "reset": flag})
+def absent_edge = typed_sample(#false, 3, #true)
+def zero_edge = typed_sample(#true, 0, #false)
+check:
+  absent_edge.events ~is {}
+  zero_edge.events ~is {"item": 0, "flag[0]": #false}
+  absent_edge.outputs ~is {"item.present": #false, "item.data": 0, "flag[0].present": #false, "flag[0].data": #false}
+  zero_edge.outputs ~is absent_edge.outputs ++ {"item.present": #true, "flag[0].present": #true}
+  step_spec(typed_monitor, {}, zero_edge.outputs).outputs["allowed"] ~is #true
+  step_spec(typed_monitor, {}, typed_sample(#true, 3, #false).outputs).outputs["zero"] ~is #false
+  step_spec(typed_monitor, {}, typed_sample(#true, 0, #true).outputs).outputs["false"] ~is #false
+check:
+  block:
+    monitor:
+      sample one_event as ev
+      publish []
+      guarantee "typo" = ev.missing.present
+  ~throws "unknown sampled event: missing"
 
 // Publication is numeric (including lanes 10 and 11), not hash or lexical order.
 fun lane_view(n, selected):
@@ -97,9 +260,9 @@ fun lane_view(n, selected):
     def ports = for List (i in 0..12): head_pins
     events transfers = rv_transfers(~item: ports)
     monitor:
-      sample transfers
+      sample transfers as ev
       publish [item[0..n]]
-      batch picked = present(item[selected])
+      let picked = ev.item[selected].present
       guarantee "ok" = #true
   QueuePair(pair_top, ~transaction_view: #true)
 check:
@@ -110,21 +273,63 @@ check:
 // Even a never-present event must resolve its payload against the physical boundary.
 check:
   block:
-    spec for rtl.ParamProbe:
-      events raw from pin:
-        event item = pin(absent) when #false
+    spec for offers.OfferRegister:
+      events raw:
+        event item = egress.absent when #false
       monitor:
         sample raw
         publish [item]
         guarantee "ok" = #true
-    ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
-  ~throws "unknown physical pin: absent"
+    OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
+  ~throws "unknown physical pin: egress.absent"
+
+// Output identifiers (including grouped declarations) exist only inside the sampler.
+check:
+  block:
+    spec for rtl.Qualified:
+      events samples:
+        def ready = Bool(#true)
+        fun masked(value): value && offered
+        event local_ready = ready
+        event prior = prior
+        event transfer = masked(transfer)
+      monitor:
+        sample samples
+        publish []
+        guarantee "ok" = #true
+    def view = Qualified(elaborate(rtl.Qualified()).top, ~event_view: #true)
+    spec_snapshot(view.sampler)
+  ~is spec_snapshot(make_spec({"offered": Bool, "prior": Bool, "transfer": Bool}, {}, {}, {},
+                              {"local_ready": Observed(Bool(#true)),
+                               "prior": Observed(input_ref("prior", Bool)),
+                               "transfer": Observed(input_ref("transfer", Bool) && input_ref("offered", Bool))}, {}))
+check:
+  ~eval
+  import lib("rspecl/language.rhm").spec
+  import lib("rhodium/formal/tests/spec-dsl-fixture.rhdl") as rtl
+  import lib("rhodium/frontend/foundation.rhm").elaborate
+  spec for rtl.ParamProbe:
+    observe bad = bad
+  ParamProbe(elaborate(rtl.ParamProbe(0)).top)
+  ~throws "bad: undefined"
+check:
+  block:
+    spec for offers.OfferRegister:
+      events samples:
+        event seen = egress.valid
+      monitor:
+        sample samples
+        publish []
+        guarantee "ok" = #true
+      observe egress.valid = egress.valid
+    OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top)
+  ~throws "not a cycle input: egress.valid"
 check:
   block:
     spec for rtl.ParamProbe:
       state predicted: Bool initially #false
       observe bad = predicted
-      events raw from pin:
+      events raw:
         event item = predicted
       monitor:
         sample raw
@@ -137,8 +342,8 @@ check:
   import lib("rspecl/language.rhm").spec
   import lib("rhodium/formal/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.ParamProbe:
-    events raw from pin:
-      event item = pin(bad)
+    events raw:
+      event item = bad
       event item = #false
     monitor:
       sample raw
@@ -148,10 +353,10 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      events raw from pin:
+      events raw:
         event item[0] = #true
         for (i in 0..1):
-          event item[i] = pin(bad)
+          event item[i] = bad
       monitor:
         sample raw
         publish []
@@ -163,9 +368,9 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      events raw from pin:
+      events raw:
         for (i in 0..0):
-          event item[i] = pin(bad)
+          event item[i] = bad
       monitor:
         sample raw
         publish []
@@ -180,7 +385,7 @@ check:
       for (name in ["seen"]):
         event (name) = #true
       monitor:
-        sample fun (_read, _write): {"item": Observed(Bool(#true))}
+        sample fun (_read, _write): (events: event item = #true)
         publish []
         guarantee "ok" = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
@@ -212,17 +417,6 @@ check:
   repeated_goals(["same", "same"]) ~throws "duplicate spec declaration: same"
 check:
   block:
-    monitor:
-      sample one_event
-      publish []
-      batch found = present(item)
-      for (key in ["found"]):
-        batch again(key) = present("item")
-      guarantee "ok" = #true
-  ~throws "duplicate spec declaration: found"
-
-check:
-  block:
     // This identifier names a sampler event even if a same-spelled local would produce a valid key.
     def itme = "item"
     monitor:
@@ -241,16 +435,16 @@ check:
 def guarded_head:
   def view:
     monitor:
-      sample one_event
+      sample one_event as ev
       publish []
-      batch check_head: Bool
+      let check_head = ev.item.present
       state q: Seq(Bool, 1) initially []
       guarantee "head" = front(q) when check_head
   def values(_, model, _, _) = transaction_parts(view)
   model
 check:
-  step_spec(guarded_head, {"q": []}, {"check_head": #false}).outputs ~is {"head": #true, "allowed": #true}
-  step_spec(guarded_head, {"q": [#false]}, {"check_head": #true}).outputs ~is {"head": #false, "allowed": #false}
+  step_spec(guarded_head, {"q": []}, {"item.present": #false}).outputs ~is {"head": #true, "allowed": #true}
+  step_spec(guarded_head, {"q": [#false]}, {"item.present": #true}).outputs ~is {"head": #false, "allowed": #false}
 
 // A private relation captures ordinary helpers and bindings at the refinement block's lexical site.
 check:
@@ -260,9 +454,9 @@ check:
       observe bad = bit
       let chosen = bit
       monitor:
-        sample one_event
+        sample one_event as ev
         publish []
-        batch fire = present(item)
+        let fire = ev.item.present
         state flag: Bool initially #false
         guarantee "ok" = #true
       refinement:
@@ -275,54 +469,22 @@ check:
   block:
     spec for rtl.ParamProbe:
       monitor:
-        sample one_event
+        sample one_event as ev
         publish []
-        batch fire = present(absent)
+        let fire = ev.absent.present
         guarantee "ok" = fire
     ParamProbe(~transaction_view: #true)
   ~throws "unknown sampled event: absent"
-check:
-  block:
-    spec for rtl.ParamProbe:
-      monitor:
-        sample one_event
-        publish []
-        batch fire = present(item)
-        batch word: Bits(1) = payload(item) when fire
-        guarantee "ok" = fire
-    ParamProbe(~transaction_view: #true)
-  ~throws "batch field type mismatch: word"
-check:
-  block:
-    spec for rtl.ParamProbe:
-      monitor:
-        sample one_event
-        publish []
-        batch fire = present(item)
-        batch flag: Bool = payload(item) when flag
-        guarantee "ok" = fire
-    ParamProbe(~transaction_view: #true)
-  ~throws "payload requires a batch presence field: flag"
-check:
-  block:
-    spec for rtl.ParamProbe:
-      monitor:
-        sample one_event
-        publish []
-        batch fire = present(item)
-        batch unbound: Bool
-        guarantee "ok" = fire
-    ParamProbe(~transaction_view: #true)
-  ~throws "bind every monitor batch field or none"
 
 // The monitor has its own lexical scope. A refused batch must not evaluate tail(empty)
 // or append(full), and must hold even scalar state that could otherwise advance.
 def probe_monitor:
   spec for rtl.ParamProbe:
     monitor:
-      sample fun (_read, write): {"sample": Observed(sample_pin(write, bad, Bool))}
+      sample (fun (_read, write): (events: event sample = sample_pin(write, bad, Bool))) as ev
       publish ["sample"]
-      batch (take, value): Bool
+      let take = ev.sample.present
+      let value = ev.sample.data
       state q: Seq(Bool, 1) initially []
       state previous: Bool initially #true
       state older: Bool initially #false
@@ -336,7 +498,7 @@ def probe_monitor:
   def values(_, model, _, _) = transaction_parts(ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true))
   model
 fun probe_edge(old, take, value):
-  step_spec(probe_monitor, old, {"take": take, "value": value})
+  step_spec(probe_monitor, old, {"sample.present": take, "sample.data": value})
 def refused_empty = probe_edge(probe_monitor.initial, #true, #false)
 def put = probe_edge(probe_monitor.initial, #false, #false)
 def refused_full = probe_edge(put.next_state, #false, #true)
@@ -352,9 +514,9 @@ check:
   block:
     spec for rtl.ParamProbe:
       monitor:
-        sample fun (_, _write): {}
+        sample (fun (_, _write): (events: event word = Bits(1)(0))) as ev
         publish []
-        batch word: Bits(1)
+        let word = ev.word.data
         guarantee "bad-sort" = word
       observe bad = #false
     ParamProbe(~transaction_view: #true)
@@ -382,19 +544,6 @@ check:
   import lib("rhodium/formal/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.ParamProbe:
     monitor:
-      sample sampler
-      publish []
-      guarantee "ok" = #true
-      batch flag: Bool
-      state flag: Bool initially #false
-  ~throws "batch and state share a name: flag"
-check:
-  ~eval
-  import lib("rspecl/language.rhm").spec
-  import lib("rhodium/formal/tests/spec-dsl-fixture.rhdl") as rtl
-  spec for rtl.ParamProbe:
-    monitor:
-      batch flag: Bool
       next flag = #true
   ~throws "next requires a declared state: flag"
 check:
@@ -410,24 +559,27 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      transactions transaction_view(ref_monitor, ["sample"], fun (read, _write): {"sample": Observed(sample_pin(read, bad, Bool))})
+      transactions transaction_view(make_spec({}, {}, {}, {}, {}, {}), ["sample"], fun (read, _write): (events: event sample = sample_pin(read, bad, Bool)))
       observe bad = #false
     ParamProbe(elaborate(rtl.ParamProbe(0)).top)
   ~throws "transaction pin direction or type mismatch: bad"
 check:
   block:
     spec for rtl.ParamProbe:
-      transactions transaction_view(ref_monitor, ["sample"], fun (_read, write): {"sample": Observed(sample_pin(write, bad, Bits(1)))})
+      transactions transaction_view(make_spec({}, {}, {}, {}, {}, {}), ["sample"], fun (_read, write): (events: event sample = sample_pin(write, bad, Bits(1))))
       observe bad = #false
     ParamProbe(elaborate(rtl.ParamProbe(0)).top)
   ~throws "transaction pin direction or type mismatch: bad"
 def pair_view = views.QueuePair(pair_top, ~event_view: #true)
-def pair_behavior = views.QueuePair(pair_top, ~transaction_view: #true).monitor
+def pair_behavior = views.QueuePair(pair_top, ~transaction_view: #true)
+fun step_pair(q, events):
+  def result = step_events(pair_behavior, {"q": q}, events)
+  if result.outputs["allowed"] | result.next_state["q"] | #false
 check:
-  step_fifo_monitor(pair_behavior, [0], {}) ~is [0]
-  step_fifo_monitor(pair_behavior, [0, 1], {"accepted": 2}) ~is #false
-  step_fifo_monitor(pair_behavior, [0, 1], {"retired": 0, "accepted": 2}) ~is [1, 2]
-  step_fifo_monitor(pair_behavior, [0, 1], {"retired": 1}) ~is #false
+  step_pair([0], {}) ~is [0]
+  step_pair([0, 1], {"accepted": 2}) ~is #false
+  step_pair([0, 1], {"retired": 0, "accepted": 2}) ~is [1, 2]
+  step_pair([0, 1], {"retired": 1}) ~is #false
 check:
   views.QueuePair(pair_top) ~throws "passive-only spec"
   QueuePairSeries(pair_top, ~event_view: #true) ~throws "specialization of QueuePairSeries"
@@ -552,6 +704,54 @@ check:
   (#false && error("not reached")) ~is #false
   (#true || error("not reached")) ~is #true
 
+// An ordinary sampler can emit a false payload without conflating it with an absent event.
+fun pulses(fire):
+  events:
+    event pulse = #false when fire
+    event always = #true
+    event never = #true when #false
+def bool_samples = make_spec({"fire": Bool}, {}, {}, {}, pulses(input_ref("fire", Bool)), {})
+check:
+  step_spec(bool_samples, {}, {"fire": #true}).events ~is {"always": #true, "pulse": #false}
+  step_spec(bool_samples, {}, {"fire": #false}).events ~is {"always": #true}
+  pulses(Bits(1)(1)) ~throws "expected a boolean expression"
+  Observed(#true) ~throws "annotation"
+
+// A whole-set guard suppresses the old presence predicate as well as the payload.
+def no_items = Seq(Bool, 1)([])
+def partial_set:
+  events:
+    for (i in 0..2):
+      event item[i] = front(no_items) when front(no_items)
+fun guarded_set(gate):
+  events:
+    include partial_set when gate
+    event reset = #true when !gate
+check:
+  step_spec(make_spec({}, {}, {}, {}, guarded_set(#false), {}), {}, {}).events ~is {"reset": #true}
+  guarded_set(Bits(1)(1)) ~throws "expected a boolean expression"
+check:
+  block:
+    events:
+      include pulses(#true)
+      event pulse = #true
+  ~throws "duplicate spec declaration: pulse"
+
+// The real broadcast helper guards every recipient, including a presence test undefined on reset.
+for (n in [1, 2, 3]):
+  fun transfers(read, _output):
+    def valid = front(read("flags", Seq(Bool, 1)))
+    events:
+      for (i in 0..n):
+        event delivery[i] = #false when valid
+  def fields = broadcast_events(input_ref("reset", Bool), transfers(input_ref, input_ref))
+  def model = make_spec({"flags": Seq(Bool, 1), "reset": Bool}, {}, {}, {}, fields, {})
+  def delivered = for Map (i in 0..n): values("delivery[" ++ to_string(i) ++ "]", #false)
+  check:
+    step_spec(model, {}, {"reset": #true, "flags": []}).events ~is {"reset": #true}
+    step_spec(model, {}, {"reset": #false, "flags": [#false]}).events ~is Map{}
+    step_spec(model, {}, {"reset": #false, "flags": [#true]}).events ~is delivered
+
 // Compare the actual expression trees, not just their values on one edge.
 def three = Bits(2)(3)
 def unit = Bits(2)(1)
@@ -566,7 +766,25 @@ check:
   (three + Bits(1)(1)) ~throws "equal-width"
   (unit <= logical) ~throws "equal-width"
   (logical === Bits(1)(1)) ~throws "matching scalar types"
-  (unit + 1) ~throws "annotation"
+  (unit + 1) ~is (unit + unit)
+  (1 + unit) ~is (unit + unit)
+  (three === 1) ~is ir_bits_equal(three, unit)
+  (1 =/= three) ~is !ir_bits_equal(unit, three)
+  (3 <= unit) ~is bits_ule(three, unit)
+  (unit < 3) ~is (unit < three)
+  (3 > unit) ~is (three > unit)
+  (3 - unit) ~is (three - unit)
+  select(logical, 1, three) ~is select(logical, unit, three)
+  select(logical, three, 1) ~is select(logical, three, unit)
+  select(logical, 0, 1) ~throws "explicit width"
+  select(#true, unit, 4) ~throws "does not fit"
+  select(#false, -1, unit) ~throws "does not fit"
+  (4 === unit) ~throws "does not fit"
+  (unit + 4) ~throws "does not fit"
+  (logical === 1) ~throws "packed peer"
+  select(#true, 1, logical) ~throws "packed peer"
+  select(#true, packet, 0).item ~throws "without a record layout"
+  select(#true, 0, packet).item ~throws "without a record layout"
   (3 + 1 <= 4) ~is #true
   (#false =/= #true) ~is #true
 
@@ -580,15 +798,15 @@ check:
   sample_word[2..2] ~throws "at least one bit"
   sample_word[1..] ~throws "bounded host natural"
   sample_word[1..=4] ~throws "outside packed word"
-  sample_word[sample_word] ~throws "annotation"
+  sample_word[sample_word] ~throws "a sampled index requires a Vec"
   logical[0] ~throws "only packed words"
   Seq(Bits(4), 1)([0])[0] ~throws "only packed words"
-  (unit - 1) ~throws "annotation"
+  (unit - 1) ~is (unit - unit)
   (unit - Bits(1)(1)) ~throws "equal-width"
   (-logical) ~throws "packed word"
   (unit < logical) ~throws "equal-width"
   (unit > Bits(1)(1)) ~throws "equal-width"
-  (unit >= 1) ~throws "annotation"
+  (unit >= 1) ~is bits_ule(unit, unit)
   (9 - 2 - 3) ~is 4
   (-3 < -2) ~is #true
   (0 >= -1) ~is #true
@@ -676,8 +894,8 @@ check:
     transactions ordered_retirement()
     refinement:
       child rob: TwoTagROB
-      forward_batch other
-  ~throws "forward_batch must name a declared child"
+      forward_events other
+  ~throws "forward_events must name a declared child"
 
 check:
   ~eval

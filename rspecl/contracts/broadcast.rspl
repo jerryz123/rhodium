@@ -2,17 +2,14 @@
 /* Checks one independently retired copy per recipient, without prescribing ready timing. */
 // SPDX-License-Identifier: Apache-2.0
 
-import lib("rhodium/formal/spec.rhm").Observed
 export broadcast_monitor broadcast_events broadcast_contract
 
 /* Turn the caller's handshakes into reset epochs. Do not read
    transfer pins on reset, when even valid and ready can be outside the cycle contract. */
-fun broadcast_events(transfers :: Function.of_arity(2)):
-  fun (read :: Function, output :: Function):
-    def rst = sample_pin(read, reset, Bool)
-    def active = for Map ((name, event) in transfers(read, output)):
-      values(name, Observed(event.value, !rst && event.care))
-    active ++ event_map(~reset: Observed(Bool(#true), rst))
+fun broadcast_events(rst :: SpecExpr, transfers :: Map):
+  events:
+    include transfers when !rst
+    event reset = #true when rst
 
 /* Each branch has room for one outstanding word. Check retirements against the
    old copies before installing a simultaneous replacement for every recipient. */
@@ -20,17 +17,17 @@ fun broadcast_monitor(n :: PosInt, width :: PosInt, transfers :: Function.of_ari
   def word = Bits(width)
   def vacant = Seq(word, 1)([])
   monitor:
-    sample broadcast_events(transfers)
+    sample transfers as ev
     publish [reset, accepted, delivery[0..n]]
-    batch rst = present(reset)
-    batch take = present(accepted)
-    batch incoming: word = payload(accepted) when take
+    let rst = ev.reset.present
+    let take = ev.accepted.present
+    let incoming = ev.accepted.data
     state owed[n]: Seq(word, 1) initially []
     let replacement = append(vacant, incoming)
     def mutable any_transfer = take
     for (i in 0..n):
-      batch pop = present(delivery[i])
-      batch out: word = payload(delivery[i]) when pop
+      let pop = ev.delivery[i].present
+      let out = ev.delivery[i].data
       any_transfer := any_transfer || pop
       guarantee ("delivery-" ++ to_string(i)) = !empty(owed[i]) && (out === front(owed[i])) when pop
       guarantee ("space-" ++ to_string(i)) = empty(owed[i]) || pop when take
@@ -42,7 +39,7 @@ fun broadcast_monitor(n :: PosInt, width :: PosInt, transfers :: Function.of_ari
 fun bind_broadcast(ports :: Map, sample :: Function.of_arity(1)):
   def ingress :: Endpoint = port_ref(ports, ingress)
   def outputs = port_ref(ports, egress)
-  def transfers = rv_transfers(~accepted: ingress, ~delivery: outputs)
-  broadcast_monitor(outputs.length(), ingress.bits.type.width, sample(transfers))
+  def transfers = rv_event_set(~accepted: ingress, ~delivery: outputs)
+  broadcast_monitor(outputs.length(), ingress.bits.type.width, sample(broadcast_events(port_ref(ports, reset), transfers)))
 
 def broadcast_contract = shared_contract(bind_broadcast)

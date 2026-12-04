@@ -8,9 +8,9 @@
          (only-in "../../../examples/formal/atomic-fork.rspl" AtomicFork)
          (only-in "../../../examples/formal/shift-queue.rspl" ShiftQueue)
          (only-in "../../../rspecl/runner.rkt" prove-design child_definition)
-         (only-in "../../../rspecl/proof.rkt" transaction-step transaction-for?)
+         (only-in "../../../rspecl/proof.rkt" event-value transaction-step transaction-for?)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts interface_prefixes
-                  check_shared_contract transaction_batch_model)
+                  check_shared_contract event_projection_model)
          (only-in "../spec.rhm" spec_snapshot)
          (only-in "../spec-engine.rkt" spec-initial-state)
          (only-in "../snapshot.rhm" formal_snapshot)
@@ -27,7 +27,7 @@
   (define z (bv 0 2))
   (define (edge state take incoming l lw r rw)
     (transaction-step seal view state
-      (hash "rst" #f "take" take "incoming" incoming "pop[0]" l "out[0]" lw "pop[1]" r "out[1]" rw)))
+      (hash "accepted" (event-value take incoming) "delivery[0]" (event-value l lw) "delivery[1]" (event-value r rw))))
 
   (test-case "lane zero delivery clears only owed[0] and leaves owed[1] live"
     (define word (bv 3 2))
@@ -103,15 +103,14 @@
       (check-true (transaction-for? s top v))
       (define-values (_ m _i _o) (transaction_parts v))
       (check_shared_contract (broadcast_contract top #:transaction_view #t) top v
-                             (spec_snapshot (transaction_batch_model v)) (spec_snapshot m))
+                             (spec_snapshot (event_projection_model v)) (spec_snapshot m))
       ;; Check the monitor in the opposite direction as well: an arbitrary retirement must
       ;; match the old word, and replacement must wait for the last outstanding copy.
       (define-symbolic* a b out (bitvector w))
       (define (step history take in recipients word)
         (define batch
-          (for/fold ([batch (hash "rst" #f "take" take "incoming" in)]) ([i (in-range n)])
-            (hash-set (hash-set batch (string->immutable-string (format "pop[~a]" i)) (and (member i recipients) #t))
-                      (string->immutable-string (format "out[~a]" i)) word)))
+          (for/fold ([batch (hash "accepted" (event-value take in))]) ([i (in-range n)])
+            (hash-set batch (format "delivery[~a]" i) (event-value (and (member i recipients) #t) word))))
         (transaction-step s v history batch))
       (define-values (installed full) (step (spec-initial-state (spec_snapshot m)) #t a '() a))
       (for ([last-lane (in-range n)])

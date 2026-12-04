@@ -13,6 +13,7 @@ export:
   === =/= < <= > >= + -
   rename:
     SpecBits as Bits
+    SpecVec as Vec
     SpecSeq as Seq
     seq_empty as empty
     seq_full as full
@@ -25,14 +26,33 @@ def Bool = SpecBool()
 /* Lift host Boolean literals at spec boundaries; the IR constructors check operand types. */
 fun operand(v :: Boolean || SpecExpr): if v is_a Boolean | literal(Bool, v) | v
 
-/* Construct both branches as IR; on a sampled edge only the selected branch must be defined. */
-fun select(test :: Boolean || SpecExpr, yes :: Boolean || SpecExpr, no :: Boolean || SpecExpr):
-  choose_if(operand(test), operand(yes), operand(no))
+/* An unsigned integer borrows only its peer's packed width, never its record fields. */
+fun peer_operand(value :: Boolean || Int || SpecExpr, peer :: Boolean || Int || SpecExpr):
+  cond
+  | value is_a Int:
+      unless peer is_a SpecExpr && peer.type is_a SpecBits
+      | error("integer needs a packed peer or an explicit width, e.g. Bits(8)(3)")
+      unless value is_a Nat | error("value does not fit spec bits")
+      literal(SpecBits(peer.type.width), value)
+  | ~else: operand(value)
+
+/* Resolve literals in either position before invoking the unchanged typed IR constructor. */
+fun packed_binary(make :: Function.of_arity(2), left :: Boolean || Int || SpecExpr, right :: Boolean || Int || SpecExpr):
+  make(peer_operand(left, right), peer_operand(right, left))
+
+/* Both arms are type-checked at construction; only the selected arm must be defined on an edge. */
+fun select(test :: Boolean || SpecExpr, yes :: Boolean || Int || SpecExpr, no :: Boolean || Int || SpecExpr):
+  /* A numeric vector initializer takes its packed layout from the other arm. */
+  fun branch(v :: Boolean || Int || SpecExpr, other :: Boolean || Int || SpecExpr):
+    if v is_a Nat && other is_a SpecExpr && other.type is_a SpecVec
+    | literal(other.type, v)
+    | peer_operand(v, other)
+  choose_if(operand(test), branch(yes, no), branch(no, yes))
 
 /* Lift Boolean literals for sampled equality and preserve host identity on host operands. */
 fun spec_equal(left :~ matching(_), right :~ matching(_)):
   cond
-  | left is_a SpecExpr || right is_a SpecExpr: scalar_equal(operand(left), operand(right))
+  | left is_a SpecExpr || right is_a SpecExpr: scalar_equal(peer_operand(left, right), peer_operand(right, left))
   | ~else: left rhombus.(===) right
 
 /* Complement the same equality tree used by explicit Boolean negation. */
@@ -42,27 +62,27 @@ fun spec_unequal(left :~ matching(_), right :~ matching(_)):
 
 /* Compare sampled words unsigned, leaving ordinary Rhombus configuration comparisons alone. */
 fun spec_less_equal(left :~ matching(_), right :~ matching(_)):
-  if left is_a SpecExpr || right is_a SpecExpr | bits_ule(left, right) | left rhombus.(<=) right
+  if left is_a SpecExpr || right is_a SpecExpr | packed_binary(bits_ule, left, right) | left rhombus.(<=) right
 
 /* Strict unsigned order excludes the reversed non-strict comparison. */
 fun spec_less(left :~ matching(_), right :~ matching(_)):
-  if left is_a SpecExpr || right is_a SpecExpr | bool_not(bits_ule(right, left)) | left rhombus.(<) right
+  if left is_a SpecExpr || right is_a SpecExpr | bool_not(packed_binary(bits_ule, right, left)) | left rhombus.(<) right
 
 /* Strict greater-than excludes less-or-equal; host operands retain host ordering. */
 fun spec_greater(left :~ matching(_), right :~ matching(_)):
-  if left is_a SpecExpr || right is_a SpecExpr | bool_not(bits_ule(left, right)) | left rhombus.(>) right
+  if left is_a SpecExpr || right is_a SpecExpr | bool_not(packed_binary(bits_ule, left, right)) | left rhombus.(>) right
 
 /* Reverse the packed comparison without imposing unsigned semantics on host operands. */
 fun spec_greater_equal(left :~ matching(_), right :~ matching(_)):
-  if left is_a SpecExpr || right is_a SpecExpr | bits_ule(right, left) | left rhombus.(>=) right
+  if left is_a SpecExpr || right is_a SpecExpr | packed_binary(bits_ule, right, left) | left rhombus.(>=) right
 
 /* Add modulo the declared word width, or add host numbers during specialization. */
 fun spec_add(left :~ matching(_), right :~ matching(_)):
-  if left is_a SpecExpr || right is_a SpecExpr | bits_add(left, right) | left rhombus.(+) right
+  if left is_a SpecExpr || right is_a SpecExpr | packed_binary(bits_add, left, right) | left rhombus.(+) right
 
 /* Subtract same-width words or dispatch to ordinary host arithmetic. */
 fun spec_sub(left :~ matching(_), right :~ matching(_)):
-  if left is_a SpecExpr || right is_a SpecExpr | bits_sub(left, right) | left rhombus.(-) right
+  if left is_a SpecExpr || right is_a SpecExpr | packed_binary(bits_sub, left, right) | left rhombus.(-) right
 
 /* Fixed-width negation is subtraction from zero in the same word type. */
 fun spec_neg(value :~ matching(_)):
@@ -81,6 +101,11 @@ ordering_operator (>=) (Any) spec_greater_equal
 alias '===':
   ~only_space key_comp
   'rhombus.(===)'
+
+// Only expressions use sampled disjunction; type annotations still use Rhombus's union.
+alias '||':
+  ~only_space annot
+  'rhombus.(||)'
 
 meta:
   /* Spec arithmetic may also return a host number; do not promise either operand's static type. */

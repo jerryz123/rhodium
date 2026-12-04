@@ -8,7 +8,7 @@ import:
   "../../../examples/formal/two-tag-rob.rspl".TwoTagROB
   "../../../examples/formal/logged-two-tag-rob.rspl".LoggedTwoTagROB
   lib("rspecl/rtl-boundary.rhm").transaction_parts
-  lib("rspecl/rtl-boundary.rhm").transaction_batch_model
+  lib("rspecl/rtl-boundary.rhm").step_events
   "rob-sampler-fixture.rhm".dropped_generation
   lib("rhodium/frontend/foundation.rhm").elaborate
   "../spec.rhm".step_spec
@@ -17,7 +17,7 @@ def top = elaborate(rtl.TwoTagROB()).top
 def rob = TwoTagROB(top)
 def view = TwoTagROB(top, ~transaction_view: #true)
 def values(sampler, monitor, _, _) = transaction_parts(view)
-def batch = transaction_batch_model(view)
+
 
 // Bind both public behaviors to the parent pins, independently of the proof.
 def logged_top = elaborate(logged_rtl.LoggedTwoTagROB()).top
@@ -26,8 +26,7 @@ def logged_view = LoggedTwoTagROB(logged_top, ~transaction_view: #true)
 // The parent has the same drive pins as its child and three extra outputs.
 check:
   LoggedTwoTagROB(top) ~throws "expected a completed specialization of LoggedTwoTagROB"
-def values(_, recorder, _, _) = transaction_parts(logged_view)
-def recorder_batch = transaction_batch_model(logged_view)
+def values(recorder_sampler, recorder, _, _) = transaction_parts(logged_view)
 def offer = {"reset": #false, "retire.valid": #true, "retire.ready": #false,
              "retire.bits": #false, "retire_result": 3,
              "has_commit": #false, "last_tag": #true, "last_payload": 1}
@@ -41,8 +40,8 @@ def pulses = {"echo_a": #true, "data_a": 2, "echo_b": #false, "data_b": 0}
 // Only one retirement event drives order and capture. Neither history advances on a rejected sample.
 def quiet = sample ++ offer ++ {"grant_b": #false, "complete_a": #false, "complete_b": #false}
 fun record_edge(old, changes):
-  def observed = step_spec(recorder_batch, {}, quiet ++ changes).outputs
-  step_spec(recorder, old, observed)
+  def observed = step_spec(recorder_sampler, {}, quiet ++ changes).events
+  step_events(logged_view, old, observed)
 def empty_trace = record_edge(recorder.initial, {"reset": #true}).next_state
 def allocate = record_edge(empty_trace, {"grant_a": #true, "issue_gen": #true})
 def early = record_edge(allocate.next_state, {"retire.ready": #true})
@@ -109,17 +108,16 @@ check:
 // A grant of A and a first-generation token both carry false. They still allocate a live tag.
 def a_only = sample ++ {"grant_a": #true, "grant_b": #false, "retire.ready": #false,
                         "complete_a": #false, "complete_b": #false}
-def a_batch = step_spec(batch, {}, a_only).outputs
-def history = step_spec(monitor, monitor.initial, a_batch)
+def a_events = step_spec(sampler, {}, a_only).events
+def history = step_events(view, monitor.initial, a_events)
 check:
-  a_batch["grant"] ~is #true
-  a_batch["grant_tag"] ~is #false
-  a_batch["grant_gen"] ~is #false
+  a_events ~is {"issued": #false, "issued_gen": #false}
   history.outputs["allowed"] ~is #true
   history.next_state["order"] ~is [#false]
-  step_spec(dropped_generation, {}, a_only) ~throws "undefined event sample: grant_gen"
-  step_spec(dropped_generation, {}, sample).outputs ~is step_spec(batch, {}, sample).outputs
-  step_spec(batch, {}, sample ++ {"reset": #true}).outputs["grant"] ~is #false
+  step_events(view, monitor.initial, step_spec(dropped_generation, {}, a_only).events).outputs["grant-generation-pair"] ~is #false
+  step_events(view, monitor.initial, {"issued_gen": #false}).outputs["grant-generation-pair"] ~is #false
+  step_spec(dropped_generation, {}, sample).events ~is step_spec(sampler, {}, sample).events
+  sampled({"reset": #true}).has_key("issued") ~is #false
 def mutable cases = 0
 // Use integer allocation serials. Store the full serial on each live entry and compare only
 // its low bit at the wire boundary, independently of the RTL's retirement-driven toggles.

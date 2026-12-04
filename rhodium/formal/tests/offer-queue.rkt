@@ -4,7 +4,7 @@
 (require rackunit racket/match "composition-checks.rkt" "stall-replay.rhm" "bypass-offer-queue.rhdl"
          (only-in "../../../examples/formal/offer-queue.rspl" OfferQueue)
          (only-in "../../../rspecl/runner.rkt" prove-design)
-         (only-in "../../../rspecl/proof.rkt" transaction-step)
+         (only-in "../../../rspecl/proof.rkt" event-value transaction-step)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts child_definition interface_prefixes)
          (only-in "../spec.rhm" spec_snapshot)
          (only-in "../spec-engine.rkt" spec-initial-state)
@@ -33,7 +33,7 @@
     (define z (bv 0 2))
     (define (edge state install incoming ready retire outgoing)
       (transaction-step seal view state
-        (hash "rst" #f "install" install "incoming" incoming "ready" ready "retire" retire "outgoing" outgoing)))
+        (hash "install" (event-value install incoming) "ready" (event-value ready #t) "retire" (event-value retire outgoing))))
     (define empty (spec-initial-state (spec_snapshot monitor)))
     (define-values (i s1) (edge empty #t a #t #f z))
     (define-values (h s2) (edge s1 #t b #t #f z))

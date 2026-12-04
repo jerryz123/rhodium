@@ -10,6 +10,5 @@ fun sample_events(view, pins):
 
 fun replay_sample(view, previous, pins):
   def values(_, monitor, _, _) = transaction_parts(view)
-  def batch = step_spec(transaction_batch_model(view), {}, pins).outputs
-  def result = step_spec(monitor, previous || monitor.initial, batch)
+  def result = step_events(view, previous || monitor.initial, sample_events(view, pins))
   values(result.next_state, result.outputs)

@@ -2,6 +2,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit "../../../rspecl/proof.rkt" "../../../rspecl/runner.rkt" "parallel-monitors.rspl"
+         (only-in "../../../rspecl/rtl-boundary.rhm" refinement_parts)
          (only-in "composition-binding.rhm" mark_leaf toggle_leaf mark_pair crossed_marks))
 
 (module+ test
@@ -10,6 +11,11 @@
   (define children (hash "a" leaf "b" toggle))
   (define view (ParallelMarks mark_pair #:transaction_view #t))
   (define result (prove-transaction mark_pair view children))
+  (test-case "direct child fields lower to the same relation and checks as typed history aliases"
+    (define inferred (inferred_pair view))
+    (check-equal? (cddr (refinement_parts inferred mark_pair #f))
+                  (cddr (refinement_parts view mark_pair #f)))
+    (check-true (transaction-for? (prove-transaction mark_pair inferred children) mark_pair inferred)))
   (test-case "the design runner needs neither FIFO-specific state nor an external child map"
     (check-true (transaction-for? (prove-design mark_pair ParallelMarks) mark_pair view))
     (define correct (clocked_mark #f #f))
@@ -20,7 +26,8 @@
     (check-true (transaction-for? result mark_pair view))
     (for* ([a '(#f #t)] [b '(#f #t)])
       (define (batch reset a b marked-a marked-b)
-        (hash "reset" reset "mark_a" a "mark_b" b "marked_a" marked-a "marked_b" marked-b))
+        (hash "reset" (event-value reset #t) "mark_a" (event-value a #t) "mark_b" (event-value b #t)
+              "marked_a" (event-value marked-a #t) "marked_b" (event-value marked-b #t)))
       (define-values (init? empty)
         (transaction-step result view (hash "left_seen" #t "right_seen" #t) (batch #t #f #f #t #t)))
       (define-values (mark? next) (transaction-step result view empty (batch #f a b #f #f)))

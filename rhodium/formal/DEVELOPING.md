@@ -47,14 +47,16 @@ exports the generated constructor, while a local definition only binds it.
 Both expand through the same constructor builder; ordinary helpers retain
 Rhombus export rules.
 For `spec for rtl.Name`, both circuit forms use the declaration's namespace to supply
-scalar input, interface, indexed interface, and non-private parameter names at expansion time. RSPECL
+scalar input and output, interface, indexed interface, and non-private parameter names at expansion time. RSPECL
 introduces lexical bindings in the spec's scope; model construction checks
 the actual top's family identity before reading its ports or configuration.
 Parameter references read only the retained integer or Boolean values, so
 an unused type descriptor or function never enters the model.
 [The RTL boundary adapter](../../rspecl/rtl-boundary.rhm) projects each
-interface direction record into logical member names. Only input members
-can build expressions; output members are observation targets. The leaf proofs
+interface direction record into logical member names. Cycle expressions read only
+inputs; outputs are prediction targets. An `events` block instead binds scalar
+ports and endpoints through its own two-direction reader. Register a dependency
+at member access, not when binding the group or array. The leaf proofs
 pack and unpack the actual library ports in declared record order. Explicit `ignore` excludes
 an output from the leaf guarantee, never from the RTL itself.
 The frontend does not import RSPECL, and the spec body is not scanned for
@@ -70,11 +72,27 @@ exercise a separately imported helper, lexical shadowing, host short-circuiting
 and partial sequence reads; the proof bindings use the same model unchanged.
 
 Cycle and monitor bodies share the lexical `state`/`next` lowering. For a
-`monitor:`, bind batch names as spec inputs, emit every guarantee as an
+`monitor:`, lower referenced event properties to private spec inputs, emit every guarantee as an
 always-present Boolean output, and guard each update with their conjunction.
 Keep this in the language profile: both rspecsim and Rosette already implement
 guarded evaluation. The sampler, the translation from sparse sampled events to
 typed batch fields, and the decision to issue proof evidence remain separate.
+Resolve monitor event properties against the specialized sampler before
+lowering the monitor. Infer the payload sort from that event, not from a
+second annotation. Pad each payload by its own presence. Cross-event pairing belongs in ordinary
+monitor guarantees and must not become a premise or a sampler definedness check.
+
+Inline monitors inherit only the primary event scope; lower implicit and explicit
+selection through the same monitor builder. At a named child cut, resolve direct
+history references against the actual occurrence’s public state sorts before
+building relation IR. Merely requesting a public transaction view must not
+resolve a child occurrence. Evidence identity and induction remain runner checks.
+
+Bind sampler helpers at the physical boundary and pass typed expressions and
+endpoints to ordinary functions. Resolve member reads in the caller’s scope:
+`retire.bits` may be a physical output inside a sampler, but remains illegal
+as a cycle input. A detached monitor supplies its own directional public
+signature and uses the same helper. Keep these bindings out of the solver.
 
 At a shared-contract cut, the boundary binder constructs an expected view
 from the actual child's public ports. The issuer compares it with the
@@ -684,15 +702,12 @@ The seal retains the exact sampler and monitor snapshots from the
 [RSPECL declaration](../../examples/formal/two-tag-rob.rspl). The pin sampler
 has no state: cycle execution substitutes cared output expressions into the
 four published fields, and the proof samples the full batch from directional
-physical nets. RSPECL lowers each bound payload to a guarded spec expression:
-the payload event's care must equal its declared presence field in both directions.
-The seal retains this projected sampler; the parent reads its dense output record
-directly. The independent test oracles retain their historical record adapters.
-Before sealing, `check-batch-total!` must prove every
-output present and the whole step defined on unconstrained pins. The
-[adapter oracle](tests/two-tag-rob-oracle.rkt) compares presence and cared
-payloads with the former Racket mapping; the dropped-generation fixture fails
-the same pre-seal check and replays as an undefined grant in rspecsim.
+physical nets. RSPECL lowers each payload using its own presence.
+The independent test oracles retain their historical record adapters. Prove
+sampler totality before sealing, then prove the monitor's grant/generation
+co-presence guarantee against the RTL. The [adapter oracle](tests/two-tag-rob-oracle.rkt)
+compares presence and cared payloads; a dropped-generation sampler remains
+total but fails the named guarantee in the induction and in rspecsim.
 A detached view is a candidate
 specification, never evidence; each mutant must still fail its own semantic
 proof against the same declaration. The monitor's named verdicts diagnose failures before the
@@ -732,7 +747,7 @@ recorder exposes B's commit one edge early.
 
 Keep that handwritten proof independent of the [standalone recorder proof](../../examples/formal/logged-two-tag-rob.rspl).
 The generic runner proves the named ROB child first. At the recorder cut, match both
-the expected view and the actual RTL definition. For a declared `forward_batch`,
+the expected view and the actual RTL definition. For a declared `forward_events`,
 prove equality of the entire forwarded batch on arbitrary
 pins **before** applying child legality. Step only the sealed child's monitor.
 Bind its abstract pre/post histories separately from parent registers and

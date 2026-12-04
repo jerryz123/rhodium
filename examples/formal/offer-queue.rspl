@@ -5,29 +5,22 @@
 import "offer-queue.rhdl" as rtl
 import "offer-register.rspl".OfferRegister
 import "shift-queue.rspl".ShiftQueue
-import lib("rhodium/formal/spec.rhm").Observed
-
-/* Read only parent pins. The transferred word is checked at retirement, not copied from the handoff. */
-fun samples(read :: Function, output :: Function, w :: PosInt):
-  def rst = sample_pin(read, reset, Bool)
-  def flag = Bool(#true)
-  def retiring = !rst && sample_pin(output, egress.valid, Bool) && sample_pin(read, egress.ready, Bool)
-  event_map(~reset: Observed(flag, rst),
-            ~install: Observed(sample_pin(read, update.bits, Bits(w)), !rst && sample_pin(read, update.valid, Bool)),
-            ~ready: Observed(flag, !rst && sample_pin(output, handoff_ready, Bool)),
-            ~retire: Observed(sample_pin(output, egress.bits, Bits(w)), retiring))
 
 spec for rtl.OfferQueue:
-  specialize w = update.bits.type.width ~default: 2
-  monitor:
-    sample fun (read, output): samples(read, output, w)
+  def w = update.bits.type.width
+  events:
+    event reset = #true when reset
+    event install = update.bits when !reset && update.valid
+    event ready = #true when !reset && handoff_ready
+    event retire = egress.bits when !reset && egress.valid && egress.ready
+  monitor as ev:
     publish []
-    batch rst = present(reset)
-    batch install = present(install)
-    batch incoming: Bits(w) = payload(install) when install
-    batch ready = present(ready)
-    batch retire = present(retire)
-    batch outgoing: Bits(w) = payload(retire) when retire
+    let rst = ev.reset.present
+    let install = ev.install.present
+    let incoming = ev.install.data
+    let ready = ev.ready.present
+    let retire = ev.retire.present
+    let outgoing = ev.retire.data
     // An update is still replaceable in pending. Only after the FIFO accepts it is that word owed to the output.
     state pending: Seq(Bits(w), 1) initially [] as vacant
     state committed: Seq(Bits(w), 1) initially []
@@ -44,12 +37,11 @@ spec for rtl.OfferQueue:
   refinement:
     child offer: OfferRegister
     child fifo: ShiftQueue
-    history latest from offer.slot: Seq(Bits(w), 1)
-    history accepted from fifo.q: Seq(Bits(w), 1)
+    let latest = offer.slot
     relate pending = latest
-    relate committed = accepted
-    batch installing from install: Bool
-    batch replacement from incoming: Bits(w)
-    batch admitting from ready: Bool
+    relate committed = fifo.q
+    event installing from install.present
+    event replacement from install.data
+    event admitting from ready.present
     // Ask for a reachable edge with different old and new words, so a mix-up between them would be observable.
     cover distinct_replacement = installing && admitting && !empty(latest) && (replacement =/= front(latest))

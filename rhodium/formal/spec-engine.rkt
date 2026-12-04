@@ -3,7 +3,8 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match)
-(provide symbolic-spec-edge symbolic-spec-state spec-initial-state fresh-fields spec-state-legal? spec-edge-at spec-offers-at spec-pin-at wired-edge-at
+(provide fresh-event-sample checked-event-sample monitor-event-inputs
+         symbolic-spec-edge symbolic-spec-state spec-initial-state fresh-fields spec-state-legal? spec-edge-at spec-offers-at spec-pin-at wired-edge-at
          spec-input-assumptions discharge-wired-inputs!
          (struct-out edge) (struct-out sequence-value) (struct-out observation))
 
@@ -113,6 +114,38 @@
      (and (sequence-value? v) (fits? (list "bits" (integer-length cap)) (sequence-value-count v))
           (= cap (length (sequence-value-slots v)))
           (andmap (lambda (slot) (fits? elem slot)) (sequence-value-slots v)))]))
+
+#| Give every declared event independent symbolic presence and typed data. |#
+(define (fresh-event-sample sampler)
+  (for/hash ([(name field) (hash-ref sampler "events")])
+    (values name (observation (fresh '("bool")) (fresh (second (second field)))))))
+
+#| Validate external observations against the sampler. An omitted event is absent; padding
+   never distinguishes two absent events and never suppresses a present false or zero. |#
+(define (checked-event-sample sampler supplied)
+  (define fields (hash-ref sampler "events"))
+  (unless (hash? supplied) (error 'transaction-step "expected a map of events"))
+  (define given
+    (for/hash ([(k v) supplied])
+      (unless (and (string? k) (hash-has-key? fields (string->immutable-string k)))
+        (error 'transaction-step "unknown event in sample: ~a" k))
+      (values (string->immutable-string k) v)))
+  (for/hash ([(name field) fields])
+    (define sort (second (second field)))
+    (define zero (literal sort (match sort [(list "bool") #f] [(list "bits" _) 0] [_ '()])))
+    (define v (hash-ref given name (lambda () (observation #f zero))))
+    (unless (and (observation? v) (boolean? (observation-care v)) (fits? sort (observation-value v)))
+      (error 'transaction-step "mistyped event: ~a" name))
+    (values name (observation (observation-care v) (if (observation-care v) (observation-value v) zero)))))
+
+#| Flatten a checked event sample only at the private monitor-interpreter boundary. |#
+(define (monitor-event-inputs monitor sample)
+  (define inputs (hash-ref monitor "inputs"))
+  (for/fold ([fields (hash)]) ([(name v) sample])
+    (define present (string->immutable-string (string-append name ".present")))
+    (define data (string->immutable-string (string-append name ".data")))
+    (define with-presence (if (hash-has-key? inputs present) (hash-set fields present (observation-care v)) fields))
+    (if (hash-has-key? inputs data) (hash-set with-presence data (observation-value v)) with-presence)))
 
 #| Reject missing, extra, or mistyped pins; only offer evaluation permits partial input bindings. |#
 (define (check-fields schema bindings [partial? #f])

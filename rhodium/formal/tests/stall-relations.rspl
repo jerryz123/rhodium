@@ -4,8 +4,13 @@ import lib("examples/formal/stalled-offer.rhdl") as rtl
 import lib("examples/formal/stalled-offer.rspl") as public
 import lib("examples/formal/shift-queue.rspl") as ordering
 
+import "composition-binding.rhm".stall_sink
+import "composition-binding.rhm".stall_wrapper
+import "composition-binding.rhm".stall_parent
+import lib("rspecl/rtl-boundary.rhm").refinement_parts
+
 // Keep the actual receipt sampler, verdict and updates. Replace only the proof hints.
-def receipt = public.StallConsumer(~transaction_view: #true) with (hints = #false)
+def receipt = public.StallConsumer(stall_sink, ~transaction_view: #true) with (hints = #false)
 
 def unrestricted:
   spec for rtl.StallConsumer:
@@ -31,19 +36,19 @@ spec for rtl.StallConsumer:
 
 fun parent_reads_private():
   spec for rtl.BufferedStallConsumer:
-    transactions (public.BufferedStallConsumer(~transaction_view: #true) with (hints = #false))
+    transactions (public.BufferedStallConsumer(stall_parent, ~transaction_view: #true) with (hints = #false))
     refinement:
       child fifo: public.ShiftQueue
       child sink: public.StallConsumerWrapper
-      history held from sink.pending: Bool
-      history private_word from sink.last: Bits(2)
-      relate pending = held
-  BufferedStallConsumer(~transaction_view: #true)
+      // The sink's public receipt contains pending, not its private assumption's last word.
+      let private_word = sink.last
+      relate pending = sink.pending
+  refinement_parts(BufferedStallConsumer(stall_parent, ~transaction_view: #true), stall_parent, #false)
 export parent_reads_private
 
 // Same parent, receipt, and RTL occurrence. The only substitution is the weaker queue contract.
 spec for rtl.BufferedStallConsumer:
-  transactions (public.BufferedStallConsumer(~transaction_view: #true) with (hints = #false))
+  transactions (public.BufferedStallConsumer(stall_parent, ~transaction_view: #true) with (hints = #false))
   refinement:
     child fifo: ordering.ShiftQueue
     child sink: public.StallConsumerWrapper
@@ -52,6 +57,7 @@ spec for rtl.BufferedStallConsumer:
     relate pending = held
 
 // Equal pin projections alone are insufficient: both requirements must start the same history.
-def original = public.wrapper_offer.monitor
-def other_epoch = public.wrapper_offer with (monitor = original with (initial = original.initial ++ {"pending": #true}))
+def wrapper_offer = public.StallConsumerWrapper(stall_wrapper, ~proof_plan: #true)[4]
+def original = wrapper_offer.monitor
+def other_epoch = wrapper_offer with (monitor = original with (initial = original.initial ++ {"pending": #true}))
 export other_epoch

@@ -9,13 +9,13 @@ export fifo_monitor fifo_contract
 fun fifo_monitor(capacity :: PosInt, width :: PosInt, sampler :: Function.of_arity(2)):
   def word = Bits(width)
   monitor:
-    sample sampler
+    sample sampler as ev
     publish [reset, accepted, retired]
-    batch reset = present(reset)
-    batch push = present(accepted)
-    batch in: word = payload(accepted) when push
-    batch pop = present(retired)
-    batch out: word = payload(retired) when pop
+    let reset = ev.reset.present
+    let push = ev.accepted.present
+    let in = ev.accepted.data
+    let pop = ev.retired.present
+    let out = ev.retired.data
     state q: Seq(word, capacity) initially [] as cleared
 
     guarantee "reset-without-transfer" = !(push || pop) when reset

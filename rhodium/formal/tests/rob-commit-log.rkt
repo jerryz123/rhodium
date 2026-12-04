@@ -2,19 +2,20 @@
 ;; Prove an ordinal commit-log property using only the sealed ROB contract and public events.
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require rackunit "composition-checks.rkt" "rob-observer-records.rkt" "ordered-retirement-observer.rkt"
+(require (only-in "composition-binding.rhm" rob)
+         rackunit "composition-checks.rkt" "rob-observer-records.rkt" "ordered-retirement-observer.rkt"
          (only-in "../../../examples/formal/two-tag-rob.rspl" TwoTagROB)
-         (only-in "../../../rspecl/proof.rkt" transaction-step)
+         (only-in "../../../rspecl/proof.rkt" fresh-transaction-events transaction-step)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts)
          (only-in "../spec.rhm" spec_snapshot)
          (only-in "../spec-engine.rkt" fresh-fields symbolic-spec-state))
 
 (define (check-commit-log evidence)
-  (define view (TwoTagROB #:transaction_view #t))
+  (define view (TwoTagROB rob #:transaction_view #t))
   (define-values (_ monitor _i _o) (transaction_parts view))
   (define model (spec_snapshot monitor))
   (define old (symbolic-spec-state model))
-  (define batch (fresh-fields (hash-ref model "inputs")))
+  (define batch (fresh-transaction-events view))
   (define-values (ok next) (transaction-step evidence view old batch))
   (define-values (_capture _tag _data) (check-ordinal-edge old batch ok next))
   (void))

@@ -10,15 +10,21 @@ import lib("examples/formal/granted-selector.rspl") as selectors
 import lib("flow/arbiter.rhdl") as flow
 import "raw-selector.rhdl" as raw
 import "../spec.rhm" as ir
-import lib("rspecl/rtl-boundary.rhm").Presence
+import "composition-binding.rhm".arbitrated_capture
+import "composition-binding.rhm".capture_gate
+import lib("rspecl/rtl-boundary.rhm").event_reader
 
 // Share the intended sampler and monitor, without importing the correct parent's private relation.
-def parent_events = capture_monitor(public.capture_events)
+def parent_view = public.ArbitratedCapture(arbitrated_capture, ~transaction_view: #true)
+def capture_events = event_reader(parent_view.sampler, SampledPorts(parent_view.inputs, parent_view.outputs))
+def previous_bit = public.arbitrated_capture_from_bit(arbitrated_capture, ~transaction_view: #true) with (hints = #false)
+def gate_bit = public.zero_gate(capture_gate, ~transaction_view: #true) with (hints = #false)
+def parent_events = capture_monitor(capture_events)
 
 // The handwritten oracle supplies a separate combinational arbiter proof rather than a grant seal.
 def previous_zero_view:
   spec for rtl.ArbitratedCapture:
-    transactions public.previous_zero_monitor
+    transactions previous_bit
     refinement:
       child gate: public.GatedCapture
       history word from gate.previous: Bits(2)
@@ -28,7 +34,7 @@ export previous_zero_view
 
 // Same forwarding claim and child contract, but no restriction on the actual gate inputs.
 spec for rtl.GatedCapture:
-  transactions public.GatedCapture(~transaction_view: #true)
+  transactions public.GatedCapture(capture_gate, ~transaction_view: #true)
   refinement:
     forward lanes: selectors.RegisteredLaneSelector
 
@@ -45,12 +51,13 @@ spec for rtl.ArbitratedCapture:
   state saved: Bits(2) initially 0
   observe selected = saved when !reset
   monitor:
-    sample public.capture_events
+    sample capture_events as ev
     publish []
-    batch reset = present(reset)
-    batch fire = present(captured)
-    batch winner: Bits(2) = payload(captured) when fire
-    batch readback: Bits(2) = payload(readback) when fire
+    let reset = ev.reset.present
+    let fire = ev.captured.present
+    let winner = ev.captured.data
+    let readback = ev.readback.data
+    guarantee "readback-pair" = ev.readback.present === fire
     state previous: Bits(2) initially 0
     guarantee "new-on-capture" = !fire || (readback === winner)
     next previous = select(reset, Bits(2)(0), select(fire, winner, previous))
@@ -75,7 +82,7 @@ export faulty_projection
 // Same public monitor, RTL and two child contracts; only the relation is inverted.
 def inverted_capture_zero:
   spec for rtl.ArbitratedCapture:
-    transactions public.previous_zero_monitor
+    transactions previous_bit
     refinement:
       child arb: grants.Arbiter
       child gate: public.GatedCapture
@@ -87,7 +94,7 @@ export inverted_capture_zero
 // In one case reset cannot establish the projection; in the other, the cover is outside the parent contract.
 fun bad_gate_spec(invert :: Boolean, domain :: Function):
   spec for rtl.GatedCapture:
-    transactions public.gate_zero_monitor
+    transactions gate_bit
     refinement:
       under domain
       child lanes: selectors.RegisteredLaneSelector
@@ -124,7 +131,7 @@ export reverse_gate reverse_grants wrong_reset_projection
 // An independent child-based oracle for the same gate monitor and admission condition.
 def direct_gate:
   spec for rtl.GatedCapture:
-    transactions public.gate_zero_monitor
+    transactions gate_bit
     refinement:
       under public.GatedCapture
       child lanes: selectors.RegisteredLaneSelector
@@ -136,16 +143,16 @@ export direct_gate
 // This real, weaker theorem permits either lane or no grant regardless of requests.
 spec for flow.Arbiter:
   monitor:
-    sample fixture.grant_events
+    sample fixture.grant_events as ev
     publish []
-    batch ga = present(grant[0])
-    batch gb = present(grant[1])
+    let ga = ev.grant[0].present
+    let gb = ev.grant[1].present
     guarantee "exclusive" = !(ga && gb)
 
 // Bind only the weak arbiter above; exclusivity cannot prove which lane's word was captured.
 def weak_grants_zero_view:
   spec for rtl.ArbitratedCapture:
-    transactions public.previous_zero_monitor
+    transactions previous_bit
     refinement:
       child arb: Arbiter
       child gate: public.GatedCapture
@@ -179,28 +186,28 @@ export grant_with_transfer
 def bad_priority:
   spec for flow.Arbiter:
     monitor:
-      sample fixture.grant_events
+      sample fixture.grant_events as ev
       publish []
-      batch a = present(request[0])
-      batch b = present(request[1])
-      batch ready = present(ready)
-      batch gb = present(grant[1])
+      let a = ev.request[0].present
+      let b = ev.request[1].present
+      let ready = ev.ready.present
+      let gb = ev.grant[1].present
       guarantee "b-wins-contest" = !(a && b && ready) || gb
   Arbiter(~transaction_view: #true)
 export bad_priority
 
 spec for raw.HighGrant:
   monitor:
-    sample fun (_, out): {"grant": ir.Observed(Bool(#true), sample_pin(out, grant, Bool))}
+    sample (fun (_, out): (events: event grant = #true when sample_pin(out, grant, Bool))) as ev
     publish []
-    batch grant = present(grant)
+    let grant = ev.grant.present
     guarantee "always-grants" = grant
 
 spec for raw.CircularGrants:
   monitor:
-    sample fun (_, out): {"grant": ir.Observed(Bool(#true), sample_pin(out, granted, Bool))}
+    sample (fun (_, out): (events: event grant = #true when sample_pin(out, granted, Bool))) as ev
     publish []
-    batch grant = present(grant)
+    let grant = ev.grant.present
     guarantee "always-grants" = grant
   refinement:
     child a: HighGrant
@@ -208,29 +215,29 @@ spec for raw.CircularGrants:
 
 // Keep the identical public monitor and gate premise, but observe lane B's word for lane A.
 fun crossed_payload():
-  def view = public.ArbitratedCapture(~transaction_view: #true)
+  def view = public.ArbitratedCapture(arbitrated_capture, ~transaction_view: #true)
   fun crossed(read, output):
-    def events = public.capture_events(read, output)
-    events ++ {"captured": ir.Observed(sample_pin(read, word_b, Bits(2)), events["captured"].care)}
-  transaction_view(view.monitor, [], crossed, ~bindings: view.bindings)
+    def original = capture_events(read, output)
+    events:
+      include original.remove("captured")
+      event captured = sample_pin(read, word_b, Bits(2)) when original["captured"].care
+  transaction_view(view.monitor, [], crossed)
 export crossed_payload
 
 // Reset establishes the next saved word, not the physical pre-edge selected output.
 fun reset_readback(top):
   spec for rtl.ArbitratedCapture:
     monitor:
-      sample fun (read, output):
-        {"on_reset": ir.Observed(sample_pin(output, selected, Bits(2)), sample_pin(read, reset, Bool))}
+      sample (fun (read, output): (events: event on_reset = sample_pin(output, selected, Bits(2)) when sample_pin(read, reset, Bool))) as ev
       publish []
-      batch reset = present(on_reset)
-      batch selected: Bits(2) = payload(on_reset) when reset
-      guarantee "cleared-output" = !reset || (selected === Bits(2)(0))
+      let reset = ev.on_reset.present
+      let selected = ev.on_reset.data
+      guarantee "cleared-output" = !reset || (selected === 0)
   ArbitratedCapture(top, ~transaction_view: #true)
 export reset_readback
 
 // Low-level view builders must not turn a packed zero into a truthy monitor verdict.
 fun packed_verdict():
-  def raw = ir.make_spec({"rst": Bool}, {}, {}, {"allowed": ir.Observed(Bits(1)(0))}, {}, {})
-  transaction_view(raw, [], fun (read, _): {"on_reset": ir.Observed(Bool(#true), sample_pin(read, reset, Bool))},
-                   ~bindings: {"rst": Presence("on_reset")})
+  def raw = ir.make_spec({"on_reset.present": Bool}, {}, {}, {"allowed": ir.Observed(Bits(1)(0))}, {}, {})
+  transaction_view(raw, [], fun (read, _): (events: event on_reset = #true when sample_pin(read, reset, Bool)))
 export packed_verdict

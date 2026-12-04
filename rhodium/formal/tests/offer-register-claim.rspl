@@ -9,7 +9,9 @@ import "../spec.rhm".step_spec
 
 // Challenge the same certified cycle model with the same egress guarantee that ShiftQueue meets.
 spec for rtl.OfferRegister:
-  transactions protocol.stable_offer(protocol.egress_sample)
+  events samples:
+    include protocol.offer_events(reset, egress.valid, egress.ready, egress.bits)
+  transactions protocol.stable_offer(samples, payload_type(egress).width)
   refinement:
     adjacent_samples from correct.OfferRegister
 

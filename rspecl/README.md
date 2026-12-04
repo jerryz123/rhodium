@@ -91,9 +91,8 @@ not invoke those functions on each hardware edge.
 
 For an interface array, a Rhombus `for (i in 0..n):` can generate
 `observe egress[i].bits = ...` in a cycle model and `pin`/`care` declarations
-in its RTL refinement. Within a monitor loop, `batch sent(key) = present(name)`
-binds the lexical variable `sent` to a batch field named by the string `key`;
-`batch word(data_key): T = payload(name) when sent` binds its guarded payload.
+in its RTL refinement. Within a monitor loop, read an indexed event just
+like a scalar: `ev.delivery[i].present` and `ev.delivery[i].data`.
 `guarantee (label) = ...` names a verdict for that iteration. These expressions
 run at specialization time; generated names must be unique within their schema.
 A loop can also declare a named cycle or physical transfer with `event (name) = value when guard`.
@@ -129,7 +128,7 @@ expressions. Specify the RTL proof separately in `refinement`.
 | `observe`, `ignore` | In a cycle spec, account for an output or explicitly leave it unspecified. A false `when` guard means **not observed**, not zero. |
 | `event`, `events` | Name a payload and when it occurs, or bind a reusable event sampler. A present false or zero payload is still an event. |
 | `assume` | Name a predicate on current input pins. rspecsim rejects a violating sample. A parent must establish the predicate on the child's actual pins before using its guarantee. |
-| `monitor:`, `transactions` | Describe legal joint event batches and their history, inline or with a monitor returned by a helper. `batch` binds event presence or payload; a named `guarantee` must be proved, not assumed. |
+| `monitor:`, `transactions` | Describe legal joint event batches and their history. A named `guarantee` must be proved, not assumed. |
 
 Values include `Bool`, fixed-width `Bits(w)`, and bounded `Seq(element, capacity)`.
 Call the type descriptor to construct a literal, as in `Bool(#true)`, `Bits(8)(3)`,
@@ -137,10 +136,28 @@ or `Seq(Bits(8), 2)([])`. A type alias such as `def Word8 = Bits(8)` supports `W
 Use `===` and `=/=` to compare two predicates or two equal-width packed words.
 `Bool` and `Bits(1)` are distinct. On equal-width packed words, `<`, `<=`, `>`,
 and `>=` compare unsigned. Addition, subtraction, and unary negation wrap at the
-word width: write `count - count.type(1)`, not `count - 1`.
+word width. With a packed operand, write `count - 1`, `0 < count`, or
+`count <= depth`: a host integer on either side must fit that width, even
+though the arithmetic result may wrap. `select(reset, 0, data)` likewise uses
+`data`’s width. Integers do not coerce to `Bool` or inherit record field names.
+With no packed peer, give the width explicitly, e.g. `select(flag, Bits(w)(0), 1)`
+or `bits_concat(tag, Bits(4)(0))`.
 `word[i]` returns `Bits(1)`; `word[low..high]` excludes the high endpoint and
 `word[low..=high]` includes it. Indices are host naturals, and ranges must be
 bounded, nonempty, and inside the word. A sampled index is not a static slice.
+
+Use the RHDL spelling `Vec(n, T)` for fixed-length vectors, including sampled
+RTL ports and vectors nested in record fields. For example,
+`state words: Vec(depth, Bits(8)) initially 0` places word zero in the low bits.
+`words[i]` returns one element, not one bit. A host index is checked at
+elaboration. A sampled bracket index must be `Bits(index_width(depth))`; if a
+read is observed or otherwise needed, the proof must establish that it is in
+range. An unused encoding is **not** a zero or an implicit assumption.
+For a total read use `words.lookup(i, ~default: 0)`; a wider packed selector
+is also accepted for lookup. An explicit range still slices the packed bits.
+Unlike a `Seq`, a vector has no live length. See the
+[RHDL vector contract](../rhodium/frontend/layers/README.md#fixed-length-vectors).
+
 With only host operands these operators keep their Rhombus meaning
 (`=/=` negates identity). When inspecting the IR itself, use `a host.(===) b`
 with `import rhombus as host` to test node identity rather than build a predicate.
@@ -148,13 +165,37 @@ Use `select` on sampled conditions. `bits_concat(high, low)` joins two packed wo
 without widening or truncating either operand. For sequences use `front`, `tail`, `append`,
 `seq_concat`, or `seq_count` (the live length, wide enough for capacity). Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
-for a complete `sample` / `publish` / `batch` / `guarantee` example, and the
+for a complete `sample` / `publish` / `guarantee` example, and the
 [ordinary FIFO helper](contracts/fifo.rspl) for a sequence monitor that different modules reuse.
 
-In a monitor, `sample` selects the pin sampler and `publish` names the events
-also exposed by the cycle model. `present(e)` tests for an event;
-`payload(e) when active` reads its data when present. If any guarantee
-rejects the batch, monitor history holds. For a spec with a transaction
+An inline `monitor:` uses the preceding primary `events:` block. Its declared
+events are lexical values: `.present` is Boolean and `.data` has the payload
+type, including any record fields. Pass either to an ordinary helper.
+`publish` separately chooses which events are also exposed by the cycle model.
+
+Use `monitor as ev:` to read computed or included events such as
+`ev.delivery[i]`, or to avoid a name collision. A secondary `sampler name:`
+does not change the default. Standalone monitor helpers still select their
+source with `sample sampler as ev`; explicit selection also works inline.
+
+```rhombus
+guarantee "deliver-oldest" = !empty(q) && (delivered.data === front(q)) when delivered.present
+```
+
+On an absent edge the dense monitor input pads data with false, zero, or an
+empty sequence. Never use the data to decide whether a transfer happened:
+a present zero is a real word. If any guarantee rejects the batch, monitor
+history holds. Co-presence is an ordinary guarantee, for example
+`guarantee "grant-generation-pair" = ev.issued.present === ev.issued_gen.present`.
+
+In the Rosette proof API, `transaction-step` accepts a map from sampler event names
+to `(event-value present data)`. Omitting a name means absent. `sample-transaction`
+returns such a map from physical pins; `fresh-transaction-events` supplies independent
+symbolic events for theorem callers. Use `event-present` and `event-data` to read them.
+Unknown events and mistyped values are errors. In concrete rspecsim replay,
+`step_events(view, old, events)` from `rspecl/rtl-boundary.rhm` accepts the
+sparse event map returned by `step_spec`: a present false payload is a key
+whose value is false, and an absent event has no key. For a spec with a transaction
 monitor, `Name(top, ~transaction_view: #true)` returns its description,
 **not** a proof. A monitor-only spec need not predict cycle outputs.
 
@@ -163,40 +204,69 @@ A guarded guarantee still returns a verdict on **every** sample:
 passes when the guard is false without evaluating the body. It does not assume
 that the two events coincide; that needs its own guarantee.
 
-For custom transfers, declare a physical sampler inside `spec for`. The name
-after `from` is a local pin reader. It resolves each scalar or interface
-member against the elaborated RTL, inferring direction and width:
+For custom transfers, declare an `events` block inside `spec for`. Within
+that block, scalar ports and interface members in either direction refer to
+the sampled boundary. Their sorts come from the elaborated RTL. Only the
+ports actually read enter the sampler:
 
 ```rhombus
-events samples from pin:
-  def active = !pin(reset)
-  event installed = pin(update.bits) when active && pin(update.valid)
-  event delivered = pin(egress.bits) when active && pin(egress.valid) && pin(egress.ready)
+events samples:
+  def active = !reset
+  event installed = update.bits when active && update.valid
+  event delivered = egress.bits when active && egress.valid && egress.ready
 ```
 
-Use `sample samples` and `publish [installed, delivered]` in the monitor.
-On a physical trace, `pin(egress.bits)` reads the actual output; only cycle
+In the inline monitor, use `publish [installed, delivered]` and refer directly to either event.
+On a physical trace, `egress.bits` reads the actual output; only cycle
 simulation substitutes the spec's predicted output. Both use the same event
-definitions. The [OfferRegister spec](../examples/formal/offer-register.rspl)
+definitions. Outside the sampler, cycle expressions can still read only inputs.
+The [OfferRegister spec](../examples/formal/offer-register.rspl)
 also samples stalled offers without publishing them as deliveries. This form
 requires an elaborated top, including when requesting a transaction view.
 
 Inside a sampler, a loop can bind an indexed event to an actual pin:
-`event grant[i] = #true when pin(ingress[i].ready)`. The index selects
+`event grant[i] = #true when ingress[i].ready`. The index selects
 both the event reference and the physical port at elaboration. Static and
 indexed events share one name space; duplicate labels are rejected.
 The [Arbiter spec](../examples/formal/arbiter.rspl) samples requests and
 grant outputs separately so its priority check can detect a spurious grant.
 
-A reusable monitor can also be constructed before it has an RTL instance.
-In its `sample fun (input, output): ...` callback, use
-`sample_pin(input, complete_gen_a, Bool)` or `sample_pin(output, retire.bits, Bool)`.
-The reader supplies the direction and the last argument supplies the expected
-sort; binding the monitor checks both against the RTL. The
-[ordered-retirement monitor](../examples/formal/ordered-retirement.rspl) uses
-this form so the ROB and its logger share the same completion pin mapping.
-Return observations from ordinary helpers with `event_map(~retired: observation)`.
-The keyword names the event; its existing value and presence condition are unchanged.
+Pass sampled ports into ordinary helpers. For example, the ROB and its logger both
+use the [ordered-retirement helper](../examples/formal/ordered-retirement.rspl);
+neither passes readers, spells pin paths, or repeats the payload width:
+
+```rhombus
+fun retirement_events(rst, retire :: Endpoint, result):
+  def take = !rst && retire.valid && retire.ready
+  events:
+    event retired = retire.bits when take
+    event retired_value = result when take
+```
+
+Call it inside `events transfers:` with `include retirement_events(reset, retire, retire_result)`.
+Use `sampler name:` for an additional event set used by another monitor, such
+as an input assumption; it does not publish events or replace the primary set.
+A consumer without an RTL instance can use
+`sampler_from_signature(SampledPorts(inputs, outputs), build)` instead. The
+builder receives typed scalar and endpoint references from the supplied public
+signature; pass those to the same helper. No RTL outputs become cycle inputs.
+
+An ordinary helper can return an `events:` expression. It collects declarations
+using the same rules as a named sampler but does not bind new ports: the helper
+uses its arguments and lexical scope. For example:
+
+```rhombus
+fun reset_epoch(transfers, rst):
+  events:
+    include transfers when !rst
+    event reset = #true when rst
+```
+
+`include` adds every event from another set. Its optional `when` guards
+the whole set **before** each event's own presence condition and payload.
+Included, local, and indexed names share a namespace; collisions are errors.
+A plain `event pulse = #false when fire` emits a present false payload on
+`fire`, and no event otherwise.
 When a shared contract receives a map of elaborated endpoints instead of a
 reader, `port_ref(ports, ingress)` looks up the endpoint by its declared RTL
 name. It does not sample a value.
@@ -222,14 +292,14 @@ two-lane aliases. The publication range `0..n` is end-exclusive and preserves
 numeric lane order. Both events and state use the same zero-based spelling:
 
 ```rhombus
+sample transfers as ev
 state owed[n]: Seq(word, 1) initially []
 for (i in 0..n):
-  batch pop = present(delivery[i])
-  batch out: word = payload(delivery[i]) when pop
+  let sent = ev.delivery[i]
+  guarantee ("oldest-" ++ to_string(i)) = !empty(owed[i]) && (sent.data === front(owed[i])) when sent.present
 ```
 
-Here `pop` and `out` are lexical bindings within each iteration; their monitor
-input keys are `pop[i]` and `out[i]` with the same concrete index. Use
+`sent` names the event locally; it does not introduce a second trace field. Use
 `owed[i]` in expressions, `relate owed[i] = ...` in the refinement, and
 `history pending from fanout.owed[i]: ...` to read a sealed child's cell.
 All references are checked against the actual specialized schema.
@@ -252,7 +322,7 @@ the monitor promises neither when a recipient is ready nor that it ever retires.
 Compare [Broadcast](../examples/formal/broadcast.rspl), which can accept on that
 edge, with [QueuedFork](../examples/formal/queued-fork.rspl), which waits for
 every branch queue to have space. Both use the same monitor.
-An observer can reuse `broadcast_events(transfers)` to sample the same
+An observer can reuse `broadcast_events(reset, transfers)` to sample the same
 reset-qualified transfers alongside its own pins, as in
 [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).
 
@@ -264,11 +334,19 @@ Proof hints say **how to check** the contract; they cannot grant it:
   identifies which physical outputs or events to check. Its `refinement:`
   can relate monitor history to cycle state.
 - A parent's `refinement:` names direct RTL occurrences with `child`, reads
-  their public `history`, and proposes a `relate` expression. Each occurrence
+  their public history directly, and proposes a `relate` expression. For example,
+  `relate saved_a = rob.saved_a when has_a && rob.done_a` takes its types from
+  the child’s specialized public monitor, never its RTL registers or private
+  requirements. Each occurrence
   has independent history even when two instances reuse one proof. The runner
   follows the elaborated RTL wiring and checks the relation at reset and across
   steps, as in [QueuePair](../examples/formal/queue-pair.rspl). Use `forward`
   when the obligation is that a wrapper preserves a child's event batch.
+  A parent adding its own history can use `forward_events rob` to check the
+  forwarded child observations. For an edge check or cover, `event taking
+  from retired.present` reads that property from the parent's monitor;
+  `event tag from retired.data` infers the payload sort. Neither is a state
+  relation or an assumption.
   For a repeated child, `children (sites): ChildSpec` declares one checked
   occurrence per name. `history h from (site).q: T` reads public cell `q`
   on the selected occurrence; inside a loop use `(site, field)` when the
@@ -291,13 +369,34 @@ Proof hints say **how to check** the contract; they cannot grant it:
   `required ru from read_completions.unpaid: rc` names the read occurrence's
   **contract requirement history**, not an RTL register. Reset and the old
   relation must establish each child premise before using that child's guarantees.
-  A sealed unconditional sibling may already be used on its actual wired pins;
-  this permits a stronger supplier to discharge a weaker premise by induction.
   The resulting parent seal still requires its declared external exchange.
 - A record-valued interface member can be sampled as one packed word.
-  `packed_field(completion, bits, memory_operation)` returns a projection
-  checked against the elaborated layout. Apply it to either a pin sample or
-  a stored word; a Boolean member projects to a logical Boolean.
+  Use `payload_type(endpoint)` for the sort of its `bits` pin in either
+  direction. It inspects the declaration; it does not read a DUT output.
+  Read fields directly: `packet.memory_operation.write` works on a sample,
+  a state field, or the head of a sequence declared with that record sort.
+  Field names and bit positions come from the elaborated RTL. Boolean members
+  are predicates; one-bit data members remain packed words. Slices, concatenation,
+  and arithmetic produce raw bits. A conditional keeps a record layout only if
+  both alternatives agree on it. Use `record_view(bits, layout)`
+  to explicitly interpret such a word as an equal-width record. Use
+  `record_field(word, "type")` if a member collides with expression metadata.
+
+For spec-only history, declare fields in packed order (most significant first).
+Construct the value by name; each declared field is required exactly once.
+The same keyword constructor works on a record layout obtained from an RTL
+payload. Both forms use the existing packed spec IR, including inside a `Seq`.
+
+```rhombus
+def PendingWrite = Record:
+  dest: Bits(address_width)
+  data: Bits(width)
+  byte_enable: Bits(width div 8)
+def beat = PendingWrite(~dest: index, ~data: payload, ~byte_enable: mask)
+```
+
+With `waiting: Seq(PendingWrite, limit)`, the oldest payload is
+`front(waiting).data`.
 
 The public proof driver is `lib("rspecl/runner.rkt")`. Here is a complete
 parent driver. Save it as `series.rhm` and run
@@ -355,7 +454,7 @@ forgets which nonzero word was captured:
 
 ```rhombus
 def zero_from_word = history_projection(previous):
-  relate previous_was_zero = previous === previous.type(0)
+  relate previous_was_zero = previous === 0
 def zero_gate = project_transactions(GatedCapture, bit_view, ~history: zero_from_word)
 // In the proof driver, with the already proved full-word gate:
 def bit_seal = proof.prove_design(gate, zero_gate, ~from: full_gate_seal)

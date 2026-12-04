@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("rspecl/contracts/fifo.rspl").fifo_monitor
-import lib("rhodium/formal/spec.rhm").Observed
 export fifo_view
 
 // Independently driven strobes preserve reset/transfer collisions; the sampler promises no timing.
 fun fifo_view(capacity :: PosInt):
-  fun events(read :: Function.of_arity(2), output :: Function.of_arity(2)):
-    {"reset": Observed(Bool(#true), sample_pin(read, reset, Bool)),
-     "accepted": Observed(sample_pin(read, in, Bits(2)), sample_pin(read, push, Bool)),
-     "retired": Observed(sample_pin(output, out, Bits(2)), sample_pin(output, pop, Bool))}
-  fifo_monitor(capacity, 2, events)
+  fun samples(read :: Function.of_arity(2), output :: Function.of_arity(2)):
+    events:
+      event reset = #true when sample_pin(read, reset, Bool)
+      event accepted = sample_pin(read, in, Bits(2)) when sample_pin(read, push, Bool)
+      event retired = sample_pin(output, out, Bits(2)) when sample_pin(output, pop, Bool)
+  fifo_monitor(capacity, 2, samples)

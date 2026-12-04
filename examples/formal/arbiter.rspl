@@ -10,15 +10,15 @@ import lib("rspecl/contracts/arbitration.rspl").arbitration_contract
 /* Raw ready pins matter to capture logic even when a lane has no valid word. */
 fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
   monitor:
-    sample samples
+    sample samples as ev
     publish []
-    batch ready = present(ready)
-    def mutable requested = Bool(#false)
-    def mutable granted = Bool(#false)
-    def mutable exclusive = Bool(#true)
+    let ready = ev.ready.present
+    def mutable requested = #false
+    def mutable granted = #false
+    def mutable exclusive = #true
     for (i in 0..count):
-      batch req = present(request[i])
-      batch grant = present(grant[i])
+      let req = ev.request[i].present
+      let grant = ev.grant[i].present
       def label = cond | i == 0: "first-grant" | i == 1: "second-grant" | ~else: "grant-" ++ to_string(i)
       guarantee (label) = grant === (ready && !requested && (if eager | #true | req))
       // Only a non-eager ready is itself a grant. In eager mode test handshake exclusivity.
@@ -32,11 +32,11 @@ fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
 def raw_view:
   spec for rtl.Arbiter:
     def count = ingress.length()
-    events samples from pin:
-      event ready = #true when pin(egress.ready)
+    events samples:
+      event ready = #true when egress.ready
       for (i in 0..count):
-        event request[i] = #true when pin(ingress[i].valid)
-        event grant[i] = #true when pin(ingress[i].ready)
+        event request[i] = #true when ingress[i].valid
+        event grant[i] = #true when ingress[i].ready
     transactions raw_grants(samples, count, eager_ready)
   Arbiter
 
@@ -44,7 +44,7 @@ def raw_view:
 fun fixed_policy(only_transfers :: Boolean):
   spec for rtl.Arbiter:
     def count = ingress.length()
-    def mutable valid = Bool(#false)
+    def mutable valid = #false
     def mutable data = ingress[0].bits
     def index = Bits(index_width(count))
     def mutable winner = index(0)
@@ -55,7 +55,7 @@ fun fixed_policy(only_transfers :: Boolean):
       observe ingress[i].ready = egress.ready && !valid && (if eager_ready | #true | lane.valid)
       event accepted[i] = lane.bits when take
       data := select(first, lane.bits, data)
-      winner := select(first, index(i), winner)
+      winner := select(first, i, winner)
       valid := valid || lane.valid
     observe egress.valid = valid
     observe egress.bits = data when valid
@@ -65,7 +65,7 @@ fun fixed_policy(only_transfers :: Boolean):
                       | rv_transfers(~lane: ingress, ~sent: egress)
                       | fun (top): raw_view(top, ~event_view: #true))
     transactions (if only_transfers
-                  | arbitration_monitor(count, ingress[0].bits.type.width, samples, #false)
+                  | arbitration_monitor(count, ingress[0].bits.type.width, samples)
                   | raw_grants(samples, count, eager_ready))
 
     rtl_refinement:

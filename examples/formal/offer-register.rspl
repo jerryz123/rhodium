@@ -17,34 +17,26 @@ spec for rtl.OfferRegister:
   next stored = select(reset, unused, select(update.valid, update.bits, select(keep, stored, unused)))
 
   // Sample the actual offer, including stalls; a simultaneous update is a separate event.
-  events samples from pin:
-    def rst = pin(reset)
-    def has_offer = !rst && pin(egress.valid)
-    def outgoing = pin(egress.bits)
+  events:
+    def rst = reset
+    def has_offer = !rst && egress.valid
+    def outgoing = egress.bits
     event reset = #true when rst
-    event installed = pin(update.bits) when !rst && pin(update.valid)
+    event installed = update.bits when !rst && update.valid
     event offered = outgoing when has_offer
-    event delivered = outgoing when has_offer && pin(egress.ready)
+    event delivered = outgoing when has_offer && egress.ready
 
   monitor:
-    sample samples
     publish [installed, delivered]
-    batch rst = present(reset)
-    batch install = present(installed)
-    batch new_word: word = payload(installed) when install
-    batch offered = present(offered)
-    batch offer_word: word = payload(offered) when offered
-    batch transfer = present(delivered)
-    batch old_word: word = payload(delivered) when transfer
     // An empty list means no offer; a list containing zero means there really is a word to deliver.
     state slot: Seq(word, 1) initially [] as vacant
 
-    guarantee "reset-quiets-events" = !(install || offered || transfer) when rst
-    guarantee "offer-presence" = select(empty(slot), !offered, offered) when !rst
-    guarantee "offer-word" = !empty(slot) && (offer_word === front(slot)) when offered
-    guarantee "deliver-old-word" = offered && !empty(slot) && (old_word === front(slot)) when transfer
+    guarantee "reset-quiets-events" = !(installed.present || offered.present || delivered.present) when reset.present
+    guarantee "offer-presence" = select(empty(slot), !offered.present, offered.present) when !reset.present
+    guarantee "offer-word" = !empty(slot) && (offered.data === front(slot)) when offered.present
+    guarantee "deliver-old-word" = offered.present && !empty(slot) && (delivered.data === front(slot)) when delivered.present
     // Judge delivery against the pre-edge slot; a simultaneous install wins ownership of the next slot.
-    next slot = select(rst, vacant, select(install, append(vacant, new_word), select(transfer, vacant, slot)))
+    next slot = select(reset.present, vacant, select(installed.present, append(vacant, installed.data), select(delivered.present, vacant, slot)))
 
   refinement:
     let vacant = Seq(word, 1)([])
@@ -55,7 +47,7 @@ spec for rtl.OfferRegister:
     register payload: word
     relate live = occupied
     // When the slot is empty the register bits do not matter, so the model represents them by zero.
-    relate stored = select(occupied, payload, word(0))
+    relate stored = select(occupied, payload, 0)
     pin rst from reset
     pin valid from egress.valid
     care egress.valid = !rst

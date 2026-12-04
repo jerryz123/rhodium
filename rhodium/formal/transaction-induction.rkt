@@ -129,7 +129,7 @@
         (if (hash-has-key? history key) (hash-ref history key)
             (match (regexp-match #px"^([^.]+)[.](.+)$" key)
               [(list _ prefix name)
-               (define source (match prefix ["local" regs] ["required" env] ["input" inputs] ["output" outputs] ["batch" batch]))
+               (define source (match prefix ["local" regs] ["required" env] ["input" inputs] ["output" outputs] ["event" batch]))
                (unless (and source (hash-has-key? source name))
                  (error 'refinement "unknown or unavailable hint source: ~a" key))
                (hash-ref source name)])))))

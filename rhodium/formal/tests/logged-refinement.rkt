@@ -46,7 +46,7 @@
     (check-true (transaction-for? verified-logged-transactions logged_rob view))
     (check-false (transaction-for? verified-logged-transactions valid_only_logged_rob view))
     (check-exn #rx"expected certified evidence for this transaction view"
-               (lambda () (transaction-step verified-logged-transactions (TwoTagROB #:transaction_view #t) (hash) (hash))))
+               (lambda () (transaction-step verified-logged-transactions (TwoTagROB rob #:transaction_view #t) (hash) (hash))))
     ;; The view matches the supplied evidence in both cases; it is the physical occurrence that is wrong.
     (check-exn #rx"transaction evidence does not match the RTL occurrence"
                (lambda () (prove-transaction rob view verified-rob-transactions)))
@@ -62,12 +62,12 @@
     (define-values (_ mon _i _o) (transaction_parts view))
     (define m (spec_snapshot mon))
     (define old (symbolic-spec-state m))
-    (define e (fresh-fields (hash-ref m "inputs")))
-    (define f (fresh-fields (hash-ref m "inputs")))
+    (define e (fresh-transaction-events view))
+    (define f (fresh-transaction-events view))
     (define-values (accept after) (transaction-step verified-logged-transactions view old e))
     (define-values (read-back unused-next) (transaction-step verified-logged-transactions view after f))
-    (define capture (&& accept (hash-ref e "retire") read-back (! (hash-ref f "reset"))))
-    (for ([tag '(#f #t)]) (require-feasible (&& capture (equal? (hash-ref e "retire_tag") tag))))
+    (define capture (&& accept (event-present (hash-ref e "retired")) read-back (! (event-present (hash-ref f "reset")))))
+    (for ([tag '(#f #t)]) (require-feasible (&& capture (equal? (event-data (hash-ref e "retired")) tag))))
     (discharge 'captured-retirement capture
-               (&& (hash-ref f "valid") (equal? (hash-ref f "last_tag") (hash-ref e "retire_tag"))
-                   (bveq (hash-ref f "last_payload") (hash-ref e "retire_data"))))))
+               (&& (event-present (hash-ref f "record")) (equal? (event-data (hash-ref f "record")) (event-data (hash-ref e "retired")))
+                   (bveq (event-data (hash-ref f "record_data")) (event-data (hash-ref e "retired_value")))))))

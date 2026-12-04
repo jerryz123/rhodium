@@ -2,27 +2,21 @@
 /* Specifies lossless one-winner arbitration without prescribing priority or idle ready pins. */
 // SPDX-License-Identifier: Apache-2.0
 
-import lib("rhodium/formal/spec.rhm").Observed
 import lib("rhodium/formal/wiring.rhm").leaf_protocol
 export arbitration_monitor arbitration_contract
 
 /* Count actual handshakes, not asserted readies. A synchronous reset starts a new epoch. */
-fun arbitration_monitor(n :: PosInt, width :: PosInt, transfers :: Function, clocked :: Boolean):
+fun arbitration_monitor(n :: PosInt, width :: PosInt, transfers :: Function):
   def word = Bits(width)
-  fun sample_edge(read :: Function, output :: Function):
-    def events = transfers(read, output)
-    if !clocked
-    | events
-    | for Map ((k, e) in events): values(k, Observed(e.value, !sample_pin(read, reset, Bool) && e.care))
   monitor:
-    sample sample_edge
+    sample transfers as ev
     publish []
-    batch send = present(sent)
-    batch out: word = payload(sent) when send
-    def mutable admitted = Bool(#false)
+    let send = ev.sent.present
+    let out = ev.sent.data
+    def mutable admitted = #false
     for (i in 0..n):
-      batch take = present(lane[i])
-      batch incoming: word = payload(lane[i]) when take
+      let take = ev.lane[i].present
+      let incoming = ev.lane[i].data
       guarantee ("one-winner-" ++ to_string(i)) = !admitted when take
       guarantee ("forward-" ++ to_string(i)) = incoming === out when take
       admitted := admitted || take
@@ -33,8 +27,13 @@ fun arbitration_contract(top :~ matching(_), ~transaction_view: view :: Boolean 
   def clocked = leaf_protocol(top) == "single-clock-reset"
   def contract = shared_contract(fun (ports :: Map, sample :: Function):
                                    def lanes = port_ref(ports, ingress)
-                                   def source = rv_transfers(~lane: lanes, ~sent: port_ref(ports, egress))
+                                   def source = rv_event_set(~lane: lanes, ~sent: port_ref(ports, egress))
+                                   def granted:
+                                     if clocked
+                                     | events:
+                                         include source when !port_ref(ports, reset)
+                                     | source
                                    def first :: Endpoint = lanes[0]
-                                   arbitration_monitor(lanes.length(), first.bits.type.width, sample(source), clocked),
+                                   arbitration_monitor(lanes.length(), first.bits.type.width, sample(granted)),
                                  ~synchronous: clocked)
   contract(top, ~transaction_view: view, ~proof_plan: plan)

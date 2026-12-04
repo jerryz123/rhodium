@@ -16,6 +16,4 @@ spec for rtl.BufferedArbiterQueue:
     child front: ArbiterQueue
     child tail_fifo: ShiftQueue
     // A word in the tail crossed the internal handoff earlier, so it comes before every word still in front.
-    history waiting from front.q: Seq(word, depth)
-    history oldest from tail_fifo.q: Seq(word, 1)
-    relate q = seq_concat(oldest, waiting)
+    relate q = seq_concat(tail_fifo.q, front.q)

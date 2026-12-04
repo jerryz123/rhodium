@@ -17,6 +17,4 @@ spec for rtl.QueuePairSeries:
     child front: fifo_contract(front_capacity, data.type.width, handshakes)
     child back: fifo_contract(back_capacity, data.type.width, handshakes)
     // Words already downstream leave first, regardless of the relative sizes.
-    history upstream from front.q: Seq(data.type, front_capacity)
-    history downstream from back.q: Seq(data.type, back_capacity)
-    relate q = seq_concat(downstream, upstream)
+    relate q = seq_concat(back.q, front.q)

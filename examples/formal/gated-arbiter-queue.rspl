@@ -12,7 +12,7 @@ spec for rtl.GatedArbiterQueue:
   state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
   let room = admitting && !full(pending)
-  def mutable push = Bool(#false)
+  def mutable push = #false
   def mutable winner = ingress[0].bits
   for (i in 0..ingress.length()):
     def grant = room && !push && ingress[i].valid

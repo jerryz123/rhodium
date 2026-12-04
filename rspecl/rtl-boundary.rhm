@@ -14,11 +14,17 @@ import:
   lib("rhodium/formal/spec.rhm") open
   lib("rhodium/formal/fifo-view.rhm").make_fifo_view
 
-export declared_ports interface_prefixes Endpoint
-export rv_transfers ready_valid_events bind_event_source event_reader read_physical
+export declared_ports interface_prefixes Endpoint sampling_endpoint sampler_from_signature SampledPorts
+export rv_event_set rv_transfers ready_valid_events bind_event_source event_reader read_physical
 export indexed_key
-export transaction_view check_transaction_ports transaction_parts transaction_batch_model Presence Payload
+export capture_events attach_monitor event_value
+export:
+  only_space annot: EventNamespace
+export step_events transaction_view check_transaction_ports transaction_parts event_projection_model
 export attach_refinement refinement_parts child_transaction child_definition checked_leaf_hints
+export deferred_refinement child_history
+export:
+  only_space annot: ChildHistory
 export combine_transactions shared_contract shared_expectation check_shared_contract
 export projection_target
 export clocked_pin_schema
@@ -47,48 +53,40 @@ fun read_physical(reads :: MutableMap, ports :: SampledPorts, key :: String):
   reads[key] := sort
   input_ref(key, sort)
 
-/* A lexical group retains its elaborated name; cycle expressions can read only its inputs. */
-class Group(top :: Module, name :: String, inputs :: Map)
+/* Keep endpoint identity separate from the member reads permitted in this lexical scope. */
+class Group(top :: Module, name :: String, read_member :: Function.of_arity(1), input_member :: Function.of_arity(1))
 
-/* Build a field projection from the elaborated interface record, in RTL packing order.
-   Apply it to sampled or historical words of the same packed width. */
-fun packed_member(group :: Group, member :: String, path :: NonemptyList.of(String)):
+/* A detached endpoint has only public sampled fields, never an RTL occurrence or internal state. */
+class SignatureEndpoint(read_member :: Function.of_arity(1), input_member :: Function.of_arity(1))
+
+/* Give a sampler both directions of this endpoint, registering each member only when referenced. */
+fun sampling_endpoint(group :: Group, read :: Function.of_arity(1)):
+  Group(group.top, group.name, (fun (key :: String): read(group.name ++ "." ++ key)), group.input_member)
+
+/* Resolve a real interface member in either direction, without reading its signal. */
+fun member_type(group :: Group, member :: String):
   def prefixes = group_prefixes(group.top)
   def g = iface.module_interface_groups(group.top).find(fun (v): prefixes.get(v.name, v.name) == group.name)
   def matches = g.bindings.filter(~keep: fun (b): b.direction.type.field(member))
   unless matches.length() == 1 | error("expected one interface member: " ++ member)
-  def mutable t = matches[0].direction.type.field(member).type
-  def width = t.packed_width()
-  def mutable lo = 0
-  for (name in path):
-    unless hw.record_type(t) && t.field(name) | error("unknown packed member: " ++ name)
-    def mutable offset = t.packed_width()
-    def mutable found = #false
-    for (f in t.fields):
-      found := found || f.name == name
-      unless found | offset := offset - f.type.packed_width()
-    t := t.field(name).type
-    lo := lo + offset - t.packed_width()
-  def member_range = lo..(lo + t.packed_width())
-  fun (word :: SpecExpr):
-    unless spec_type_equal(word.type, SpecBits(width)) | error("wrong packed word width")
-    def field = word[member_range]
-    if hw.type_equal(t, Bool) | bits_equal(field, literal(SpecBits(1), 1)) | field
+  matches[0].direction.type.field(member).type
 
-export packed_member
+/* Give a monitor the sampled sort of a payload, including a DUT output unavailable as a cycle input. */
+fun payload_type(group :: Group): sampled_type(member_type(group, "bits"), Bool)
+export payload_type
 
 /* Explicit (valid, ready, payload) roles for three physical scalar ports, resolved at binding. */
 class ScalarPins(valid :: String, ready :: String, payload :: String)
 
 annot.macro 'ReadyValidEndpoint': 'Group || ScalarPins'
 
-/* Read an input member without accidentally exposing the group's metadata as a port. */
-fun group_input(group :: Group, key :: String): group.inputs[key]
+/* Route member access through the active view, never through the group's metadata. */
+fun group_member(group :: Group || SignatureEndpoint, key :: String): group.read_member(key)
 
 annot.macro 'Endpoint':
-  annot_meta.pack_predicate('fun (v): v is_a Group', '(($(statinfo_meta.dot_provider_key), endpoint_dot))')
+  annot_meta.pack_predicate('fun (v): v is_a Group || v is_a SignatureEndpoint', '(($(statinfo_meta.dot_provider_key), endpoint_dot))')
 dot.macro 'endpoint_dot $left $dot $right':
-  'group_input($left, $(right.to_source_string()))'
+  'group_member($left, $(right.to_source_string()))'
 
 /* Resolve group array indices once for both lexical references and netlist cuts. */
 fun group_prefixes(top :: Module):
@@ -143,7 +141,12 @@ fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):
             ins[key] := sort
             members[f.name] := input_ref(key, sort)
         | outs[key] := sort
-    endpoints[prefix] := Group(top, prefix, members.snapshot())
+    def inputs = members.snapshot()
+    /* A cycle model predicts outputs; only a sampler may read the observed value. */
+    fun cycle_input(key :: String):
+      unless inputs.has_key(key) | error("not a cycle input: " ++ prefix ++ "." ++ key)
+      inputs[key]
+    endpoints[prefix] := Group(top, prefix, cycle_input, (fun (key): inputs.has_key(key)))
   for (a in array_groups):
     arrays[a.name] := a.groups.map(fun (g): endpoints[prefixes[g.name]])
   for (p in top.inputs ++ top.outputs):
@@ -159,7 +162,7 @@ fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):
 /* Keep group provenance; explicit descriptors may name only real scalar pins, not flattened aliases. */
 fun endpoint_members(top :: Module, endpoint :: ReadyValidEndpoint):
   match endpoint
-  | Group(owner, name, _):
+  | Group(owner, name, _, _):
       unless owner === top | error("ready/valid endpoint belongs to a different elaboration")
       [name ++ ".valid", name ++ ".ready", name ++ ".bits"]
   | ScalarPins(v, r, w):
@@ -190,6 +193,26 @@ fun rv_transfers(endpoints :: Map = {}, ~& extra :: Map):
     | for (port in endpoint, i in 0..endpoint.length()): put(indexed_key(base, i), port)
     | put(base, endpoint)
   transfer_source(named.snapshot())
+
+/* Sample lexical ready/valid endpoints as ordinary event values, recording each field in its active scope. */
+fun rv_event_set(~& named :: Map):
+  def fields = MutableMap{}
+  /* Register each named transfer once, preserving the shape of indexed families. */
+  fun add(name :: String, port :: Endpoint):
+    when fields.has_key(name) | error("duplicate transfer name: " ++ name)
+    def is_input:
+      match port
+      | Group(_, _, _, direction): direction
+      | SignatureEndpoint(_, direction): direction
+    unless is_input("valid") == is_input("bits") && is_input("valid") != is_input("ready")
+    | error("invalid valid/ready/payload pins for transfer: " ++ name)
+    fields[name] := Observed(port.bits, bool_and(port.valid, port.ready))
+  for ((key, port) in named):
+    def name = to_string(key)
+    if port is_a List
+    | for (p in port, i in 0..port.length()): add(indexed_key(name, i), p)
+    | add(name, port)
+  fields.snapshot()
 
 /* Sample each named endpoint independently on valid && ready. Infer physical direction and
    payload type from the elaboration; do not suppress reset edges or merge concurrent transfers. */
@@ -244,29 +267,63 @@ fun bind_event_source(source :: Function.of_arity(1), top :: Module):
 fun event_reader(sampler :: LeafModel, ports :: SampledPorts):
   unless sampler.state.length() == 0 && sampler.outputs.length() == 0 && sampler.assumptions.length() == 0
   | error("a transaction event reader requires an unconditional stateless sampler")
+  fields_reader(sampler.events, ports)
+
+/* Bind typed event expressions at their actual directional leaves; unused ports are not dependencies. */
+fun fields_reader(fields :: Map, ports :: SampledPorts):
   fun (read :: Function.of_arity(2), output :: Function.of_arity(2)):
     /* Substitute directional reads at the leaves of both data and care expressions. */
     fun bind(expr :: SpecExpr):
       cond
       | expr.op != "input": expr with (args = expr.args.map(bind))
-      | ports.inputs.has_key(expr.datum): read(expr.datum, expr.type)
-      | ports.outputs.has_key(expr.datum): output(expr.datum, expr.type)
+      | ports.inputs.has_key(expr.datum):
+          unless spec_type_equal(ports.inputs[expr.datum], expr.type) | error("mistyped sampled input: " ++ expr.datum)
+          read(expr.datum, expr.type)
+      | ports.outputs.has_key(expr.datum):
+          unless spec_type_equal(ports.outputs[expr.datum], expr.type) | error("mistyped sampled output: " ++ expr.datum)
+          output(expr.datum, expr.type)
       | ~else: error("unknown sampled pin: " ++ expr.datum)
-    for Map ((name, field :: Observed) in sampler.events):
+    for Map ((name, field :: Observed) in fields):
       values(name, Observed(bind(field.value), bind(field.care)))
+
+/* Build a detached sampler from caller-supplied directional sorts, reading only the leaves used by the helper. */
+fun sampler_from_signature(ports :: SampledPorts, build :: Function.of_arity(1)):
+  def refs = MutableMap{}
+  def groups = MutableSet{}
+  for (fields in [ports.inputs, ports.outputs]):
+    for ((key, sort) in fields):
+      when refs.has_key(key) | error("duplicate directional pin: " ++ key)
+      refs[key] := input_ref(key, sort)
+      def parts = key.split(".")
+      when parts.length() == 2 | groups.add(parts[0])
+  def endpoints = for Map (prefix in groups):
+    when refs.has_key(prefix) | error("ambiguous sampled endpoint: " ++ prefix)
+    values(prefix, SignatureEndpoint((fun (member): refs[prefix ++ "." ++ member]), (fun (member): ports.inputs.has_key(prefix ++ "." ++ member))))
+  fields_reader(build(refs.snapshot() ++ endpoints), ports)
 
 /* Bind a Boolean batch field to event presence, regardless of the event's payload. */
 class Presence(event :: String)
 
-/* Bind an event value to a batch field; its care must equal the named presence field on every edge. */
-class Payload(event :: String, gate :: String)
+/* Project a sampled payload, padding only on that same event's absent edges. */
+class Payload(event :: String)
+
+/* Derive the interpreter's projection from the specialized events. There is no second
+   author-provided schema: missing events or unknown monitor inputs fail at construction. */
+fun event_bindings(sampler :: LeafModel, schema :: Map):
+  def selected = MutableMap{}
+  for (source in sampler.events.keys()):
+    def p = source ++ ".present"
+    def d = source ++ ".data"
+    when schema.has_key(p) | selected[p] := Presence(source)
+    when schema.has_key(d) | selected[d] := Payload(source)
+  unless selected.length() == schema.length() | error("unknown monitor event property")
+  selected.snapshot()
 
 /* Compile a total, dense monitor input record from sparse sampler events. Absent data is padding,
    not a transfer. Keep the original events so their own definedness is also checked. */
 fun project_batch(sampler :: LeafModel, schema :: Map, bindings :: Map):
   unless sampler.state.length() == 0 && sampler.assumptions.length() == 0 && sampler.outputs.length() == 0
   | error("expected an unconditional stateless event sampler")
-  unless schema.keys().sort() == bindings.keys().sort() | error("bind every monitor batch field or none")
   /* Resolve names when constructing the projection, even if the event never fires. */
   fun event(name :: String) :: Observed:
     unless sampler.events.has_key(name) | error("unknown sampled event: " ++ name)
@@ -274,11 +331,9 @@ fun project_batch(sampler :: LeafModel, schema :: Map, bindings :: Map):
   def outputs = for Map ((name, source) in bindings):
     def expr:
       match source
-      | Presence(e): event(e).care
-      | Payload(e, gate):
-          unless bindings.has_key(gate) && bindings[gate] is_a Presence
-          | error("payload requires a batch presence field: " ++ gate)
-          def care = event(bindings[gate].event).care
+      | Presence(e):
+          event(e).care
+      | Payload(e):
           def field = event(e)
           def sort = field.value.type
           def padding:
@@ -286,16 +341,19 @@ fun project_batch(sampler :: LeafModel, schema :: Map, bindings :: Map):
             | sort is_a SpecBool: #false
             | sort is_a SpecBits: 0
             | ~else: []
-          def paired = choose_if(care, field.care, bool_not(field.care))
-          guard_sample(paired, choose_if(care, field.value, literal(sort, padding)), name)
+          choose_if(field.care, field.value, literal(sort, padding))
     unless spec_type_equal(schema[name], expr.type) | error("batch field type mismatch: " ++ name)
     values(name, Observed(expr))
   make_spec(sampler.inputs, {}, {}, outputs, sampler.events, {})
 
+/* Delay lowering a parent's private relation until the proof binds its actual child occurrences. */
+class PendingRefinement(lower :: Function.of_arity(1))
+
 /* An unproved view retains the canonical projection alongside its sampler and independent history monitor. */
 class TransactionView(sampler :: LeafModel, monitor :: LeafModel, cycle_names :: List.of(String), inputs :: Map,
-                      outputs :: Map, bindings :: Map, hints :: maybe(PairList) = #false):
-  field batch = if bindings.length() > 0 | project_batch(sampler, monitor.inputs, bindings) | #false
+                      outputs :: Map, hints :: maybe(PairList || PendingRefinement) = #false):
+  field bindings = event_bindings(sampler, monitor.inputs)
+  field projection = project_batch(sampler, monitor.inputs, bindings)
 
 /* A requested public behavior on one elaboration, not a proof or a recipe for proving the RTL. */
 class SharedExpectation(top :: Module, view :: TransactionView)
@@ -321,10 +379,16 @@ fun shared_contract(build :: Function.of_arity(2), ~synchronous: synchronous :: 
     when synchronous && !(top.find_input("clock") && hw.clock_type(top.find_input("clock").type))
     | error("shared synchronous contract requires a clock input")
     /* Preserve checked pin directions and sampler domains when building public batches. */
-    fun sample(source :: Function.of_arity(1)):
-      event_reader(bind_event_source(source, top).sampler, bound.ports)
-    def public = check_transaction_ports(build(bound.endpoints ++ bound.arrays, sample), bound.ports)
-    unless public.batch && !public.hints | error("expected a bound public monitor without refinement hints")
+    fun sample(source :: Function.of_arity(1) || Map):
+      if source is_a Map | fields_reader(source, bound.ports) | event_reader(bind_event_source(source, top).sampler, bound.ports)
+    def sorts = bound.ports.inputs ++ bound.ports.outputs
+    /* Preserve each leaf’s sampled sort, including packed record layouts. */
+    fun ref(key :: String): input_ref(key, sorts[key])
+    def scalars = for Map (key in sorts.keys()): values(key, ref(key))
+    def groups = for Map ((key, port) in bound.endpoints): values(key, sampling_endpoint(port, ref))
+    def arrays = for Map ((key, lanes) in bound.arrays): values(key, lanes.map(fun (p): sampling_endpoint(p, ref)))
+    def public = check_transaction_ports(build(scalars ++ groups ++ arrays, sample), bound.ports)
+    unless !public.hints | error("expected a bound public monitor without refinement hints")
     SharedExpectation(top, public)
 
 /* Compare all executable public IR, never private hints, solver terms, or just field names.
@@ -336,12 +400,47 @@ fun check_shared_contract(request :: SharedExpectation, top :: Module, certified
   unless expected.inputs.keys().sort() == certified.inputs.keys().sort()
          && expected.outputs.keys().sort() == certified.outputs.keys().sort()
          && expected.cycle_names == certified.cycle_names
-         && spec_snapshot(transaction_batch_model(expected)) == batch
+         && spec_snapshot(event_projection_model(expected)) == batch
          && spec_snapshot(expected.monitor) == monitor
   | error("expected certified evidence for the exact public contract")
 
 /* A detached public monitor has no occurrence from which to read a parameterized child's signature. */
 class OccurrenceSpec(build :: Function)
+
+/* Store a builder of checked IR, not a prover: it cannot supply evidence or discharge an obligation. */
+fun deferred_refinement(view :: TransactionView, lower :: Function.of_arity(1)):
+  when view.hints | error("refinement requires one bound transaction monitor")
+  view with (hints = PendingRefinement(lower))
+
+/* A refinement can read the declared public state sorts, not a child's RTL or private requirements. */
+class HistoryScope(site :: String, state :: Map, reads :: MutableMap):
+  /* Register one reference at its actual public sort; repeated reads are the same IR input. */
+  method read(key :: String):
+    unless state.has_key(key) | error("unknown or mistyped child monitor state: " ++ key)
+    def path = "history." ++ site ++ "." ++ key
+    reads[path] := state[key]
+    input_ref(path, state[key])
+
+/* A family index selects one public history cell, not every cell of the specialization. */
+class HistoryFamily(scope :: HistoryScope, name :: String):
+  implements Indexable
+  override method get(index :: Nat): scope.read(indexed_key(name, index))
+
+/* Hand the lexical child binding only its public monitor schema. */
+fun child_history(site :: String, binding :: TransactionView || SharedExpectation, reads :: MutableMap):
+  def view = if binding is_a SharedExpectation | binding.view | binding
+  HistoryScope(site, view.monitor.state, reads)
+
+/* Scalar histories keep their expression sort; an indexed history resolves its sort at the chosen lane. */
+fun history_member(scope :: HistoryScope, key :: String):
+  if !scope.state.has_key(key) && scope.state.keys().find(fun (k): k.starts_with(key ++ "["))
+  | HistoryFamily(scope, key)
+  | scope.read(key)
+
+annot.macro 'ChildHistory':
+  annot_meta.pack_predicate('fun (v): v is_a HistoryScope', '(($(statinfo_meta.dot_provider_key), history_dot))')
+dot.macro 'history_dot $left $dot $right':
+  'history_member($left, $(right.to_source_string()))'
 
 /* Check history declarations against public monitor state, once the child has a concrete signature. */
 fun check_histories(inputs :: Map, cuts :: Map):
@@ -359,7 +458,7 @@ fun check_histories(inputs :: Map, cuts :: Map):
    pin-dependent checks and coverage live in a different model that cannot constrain induction. */
 fun attach_refinement(view :: TransactionView, sites :: PairList, cuts :: Map, relation :: LeafModel, checks :: LeafModel,
                       forwarded :: PairList = PairList[]):
-  unless view.batch && !view.hints | error("refinement requires one bound transaction monitor")
+  unless !view.hints | error("refinement requires one bound transaction monitor")
   unless view.monitor.outputs.has_key("allowed") | error("monitor requires an allowed verdict")
   unless relation.outputs.keys().sort() == view.monitor.state.keys().sort()
   | error("relate every monitor state field exactly once")
@@ -369,7 +468,7 @@ fun attach_refinement(view :: TransactionView, sites :: PairList, cuts :: Map, r
   for (table in [view.monitor.outputs, relation.events, checks.outputs, checks.events]):
     for ((name, f) in table):
       unless f.value.type is_a SpecBool | error("expected Boolean refinement predicate: " ++ name)
-  TransactionView(view.sampler, view.monitor, view.cycle_names, view.inputs, view.outputs, view.bindings,
+  TransactionView(view.sampler, view.monitor, view.cycle_names, view.inputs, view.outputs,
                   PairList[sites, cuts, relation, spec_snapshot(checks), forwarded])
 
 /* Return only the direct instance definition from the elaborated parent. */
@@ -406,17 +505,18 @@ fun child_transaction(top :: maybe(Module), site :: String, spec :: Function, ~d
 
 /* Resolve any deferred signatures on this RTL and type-check the relation before exposing proof data. */
 fun refinement_parts(view :: TransactionView, top :: Module, site_override :: maybe(String)):
-  let PairList[sites, cuts, relation, checks, forwarded] = view.hints || error("transaction view has no refinement block")
-  def bound = for Map ((site, cut) in cuts):
-    def contract:
-      cond
-      | cut is_a OccurrenceSpec:
-          def occurrence = site_override || site
-          def instance = top.find_instance(occurrence)
-          unless instance | error("transaction evidence does not match the RTL occurrence: " ++ occurrence)
-          (cut.build)(instance.attribute("module"), ~transaction_view: #true) :: (TransactionView || SharedExpectation)
-      | ~else: cut
-    values(site, contract)
+  /* Resolve only the named public contract, and always at the candidate occurrence. */
+  fun resolve(site :: String, cut :: OccurrenceSpec || TransactionView || SharedExpectation):
+    cond
+    | cut is_a OccurrenceSpec:
+        def occurrence = site_override || site
+        def instance = top.find_instance(occurrence)
+        unless instance | error("transaction evidence does not match the RTL occurrence: " ++ occurrence)
+        (cut.build)(instance.attribute("module"), ~transaction_view: #true) :: (TransactionView || SharedExpectation)
+    | ~else: cut
+  def hints = view.hints || error("transaction view has no refinement block")
+  let PairList[sites, cuts, relation, checks, forwarded] = if hints is_a PendingRefinement | hints.lower(resolve) | hints
+  def bound = for Map ((site, cut) in cuts): values(site, resolve(site, cut))
   check_histories(relation.inputs, bound)
   PairList[sites, bound, spec_snapshot(relation), checks, forwarded]
 
@@ -424,7 +524,7 @@ fun refinement_parts(view :: TransactionView, top :: Module, site_override :: ma
    hints. Shared pin and event definitions must agree; histories and named guarantees have one owner. */
 fun combine_transactions(left :: TransactionView, right :: TransactionView):
   for (v in [left, right]):
-    unless v.batch && v.monitor.assumptions.length() == 0 && v.monitor.events.length() == 0
+    unless v.monitor.assumptions.length() == 0 && v.monitor.events.length() == 0
     | error("expected an unconditional, bound public monitor")
   /* Never silently choose between conflicting event definitions or variable owners. */
   fun compatible(a :: Map, b :: Map, agrees :: Function.of_arity(2)):
@@ -445,7 +545,7 @@ fun combine_transactions(left :: TransactionView, right :: TransactionView):
   disjoint(ao, bo)
   def equal = fun (x, y): x == y
   compatible(spec_snapshot(left.sampler)["events"], spec_snapshot(right.sampler)["events"], equal)
-  compatible(spec_snapshot(left.batch)["outputs"], spec_snapshot(right.batch)["outputs"], equal)
+  compatible(spec_snapshot(left.projection)["outputs"], spec_snapshot(right.projection)["outputs"], equal)
   /* A hidden verdict cannot authorize the other monitor's update. */
   fun accepts(m :: LeafModel):
     def v = m.outputs["allowed"]
@@ -460,17 +560,56 @@ fun combine_transactions(left :: TransactionView, right :: TransactionView):
   def outputs = left.outputs ++ right.outputs
   def sampler = make_spec(inputs ++ outputs, {}, {}, {}, left.sampler.events ++ right.sampler.events, {})
   def names = left.cycle_names ++ right.cycle_names.filter(~keep: fun (n): !(n in left.cycle_names))
-  TransactionView(sampler, model, names, inputs, outputs, left.bindings ++ right.bindings)
+  TransactionView(sampler, model, names, inputs, outputs)
 
-/* Return the executable pin-to-batch model. Applying the same bindings to a candidate sampler
-   is useful for differential checking; neither operation issues or alters proof evidence. */
-fun transaction_batch_model(view :: TransactionView, candidate :: maybe(LeafModel) = #false):
-  unless view.batch | error("transaction view has no batch bindings")
-  if candidate | project_batch(candidate, view.monitor.inputs, view.bindings) | view.batch
+/* Run the concrete monitor directly on a sparse rspecsim trace. Membership, not the
+   truth of a payload, tells whether its event occurred on this edge. */
+fun step_events(view :: TransactionView, old :: Map, events :: Map):
+  for ((key, value) in events):
+    unless view.sampler.events.has_key(key) | error("unknown event in sample: " ++ key)
+    literal(view.sampler.events[key].value.type, value)
+  def fields = for Map ((key, binding) in view.bindings):
+    match binding
+    | Presence(name): values(key, events.has_key(name))
+    | Payload(name):
+        def t = view.monitor.inputs[key]
+        values(key, events.get(name, if t is_a SpecBool | #false | (if t is_a SpecBits | 0 | [])))
+  step_spec(view.monitor, old, fields)
 
-/* Collect just the physical pins used by an ordinary event helper. Repeated reads share a direction and sort. */
-fun transaction_view(monitor :: LeafModel, cycle_names :: List.of(String), build :: Function.of_arity(2),
-                     ~bindings: bindings :: Map = {}):
+/* Expose the compiled pins-to-monitor projection to the proof engine and IR differential tests. */
+fun event_projection_model(view :: TransactionView): view.projection
+
+/* One specialization of the sampler, plus the monitor input projections actually used. */
+class EventScope(sampler :: LeafModel, inputs :: Map, outputs :: Map):
+  field sorts = MutableMap{}
+  /* Lower only the properties actually read, using the event's declared payload type. */
+  method project(source :: String, data :: Boolean):
+    unless sampler.events.has_key(source) | error("unknown sampled event: " ++ source)
+    def key = source ++ (if data | ".data" | ".present")
+    unless sorts.has_key(key)
+    | block:
+        when data | this.project(source, #false)
+        sorts[key] := if data | sampler.events[source].value.type | SpecBool()
+    input_ref(key, sorts[key])
+
+/* Each event keeps its source identity, including when passed to an ordinary helper. */
+class MonitorEvent(scope :: EventScope, source :: String):
+  implements Indexable
+  property present: scope.project(source, #false)
+  property data: scope.project(source, #true)
+  /* Specialize a family member using the same key convention as the sampler. */
+  override method get(index :: Nat): MonitorEvent(scope, indexed_key(source, index))
+
+/* Resolve properties lazily, so untouched events do not add batch inputs. */
+fun event_value(scope :: EventScope, name :: String): MonitorEvent(scope, name)
+
+annot.macro 'EventNamespace':
+  annot_meta.pack_predicate('fun (v): v is_a EventScope', '(($(statinfo_meta.dot_provider_key), event_dot))')
+dot.macro 'event_dot $left $dot $right':
+  'event_value($left, $(right.to_source_string()))'
+
+/* Execute a sampler once to discover its typed events and physical input/output dependencies. */
+fun capture_events(build :: Function.of_arity(2)):
   def ins = MutableMap{}
   def outs = MutableMap{}
   /* Record a directional reference for validation against the elaborated signature. */
@@ -483,11 +622,19 @@ fun transaction_view(monitor :: LeafModel, cycle_names :: List.of(String), build
   def events = build(reader(ins, outs), reader(outs, ins))
   def pins = ins.snapshot() ++ outs.snapshot()
   def sampler = make_spec(pins, {}, {}, {}, events, {})
+  EventScope(sampler, ins.snapshot(), outs.snapshot())
+
+/* Check publication against the same sampler used to infer the payload sorts. */
+fun attach_monitor(monitor :: LeafModel, cycle_names :: List.of(String), scope :: EventScope):
   def published = for Set (name in cycle_names):
-    unless events.has_key(name) | error("unknown published transaction event: " ++ name)
+    unless scope.sampler.events.has_key(name) | error("unknown published transaction event: " ++ name)
     name
   unless published.length() == cycle_names.length() | error("duplicate published transaction event")
-  TransactionView(sampler, monitor, cycle_names, ins.snapshot(), outs.snapshot(), bindings)
+  TransactionView(scope.sampler, monitor, cycle_names, scope.inputs, scope.outputs)
+
+/* Attach a handwritten monitor to its checked event sampler without naming private fields twice. */
+fun transaction_view(monitor :: LeafModel, cycle_names :: List.of(String), build :: Function.of_arity(2)):
+  attach_monitor(monitor, cycle_names, capture_events(build))
 
 /* Binding a cycle model cannot silently reverse an input and an output of identical width. */
 fun check_transaction_ports(view :: TransactionView, ports :: SampledPorts):

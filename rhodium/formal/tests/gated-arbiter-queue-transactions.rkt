@@ -33,7 +33,7 @@
       (check-order result depth))
     (test-case (format "LeakyGate can admit a private word at depth ~a" depth)
       ;; Exact forwarding compares every field even before assuming the child verdict.
-      (check-exn #rx"forward/@domain/exclusive-ingress not proved"
+      (check-exn #rx"forward/@domain/exclusive-ingress.present not proved"
                  (lambda () (prove-design (leaky_at depth) LeakyGate)))
       (check-exn #rx"wrapper-step/accepted not proved"
                  (lambda () (prove-fifo-wrapper (LeakyGate (leaky_at depth) #:event_view #t) "queue"

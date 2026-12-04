@@ -4,7 +4,7 @@
 (require rackunit racket/match "one-sided-fork.rhdl" "stall-replay.rhm"
          (only-in "../../../examples/formal/atomic-fork.rspl" AtomicFork)
          (only-in "../../../rspecl/runner.rkt" prove-design)
-         (only-in "../../../rspecl/proof.rkt" transaction-step)
+         (only-in "../../../rspecl/proof.rkt" event-value transaction-step)
          (only-in "../../../rspecl/rtl-boundary.rhm" interface_prefixes)
          (only-in "../wiring.rhm" leaf_layout)
          (only-in "../engine.rkt" interpret_snapshot)
@@ -19,7 +19,7 @@
     (define-symbolic* i l r boolean?)
     (define-symbolic* a b c (bitvector 2))
     (define-values (ok _) (transaction-step seal view (hash)
-      (hash "take" i "sent[0]" l "sent[1]" r "incoming" a "word[0]" b "word[1]" c)))
+      (hash "accepted" (event-value i a) "delivery[0]" (event-value l b) "delivery[1]" (event-value r c))))
     (discharge 'atomic-fork #t
       (equal? ok (|| (&& (! i) (! l) (! r)) (&& i l r (bveq a b) (bveq a c))))))
 
@@ -56,12 +56,10 @@
       (define-symbolic* take boolean?)
       (define-symbolic* incoming (bitvector w))
       (define-values (batch expected)
-        (for/fold ([batch (hash "take" take "incoming" incoming)] [expected #t]) ([i (in-range n)])
+        (for/fold ([batch (hash "accepted" (event-value take incoming))] [expected #t]) ([i (in-range n)])
           (define-symbolic* sent boolean?)
           (define-symbolic* word (bitvector w))
-          (define send-key (string->immutable-string (format "sent[~a]" i)))
-          (define word-key (string->immutable-string (format "word[~a]" i)))
-          (values (hash-set (hash-set batch send-key sent) word-key word)
+          (values (hash-set batch (format "delivery[~a]" i) (event-value sent word))
                   (&& expected (equal? take sent) (=> take (bveq incoming word))))))
       (define-values (allowed _) (transaction-step seal v (hash) batch))
       (discharge 'all-lanes #t (equal? allowed expected))))

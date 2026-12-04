@@ -2,26 +2,20 @@
 ;; Compare the spec-IR monitor to the existing sealed ROB step on arbitrary joint event batches.
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require rackunit "composition-checks.rkt" "two-tag-rob-transactions.rkt"
+(require (only-in "composition-binding.rhm" rob)
+         rackunit "composition-checks.rkt" "two-tag-rob-transactions.rkt"
          "rob-observer-records.rkt"
          (only-in "../../../examples/formal/two-tag-rob.rspl" TwoTagROB)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts)
          (only-in "../spec.rhm" spec_snapshot)
          "../spec-engine.rkt")
 
-(define-values (_sampler monitor _inputs _outputs) (transaction_parts (TwoTagROB #:transaction_view #t)))
+(define-values (_sampler monitor _inputs _outputs) (transaction_parts (TwoTagROB rob #:transaction_view #t)))
 (define model (spec_snapshot monitor))
 
 ;; Transport fields only. In particular, do not suppress events on reset, discard duplicates,
 ;; derive a retirement from a completion, or assume that a batch will be accepted.
-(define (pins e)
-  (define a (rob-events-a e))
-  (define b (rob-events-b e))
-  (hash "reset" (rob-events-reset e) "grant" (rob-events-grant e)
-        "grant_tag" (rob-events-grant-tag e) "grant_gen" (rob-events-grant-gen e)
-        "complete_a" (response-present a) "echo_a" (response-gen a) "data_a" (response-data a)
-        "complete_b" (response-present b) "echo_b" (response-gen b) "data_b" (response-data b)
-        "retire" (rob-events-retire e) "retire_tag" (rob-events-retire-tag e) "retire_data" (rob-events-retire-data e)))
+(define (pins e) (monitor-event-inputs model (rob-event-sample e)))
 
 ;; Encode the live reference entries into otherwise independent symbolic IR storage.
 ;; Even the data of an unfinished live allocation remains unconstrained.

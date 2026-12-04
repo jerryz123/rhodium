@@ -2,13 +2,13 @@
 ;; Independent pre-IR ROB transition retained only as an oracle for the sealed public step.
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/match rackunit "composition-checks.rkt" "two-tag-rob-transactions.rkt"
+(require (only-in "composition-binding.rhm" rob)
+         racket/match rackunit "composition-checks.rkt" "two-tag-rob-transactions.rkt"
          (only-in "../../../examples/formal/two-tag-rob.rspl" TwoTagROB)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts)
          (only-in "../spec.rhm" spec_snapshot)
          (only-in "../spec-engine.rkt" fresh-fields spec-edge-at edge-events edge-defined observation-care observation-value)
          (only-in "../refinement.rkt" check-batch-total!)
-         (only-in "rob-sampler-fixture.rhm" dropped_generation)
          "../../../rspecl/proof.rkt" "rob-observer-records.rkt")
 
 (define unused (entry #f #f #f (bv 0 2)))
@@ -55,10 +55,10 @@
                        (=> (entry-done a) (bveq (entry-data a) (entry-data b)))))))))
 
 (module+ test
-  (require (only-in "../../../examples/formal/ordered-retirement.rspl" ordered_retirement)
+  (require (only-in "detached-retirement.rspl" detached_retirement)
            (only-in "stall-replay.rhm" sample_events))
   (test-case "each completion strobe reports its own generation and full word on the same edge"
-    (define view (ordered_retirement 8))
+    (define view (detached_retirement 8))
     (define pins (hash "complete_gen_a" #f "result_a" #x81 "complete_gen_b" #t "result_b" #x3e
                        "grant_a" #f "grant_b" #f "issue_gen" #f "retire.valid" #f
                        "retire.ready" #f "retire.bits" #f "retire_result" 0))
@@ -71,7 +71,7 @@
     (check-equal? (sample #f #t #t) (hash "echo_a" #f "data_a" #x81 "echo_b" #t "data_b" #x3e))
     (check-equal? (sample #t #t #t) (hash "reset" #t)))
   (test-case "declared batch agrees with the former sparse Racket adapter on every directional pin sample"
-    (define-values (source _monitor ins outs) (transaction_parts (TwoTagROB #:transaction_view #t)))
+    (define-values (source _monitor ins outs) (transaction_parts (TwoTagROB rob #:transaction_view #t)))
     (define raw (spec_snapshot source))
     (define pins (fresh-fields (hash-ref raw "inputs")))
     (define edge (spec-edge-at raw (hash) pins))
@@ -85,7 +85,7 @@
                   (response (present "echo_b") (value "echo_b") (value "data_b"))
                   (present "retired") (value "retired") (value "retired_value")))
     (define (direction names) (for/hash ([k names]) (values k (hash-ref pins k))))
-    (define actual (public-batch (sample-transaction verified-rob-transactions (TwoTagROB #:transaction_view #t)
+    (define actual (public-batch (sample-transaction verified-rob-transactions (TwoTagROB rob #:transaction_view #t)
                                                   (direction ins) (direction outs))))
     ;; No restriction on reset, simultaneous events, stalled offers, or uncared pin values.
     (define (agrees? presence payloads a b)
@@ -97,9 +97,6 @@
           (agrees? rob-events-retire (list rob-events-retire-tag rob-events-retire-data) expected actual)
           (for/fold ([ok #t]) ([lane (list rob-events-a rob-events-b)])
             (&& ok (agrees? response-present (list response-gen response-data) (lane expected) (lane actual)))))))
-  (test-case "the pre-seal totality check rejects a sampler that loses generation on a grant of A"
-    (check-exn #rx"batch-sampler/total not proved"
-               (lambda () (check-batch-total! (spec_snapshot dropped_generation)))))
   (test-case "sealed IR step agrees with the old Racket transition, without constraining history or batch"
     (define old (fresh-rob-history))
     (define e (fresh-rob-events))

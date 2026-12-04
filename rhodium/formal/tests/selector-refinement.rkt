@@ -121,7 +121,7 @@
 (define verified-capture (certify-outer #f))
 ;; The cycle-first oracle projects its own cycle state, not the generic runner's child history.
 (define (cycle-capture-contract)
-  (derive-transaction verified-capture arbitrated_capture (ArbitratedCapture #:transaction_view #t)
+  (derive-transaction verified-capture arbitrated_capture (ArbitratedCapture arbitrated_capture #:transaction_view #t)
                       (hash "previous" "saved")))
 
 (test-case "conditional wrapper needs its declared premise and both feasible clock phases"
@@ -143,7 +143,7 @@
   (define v (ArbitratedCapture arbitrated_capture #:transaction_view #t))
   (define result (cycle-capture-contract))
   (check-true (transaction-for? result arbitrated_capture v))
-  (check-true (transaction-for? result arbitrated_capture (ArbitratedCapture #:transaction_view #t)))
+  (check-true (transaction-for? result arbitrated_capture (ArbitratedCapture arbitrated_capture #:transaction_view #t)))
   (define (step old rst capture a b readback)
     (define batch (sample-transaction result v
                     (hash "reset" rst "capture" capture "request_a" a "request_b" b
@@ -168,7 +168,7 @@
                                    (hash "selected" (bv (second trace) 2))))
   (define-values (_ bad-model _ins _outs) (transaction_parts wrong))
   (define snap (spec_snapshot bad-model))
-  (define mismatch (spec-edge-at snap (spec-initial-state snap) seen))
+  (define mismatch (spec-edge-at snap (spec-initial-state snap) (monitor-event-inputs snap seen)))
   (check-true (edge-defined mismatch))
   (check-false (observation-value (hash-ref (edge-outputs mismatch) "new-on-capture")))
   (check-exn #rx"cycle-view-reset/cleared-output not proved"
@@ -186,8 +186,8 @@
   (check-exn #rx"unknown pin or wrong direction"
              (lambda () (derive-transaction verified-gate capture_gate v (hash "previous" "held")))))
 
-(define gate-events (GatedCapture #:transaction_view #t))
-(define selector-events (RegisteredLaneSelector #:transaction_view #t))
+(define gate-events (GatedCapture capture_gate #:transaction_view #t))
+(define selector-events (RegisteredLaneSelector registered_lane #:transaction_view #t))
 (define selector-contract (derive-transaction verified-register registered_lane RegisteredLaneSelector))
 (test-case "the standalone selector proof retains exactly off-reset exclusivity"
   (define result (prove-design registered_lane RegisteredLaneSelector #:children (hash)))
@@ -252,7 +252,7 @@
 (test-case "a forwarded parent cannot export evidence on an infeasible reset or non-reset phase"
   (for ([mode '("only-reset" "never-reset")] [diagnostic '(#rx"parent-active: infeasible" #rx"parent-reset: infeasible")])
     (check-exn diagnostic (lambda () (prove-gate (gate-with mode))))))
-(define parent-events (ArbitratedCapture #:transaction_view #t))
+(define parent-events (ArbitratedCapture arbitrated_capture #:transaction_view #t))
 (define parent-contract
   (prove-forwarded-transaction arbitrated_capture parent-events "gate" gate-contract gate-events
                                #:combinational (hash "arb" verified-arbiter)))
@@ -269,7 +269,7 @@
                                                      #:combinational (hash "arb" gate-contract)))))
 
 (test-case "discharged exclusivity alone cannot certify a crossed parent payload"
-  (check-exn #rx"forward/winner not proved"
+  (check-exn #rx"forward/captured[.]data not proved"
              (lambda () (prove-forwarded-transaction arbitrated_capture (faulty:crossed_payload)
                            "gate" gate-contract gate-events #:combinational (hash "arb" verified-arbiter)))))
 
@@ -293,8 +293,8 @@
 (define (prove-zero top view drivers)
   (prove-transaction top view (hash "gate" gate-contract) #:combinational drivers))
 
-(define transaction_zero_view (arbitrated_capture_zero #:transaction_view #t))
-(define zero_from_bit_view (arbitrated_capture_from_bit #:transaction_view #t))
+(define transaction_zero_view (arbitrated_capture_zero arbitrated_capture #:transaction_view #t))
+(define zero_from_bit_view (arbitrated_capture_from_bit arbitrated_capture #:transaction_view #t))
 
 (define (check-zero-contract result view)
   (check-true (transaction-for? result arbitrated_capture view))

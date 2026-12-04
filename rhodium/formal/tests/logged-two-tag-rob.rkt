@@ -17,7 +17,7 @@
                   transition_step_state transition_step_validity transition_step_outputs)
          (only-in "../refinement.rkt" pack-pins unpack-pins check-refinement-phase! view-agrees?))
 
-(define view (TwoTagROB #:transaction_view #t))
+(define view (TwoTagROB rob #:transaction_view #t))
 (define-values (_raw monitor _ins _outs) (transaction_parts view))
 (define (prove-recorder top seal)
   (define-values (inputs outputs locals child) (transaction-cut top "rob" seal view))

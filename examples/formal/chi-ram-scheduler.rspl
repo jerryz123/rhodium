@@ -6,104 +6,74 @@ import lib("chi/subordinate/memory-controller.rhdl") as rtl
 import "completion-system.rspl".CompletionQueue
 import "completion-system.rspl".balance
 import rhombus.bits as bits
-import lib("rhodium/formal/spec.rhm").Observed
 
 /* A return spends a previously issued credit of its own direction. Neither latency nor
    payload is assumed. Saturation avoids imposing an assumption on the scheduler's issue output. */
-fun backend(samples :: Function, op :: Bits, result :: Bits, operation :: Function, writing :: Function,
-            rd :: PosInt, wd :: PosInt):
+fun backend(samples :: Function, rd :: PosInt, wd :: PosInt):
   monitor:
-    sample samples
+    sample samples as ev
     publish []
-    batch rst = present(reset)
-    batch issue = present(issued)
-    batch sent: op = payload(issued) when issue
-    batch finish = present(completed)
-    batch returned: result = payload(completed) when finish
-    batch reading = present(read_offer)
-    batch read_word: op = payload(read_offer) when reading
-    batch writing_now = present(write_offer)
-    batch write_word: op = payload(write_offer) when writing_now
     def rc = Bits(bits.length(rd))
     def wc = Bits(bits.length(wd))
     state read_due: rc initially 0 as rz
     state write_due: wc initially 0 as wz
-    let write_return = finish && writing(operation(returned))
-    let read_return = finish && !write_return
-    let write_issue = issue && writing(sent)
-    let read_issue = issue && !write_issue
-    guarantee "read-tag" = !writing(read_word) when !rst && reading
-    guarantee "write-tag" = writing(write_word) when !rst && writing_now
-    guarantee "read-return-credit" = read_due =/= rz when !rst && read_return
-    guarantee "write-return-credit" = write_due =/= wz when !rst && write_return
-    next read_due = select(rst, rz, balance(read_due, read_issue && (read_return || (read_due =/= rc(rd))), read_return))
-    next write_due = select(rst, wz, balance(write_due, write_issue && (write_return || (write_due =/= wc(wd))), write_return))
+    let write_return = ev.completed.present && ev.completed.data.memory_operation.write
+    let read_return = ev.completed.present && !write_return
+    let write_issue = ev.issued.present && ev.issued.data.write
+    let read_issue = ev.issued.present && !write_issue
+    guarantee "read-tag" = !ev.read_offer.data.write when !ev.reset.present && ev.read_offer.present
+    guarantee "write-tag" = ev.write_offer.data.write when !ev.reset.present && ev.write_offer.present
+    guarantee "read-return-credit" = read_due =/= rz when !ev.reset.present && read_return
+    guarantee "write-return-credit" = write_due =/= wz when !ev.reset.present && write_return
+    next read_due = select(ev.reset.present, rz, balance(read_due, read_issue && (read_return || (read_due =/= rd)), read_return))
+    next write_due = select(ev.reset.present, wz, balance(write_due, write_issue && (write_return || (write_due =/= wd)), write_return))
 
 /* Check the whole offered head even when stalled; an empty history must not offer a response. */
 fun oldest(words :: SpecExpr, word :: SpecExpr, valid :: SpecExpr):
   (valid === (!empty(words))) && (!valid || (word === front(words)))
 
 spec for rtl.CHIRamOperationScheduler:
-  def op = read_request.bits.type
   def result = completion.bits.type
-  def operation = packed_field(completion, bits, memory_operation)
-  def writing = packed_field(read_request, bits, write)
   def rd = read_completion_depth
   def wd = write_completion_depth
   def rc = Bits(bits.length(rd))
   def wc = Bits(bits.length(wd))
-  events transfers from pin:
-    event reset = #true when pin(reset)
-    event issued = pin(issue.bits) when pin(issue.valid)
-    event completed = pin(completion.bits) when pin(completion.valid)
-    event read_offer = pin(read_request.bits) when pin(read_request.valid)
-    event write_offer = pin(write_request.bits) when pin(write_request.valid)
-    event read_take = pin(read_request.bits) when pin(read_request.valid) && pin(read_request.ready)
-    event write_take = pin(write_request.bits) when pin(write_request.valid) && pin(write_request.ready)
-    event read_head = pin(read_response.bits) when pin(read_response.valid)
-    event write_head = pin(write_response.bits) when pin(write_response.valid)
-    event read_ready = #true when pin(read_response.ready)
-    event write_ready = #true when pin(write_response.ready)
-  requires exchange backend(transfers, op, result, operation, writing, rd, wd)
+  events transfers:
+    event reset = #true when reset
+    event issued = issue.bits when issue.valid
+    event completed = completion.bits when completion.valid
+    event read_offer = read_request.bits when read_request.valid
+    event write_offer = write_request.bits when write_request.valid
+    event read_take = read_request.bits when read_request.valid && read_request.ready
+    event write_take = write_request.bits when write_request.valid && write_request.ready
+    event read_head = read_response.bits when read_response.valid
+    event write_head = write_response.bits when write_response.valid
+    event read_ready = #true when read_response.ready
+    event write_ready = #true when write_response.ready
+  requires exchange backend(transfers, rd, wd)
   monitor:
-    sample transfers
     publish []
-    batch rst = present(reset)
-    batch issue = present(issued)
-    batch sent: op = payload(issued) when issue
-    batch finish = present(completed)
-    batch returned: result = payload(completed) when finish
-    batch r = present(read_take)
-    batch rw: op = payload(read_take) when r
-    batch w = present(write_take)
-    batch ww: op = payload(write_take) when w
-    batch rv = present(read_head)
-    batch rh: result = payload(read_head) when rv
-    batch wv = present(write_head)
-    batch wh: result = payload(write_head) when wv
-    batch rr = present(read_ready)
-    batch wr = present(write_ready)
     state reads: rc initially 0 as rz
     state writes: wc initially 0 as wz
     state read_q: Seq(result, rd) initially [] as re
     state write_q: Seq(result, wd) initially [] as we
-    let pop_r = rv && rr
-    let pop_w = wv && wr
-    let to_write = finish && writing(operation(returned))
+    let pop_r = read_head.present && read_ready.present
+    let pop_w = write_head.present && write_ready.present
+    let to_write = completed.present && completed.data.memory_operation.write
     // Admission spends lane-local space. A retirement, not just an offered head, releases it.
-    guarantee "one-issue" = !(r && w) && (issue === (r || w)) when !rst
-    guarantee "read-issue-payload" = sent === rw when !rst && r
-    guarantee "write-issue-payload" = sent === ww when !rst && w
-    guarantee "read-credit" = (reads <= rc(rd)) && !(r && (reads === rc(rd))) when !rst
-    guarantee "write-credit" = (writes <= wc(wd)) && !(w && (writes === wc(wd))) when !rst
-    guarantee "read-retirement-reserved" = reads =/= rz when !rst && pop_r
-    guarantee "write-retirement-reserved" = writes =/= wz when !rst && pop_w
-    guarantee "read-oldest" = oldest(read_q, rh, rv) when !rst
-    guarantee "write-oldest" = oldest(write_q, wh, wv) when !rst
-    next reads = select(rst, rz, balance(reads, r, pop_r))
-    next writes = select(rst, wz, balance(writes, w, pop_w))
-    next read_q = select(rst, re, seq_update(read_q, ~pop: pop_r, ~push: finish && !to_write, ~item: returned))
-    next write_q = select(rst, we, seq_update(write_q, ~pop: pop_w, ~push: to_write, ~item: returned))
+    guarantee "one-issue" = !(read_take.present && write_take.present) && (issued.present === (read_take.present || write_take.present)) when !reset.present
+    guarantee "read-issue-payload" = issued.data === read_take.data when !reset.present && read_take.present
+    guarantee "write-issue-payload" = issued.data === write_take.data when !reset.present && write_take.present
+    guarantee "read-credit" = (reads <= rd) && !(read_take.present && (reads === rd)) when !reset.present
+    guarantee "write-credit" = (writes <= wd) && !(write_take.present && (writes === wd)) when !reset.present
+    guarantee "read-retirement-reserved" = reads =/= rz when !reset.present && pop_r
+    guarantee "write-retirement-reserved" = writes =/= wz when !reset.present && pop_w
+    guarantee "read-oldest" = oldest(read_q, read_head.data, read_head.present) when !reset.present
+    guarantee "write-oldest" = oldest(write_q, write_head.data, write_head.present) when !reset.present
+    next reads = select(reset.present, rz, balance(reads, read_take.present, pop_r))
+    next writes = select(reset.present, wz, balance(writes, write_take.present, pop_w))
+    next read_q = select(reset.present, re, seq_update(read_q, ~pop: pop_r, ~push: completed.present && !to_write, ~item: completed.data))
+    next write_q = select(reset.present, we, seq_update(write_q, ~pop: pop_w, ~push: to_write, ~item: completed.data))
   refinement:
     child read_completions: CompletionQueue
     child write_completions: CompletionQueue
@@ -111,151 +81,117 @@ spec for rtl.CHIRamOperationScheduler:
     required (write_due): wc
     required ru from read_completions.unpaid: rc
     required wu from write_completions.unpaid: wc
-    history nr from read_completions.reserved: rc
-    history nw from write_completions.reserved: wc
-    history qr from read_completions.responses: Seq(result, rd)
-    history qw from write_completions.responses: Seq(result, wd)
+    let nr = read_completions.reserved
+    let nw = write_completions.reserved
     // The public reservation counts both unpaid operations and arrived-but-unretired records.
     // The inequalities exclude wraparound in the finite-width accounting identities.
     invariant read_debt = ru === read_due
     invariant write_debt = wu === write_due
-    invariant read_bound = nr <= rc(rd)
-    invariant write_bound = nw <= wc(wd)
-    invariant read_accounted = (ru <= nr) && (nr === (ru + seq_count(qr)))
-    invariant write_accounted = (wu <= nw) && (nw === (wu + seq_count(qw)))
+    invariant read_bound = nr <= rd
+    invariant write_bound = nw <= wd
+    invariant read_accounted = (ru <= nr) && (nr === (ru + seq_count(read_completions.responses)))
+    invariant write_accounted = (wu <= nw) && (nw === (wu + seq_count(write_completions.responses)))
     relate reads = nr
     relate writes = nw
-    relate read_q = qr
-    relate write_q = qw
+    relate read_q = read_completions.responses
+    relate write_q = write_completions.responses
 
 /* Each active return carries exactly the preceding issue. Memory contents are outside
    this contract: the read result is the value sampled on the return edge, not the issue edge. */
 spec for rtl.CHIRamReturnPath:
   def op = issued.bits.type
   def data = read_data.type
-  def result = Bits(op.width + data.width)
-  def metadata = packed_field(completed, bits, memory_operation)
-  def value = packed_field(completed, bits, data)
-  def writing = packed_field(issued, bits, write)
-  events samples from pin:
-    event reset = #true when pin(reset)
-    event sent = pin(issued.bits) when pin(issued.valid)
-    event returned = pin(completed.bits) when pin(completed.valid)
-    event memory = pin(read_data) when #true
+  events samples:
+    event reset = #true when reset
+    event sent = issued.bits when issued.valid
+    event returned = completed.bits when completed.valid
+    event memory = read_data when #true
   monitor:
-    sample samples
     publish []
-    batch rst = present(reset)
-    batch issue = present(sent)
-    batch word: op = payload(sent) when issue
-    batch done = present(returned)
-    batch packet: result = payload(returned) when done
-    batch sampled = present(memory)
-    batch raw: data = payload(memory) when sampled
     state flight: Seq(op, 1) initially [] as vacant
-    guarantee "return-valid" = done === (!empty(flight)) when !rst
-    guarantee "retained-operation" = metadata(packet) === front(flight) when !rst && done
-    guarantee "return-data" = value(packet) === select(writing(front(flight)), data(0), raw) when !rst && done
-    next flight = select(!rst && issue, append(vacant, word), vacant)
+    guarantee "return-valid" = returned.present === (!empty(flight)) when !reset.present
+    guarantee "retained-operation" = returned.data.memory_operation === front(flight) when !reset.present && returned.present
+    guarantee "return-data" = returned.data.data === select(front(flight).write, 0, memory.data) when !reset.present && returned.present
+    next flight = select(!reset.present && sent.present, append(vacant, sent.data), vacant)
   refinement:
     local valid from valid_pipe_stage.stage_valid: Bits(1)
     local word from valid_pipe_stage.stage_bits: op
     def vacant = Seq(op, 1)([])
-    relate flight = select(valid === Bits(1)(1), append(vacant, word), vacant)
+    relate flight = select(valid === 1, append(vacant, word), vacant)
 
 /* The closed loop needs only a caller's direction tags, never an assumption about a return. */
-fun request_tags(op :: Bits, writing :: Function):
-  /* Only caller-owned pins may enter the external premise, even as unused sampler fields. */
-  fun samples(read :: Function, _out :: Function):
-    event_map(~reset: Observed(Bool(#true), sample_pin(read, reset, Bool)),
-              ~read_offer: Observed(sample_pin(read, read_request.bits, op), sample_pin(read, read_request.valid, Bool)),
-              ~write_offer: Observed(sample_pin(read, write_request.bits, op), sample_pin(read, write_request.valid, Bool)))
+fun request_tags(samples :: Function):
   monitor:
-    sample samples
+    sample samples as ev
     publish []
-    batch rst = present(reset)
-    batch r = present(read_offer)
-    batch rw: op = payload(read_offer) when r
-    batch w = present(write_offer)
-    batch ww: op = payload(write_offer) when w
-    guarantee "read-tag" = !writing(rw) when !rst && r
-    guarantee "write-tag" = writing(ww) when !rst && w
+    guarantee "read-tag" = !ev.read_offer.data.write when !ev.reset.present && ev.read_offer.present
+    guarantee "write-tag" = ev.write_offer.data.write when !ev.reset.present && ev.write_offer.present
+
+/* Both closed-loop boundaries observe the operation kind on each offered request. */
+fun tag_events(rst :: SpecExpr, reads :: Endpoint, writes :: Endpoint):
+  events:
+    event reset = #true when rst
+    event read_offer = reads.bits when reads.valid
+    event write_offer = writes.bits when writes.valid
+
+export request_tags tag_events
 
 /* A lane owns either no operation in the return pipe or the one issued on the previous edge. */
-fun lane_flight(pipe :: SpecExpr, writing :: Function, write :: Boolean):
-  select(!empty(pipe) && (writing(front(pipe)) === write), pipe, pipe.type([]))
+fun lane_flight(pipe :: SpecExpr, write :: Boolean):
+  select(!empty(pipe) && (front(pipe).write === write), pipe, pipe.type([]))
 
 /* Relate a bounded reservation count to returned records plus at most one in-flight operation. */
 fun accounted(n :: SpecExpr, q :: SpecExpr, due :: SpecExpr, depth :: PosInt):
-  (n <= n.type(depth)) && (due <= n) && (n === (seq_count(q) + due))
+  (n <= depth) && (due <= n) && (n === (seq_count(q) + due))
 
 spec for rtl.CHIRamScheduledBackend:
   def op = read_request.bits.type
-  def data = read_data.type
-  def result = Bits(op.width + data.width)
-  def writing = packed_field(read_request, bits, write)
+  def Completion = payload_type(read_response)
   def rc = Bits(bits.length(read_depth))
   def wc = Bits(bits.length(write_depth))
-  events transfers from pin:
-    event reset = #true when pin(reset)
-    event read_take = pin(read_request.bits) when pin(read_request.valid) && pin(read_request.ready)
-    event write_take = pin(write_request.bits) when pin(write_request.valid) && pin(write_request.ready)
-    event retire_read = pin(read_response.bits) when pin(read_response.valid) && pin(read_response.ready)
-    event retire_write = pin(write_response.bits) when pin(write_response.valid) && pin(write_response.ready)
-    event issue = pin(issue.bits) when pin(issue.valid)
-    event returning = #true when pin(returning)
-    event memory = pin(read_data) when #true
-  requires request_tags(op, writing)
+  events:
+    event reset = #true when reset
+    event read_take = read_request.bits when read_request.valid && read_request.ready
+    event write_take = write_request.bits when write_request.valid && write_request.ready
+    event retire_read = read_response.bits when read_response.valid && read_response.ready
+    event retire_write = write_response.bits when write_response.valid && write_response.ready
+    event issue = issue.bits when issue.valid
+    event returning = #true when returning
+    event memory = read_data when #true
+  sampler tags:
+    include tag_events(reset, read_request, write_request)
+  requires request_tags(tags)
   monitor:
-    sample transfers
     publish []
-    batch rst = present(reset)
-    batch r = present(read_take)
-    batch rw: op = payload(read_take) when r
-    batch w = present(write_take)
-    batch ww: op = payload(write_take) when w
-    batch issue = present(issue)
-    batch sent: op = payload(issue) when issue
-    batch returned = present(returning)
-    batch pop_r = present(retire_read)
-    batch rh: result = payload(retire_read) when pop_r
-    batch pop_w = present(retire_write)
-    batch wh: result = payload(retire_write) when pop_w
-    batch sampled = present(memory)
-    batch raw: data = payload(memory) when sampled
     state flight: Seq(op, 1) initially [] as vacant
     // Accepted operations enter flight, then move to the lane history on the next edge.
     // No observed backend metadata is ever copied into the expected retirement stream.
-    state reads: Seq(result, read_depth) initially [] as re
-    state writes: Seq(result, write_depth) initially [] as we
-    guarantee "exclusive-issue" = !(r && w) && (issue === (r || w)) when !rst
-    guarantee "storage-issue" = sent === select(r, rw, ww) when !rst && issue
-    guarantee "status-enable" = returned === (!empty(flight)) when !rst
-    let read_return = !empty(flight) && !writing(front(flight))
-    let write_return = !empty(flight) && writing(front(flight))
-    guarantee "read-bound" = !full(reads) when !rst && read_return
-    guarantee "write-bound" = !full(writes) when !rst && write_return
-    guarantee "read-order" = !empty(reads) && (rh === front(reads)) when !rst && pop_r
-    guarantee "write-order" = !empty(writes) && (wh === front(writes)) when !rst && pop_w
-    next flight = select(!rst && (r || w), append(vacant, select(r, rw, ww)), vacant)
-    next reads = select(rst, re, seq_update(reads, ~pop: pop_r, ~push: read_return, ~item: bits_concat(front(flight), raw)))
-    next writes = select(rst, we, seq_update(writes, ~pop: pop_w, ~push: write_return, ~item: bits_concat(front(flight), data(0))))
+    state reads: Seq(Completion, read_depth) initially [] as re
+    state writes: Seq(Completion, write_depth) initially [] as we
+    guarantee "exclusive-issue" = !(read_take.present && write_take.present) && (issue.present === (read_take.present || write_take.present)) when !reset.present
+    guarantee "storage-issue" = issue.data === select(read_take.present, read_take.data, write_take.data) when !reset.present && issue.present
+    guarantee "status-enable" = returning.present === (!empty(flight)) when !reset.present
+    let read_return = !empty(flight) && !front(flight).write
+    let write_return = !empty(flight) && front(flight).write
+    guarantee "read-bound" = !full(reads) when !reset.present && read_return
+    guarantee "write-bound" = !full(writes) when !reset.present && write_return
+    guarantee "read-order" = !empty(reads) && (retire_read.data === front(reads)) when !reset.present && retire_read.present
+    guarantee "write-order" = !empty(writes) && (retire_write.data === front(writes)) when !reset.present && retire_write.present
+    next flight = select(!reset.present && (read_take.present || write_take.present), append(vacant, select(read_take.present, read_take.data, write_take.data)), vacant)
+    next reads = select(reset.present, re, seq_update(reads, ~pop: retire_read.present, ~push: read_return, ~item: Completion(~memory_operation: front(flight), ~data: memory.data)))
+    next writes = select(reset.present, we, seq_update(writes, ~pop: retire_write.present, ~push: write_return, ~item: Completion(~memory_operation: front(flight), ~data: 0)))
   refinement:
     child scheduler: CHIRamOperationScheduler
     child feedback: CHIRamReturnPath
-    history pipe from feedback.flight: Seq(op, 1)
-    history qr from scheduler.read_q: Seq(result, read_depth)
-    history qw from scheduler.write_q: Seq(result, write_depth)
-    history nr from scheduler.reads: rc
-    history nw from scheduler.writes: wc
+    let pipe = feedback.flight
     required ru from scheduler.read_due: rc
     required wu from scheduler.write_due: wc
-    def read_pipe = lane_flight(pipe, writing, #false)
-    def write_pipe = lane_flight(pipe, writing, #true)
-    invariant read_credit = ru === select(empty(read_pipe), rc(0), rc(1))
-    invariant write_credit = wu === select(empty(write_pipe), wc(0), wc(1))
-    invariant read_count = accounted(nr, qr, ru, read_depth)
-    invariant write_count = accounted(nw, qw, wu, write_depth)
+    def read_pipe = lane_flight(pipe, #false)
+    def write_pipe = lane_flight(pipe, #true)
+    invariant read_credit = ru === select(empty(read_pipe), rc(0), 1)
+    invariant write_credit = wu === select(empty(write_pipe), wc(0), 1)
+    invariant read_count = accounted(scheduler.reads, scheduler.read_q, ru, read_depth)
+    invariant write_count = accounted(scheduler.writes, scheduler.write_q, wu, write_depth)
     relate flight = pipe
-    relate reads = qr
-    relate writes = qw
+    relate reads = scheduler.read_q
+    relate writes = scheduler.write_q

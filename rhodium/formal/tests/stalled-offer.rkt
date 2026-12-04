@@ -15,6 +15,8 @@
 (define receipt (StallConsumer stall_sink #:transaction_view #t))
 (define wrapped (StallConsumerWrapper stall_wrapper #:transaction_view #t))
 (define outside (BufferedStallConsumer stall_parent #:transaction_view #t))
+(define required_offer (list-ref (StallConsumer stall_sink #:proof_plan #t) 3))
+(define wrapper_offer (list-ref (StallConsumerWrapper stall_wrapper #:proof_plan #t) 4))
 (define fifo-only (shift-queue-seal-at 1))
 (define producer (prove-design fifo ShiftQueue))
 (define consumer (prove-design stall_sink StallConsumer))
@@ -56,7 +58,7 @@
   (check-exn #rx"requires discharge" (lambda () (transaction-step conditional-wrapper wrapped (hash) (hash))))
   (check-exn #rx"missing temporal supplier" (lambda () (forward stall_wrapper #f)))
   (check-exn #rx"matching temporal input monitors" (lambda () (forward stall_wrapper alternative:other_epoch)))
-  (check-exn #rx"forward-requirement/word not proved"
+  (check-exn #rx"forward-requirement/offer[.]data not proved"
              (lambda () (prove-design transfer_only_wrapper (candidate StallConsumerWrapper stall_wrapper)))))
 
 (test-case "only a proved offer at the wrapper's own pins discharges its temporal premise"
@@ -77,7 +79,7 @@
   (check-exn #rx"expected cycle evidence" (lambda () (derive-transaction fifo-only fifo offer 'adjacent-samples)))
   (check-exn #rx"matching temporal supplier"
              (lambda () (prove-transaction stall_parent outside (hash-set sites "fifo" fifo-only) #:suppliers links)))
-  (check-exn #rx"history-link/word not proved"
+  (check-exn #rx"history-link/offer[.]data not proved"
              (lambda () (prove-design changing_offer (candidate BufferedStallConsumer stall_parent)))))
 
 (define (pins rst valid ready data) (hash "reset" rst "valid" valid "ready" ready "word" data))

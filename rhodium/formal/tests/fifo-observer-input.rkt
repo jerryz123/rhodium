@@ -8,7 +8,7 @@
          "../spec-engine.rkt" (only-in "../transaction-induction.rkt" equivalent-value?)
          (only-in "../spec.rhm" spec_snapshot)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts)
-         (only-in "../../../rspecl/proof.rkt" transaction-for? transaction-step))
+         (only-in "../../../rspecl/proof.rkt" event-value fresh-transaction-events transaction-for? transaction-step))
 (provide observe-fifo-seal fresh-fifo-history fifo-events fifo-allows?
          fifo-history-count fifo-history-slots fifo-transactions-capacity fifo-transactions-width)
 
@@ -34,14 +34,12 @@
          (define count-sort (bitvector (integer-length (reader-capacity c))))
          (define (seq h) (sequence-value (integer->bitvector (fifo-history-count h) count-sort) (fifo-history-slots h)))
          (match-define (fifo-events rst push in pop out) events)
-         (define fifo-batch (hash "reset" rst "push" push "in" in "pop" pop "out" out))
-         ;; Quantify additional batch fields rather than fixing a sampler-domain verdict to true.
-         (define extra (fresh-fields (for/hash ([(k t) (hash-ref (reader-model c) "inputs")]
-                                                #:unless (hash-has-key? fifo-batch k))
-                                      (values k t))))
+         ;; Extra sampler-domain events stay universally quantified.
+         (define sample (hash-set* (fresh-transaction-events (reader-view c))
+                         "reset" (event-value rst #t) "accepted" (event-value push in) "retired" (event-value pop out)))
          (define-values (allowed after)
            (transaction-step (reader-seal c) (reader-view c) (hash "q" (seq old))
-                             (for/fold ([b extra]) ([(k v) fifo-batch]) (hash-set b k v))))
+                             sample))
          (&& (<= 0 (fifo-history-count old) (reader-capacity c))
              (<= 0 (fifo-history-count next) (reader-capacity c))
              allowed (equivalent-value? (hash-ref after "q") (seq next)))]

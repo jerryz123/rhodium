@@ -34,12 +34,19 @@ fun port_leaves(p :: Port, prefixes :: Map, visit :: Function.of_arity(2)):
         values(f.name, visit(prefixes[p.name] ++ "." ++ f.name, f.type))
   | ~else: visit(p.name, p.type)
 
-/* Convert Bool and Reset to logical samples; keep Bits(1) and entire record payloads as words. */
+/* Preserve elaborated vector and record layouts without retaining live RTL objects. */
 fun sampled_type(type :: hw.HardwareType, bool :: hw.HardwareType):
+  /* Structured members retain their shape; other packable data leaves retain their physical width. */
+  fun member(t :: hw.HardwareType):
+    if hw.record_type(t) || hw.vector_type(t) || hw.type_equal(t, bool)
+    | sampled_type(t, bool)
+    | SpecBits(t.packed_width())
   cond
   | hw.reset_type(type) || hw.type_equal(type, bool): SpecBool()
   | hw.bits_type(type): SpecBits(type.width)
-  | hw.record_type(type): SpecBits(type.packed_width())
+  | hw.vector_type(type): SpecVec(type.length, member(type.element_type))
+  | hw.record_type(type):
+      record_layout(for List (f in type.fields): [f.name, member(f.type)])
   | ~else: error("unsupported sampled port type: " ++ type.describe())
 
 /* Check names and sorts even for observations whose care guard happens to be false. */

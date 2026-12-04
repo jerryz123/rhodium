@@ -91,7 +91,8 @@ queue history encodes A or B. Starting with the elaborated RTL `top`, the
 ```racket
 (define view (TwoTagROB top #:transaction_view #t))
 (define evidence (prove-design top TwoTagROB))
-(define-values (permitted next) (transaction-step evidence view old-state batch))
+(define events (hash "issued" (event-value #t #f) "issued_gen" (event-value #t #f)))
+(define-values (permitted next) (transaction-step evidence view old-state events))
 ```
 
 Only use `next` when `permitted` holds. The public batch is reset, optional
@@ -241,24 +242,18 @@ retirement to name the oldest live tag:
     guarantee "oldest-tag" = !retire || (live && same(retire_tag, head))
 ```
 
-`batch` introduces typed lexical inputs to the monitor, not new RTL pins.
-For a sampler-bound monitor, declare where each field comes from:
+Each sampled event has a Boolean `.present` and typed `.data`. An ordinary
+guarantee can relate otherwise independent events:
 
 ```rhombus
-    batch grant = present(issued)
-    batch grant_tag: Bool = payload(issued) when grant
-    batch grant_gen: Bool = payload(issued_gen) when grant
+    sample sampler as ev
+    guarantee "grant-generation-pair" = ev.issued.present === ev.issued_gen.present
 ```
 
-A present `issued` event whose payload is false means **grant A**, not “no
-grant.” Here `when grant` requires the source event to be present *exactly*
-when `grant` is true. It is an obligation on the sampler: a grant without
-its generation fails even if that generation would have been false. On idle
-edges, unused payload fields get deterministic padding (false, zero, or the
-empty sequence). Bind every batch field, or leave them all unbound for a
-monitor driven directly by the caller. With bound fields, the outputs of
-`step_spec(transaction_batch_model(view), {}, pins)` are the monitor's inputs;
-`transaction_batch_model` is available from `rspecl/rtl-boundary.rhm`.
+A present `issued` with false data means **grant A**. A present `issued_gen`
+with false data means generation zero. Missing either partner rejects the
+edge and holds history; it does not make sampling undefined. A replay and a
+proof caller use the same event names. Payload padding never means presence.
 
 An optional sibling `refinement:` block describes a candidate relation to the
 implementation. Use one `child` declaration per RTL occurrence on the parent's
@@ -269,7 +264,7 @@ Pass `prove-transaction` a map from
 occurrence names to seals (empty for a register-only leaf). Each child samples
 its own driven pins and has independent history, even if two entries use the
 same seal. The parent sampler defines its own events: they need not be
-forwarded on same-named pins. If they are forwarded, declare `forward_batch rob`
+forwarded on same-named pins. If they are forwarded, declare `forward_events rob`
 after `child rob: ...`. This checks the child's complete event batch on the
 same-named parent pins against the batch on its actual occurrence, before assuming
 child legality. The parent can still add events and state, as the recorder does.
@@ -432,14 +427,14 @@ runner proves that RTL-to-cycle refinement, then checks adjacent samples.
 FIFO transaction ordering alone
 cannot supply it: two traces can retire the same words but differ while stalled.
 
-The recorder declares `requires required_offer` on its input pins.
+The recorder declares `requires stable_offer(offers, w)` on its input pins.
 Its public receipt remembers only `pending`. Inside the recorder's
 `refinement:`, `required (last): Bits(2)` reads the input monitor's own
 history. The checker proves that the RTL's saved word equals `last` while
 tracking a stall; that word is not part of the receipt history available to a
 parent. A thin wrapper can forward the same receipt, but must retain the
 stable-offer requirement on its **own** input pins. Its spec declares
-`requires wrapper_offer` and `forward recorder: StallConsumer`. The outer
+the same `requires stable_offer(offers, w)` on its local sampler and `forward recorder: StallConsumer`. The outer
 spec connects that requirement to a supplier:
 
 ```rhombus
@@ -481,17 +476,18 @@ neither eventual retirement nor delivery of every update.
 To share behavior independently of any circuit, an ordinary RSPECL function may
 return a `monitor:` value. Both ROB specs use the same
 [ordered-retirement helper](../../examples/formal/ordered-retirement.rspl).
-The recorder uses `transactions combine_transactions(ordered_retirement(), last_record())`:
-shared events and batch fields must have the same definition; state and named
+The recorder combines `ordered_retirement(samples, w)` with `last_record(recorder, w)`.
+Both samplers read the recorder’s public ports directly:
+shared events must have the same definition; state and named
 guarantees must have distinct owners. One accepted batch updates both histories,
 and a rejected batch updates neither. A consumer uses `transaction-step` with
-the parent seal and the parent's flat public batch; no child occurrence name is visible.
+the parent seal and the parent's typed events; no child occurrence name is visible.
 
 `local` reads only parent registers. `relate` gives each monitor state field an implementation
 expression and optional care condition. For example, `relate saved_a = saved_a
 when done_a` does not require the unreset payload bank to be zero. Auxiliary
 `invariant` predicates must hold after reset and be preserved, too. Pin- and
-batch-dependent `check` obligations and `cover` feasibility queries cannot
+event-dependent `check` obligations and `cover` feasibility queries cannot
 restrict the inductive relation. Neither the hints nor a concrete replay
 authorize substitution; only a successful proof does.
 
@@ -525,8 +521,9 @@ as `bool_and` directly; its host Boolean operators use host truthiness.
 `SpecExpr` is a type
 annotation for their nodes, not an unchecked constructor.
 
-Construct literals by calling the type descriptor, for example `Bits(8)(3)`,
-`Bool(#false)`, or `Seq(Bits(8), 2)([1, 2])`. Build sequence expressions with
+Packed comparisons, arithmetic, and `select` infer an integer’s width from the other
+packed operand or branch. Use a type descriptor such as `Bits(8)(3)` when the width is ambiguous.
+Build sequence expressions with
 `empty`, `full`, `front`, `tail`, `append`, or `seq_concat`. Concatenation preserves
 live elements in operand order and adds the two capacities. The predicate `at_least(q, n)`
 compares the live count with a static integer from zero through the declared capacity.
@@ -534,7 +531,7 @@ compares the live count with a static integer from zero through the declared cap
 returns false. A match returns true immediately, so a later undefined predicate
 cannot fail that edge. The function builds a Boolean spec expression once and may
 capture inputs, state, or an enclosing search's element. For example,
-`any(words, fun (w): w[0] === Bits(1)(1))` tests
+`any(words, fun (w): w[0] === 1)` tests
 whether any live word is odd. `contains(q, item)` uses `any` with equality on the
 sequence's element type. An empty sequence leaves the item unevaluated.
 `all(q, predicate)` returns true for an empty sequence and stops at the first

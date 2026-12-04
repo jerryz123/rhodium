@@ -60,7 +60,8 @@
       (when (= depth 2)
         (check-exn #rx"expected certified evidence for this transaction view"
                    (lambda () (prove-transaction top view (hash-set children "arbiter_stage" (prove-design arbiter_definition Arbiter)))))
-        (check-exn #rx"does not match the RTL occurrence|expected certified evidence for this transaction view"
+        ;; The child's inferred one-word history cannot establish the parent's two-word relation.
+        (check-exn #rx"relation type mismatch: q"
                    (lambda () (prove-transaction undersized view children)))
         (for ([fault '("word-unconstrained" "payload" "ready")]
               [goal '(#rx"step/successor not proved" #rx"step/successor not proved"

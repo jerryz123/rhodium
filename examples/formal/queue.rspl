@@ -6,26 +6,26 @@ import lib("flow/queue.rhdl") as rtl
 import rhombus.bits as bits
 
 /* Decode physical storage only here. Stale RAM locations never enter the public history. */
-fun storage_view(regs :: Map, depth :: PosInt, word :: Bits, size :: Bits):
+fun storage_view(regs :: Map, depth :: PosInt, word :: Bits):
   def vacant = Seq(word, 1)([])
   if depth == 1
-  | values(select(regs["occupied"], append(vacant, regs["payload"]), vacant), Bool(#true))
+  | values(select(regs["occupied"], append(vacant, regs["payload"]), vacant), #true)
   | block:
       def n = regs["occupancy"]
       def rd = regs["read_pointer.state"]
       def wr = regs["write_pointer.state"]
-      def mutable ring = Bool(#false)
+      def mutable ring = #false
       def slices = for List (offset in 0..depth):
-        def mutable data = word(0)
+        def mutable data = 0
         for (base in 0..depth):
-          def here = rd === rd.type(base)
+          def here = rd === base
           def address = (base + offset) mod depth
           data := select(here, regs["storage[" ++ to_string(address) ++ "]"], data)
-          def distance = n === size(offset)
+          def distance = n === offset
           // Empty and full have the same pointers, but distinct counts.
-          def at_offset = distance || ((offset == 0) && (n === size(depth)))
-          ring := ring || (here && at_offset && (wr === wr.type(address)))
-        select(size(offset + 1) <= n, append(vacant, data), vacant)
+          def at_offset = distance || ((offset == 0) && (n === depth))
+          ring := ring || (here && at_offset && (wr === address))
+        select((offset + 1) <= n, append(vacant, data), vacant)
       def mutable live = slices[0]
       for (s in slices.drop(1)): live := seq_concat(live, s)
       values(live, ring)
@@ -34,25 +34,24 @@ spec for rtl.Queue:
   when flow | error("stored FIFO contract requires flow disabled")
   def word = ingress.bits.type
   def size = Bits(bits.length(depth))
-  events samples from pin:
-    event rst = #true when pin(reset)
-    event offered = pin(ingress.bits) when pin(ingress.valid)
-    event ready = #true when pin(ingress.ready)
-    event output = pin(egress.bits) when pin(egress.valid)
-    event consume = #true when pin(egress.ready)
-    event occupancy = pin(count) when #true
-  monitor:
-    sample samples
+  events:
+    event rst = #true when reset
+    event offered = ingress.bits when ingress.valid
+    event ready = #true when ingress.ready
+    event output = egress.bits when egress.valid
+    event consume = #true when egress.ready
+    event occupancy = count when #true
+  monitor as ev:
     publish []
-    batch rst = present(rst)
-    batch offered = present(offered)
-    batch data: word = payload(offered) when offered
-    batch ready = present(ready)
-    batch valid = present(output)
-    batch head: word = payload(output) when valid
-    batch consume = present(consume)
-    batch counted = present(occupancy)
-    batch n: size = payload(occupancy) when counted
+    let rst = ev.rst.present
+    let offered = ev.offered.present
+    let data = ev.offered.data
+    let ready = ev.ready.present
+    let valid = ev.output.present
+    let head = ev.output.data
+    let consume = ev.consume.present
+    let counted = ev.occupancy.present
+    let n = ev.occupancy.data
     state q: Seq(word, depth) initially [] as cleared
     guarantee "admission" = ready === (!full(q) || (pipe && consume)) when !rst
     guarantee "offer" = valid === (!empty(q)) when !rst
@@ -71,6 +70,6 @@ spec for rtl.Queue:
     for ([key, sort] in fields):
       local value(key): sort
       regs[key] := value
-    def values(contents, valid_ring) = storage_view(regs.snapshot(), depth, word, size)
+    def values(contents, valid_ring) = storage_view(regs.snapshot(), depth, word)
     invariant pointer_distance = valid_ring
     relate q = contents

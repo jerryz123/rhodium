@@ -3,19 +3,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "arbitrated-broadcast.rhdl" as rtl
+import lib("rspecl/contracts/broadcast.rspl").broadcast_events
 import "arbiter-queue.rspl".queue_order
 import lib("rspecl/contracts/broadcast.rspl").broadcast_contract
 import lib("rspecl/contracts/distribution.rspl").distribution_monitor
 
 spec for rtl.ArbitratedBroadcast:
-  def word = ingress[0].bits.type
-  events transfers = rv_transfers(~accepted: ingress, ~delivery: egress)
+  events transfers:
+    include broadcast_events(reset, rv_event_set(~accepted: ingress, ~delivery: egress))
   transactions distribution_monitor(lanes, recipients, width, depth + 1, transfers)
   refinement:
     child queue: queue_order
     child fanout: broadcast_contract
-    history waiting from queue.q: Seq(word, depth)
     // An older copy may still be in the fanout after another recipient has already taken it.
     for (i in 0..recipients):
-      history copy from fanout.owed[i]: Seq(word, 1)
-      relate owed[i] = seq_concat(copy, waiting)
+      relate owed[i] = seq_concat(fanout.owed[i], queue.q)

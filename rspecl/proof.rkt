@@ -12,7 +12,8 @@
          (only-in "../rhodium/formal/port-types.rhm" leaf_layout)
          (only-in "../rhodium/frontend/layers/bool.rhm" Bool))
 (provide prove-transaction derive-transaction project-transaction prove-forwarded-transaction transaction-for? transaction-input-premises
-         transaction-step transaction-cut sample-transaction)
+         transaction-step transaction-cut sample-transaction fresh-transaction-events
+         (rename-out [observation event-value] [observation-care event-present] [observation-value event-data]))
 
 ;; Run-local evidence, constructed only at the end of the induction. Identity includes the
 ;; exact contract, not merely a family name or an equivalent-looking physical interface.
@@ -47,15 +48,24 @@
   (for/hash ([(k obs) (edge-outputs (spec-edge-at snapshot (hash) pins))])
     (values k (observation-value obs))))
 
-#| Sample public pins using the same total projection certified by the issuer. |#
+#| Allocate events for an arbitrary edge of this view without assuming they can co-occur. |#
+(define (fresh-transaction-events view)
+  (define-values (sampler _monitor _ins _outs) (transaction_parts view))
+  (fresh-event-sample (spec_snapshot sampler)))
+
+#| Sample the certified directional pins into the same event values accepted by transaction-step. |#
 (define (sample-transaction evidence view inputs outputs)
   (check-view evidence view)
-  (sample (seal-sampler evidence) (seal-ins evidence) (seal-outs evidence) inputs outputs))
+  (define pins (for/fold ([p (for/hash ([k (seal-ins evidence)]) (values k (hash-ref inputs k)))])
+                         ([k (seal-outs evidence)]) (hash-set p k (hash-ref outputs k))))
+  (define snapshot (seal-sampler evidence))
+  (checked-event-sample snapshot (edge-events (spec-edge-at snapshot (hash) pins))))
 
 #| Execute the sealed monitor; the caller may use the successor only under the returned verdict. |#
-(define (transaction-step evidence view old batch)
+(define (transaction-step evidence view old events)
   (check-view evidence view)
-  (advance-monitor evidence old batch))
+  (advance-monitor evidence old (monitor-event-inputs (seal-monitor evidence)
+                                   (checked-event-sample (seal-sampler evidence) events))))
 
 #| Internal use requires either an unconditional seal or an already discharged occurrence. |#
 (define (advance-monitor evidence old batch)
@@ -116,7 +126,7 @@
 (define (certify-view top view prove! #:requirement [req #f])
   (define-values (_ model ins outs) (transaction_parts view))
   (define monitor (spec_snapshot model))
-  (define sampler (spec_snapshot (transaction_batch_model view)))
+  (define sampler (spec_snapshot (event_projection_model view)))
   (unless (zero? (hash-count (hash-ref monitor "assumptions"))) (error 'refinement "conditional monitor"))
   (check-batch-total! sampler)
   (define layout (leaf_layout top (interface_prefixes top)))
@@ -147,7 +157,7 @@
   (certify-view top view
     (lambda (target-model monitor _layout ins outs sample-target)
       ;; Restrict the new surface to already certified physical pins, in their original directions.
-      (define target-sorts (hash-ref (spec_snapshot (transaction_batch_model view)) "inputs"))
+      (define target-sorts (hash-ref (spec_snapshot (event_projection_model view)) "inputs"))
       (for ([wanted (list ins outs)] [available (list (seal-ins source) (seal-outs source))])
         (for ([k wanted])
           (unless (and (member k available) (same-schema? (hash-ref target-sorts k) (hash-ref sorts k)))
@@ -237,7 +247,7 @@
   (define-values (_ model ins outs) (transaction_parts view))
   (unless (or exchange? (null? outs)) (error 'transaction "expected an input-only history requirement"))
   (when (and exchange? (null? outs)) (error 'transaction "expected an exchange with an output pin"))
-  (define sampler (spec_snapshot (transaction_batch_model view)))
+  (define sampler (spec_snapshot (event_projection_model view)))
   (define monitor (spec_snapshot model))
   (unless (zero? (hash-count (hash-ref monitor "assumptions"))) (error 'transaction "conditional input monitor"))
   (check-batch-total! sampler)

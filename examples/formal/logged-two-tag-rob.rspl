@@ -5,27 +5,29 @@
 import "logged-two-tag-rob.rhdl" as rtl
 import "two-tag-rob.rspl".TwoTagROB
 import "ordered-retirement.rspl" open
-import lib("rhodium/formal/spec.rhm").Observed
 
 /* Sample a retirement on handshake, and the pre-edge record whenever it is valid. */
-fun recorder_events(input :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt):
-  def recorded = sample_pin(output, has_commit, Bool)
-  def readback = event_map(~record: Observed(sample_pin(output, last_tag, Bool), recorded),
-                           ~record_data: Observed(sample_pin(output, last_payload, Bits(w)), recorded))
-  retirement_events(input, output, w) ++ readback
+fun recorder_events(rst :: SpecExpr, retire :: Endpoint, result :: SpecExpr,
+                    has_commit :: SpecExpr, tag :: SpecExpr, payload :: SpecExpr):
+  events:
+    include retirement_events(rst, retire, result)
+    event record = tag when has_commit
+    event record_data = payload when has_commit
 
 /* Add last-record readback to the same retirement handshake as the ordering behavior. */
-fun last_record(w :: PosInt):
+fun last_record(samples :: Function, w :: PosInt):
   monitor:
-    sample fun (read, output): recorder_events(read, output, w)
+    sample samples as ev
     publish []
-    batch reset = present(reset)
-    batch retire = present(retired)
-    batch retire_tag: Bool = payload(retired) when retire
-    batch retire_data: Bits(w) = payload(retired_value) when retire
-    batch valid = present(record)
-    batch last_tag: Bool = payload(record) when valid
-    batch last_payload: Bits(w) = payload(record_data) when valid
+    let reset = ev.reset.present
+    let retire = ev.retired.present
+    let retire_tag = ev.retired.data
+    let retire_data = ev.retired_value.data
+    guarantee "recorder-retired-value-pair" = ev.retired_value.present === retire
+    let valid = ev.record.present
+    let last_tag = ev.record.data
+    let last_payload = ev.record_data.data
+    guarantee "record-data-pair" = ev.record_data.present === valid
 
     state occupied: Bool initially #false
     state tag: Bool initially #false
@@ -39,7 +41,7 @@ fun last_record(w :: PosInt):
     next data = select(retire, retire_data, data)
 
 spec for rtl.LoggedTwoTagROB:
-  specialize w = result_a.type.width ~default: 2
+  def w = result_a.type.width
   def rob = use_cycle("rob", TwoTagROB)
   def tag = rob.events["retired"]
   def data = rob.events["retired_value"]
@@ -55,38 +57,36 @@ spec for rtl.LoggedTwoTagROB:
   next recorded_tag = select(tag.care, tag.value, recorded_tag)
   next recorded_data = select(data.care, data.value, recorded_data)
 
-  transactions combine_transactions(ordered_retirement(w), last_record(w))
+  events samples:
+    include ordered_events(reset, retire, retire_result, grant_a, grant_b, issue_gen,
+                           complete_a, complete_gen_a, result_a, complete_b, complete_gen_b, result_b)
+  sampler recorder:
+    include recorder_events(reset, retire, retire_result, has_commit, last_tag, last_payload)
+  transactions combine_transactions(ordered_retirement(samples, w), last_record(recorder, w))
 
   refinement:
     child rob: TwoTagROB
     // Check that the public retirement events match the child's. The separate record check still has to prove what was saved.
-    forward_batch rob
+    forward_events rob
     local (occupied): Bool
     local (tag): Bits(1)
     local (payload): Bits(w)
     relate occupied = occupied
-    relate tag = tag === Bits(1)(1) when occupied
+    relate tag = tag === 1 when occupied
     relate data = payload when occupied
 
     // Use the child's abstract pre-edge history, never its RTL register banks.
-    history pending from rob.order: Seq(Bool, 2)
-    history a_done from rob.done_a: Bool
-    history b_done from rob.done_b: Bool
-    history a_data from rob.saved_a: Bits(w)
-    history b_data from rob.saved_b: Bits(w)
-    history a_gen from rob.gen_a: Bool
-    history b_gen from rob.gen_b: Bool
-    let has_a = contains(pending, #false)
-    let has_b = contains(pending, #true)
-    relate order = pending
-    relate gen_a = a_gen when has_a
-    relate gen_b = b_gen when has_b
-    relate done_a = a_done when has_a
-    relate done_b = b_done when has_b
-    relate saved_a = a_data when has_a && a_done
-    relate saved_b = b_data when has_b && b_done
-    batch taking from retire: Bool
-    batch who from retire_tag: Bool
+    let has_a = contains(rob.order, #false)
+    let has_b = contains(rob.order, #true)
+    relate order = rob.order
+    relate gen_a = rob.gen_a when has_a
+    relate gen_b = rob.gen_b when has_b
+    relate done_a = rob.done_a when has_a
+    relate done_b = rob.done_b when has_b
+    relate saved_a = rob.saved_a when has_a && rob.done_a
+    relate saved_b = rob.saved_b when has_b && rob.done_b
+    event taking from retired.present
+    event who from retired.data
     cover capture_a = taking && !who
     cover capture_b = taking && who
     input ready from retire.ready: Bool

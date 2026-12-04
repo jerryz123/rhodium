@@ -2,12 +2,13 @@
 ;; Historical record representation used by the differential oracle and ordinal log observer only.
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/match "../../../rspecl/proof.rkt" "../spec-engine.rkt"
+(require (only-in "composition-binding.rhm" rob)
+         racket/match "../../../rspecl/proof.rkt" "../spec-engine.rkt"
          (only-in "../../../examples/formal/two-tag-rob.rspl" TwoTagROB))
-(provide rob-step fresh-rob-history fresh-rob-events public-batch
+(provide rob-event-sample rob-step fresh-rob-history fresh-rob-events public-batch
          (struct-out response) (struct-out rob-events) (struct-out entry) (struct-out rob-history))
 
-(define view (TwoTagROB #:transaction_view #t))
+(define view (TwoTagROB rob #:transaction_view #t))
 (struct response (present gen data) #:transparent)
 (struct rob-events (reset grant grant-tag grant-gen a b retire retire-tag retire-data) #:transparent)
 (struct entry (tag gen done data) #:transparent)
@@ -68,21 +69,26 @@
                  (and (response? r) (boolean? (response-present r)) (boolean? (response-gen r))
                       ((bitvector 2) (response-data r)))))
     (error 'rob-step "mistyped public ROB batch"))
-  (define pins (hash "reset" reset "grant" grant "grant_tag" tag "grant_gen" gen
-                     "complete_a" (response-present a) "echo_a" (response-gen a) "data_a" (response-data a)
-                     "complete_b" (response-present b) "echo_b" (response-gen b) "data_b" (response-data b)
-                     "retire" pop "retire_tag" out "retire_data" word))
+  (define pins (rob-event-sample e))
   (define n (rob-history-count old))
   (define (at count)
     (define-values (ok next) (transaction-step evidence view (monitor-state old count) pins))
     (list (&& (|| reset (<= 0 n 2)) ok) (public-history next)))
   (apply values (cond [(= n 1) (at 1)] [(= n 2) (at 2)] [else (at 0)])))
 
-#| Package already projected fields for existing public event consumers, without decoding any sparse events. |#
+#| Adapt the independent paired-record oracle to separate public events. |#
+(define (rob-event-sample e)
+  (match-define (rob-events rst grant tag gen a b pop out word) e)
+  (hash "reset" (event-value rst #t) "issued" (event-value grant tag) "issued_gen" (event-value grant gen)
+        "echo_a" (event-value (response-present a) (response-gen a)) "data_a" (event-value (response-present a) (response-data a))
+        "echo_b" (event-value (response-present b) (response-gen b)) "data_b" (event-value (response-present b) (response-data b))
+        "retired" (event-value pop out) "retired_value" (event-value pop word)))
+
+#| Recover the oracle's record from the observed events on one physical edge. |#
 (define (public-batch fields)
-  #| Read a dense batch field, including a present value of false. |#
-  (define (v k) (hash-ref fields k))
-  (rob-events (v "reset") (v "grant") (v "grant_tag") (v "grant_gen")
-              (response (v "complete_a") (v "echo_a") (v "data_a"))
-              (response (v "complete_b") (v "echo_b") (v "data_b"))
-              (v "retire") (v "retire_tag") (v "retire_data")))
+  (define (p k) (event-present (hash-ref fields k)))
+  (define (d k) (event-data (hash-ref fields k)))
+  (rob-events (p "reset") (p "issued") (d "issued") (d "issued_gen")
+              (response (p "echo_a") (d "echo_a") (d "data_a"))
+              (response (p "echo_b") (d "echo_b") (d "data_b"))
+              (p "retired") (d "retired") (d "retired_value")))

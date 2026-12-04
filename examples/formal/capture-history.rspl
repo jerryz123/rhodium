@@ -2,29 +2,30 @@
 /* Defines the sampled capture and previous-word contract shared across selector boundaries. */
 // SPDX-License-Identifier: Apache-2.0
 
-import lib("rhodium/formal/spec.rhm").Observed
 export capture_sample capture_monitor
 
 /* Read pre-edge data only on a non-reset capture with an enabled lane. */
-fun capture_sample(read :: Function.of_arity(2), output :: Function.of_arity(2),
-                   enabled :: SpecExpr, a :: SpecExpr, b :: SpecExpr, w :: PosInt = 2):
-  def rst = sample_pin(read, reset, Bool)
+fun capture_sample(rst :: SpecExpr, enabled :: Boolean || SpecExpr, a :: SpecExpr, b :: SpecExpr,
+                   word_a :: SpecExpr, word_b :: SpecExpr, selected :: SpecExpr):
   def fire = !rst && enabled && (a || b)
-  def winner = select(a, sample_pin(read, word_a, Bits(w)), sample_pin(read, word_b, Bits(w)))
-  event_map(~reset: Observed(Bool(#true), rst),
-            ~captured: Observed(winner, fire), ~readback: Observed(sample_pin(output, selected, Bits(w)), fire))
+  def winner = select(a, word_a, word_b)
+  events:
+    event reset = #true when rst
+    event captured = winner when fire
+    event readback = selected when fire
 
 /* Reset forgets the old word; a capture reports it before committing the new winner. */
 fun capture_monitor(sampler :: Function.of_arity(2), w :: PosInt = 2):
   monitor:
-    sample sampler
+    sample sampler as ev
     publish []
-    batch reset = present(reset)
-    batch fire = present(captured)
-    batch winner: Bits(w) = payload(captured) when fire
-    batch readback: Bits(w) = payload(readback) when fire
+    let reset = ev.reset.present
+    let fire = ev.captured.present
+    let winner = ev.captured.data
+    let readback = ev.readback.data
+    guarantee "readback-pair" = ev.readback.present === fire
     // For example, if the old word is 1 and this capture selects 3, readback must still be 1 on this edge.
     state previous: Bits(w) initially 0
     guarantee "previous-on-capture" = readback === previous when fire
     // The 3 becomes the expected readback for the next capture, unless reset clears the history first.
-    next previous = select(reset, Bits(w)(0), select(fire, winner, previous))
+    next previous = select(reset, 0, select(fire, winner, previous))

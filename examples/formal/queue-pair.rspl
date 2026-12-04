@@ -18,7 +18,5 @@ spec for rtl.QueuePair:
     // The runner follows the RTL wiring between these children; only their FIFO histories are public.
     child a: ShiftQueue
     child b: ShiftQueue
-    history upstream from a.q: Seq(data.type, depth)
-    history downstream from b.q: Seq(data.type, depth)
     // Read the two queues as one oldest-first list: b drains before any word still waiting in a.
-    relate q = seq_concat(downstream, upstream)
+    relate q = seq_concat(b.q, a.q)

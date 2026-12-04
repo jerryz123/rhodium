@@ -4,27 +4,32 @@
          (only-in "../spec.rhm" spec_snapshot) (only-in "../snapshot.rhm" formal_snapshot)
          (only-in "../port-types.rhm" leaf_layout) "../engine.rkt"
          (only-in "../refinement.rkt" pack-pins unpack-pins) "stall-replay.rhm")
-(provide exchange rtl-trace verdicts)
+(provide exchange rtl-stepper rtl-trace verdicts)
 (define (exchange declaration top)
   (match-define (list "parent" _ _ (list "exchange" requirement) _ _) (declaration top #:proof_plan #t))
   requirement)
 
 ;; Execute the actual flattened RTL on concrete pins. Preserve assertion failures as replay observations.
-(define (rtl-trace top rows)
+(define (rtl-stepper top)
   (define plan (prepare_transition_snapshot (formal_snapshot top) "clock"))
   (match-define (list _ ins outs) (clocked_pin_schema top))
   (match-define (list il ol) (leaf_layout top (interface_prefixes top)))
   (define registers (for/hash ([r (transition_registers plan)]) (values (hash-ref r "name") 0)))
-  (for/list ([row rows])
+  (lambda (row)
     (define pins (for/hash ([(k v) row])
                    (values k (if (boolean? v) v (bv v (second (hash-ref ins k)))))))
     (define edge (step_transition plan registers (pack-pins il pins)))
     (set! registers (transition_step_state edge))
     (define outputs (unpack-pins ol (transition_step_outputs edge)))
-    (list (for/fold ([all row]) ([(k x) outputs])
+    (list (for/fold ([all row]) ([(k v) outputs])
+            ;; A concrete replay chooses zero for unspecified RAM read data. The
+            ;; symbolic proof above this harness quantifies over every choice.
+            (define x (if (concrete? v) v (evaluate v (complete-solution (sat) (symbolics v)))))
             (hash-set all k (if (equal? (hash-ref outs k) '("bool")) (bveq x (bv 1 1)) (bitvector->natural x))))
           (for/list ([o (transition_step_obligations edge)] #:unless (hash-ref o "condition"))
             (hash-ref o "label" "domain")))))
+
+(define (rtl-trace top rows) (map (rtl-stepper top) rows))
 
 ;; Run the executable monitor from its declared start on the physical trace. It independently predicts
 ;; acceptance and response data; a rejected batch does not advance its state.

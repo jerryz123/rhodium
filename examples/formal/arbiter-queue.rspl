@@ -14,7 +14,7 @@ spec for rtl.ArbiterQueue:
   state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
   let room = !full(pending)
-  def mutable push = Bool(#false)
+  def mutable push = #false
   def mutable winner = ingress[0].bits
   for (i in 0..ingress.length()):
     def grant = room && !push && ingress[i].valid
@@ -36,8 +36,7 @@ spec for rtl.ArbiterQueue:
     child arbiter_stage: arbitrated_transfers
     child shift_queue_stage: ShiftQueue
     // The arbiter stores nothing: every accepted word still owed at the output must be in the child's queue.
-    history buffered from shift_queue_stage.q: Seq(ingress[0].bits.type, depth)
-    relate q = buffered
+    relate q = shift_queue_stage.q
 
 /* The ordering client observes handshakes, not which ready pins were advertised.
    Its proof is identical for every arbiter: only the FIFO can own accepted words. */
@@ -48,7 +47,6 @@ def queue_order:
     refinement:
       child arbiter_stage: arbitration_contract
       child shift_queue_stage: ShiftQueue
-      history buffered from shift_queue_stage.q: Seq(ingress[0].bits.type, depth)
-      relate q = buffered
+      relate q = shift_queue_stage.q
   ArbiterQueue
 export queue_order

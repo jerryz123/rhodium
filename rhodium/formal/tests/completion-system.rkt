@@ -71,7 +71,7 @@
       (check-true (transaction-for? (prove-design top CompletionSystem #:children seals) top view))
       (check-exn #rx"missing temporal supplier" (lambda () (prove-transaction top view seals)))
       (define mutant (raw_system pipe))
-      (check-exn #rx"history-link/start not proved"
+      (check-exn #rx"history-link/issue[.]present not proved"
                  (lambda () (prove-transaction mutant view seals #:suppliers (hash "bridge" "producer")))))
     (test-case (format "reset, immediate and delayed completions, stalls and full replacement, pipe=~a" pipe)
       (define trace (rtl-trace top

@@ -2,58 +2,57 @@
 /* Defines the public ordered-retirement protocol independently of any RTL declaration or occurrence. */
 // SPDX-License-Identifier: Apache-2.0
 
-import lib("rhodium/formal/spec.rhm") as ir
-export ordered_retirement retirement_events
+export ordered_retirement ordered_events retirement_events
 
 /* A retirement is a non-reset handshake; its tag and payload are one observation. */
-fun retirement_events(input :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt = 2):
-  def rst = sample_pin(input, reset, Bool)
-  def take = !rst && sample_pin(output, retire.valid, Bool) && sample_pin(input, retire.ready, Bool)
-  event_map(~reset: ir.Observed(Bool(#true), rst),
-            ~retired: ir.Observed(sample_pin(output, retire.bits, Bool), take),
-            ~retired_value: ir.Observed(sample_pin(output, retire_result, Bits(w)), take))
+fun retirement_events(rst :: SpecExpr, retire :: Endpoint, result :: SpecExpr):
+  def take = !rst && retire.valid && retire.ready
+  events:
+    event reset = #true when rst
+    event retired = retire.bits when take
+    event retired_value = result when take
 
 /* Decode one joint pre-edge sample. Only the four issued/retired fields belong to the
    cycle API; the monitor also needs reset and the two independent completion pulses. */
-fun ordered_events(input :: Function.of_arity(2), output :: Function.of_arity(2), w :: PosInt = 2):
-  def word = Bits(w)
-  def rst = sample_pin(input, reset, Bool)
-  def grant_b = sample_pin(output, grant_b, Bool)
-  def grant = !rst && (sample_pin(output, grant_a, Bool) || grant_b)
-  /* A completion strobe qualifies both its generation and its data, regardless of the other tag. */
-  fun completion(strobe :: SpecExpr, generation :: SpecExpr, data :: SpecExpr):
-    def present = !rst && strobe
-    values(ir.Observed(generation, present), ir.Observed(data, present))
-  def values(echo_a, data_a) = completion(sample_pin(input, complete_a, Bool),
-                                          sample_pin(input, complete_gen_a, Bool),
-                                          sample_pin(input, result_a, word))
-  def values(echo_b, data_b) = completion(sample_pin(input, complete_b, Bool),
-                                          sample_pin(input, complete_gen_b, Bool),
-                                          sample_pin(input, result_b, word))
-  def issued = event_map(~issued: ir.Observed(grant_b, grant),
-                         ~issued_gen: ir.Observed(sample_pin(output, issue_gen, Bool), grant),
-                         ~echo_a: echo_a, ~data_a: data_a, ~echo_b: echo_b, ~data_b: data_b)
-  retirement_events(input, output, w) ++ issued
+fun ordered_events(rst :: SpecExpr, retire :: Endpoint, result :: SpecExpr,
+                   grant_a :: SpecExpr, grant_b :: SpecExpr, issue_gen :: SpecExpr,
+                   complete_a :: SpecExpr, complete_gen_a :: SpecExpr, result_a :: SpecExpr,
+                   complete_b :: SpecExpr, complete_gen_b :: SpecExpr, result_b :: SpecExpr):
+  def grant = !rst && (grant_a || grant_b)
+  events:
+    include retirement_events(rst, retire, result)
+    event issued = grant_b when grant
+    event issued_gen = issue_gen when grant
+    def a = !rst && complete_a
+    event echo_a = complete_gen_a when a
+    event data_a = result_a when a
+    def b = !rst && complete_b
+    event echo_b = complete_gen_b when b
+    event data_b = result_b when b
 
 /* False denotes A; true denotes B. Membership comes from the live issue history,
    not a copy of the implementation's busy bits. */
-fun ordered_retirement(w :: PosInt = 2):
+fun ordered_retirement(samples :: Function, w :: PosInt):
   monitor:
-    sample fun (read, output): ordered_events(read, output, w)
+    sample samples as ev
     publish [issued, issued_gen, retired, retired_value]
-    batch reset = present(reset)
-    batch grant = present(issued)
-    batch grant_tag: Bool = payload(issued) when grant
-    batch grant_gen: Bool = payload(issued_gen) when grant
-    batch complete_a = present(echo_a)
-    batch echo_a: Bool = payload(echo_a) when complete_a
-    batch data_a: Bits(w) = payload(data_a) when complete_a
-    batch complete_b = present(echo_b)
-    batch echo_b: Bool = payload(echo_b) when complete_b
-    batch data_b: Bits(w) = payload(data_b) when complete_b
-    batch retire = present(retired)
-    batch retire_tag: Bool = payload(retired) when retire
-    batch retire_data: Bits(w) = payload(retired_value) when retire
+    let reset = ev.reset.present
+    let grant = ev.issued.present
+    let grant_tag = ev.issued.data
+    let grant_gen = ev.issued_gen.data
+    guarantee "grant-generation-pair" = ev.issued_gen.present === grant
+    let complete_a = ev.echo_a.present
+    let echo_a = ev.echo_a.data
+    let data_a = ev.data_a.data
+    guarantee "data-a-pair" = ev.data_a.present === complete_a
+    let complete_b = ev.echo_b.present
+    let echo_b = ev.echo_b.data
+    let data_b = ev.data_b.data
+    guarantee "data-b-pair" = ev.data_b.present === complete_b
+    let retire = ev.retired.present
+    let retire_tag = ev.retired.data
+    let retire_data = ev.retired_value.data
+    guarantee "retired-value-pair" = ev.retired_value.present === retire
 
     // Think of this list as a scoreboard: append each newly issued tag and remove only the oldest on retirement.
     state order: Seq(Bool, 2) initially [] as cleared

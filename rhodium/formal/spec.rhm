@@ -13,7 +13,7 @@ export:
     rename: Expr as SpecExpr
     rename: Model as LeafModel
   rename: same_type as spec_type_equal
-  SpecBool SpecBits SpecSeq
+  SpecBool SpecBits SpecRecord SpecVec SpecSeq record_layout record_view record_field
   literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec merge_cycle_events include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
@@ -32,7 +32,53 @@ class SpecBool():
 
 /* Packed values are unsigned naturals that fit the declared width. */
 class SpecBits(width :: PosInt):
+  nonfinal
   implements SpecType
+
+/* Detached record layout: each name maps to its low bit offset and sampled sort. */
+class SpecRecord(fields :: Map):
+  extends SpecBits
+  /* Accept a checked packed literal or construct all fields by name, independently of keyword order. */
+  override method call(& args :: List, ~& members :: Map):
+    cond
+    | args.length() == 0: construct(members)
+    | args.length() == 1 && members.length() == 0: literal(this, args[0])
+    | ~else: error("expected a packed literal or exactly the declared record fields")
+  /* Lay checked members out in physical order, least significant first. */
+  private method construct(members :: Map):
+    unless members.length() == fields.length() | error("expected exactly the declared record fields")
+    def mutable packed = #false
+    for (name in fields.keys().sort(fun (a, b): fields[a][0] < fields[b][0])):
+      def key = Keyword.from_string(name)
+      unless members.has_key(key) | error("missing record field: " ++ name)
+      def sort = fields[name][1]
+      def arg = members[key]
+      def value = if arg is_a Expr | arg | literal(sort, arg)
+      unless same_layout(sort, value.type) | error("record field type mismatch: " ++ name)
+      def word:
+        if sort is_a SpecBool
+        | choose_if(value, literal(SpecBits(1), 1), literal(SpecBits(1), 0))
+        | value
+      packed := if packed | bits_concat(word, packed) | word
+    record_view(packed, this)
+
+/* Assign offsets once from declaration order, highest field first, for both RTL and spec-owned records. */
+fun record_layout(members :: List):
+  unless members.length() > 0 | error("expected at least one record field")
+  def fields = MutableMap{}
+  def mutable offset = 0
+  for ([name :: String, sort :: SpecBool || SpecBits] in members.reverse()):
+    when fields.has_key(name) | error("duplicate record field: " ++ name)
+    fields[name] := [offset, sort]
+    offset := offset + (if sort is_a SpecBool | 1 | sort.width)
+  SpecRecord(offset, fields.snapshot())
+
+/* A fixed RTL-shaped vector has lane zero at the low end of its packed representation. */
+class SpecVec(length :: PosInt, element_type :: SpecBool || SpecBits):
+  extends SpecBits
+  /* Derive the physical width while preserving the logical type of each lane. */
+  constructor (length :: PosInt, element_type :: SpecBool || SpecBits):
+    super(length * (if element_type is_a SpecBool | 1 | element_type.width))(length, element_type)
 
 /* An oldest-first bounded sequence contains only its live elements. */
 class SpecSeq(element :: SpecBool || SpecBits, capacity :: PosInt):
@@ -40,15 +86,24 @@ class SpecSeq(element :: SpecBool || SpecBits, capacity :: PosInt):
 
 /* Constructors below own the types and arity of these immutable IR nodes. */
 class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Boolean || Nat || List || Symbol = #false):
+  nonfinal
   implements Indexable
-  /* Index packed words only; ranges and positions are fixed at specialization. */
-  override method get(index :: Nat || Range):
+  /* A vector subscript demands a valid lane. An explicit range slices packed bits. */
+  override method get(index :: Nat || Range || Expr):
     unless type is_a SpecBits | error("only packed words can be indexed")
     cond
+    | type is_a SpecVec && !(index is_a Range): vector_read(this, type, index, #false)
     | index is_a Nat: bits_slice(this, index, 1)
+    | index is_a Expr: error("a sampled index requires a Vec")
     | ~else:
         def (low, high) = packed_slice_bounds(index, "packed slice")
         bits_slice(this, low, high - low + 1)
+  /* An explicit default makes every selector encoding legal; only the selected value is demanded. */
+  method lookup(index :: Expr, ~default: fallback :: Expr || Boolean || Nat):
+    unless type is_a SpecVec | error("lookup requires a Vec")
+    def value = if fallback is_a Expr | fallback | literal(type.element_type, fallback)
+    unless same_layout(value.type, type.element_type) | error("vector lookup default type mismatch")
+    vector_read(this, type, index, value)
 
 /* Compare specialized types by structure, not by descriptor identity. */
 fun same_type(a :: SpecType, b :: SpecType):
@@ -56,6 +111,29 @@ fun same_type(a :: SpecType, b :: SpecType):
   | a is_a SpecBits: b is_a SpecBits && a.width == b.width
   | a is_a SpecSeq: b is_a SpecSeq && a.capacity == b.capacity && same_type(a.element, b.element)
   | ~else: b is_a SpecBool
+
+/* Only retain field names across a conditional if both possible packed values carry the same layout. */
+fun same_layout(a :: SpecType, b :: SpecType):
+  cond
+  | a === b: #true
+  | a is_a SpecVec || b is_a SpecVec:
+      a is_a SpecVec && b is_a SpecVec && a.length == b.length && same_layout(a.element_type, b.element_type)
+  | a is_a SpecRecord && b is_a SpecRecord:
+      def members_match = for all ((name, f) in a.fields):
+        b.fields.has_key(name) && f[0] == b.fields[name][0] && same_layout(f[1], b.fields[name][1])
+      a.width == b.width && a.fields.length() == b.fields.length() && members_match
+  | a is_a SpecRecord || b is_a SpecRecord: #false
+  | ~else: same_type(a, b)
+
+/* Join compatible sorts without attributing one branch's field interpretation to a raw word. */
+fun common_layout(a :: SpecType, b :: SpecType):
+  cond
+  | a === b: a
+  | a is_a SpecVec || b is_a SpecVec:
+      if same_layout(a, b) | a | SpecBits(a.width)
+  | a is_a SpecRecord && !same_layout(a, b): SpecBits(a.width)
+  | a is_a SpecSeq: SpecSeq(common_layout(a.element, b.element), a.capacity)
+  | ~else: a
 
 /* Reject values outside their finite domain, including inactive or excess sequence slots. */
 fun check_value(type :: SpecType, value :: Boolean || Int || List):
@@ -94,7 +172,7 @@ fun guard_sample(test :: Expr, value :: Expr, label :: String):
 fun choose_if(test :: Expr, yes :: Expr, no :: Expr):
   check_bool(test)
   unless same_type(yes.type, no.type) | error("conditional branch type mismatch")
-  Expr("if", yes.type, [test, yes, no])
+  Expr("if", common_layout(yes.type, no.type), [test, yes, no])
 
 /* Negate a Boolean predicate. */
 fun bool_not(expr :: Expr):
@@ -115,12 +193,12 @@ fun bits_equal(left :: Expr, right :: Expr):
 /* Add two unsigned words modulo their common width. */
 fun bits_add(left :: Expr, right :: Expr):
   unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
-  Expr("bits-add", left.type, [left, right])
+  Expr("bits-add", SpecBits(left.type.width), [left, right])
 
 /* Subtract modulo the common unsigned word width, without implicitly sizing constants. */
 fun bits_sub(left :: Expr, right :: Expr):
   unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
-  Expr("bits-sub", left.type, [left, right])
+  Expr("bits-sub", SpecBits(left.type.width), [left, right])
 
 /* Compare unsigned words at their declared common width. */
 fun bits_ule(left :: Expr, right :: Expr):
@@ -142,6 +220,56 @@ fun scalar_equal(left :: Expr, right :: Expr):
 fun bits_slice(word :: Expr, offset :: Nat, width :: PosInt):
   unless word.type is_a SpecBits && offset + width <= word.type.width | error("slice outside packed word")
   Expr("bits-slice", SpecBits(width), [word], offset)
+
+/* Extract a logical lane or record field without discarding a nested packed layout. */
+fun packed_member(value :: Expr, sort :: SpecBool || SpecBits, offset :: Nat):
+  if sort is_a SpecBool
+  | bits_equal(bits_slice(value, offset, 1), literal(SpecBits(1), 1))
+  | Expr("bits-slice", sort, [value], offset)
+
+/* Lower dynamic reads to ordinary muxes; partial reads additionally carry a demand-time obligation. */
+fun vector_read(vec :: Expr, layout :: SpecVec, addr :: Nat || Expr, fallback :: maybe(Expr)):
+  def lane_t = layout.element_type
+  /* Preserve the layout and packed offset of each logical lane. */
+  fun cell(i :: Nat): packed_member(vec, lane_t, i * (layout.width div layout.length))
+  cond
+  | addr is_a Nat:
+      unless addr < layout.length | error("constant index outside vector")
+      cell(addr)
+  | ~else:
+      def t = addr.type
+      unless t is_a SpecBits && !(t is_a SpecVec || t is_a SpecRecord)
+      | error("vector selector must be Bits")
+      def width = if layout.length == 1 | 1 | bits.length(layout.length - 1)
+      unless (if fallback | t.width >= width | t.width == width)
+      | error("vector selector width mismatch")
+      def mutable result = fallback || literal(lane_t, if lane_t is_a SpecBool | #false | 0)
+      for (i in 0..layout.length):
+        result := choose_if(bits_equal(addr, literal(t, i)), cell(i), result)
+      if fallback || layout.length == (1 << width)
+      | result
+      | guard_sample(bits_ule(addr, literal(t, layout.length - 1)), result, "vector index out of range")
+
+/* Distinguish a projected subrecord from a slice explicitly reinterpreted by the author. */
+class ProjectedRecord():
+  extends Expr
+
+/* Restore a declared layout after explicitly unpacking an equal-width piece of ghost state. */
+fun record_view(word :: Expr, layout :: SpecRecord):
+  unless same_type(word.type, layout) | error("record view width mismatch")
+  Expr(word.op, layout, word.args, word.datum)
+
+/* Lower a checked field path to one packed slice; Boolean members remain logical predicates. */
+fun record_field(word :: Expr, name :: String):
+  def layout = word.type
+  unless layout is_a SpecRecord | error("field selection on a word without a record layout: " ++ name)
+  unless layout.fields.has_key(name) | error("unknown record field: " ++ name)
+  let [lo, sort] = layout.fields[name]
+  def base = if word is_a ProjectedRecord | word.args[0] | word
+  def offset = if word is_a ProjectedRecord | word.datum + lo | lo
+  cond
+  | sort is_a SpecRecord: ProjectedRecord("bits-slice", sort, [base], offset)
+  | ~else: packed_member(base, sort, offset)
 
 /* Reject scalar operands before building a sequence operation. */
 fun sequence_type(seq :: Expr) :: SpecSeq:
@@ -180,7 +308,7 @@ fun seq_concat(left :: Expr, right :: Expr):
   def a = sequence_type(left)
   def b = sequence_type(right)
   unless same_type(a.element, b.element) | error("sequence element type mismatch")
-  Expr("sequence-concat", SpecSeq(a.element, a.capacity + b.capacity), [left, right])
+  Expr("sequence-concat", SpecSeq(common_layout(a.element, b.element), a.capacity + b.capacity), [left, right])
 
 /* Expand a bounded search into oldest-first, short-circuit tests of live slots.
    Build the user's predicate once, then specialize it to each slot projection. */

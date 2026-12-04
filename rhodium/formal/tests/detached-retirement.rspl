@@ -1,0 +1,16 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+import lib("examples/formal/ordered-retirement.rspl") open
+export detached_retirement
+
+fun detached_retirement(w):
+  def ins = {"reset": Bool, "retire.ready": Bool, "complete_a": Bool, "complete_gen_a": Bool, "result_a": Bits(w),
+             "complete_b": Bool, "complete_gen_b": Bool, "result_b": Bits(w)}
+  def outs = {"retire.valid": Bool, "retire.bits": Bool, "retire_result": Bits(w),
+              "grant_a": Bool, "grant_b": Bool, "issue_gen": Bool}
+  fun sample(p):
+    ordered_events(port_ref(p, reset), port_ref(p, retire), port_ref(p, retire_result),
+                   port_ref(p, grant_a), port_ref(p, grant_b), port_ref(p, issue_gen),
+                   port_ref(p, complete_a), port_ref(p, complete_gen_a), port_ref(p, result_a),
+                   port_ref(p, complete_b), port_ref(p, complete_gen_b), port_ref(p, result_b))
+  ordered_retirement(sampler_from_signature(SampledPorts(ins, outs), sample), w)

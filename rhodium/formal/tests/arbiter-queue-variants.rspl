@@ -5,7 +5,6 @@ import lib("examples/formal/arbiter-queue.rhdl") as rtl
 import lib("examples/formal/arbiter.rspl") as arb
 import lib("examples/formal/shift-queue.rspl").ShiftQueue
 import lib("rspecl/contracts/fifo.rspl").fifo_monitor
-import lib("rhodium/formal/spec.rhm").Observed
 import "arbiter-queue-binding.rhm".crossed_sampler
 import "arbiter-binding.rhm".grant_events
 
@@ -14,13 +13,15 @@ fun count_only(inputs :: Map):
   fun sample_pins(read, output):
     def payload_sort = port_ref(inputs, ingress[0].bits)
     def fire = sample_pin(read, egress.ready, Bool) && sample_pin(output, egress.valid, Bool)
-    grant_events(read, output) ++ {"sent": Observed(sample_pin(output, egress.bits, payload_sort), fire)}
+    events:
+      include grant_events(read, output)
+      event sent = sample_pin(output, egress.bits, payload_sort) when fire
   monitor:
-    sample sample_pins
+    sample sample_pins as ev
     publish []
-    batch ga = present(grant[0])
-    batch gb = present(grant[1])
-    batch send = present(sent)
+    let ga = ev.grant[0].present
+    let gb = ev.grant[1].present
+    let send = ev.sent.present
     guarantee "count" = select(ga || gb, send, !send)
 
 def count_producer = extend_leaf_transactions(arb.Arbiter, count_only)
