@@ -618,7 +618,7 @@ static void fp_family(unsigned sew) {
     d.pstate.pvtype=sew*8; d.pstate.pvl=lanes; d.pmasked=1;
     d.pinstruction=(8u<<20)|(16u<<15)|(24u<<7);
     auto rhs=encode(3);
-    d.pfloating_uscalar=rhs | (size==8 ? 0 : (~UINT64_C(0)<<(size*8)));
+    d.pstride_uor_ufpr=rhs | (size==8 ? 0 : (~UINT64_C(0)<<(size*8)));
     c.pcompute_ufamily=FpArithmetic;
     c.pfloating_upoint=c.pfp_uservice=1;
     const bool unary=unit==8 || unit==10 || unit==11;

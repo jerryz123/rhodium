@@ -82,7 +82,7 @@ bundle MemoryEvent(slots :: Pow2Int):
    translation window. Only the former proves strided or bounded-index issue. */
 fun memory_route(xlen :: XLen, vlen :: VectorLength, d :: VectorDescriptor(xlen), certified :: Bool) :~ MemoryRoute:
   def c = d.control
-  def stride = (c.memory_addressing === VectorMemoryAddressing.Strided) & d.stride.any() & !d.zero_stride_load() & !d.state.vstart.any() & !c.memory_nf.any() & is_aligned_log2(d.stride, c.memory_data_eew)
+  def stride = (c.memory_addressing === VectorMemoryAddressing.Strided) & d.stride_or_fpr.any() & !d.zero_stride_load() & !d.state.vstart.any() & !c.memory_nf.any() & is_aligned_log2(d.stride_or_fpr, c.memory_data_eew)
   def supported = (c.memory_addressing === VectorMemoryAddressing.UnitStride) ||| (d.precertified & (stride ||| vector_bounded_index(xlen, c, d.instruction, d.state)))
   def aligned = is_aligned_log2(d.scalar, vector_data_width(c, d.state.sew()))
   priority_mux(~default: MemoryRoute.Checked):

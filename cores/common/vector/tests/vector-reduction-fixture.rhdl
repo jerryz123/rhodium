@@ -54,8 +54,7 @@ sync_circuit VectorReductionFixture(xlen :: XLen, vlen :: VectorLength):
 
         control: decode.control
         scalar: scalar
-        floating_scalar: Bits(xlen.width)(0)
-        stride: Bits(xlen.width)(0)
+        stride_or_fpr: Bits(xlen.width)(0)
         masked: !instruction[25].into(Bool)
         rounding_mode: RoundingMode.NearEven
         pointer_masking:

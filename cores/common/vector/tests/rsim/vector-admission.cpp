@@ -13,8 +13,7 @@ Descriptor descriptor(unsigned kind) {
   const unsigned encoding = kind == 1 ? 0x02000007 : kind == 2 ? 0x02000027 : kind == 3 ? 0x02001057 : 0x02000057;
   value.pinstruction = encoding | (id % 32) << 7;
   value.pscalar = 0x90000000 + id * 4096;
-  value.pfloating_uscalar = id * 17;
-  value.pstride = id * 8;
+  value.pstride_uor_ufpr = kind == 3 ? id * 17 : id * 8;
   value.pstate.pvl = 1 + id % (kind == 3 ? 4 : 8);
   value.pstate.pvtype = kind == 3 ? 16 : (id % 2) * 8;
   value.pstate.pvstart = id % 2;
@@ -38,8 +37,7 @@ Descriptor descriptor(unsigned kind) {
 
 void check_descriptor(const Descriptor &got, const Descriptor &expected) {
   CHECK(got.ppc == expected.ppc && got.pinstruction == expected.pinstruction);
-  CHECK(got.pscalar == expected.pscalar && got.pstride == expected.pstride);
-  CHECK(got.pfloating_uscalar == expected.pfloating_uscalar);
+  CHECK(got.pscalar == expected.pscalar && got.pstride_uor_ufpr == expected.pstride_uor_ufpr);
   CHECK(got.pstate.pvl == expected.pstate.pvl && got.pstate.pvtype == expected.pstate.pvtype);
   CHECK(got.pstate.pvstart == expected.pstate.pvstart && got.pstate.pvxrm == expected.pstate.pvxrm);
   CHECK(got.pstate.pvxsat == expected.pstate.pvxsat && got.pmasked == expected.pmasked);

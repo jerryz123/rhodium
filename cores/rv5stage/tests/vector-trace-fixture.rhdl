@@ -52,8 +52,7 @@ sync_circuit RV5StageVectorTrace(slots :: Pow2Int):
 
         control: decode.control.vector
         scalar: Bits(64)(0)
-        floating_scalar: Bits(64)(0)
-        stride: Bits(64)(0)
+        stride_or_fpr: Bits(64)(0)
         masked: !instruction[25].into(Bool)
         rounding_mode: RoundingMode.NearEven
         pointer_masking:

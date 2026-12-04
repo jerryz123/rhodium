@@ -1077,8 +1077,7 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
          state: wb_vector_context.state
          control: wb_vector_context.control
          scalar: wb_vector_context.scalar
-         floating_scalar: wb_fp.snapshot_read_data[0..width]
-         stride: wb_vector_context.stride
+         stride_or_fpr: mux(wb_vector_context.control.memory, wb_vector_context.stride, wb_fp.snapshot_read_data[0..width])
          masked: !wb_input.bits.raw_instruction[25].into(Bool)
          rounding_mode: wb_csrs.frm.into(RoundingMode)
          pointer_masking: wb_vector_context.pointer_masking

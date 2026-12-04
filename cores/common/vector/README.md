@@ -71,6 +71,9 @@ Captured [`VectorDescriptor(xlen)`](bundles.rhdl) values expose
 `.zero_stride_load()`, `.slide_distance()`, `.scalar_index()`, and
 `.beat_limit(vlen)`. These queries use the captured instruction and state;
 VLEN remains explicit because it is not part of the descriptor's type.
+A descriptor's `scalar` holds the integer operand or memory base. Its
+`stride_or_fpr` holds the full XLEN byte stride for strided memory or the
+unmodified FPR bits for a floating scalar operand, including NaN-boxing bits.
 [`VectorPackedLayout(xlen, vlen)`](packed-bundles.rhdl) exposes `.direct_row(mask)`
 to recognize complete lane-aligned rows. These are combinational queries and
 do not grant admission or completion permission.

@@ -17,7 +17,7 @@ struct Macro {
     auto &d = request_in.pbits.pdescriptor;
     d.ppc = base & ~Word(3);
     d.pscalar = base;
-    d.pstride = stride;
+    d.pstride_uor_ufpr = stride;
     d.pinstruction = packed ? 0 : (1u << 20); // Nonzero stride register, not the rs2=x0 splat.
     d.pcontrol.pmemory = 1;
     d.pcontrol.pmemory_uaddressing = packed ? 0 : 1; // Unit-stride or strided

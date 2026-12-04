@@ -13,10 +13,11 @@ static void step() {
   eval();
 }
 
-static void offer(unsigned insn, Word integer, Word fp, bool packed, unsigned length) {
+static void offer(unsigned insn, Word integer, Word fp, bool packed, unsigned length, Word byte_stride = 8) {
   instruction = insn;
   scalar = integer;
   fp_scalar = fp;
+  stride = byte_stride;
   packed_memory = packed;
   vl = length;
   request_valid = 1;
@@ -130,6 +131,55 @@ int main() {
     readback(16, {gpr});
     constexpr unsigned fp_word = sizeof(Word) == 8 ? 0x7fc00000u : unsigned(bad_box);
     readback(17, {fp_word});
+    while (active) step();
+
+    // An older descending store must keep its base and stride while a VF
+    // offer waits. Then stall VF issue with a younger descending store offered.
+    constexpr unsigned descending = store | (2u << 26) | (3u << 20) | (9u << 7);
+    constexpr unsigned vfadd = unmasked | (8u << 20) | (5u << 15) | (5u << 12) | (21u << 7) | 0x57;
+    constexpr Word raw_fp = sizeof(Word) == 8 ? Word(UINT64_C(0x135724683f800000)) : Word(0x7fa12345);
+    offer(descending, 0x508, 0x1234, false, 2, Word(-8));
+    accept();
+    offer(vfadd, 0xabcd, raw_fp, false, 1, 0x2222);
+    pending(0x508, false);
+    CHECK(resolution_out.pbits.pstore && std::uint32_t(resolution_out.pbits.pstore_udata) == 0x33334444);
+    decide();
+    pending(0x500, false);
+    CHECK(resolution_out.pbits.pstore && std::uint32_t(resolution_out.pbits.pstore_udata) == 0x55556666);
+    handoff();
+    fp_request_in.pready = 0;
+    issue_ready = 0;
+    offer(descending, 0x640, 0x9876, false, 2, Word(-16));
+    for (unsigned i = 0; i < 3; ++i) {
+      CHECK(!request_ready && !issued);
+      step();
+    }
+    issue_ready = 1;
+    eval();
+    accept();
+    while (!fp_request_out.pvalid) step();
+    auto fp_tag = fp_request_out.pbits.ptag;
+    for (unsigned i = 0; i < 3; ++i) {
+      CHECK(fp_request_out.pvalid && fp_request_out.pbits.ptag == fp_tag);
+      CHECK(fp_request_out.pbits.pright == raw_fp); // unboxing belongs to the FP service
+      step();
+    }
+    fp_request_in.pready = 1;
+    step();
+    fp_request_in.pready = 0;
+    fp_result_in.pbits.ptag = fp_tag;
+    fp_result_in.pbits.pvalue = ~Word(0);
+    fp_result_in.pvalid = 1;
+    eval();
+    while (!fp_result_out.pready) step();
+    step();
+    fp_result_in.pvalid = 0;
+    pending(0x640, false);
+    CHECK(resolution_out.pbits.pstore && std::uint32_t(resolution_out.pbits.pstore_udata) == 0x33334444);
+    decide();
+    pending(0x630, false);
+    CHECK(resolution_out.pbits.pstore && std::uint32_t(resolution_out.pbits.pstore_udata) == 0x55556666);
+    decide();
     while (active) step();
 
     // A two-field store uses prepared v16/v17 data, not the direct-store bypass.

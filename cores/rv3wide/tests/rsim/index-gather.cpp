@@ -660,7 +660,7 @@ void strided_restart(std::uint64_t base) {
   start_in={}; check_in={}; memory_in={}; write_in={};
   auto& d=start_in.pbits.pchecked.pdescriptor;
   d.pstate.pvstart=2; d.pstate.pvl=4; d.pstate.pvtype=8;
-  d.pscalar=base; d.pstride=-16;
+  d.pscalar=base; d.pstride_uor_ufpr=-16;
   d.pcontrol.pmemory=1; d.pcontrol.pmemory_uaddressing=1;
   d.pcontrol.pmemory_unf=2; d.pcontrol.pmemory_udata_ueew=1;
   d.pinstruction=(2u<<29)|(2u<<26)|(1u<<25)|(1u<<20)|(5u<<12)|(8u<<7)|7u;
@@ -707,7 +707,7 @@ void strided_restart(std::uint64_t base) {
       CHECK(held==(fields.empty()?0u:5u) && bool(fault_out.pvalid)==bool(denied) && !truncate_out.pvalid);
       if(denied) CHECK(fault_out.pbits.pcause==5 && fault_address==denied && restart==bad_element);
     }
-    window_edge(); start_in.pvalid=0; d.pscalar=0; d.pstride=64;
+    window_edge(); start_in.pvalid=0; d.pscalar=0; d.pstride_uor_ufpr=64;
     if(done) { bare=0; return; }
   }
   throw std::runtime_error("strided restart did not finish");

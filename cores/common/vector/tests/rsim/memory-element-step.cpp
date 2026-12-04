@@ -23,7 +23,7 @@ void check_access(Addressing addressing, unsigned nf, unsigned eew, Word stride,
   auto &d = request_in.pbits.pdescriptor;
   d.ppc = 0x24;
   d.pscalar = base;
-  d.pstride = stride;
+  d.pstride_uor_ufpr = stride;
   d.pstate.pvstart = start;
   d.pstate.pvl = 6;
   d.pstate.pvtype = eew << 3;

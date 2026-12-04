@@ -56,6 +56,10 @@ omit the first pair's even register or the last pair's odd register. Interior
 pairs always claim both. Owner age, progressive row release, and exact
 outstanding writes still decide whether a particular read must wait.
 
+The issue descriptor keeps the integer base or scalar separate from a single
+`stride_or_fpr` word. Memory takes the stride, including its sign; FP scalar
+instructions take raw FPR bits without unboxing. Superscalar selects at EX
+before the group MEM register; RV5Stage selects at WB when its FPR read arrives.
 At admission the sequencer consumes the original memory base and captures one
 `operand_word`: the stride for memory, raw FPR bits for FP scalar operands,
 otherwise the GPR operand. The scheduled VRF read carries one word in the same
@@ -520,6 +524,8 @@ five-field load to `v27`–`v31` blocks a read of `v31` but leaves `v26` availab
 The `vector-operand-handoff-rv32` and `vector-operand-handoff-rv64` fixtures
 hold a successor across memory backpressure, accept it on tail authorization,
 and read back the packed load, strided load, integer move, and FP move results.
+They alternate descending stores and `vfadd.vf` under sequencing and FP
+backpressure, checking both store addresses and the untouched scalar FPR bits.
 They also stall a two-field packed store with its successor offered, check both
 stored fields, and read back the scalar move accepted on the store's tail.
 For the shared EX word, these fixtures follow mask logic with `vfmacc.vv`

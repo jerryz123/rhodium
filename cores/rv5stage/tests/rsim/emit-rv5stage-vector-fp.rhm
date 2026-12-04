@@ -23,7 +23,7 @@ def target = rtl_pipeline_target(rsim_target, [port_observer_pass([
   ]],
   ["RV5StageVectorPipeline", "test_vector_fp_overlap", [
     ["service_out", "fp_pending"], ["request_in", "valid"], ["request_out", "ready"],
-    ["request_in", "bits", "pc"], ["request_in", "bits", "floating_scalar"]
+    ["request_in", "bits", "pc"], ["request_in", "bits", "stride_or_fpr"]
   ]]
 ])])
 def fault_target = rtl_pipeline_target(rsim_target, [port_observer_pass([

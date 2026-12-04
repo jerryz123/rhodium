@@ -75,7 +75,7 @@ fun direct_memory_command(xlen :: XLen, vlen :: VectorLength, d :: VectorDescrip
     masked: d.masked
     seed: Bool(#false)
     address: mux(elementwise, d.scalar, first)
-    stride: d.stride
+    stride: d.stride_or_fpr
     displacement: d.scalar[0..index_width(vector_dlen(vlen) div 8)]
     first: mux(elementwise, d.certificate.range.first[0..VectorPageOffsetBits], first[0..VectorPageOffsetBits])
     last: mux(elementwise, d.certificate.range.last[0..VectorPageOffsetBits], last[0..VectorPageOffsetBits])
@@ -105,7 +105,7 @@ fun checked_memory_command(xlen :: XLen, vlen :: VectorLength, d :: VectorDescri
     masked: Bool(#false)
     seed: d.zero_stride_load()
     address: address
-    stride: d.stride
+    stride: d.stride_or_fpr
     displacement: address[0..index_width(vector_dlen(vlen) div 8)]
     first: address[0..VectorPageOffsetBits]
     last: last[0..VectorPageOffsetBits]

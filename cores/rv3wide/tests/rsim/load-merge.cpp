@@ -170,7 +170,7 @@ static void strided_peer(bool store,int stride,bool masked) {
   auto& peer=store ? launch_0_in : launch_1_in;
   auto& d=first.pbits.pdescriptor;
   d.pcontrol.pmemory_uaddressing=1; d.pcontrol.pstore=store; d.pcontrol.pmemory_udata_ueew=1;
-  d.pstate.pvtype=8; d.pstate.pvl=count; d.pstride=stride; d.pscalar=base;
+  d.pstate.pvtype=8; d.pstate.pvl=count; d.pstride_uor_ufpr=stride; d.pscalar=base;
   d.pinstruction=(8u<<7)|(1u<<20); d.pmasked=masked;
   d.pprecertified=1; d.pcertificate.pppn=ppn;
   // Match the fast proof's power-of-two envelope, not the exact stride.

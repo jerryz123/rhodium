@@ -100,8 +100,7 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
 
         control: control.updated(~memory: Bool(#true), ~store: store, ~memory_data_eew: eew, ~memory_nf: nf, ~memory_mode: mode)
         scalar: base[0..xlen.width]
-        floating_scalar: Bits(xlen.width)(0)
-        stride: Bits(xlen.width)(0)
+        stride_or_fpr: Bits(xlen.width)(0)
         masked: masked
         rounding_mode: RoundingMode.NearEven
         pointer_masking:

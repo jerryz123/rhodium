@@ -155,8 +155,8 @@ bundle VectorDescriptor(xlen :: XLen):
   state: RiscvVectorState(xlen)
   control: VectorControl()
   scalar: Bits(xlen.width)
-  floating_scalar: Bits(xlen.width)
-  stride: Bits(xlen.width)
+  // Memory uses the signed byte stride; .vf uses unmodified FPR bits, including NaN boxing.
+  stride_or_fpr: Bits(xlen.width)
   masked: Bool
   rounding_mode: RoundingMode
   pointer_masking: PointerMaskControl()
@@ -164,9 +164,8 @@ bundle VectorDescriptor(xlen :: XLen):
   /* Keeps only the word that later beats consume; the original base seeds the
      two memory frontiers at admission and is not a sequenced operand. */
   method for_sequencing(descriptor) :: VectorSequenceDescriptor(xlen):
-    def operand = priority_mux(~default: descriptor.scalar):
-      descriptor.control.memory: descriptor.stride
-      descriptor.control.floating_point & (descriptor.control.operand === VectorOperandMode.FloatingScalar): descriptor.floating_scalar
+    def fp_operand = descriptor.control.floating_point & (descriptor.control.operand === VectorOperandMode.FloatingScalar)
+    def operand = mux(descriptor.control.memory ||| fp_operand, descriptor.stride_or_fpr, descriptor.scalar)
 
     VectorSequenceDescriptor(xlen):
       pc: descriptor.pc
@@ -211,8 +210,8 @@ bundle VectorDescriptor(xlen :: XLen):
   method unboxed_scalar(d) :: Bits(xlen.width):
     def cases = for List (n in 1..(vector_format_count(xlen)-1)):
       def format = if n == 1 | FloatFormat.F16 | FloatFormat.F32
-      [n, riscv_unbox(format, xlen.width, d.floating_scalar).as_bits().zext(xlen.width)]
-    mux_lookup(d.state.sew(), ~default: d.floating_scalar, cases)
+      [n, riscv_unbox(format, xlen.width, d.stride_or_fpr).as_bits().zext(xlen.width)]
+    mux_lookup(d.state.sew(), ~default: d.stride_or_fpr, cases)
 
   /* Resolve one lane's scalar data before replication. GPRs sign-extend from
      XLEN; FP lane bits zero-extend after unboxing. Raw FP-service operands

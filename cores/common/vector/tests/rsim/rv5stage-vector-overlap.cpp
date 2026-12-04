@@ -1181,6 +1181,7 @@ void stimulus() {
 
 int main() {
   return run_test([] {
+    stride = 8;
     cycle_limit = 1000000;
     try {
       stimulus();

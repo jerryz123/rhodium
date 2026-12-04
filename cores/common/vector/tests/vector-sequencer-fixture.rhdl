@@ -80,8 +80,7 @@ sync_circuit VectorSequencerFixture(xlen :: XLen, vlen :: VectorLength, vector_e
 
         control: decode.control
         scalar: scalar
-        floating_scalar: floating_scalar
-        stride: Bits(xlen.width)(0)
+        stride_or_fpr: mux(decode.control.memory, Bits(xlen.width)(0), floating_scalar)
         masked: !instruction[25].into(Bool)
         rounding_mode: RoundingMode.NearEven
         pointer_masking:

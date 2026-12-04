@@ -39,7 +39,7 @@ static void exercise(Kind kind, unsigned sew, unsigned distance, bool masked, un
   const std::uint64_t scalar=UINT64_C(0xf135c907ba42de13);
   const std::uint64_t low_mask=UINT64_MAX >> (64-size*8);
   if(one) d.pscalar=floating ? ~scalar : scalar;
-  d.pfloating_uscalar=bad_box ? scalar & low_mask : scalar | ~low_mask;
+  d.pstride_uor_ufpr=bad_box ? scalar & low_mask : scalar | ~low_mask;
   auto &c=d.pcontrol;
   c.pcompute_ufamily=floating ? FpData : IntegerData;
   c.pinteger=!floating; c.pfloating_upoint=floating; c.pvps=PermuteVps;
@@ -120,7 +120,7 @@ static void splat_to_fp_insert(bool boxed) {
   auto& d=start_in.pbits.pchecked.pdescriptor;
   d.pinstruction=(30u<<15)|(8u<<7); // vmv.v.i v8, -2
   d.pstate.pvtype=1u<<3; d.pstate.pvl=bytes/2;
-  d.pscalar=0x1357; d.pfloating_uscalar=0x2468;
+  d.pscalar=0x1357; d.pstride_uor_ufpr=0x2468;
   d.pcontrol.pinteger=1; d.pcontrol.poperand=2; // Immediate, Signed5
   d.pcontrol.pinteger_urow.palu.presult_uselect=5; // Select
   start_in.pbits.powner=3; start_in.pvalid=1;
@@ -128,7 +128,7 @@ static void splat_to_fp_insert(bool boxed) {
   d={}; d.pinstruction=(4u<<15)|(20u<<7); // vfmv.s.f v20, f4
   d.pstate.pvtype=1u<<3; d.pstate.pvl=bytes/2;
   d.pscalar=0x9876;
-  d.pfloating_uscalar=boxed ? UINT64_C(0xffffffffffff4211) : 0x4211;
+  d.pstride_uor_ufpr=boxed ? UINT64_C(0xffffffffffff4211) : 0x4211;
   d.pcontrol.pcompute_ufamily=FpData;
   d.pcontrol.pfloating_upoint=1; d.pcontrol.poperand=3; // FloatingScalar
   d.pcontrol.psequence=4; d.pcontrol.pinteger_urow.palu.presult_uselect=5;

@@ -139,8 +139,7 @@ sync_circuit SuperscalarVectorFixture(~xlen: xlen :: XLen = XLen.X64, ~vlen: vle
 
     control: decode.control
     scalar: scalar
-    floating_scalar: fp_source
-    stride: stride
+    stride_or_fpr: mux(decode.control.memory, stride, fp_source)
     masked: !instruction[25].into(Bool)
     rounding_mode: frm
     pointer_masking: literal(PointerMaskControl(), 0)

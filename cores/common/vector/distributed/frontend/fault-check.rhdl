@@ -87,7 +87,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def segmented = nf.any()
   def last_field = field === nf
   def stepped = strided ||| (segmented & !indexed)
-  def step_bytes = mux(strided, d.stride, (nf.zext(xlen.width) + Word(1)) << data_eew)
+  def step_bytes = mux(strided, d.stride_or_fpr, (nf.zext(xlen.width) + Word(1)) << data_eew)
   def last = next === d.beat_limit(vlen).zext(xlen.width)
   def byte_offset = element[0..index_width(vlen+1)] << eew
   def lane_bits = index_width(dlen div 8)

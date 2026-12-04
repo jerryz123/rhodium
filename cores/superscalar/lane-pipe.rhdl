@@ -33,7 +33,7 @@ bundle SuperscalarLaneVector(xlen :: XLen):
   rounding_mode: RoundingMode
   pointer_masking: PointerMaskControl()
 
-  /* Supplies the reconstructed instruction PC to vector dispatch and fault reporting. */
+  /* Forms the EX descriptor with the reconstructed PC and the selected stride or raw FPR word. */
   method with_pc(vector, pc :: Bits(xlen.width)) :: VectorDescriptor(xlen):
     VectorDescriptor(xlen):
       pc: pc
@@ -43,8 +43,7 @@ bundle SuperscalarLaneVector(xlen :: XLen):
       state: vector.state
       control: vector.control
       scalar: vector.scalar
-      floating_scalar: vector.floating_scalar
-      stride: vector.stride
+      stride_or_fpr: mux(vector.control.memory, vector.stride, vector.floating_scalar)
       masked: vector.masked
       rounding_mode: vector.rounding_mode
       pointer_masking: vector.pointer_masking

@@ -85,8 +85,7 @@ sync_circuit RV5StageVectorAdmission():
 
     control: decode.control.vector
     scalar: scalar
-    floating_scalar: Bits(64)(0)
-    stride: Bits(64)(8)
+    stride_or_fpr: mux(decode.control.vector.memory, Bits(64)(8), Bits(64)(0))
     masked: !instruction[25].into(Bool)
     rounding_mode: RoundingMode.NearEven
     pointer_masking:
