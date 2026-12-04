@@ -21,6 +21,7 @@ void attempt(std::uint64_t address, std::uint8_t cached, std::uint8_t replay,
   CHECK(core_out.presponse.pvalid &&
         core_out.presponse.pbits.preplay == replay);
   CHECK(core_out.presponse.pbits.paccess_ufault == access_fault);
+  CHECK(core_out.pcandidate_ureplay == replay && core_out.pcandidate_ufault == access_fault);
   if (!replay)
     CHECK(core_out.presponse.pbits.pdata == fetch_word(word));
   tick();
@@ -88,12 +89,14 @@ void stimulus() {
       settle();
       CHECK(bool(core_out.presponse.pvalid) == !flush);
       CHECK(core_out.presponse.pbits.preplay && !core_out.presponse.pbits.paccess_ufault);
+      CHECK(core_out.pcandidate_ufault && !core_out.pcandidate_ureplay);
       CHECK(core_out.presponse.pbits.pdata == 4100 && !uncached_out.prequest.pvalid);
     }
     cache_in.pdemand_upresent = 0;
     settle();
     CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.preplay &&
           !core_out.presponse.pbits.paccess_ufault && core_out.presponse.pbits.pdata == 0);
+    CHECK(!core_out.pcandidate_ufault && core_out.pcandidate_ureplay);
     core_in.pinvalidate_uall = 0;
     cache_in.presponse.pbits.paccess_ufault = 0;
     core_in.pflush = 0;

@@ -15,7 +15,9 @@ std::uint64_t physical(std::uint64_t pc) {
 }
 
 void settle() {
-  memory_in = {{std::uint8_t(response_valid), {response_data, 0, std::uint8_t(response_replay)}}};
+  memory_in.presponse = {std::uint8_t(response_valid), {response_data, 0, std::uint8_t(response_replay)}};
+  memory_in.pcandidate_ufault = false;
+  memory_in.pcandidate_ureplay = response_replay;
   for (unsigned pass = 0; pass < 2; ++pass) {
     eval();
     const auto pc = translation_out.prequest.pbits;

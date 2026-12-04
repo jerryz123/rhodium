@@ -131,7 +131,8 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
   ras_resolution |> ras.resolve
   assembler.discover |> btb.discover
   assembler.speculate |> ras.speculate
-  assembler.ras_head_valid <== ras.head_valid & !restore
+  // The assembler's clear/pause vetoes every transfer on a restore edge.
+  assembler.ras_head_valid <== ras.head_valid
   assembler.ras_head <== ras.head
   assembler.pause <== predictor_restore.valid
   def use_ras_target = btb.prediction.ras_action.is_one_of(RasAction.Pop, RasAction.PopPush) & ras.head_valid & !restore
@@ -156,10 +157,10 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
   def result :: SuperscalarFetchAttempt(xlen, hypervisor) = s2.egress.bits
   def s2_pc = result.cursor.address()
   def s2_prediction = result.branch_prediction()
-  // S2 owns a physical result unless translation already classified this
-  // attempt. Preview it without waiting for architectural response validity.
-  def result_fault = result.fault.valid ||| memory.response.bits.access_fault
-  def replay = s2.egress.valid & !result.fault.valid & (result.replay ||| memory.response.bits.replay)
+  // Invalidation always discards this stream. Scan the raw S2 classification
+  // in parallel; command vetoes delivery, repair, and predictor updates.
+  def result_fault = result.fault.valid ||| memory.candidate_fault
+  def replay = s2.egress.valid & !result.fault.valid & (result.replay ||| memory.candidate_replay)
   def fault = s2.egress.valid & !replay & result_fault
   def stop = replay ||| fault
   def kill_younger = command ||| repair ||| stop
@@ -358,7 +359,7 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
      Assembly owns parcels, expansion, and continuation-page faults;
      no cache result waits for instruction issue. */
 
-  def outcome = s2.egress |> filter_valid(_attempt => !command & !replay) |> trace_valid_event("frontend/s2.outcome", ~fields: attempt):
+  def outcome = s2.egress |> filter_valid(_attempt => !replay) |> trace_valid_event("frontend/s2.outcome", ~when: !command, ~fields: attempt):
     pc: s2_pc
     fault: result_fault
     direction_corrected: direction_repair
@@ -378,7 +379,7 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
                 s2_pc, memory.response.bits.data, fetch_fault,
                 offered_prediction.valid, offered_prediction.address(), offered_prediction.destination(), offered_prediction.compressed, offered_prediction.ras_action,
                 mux(Bool(profile.bht), direction.directions, literal(Vec(4, TournamentPrediction(10)), 0)),
-                mux(Bool(profile.bht), direction.prefix_direction, literal(TournamentPrediction(10), 0)), outcome.valid)
+                mux(Bool(profile.bht), direction.prefix_direction, literal(TournamentPrediction(10), 0)), outcome.valid & !command)
   ) |> to_decoupled() |> assembler.blocks
 
   when (s2.egress.valid & !result.fault.valid & !result.replay & !command):

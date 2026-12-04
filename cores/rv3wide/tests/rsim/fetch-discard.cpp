@@ -120,20 +120,26 @@ static void unfenced_jump() {
   CHECK(!pte_out.prequest.pvalid && s1_live && s1_address == old_pc - 16);
 }
 
-static void fence_collision(bool stall_restart) {
+static void fence_collision(bool stall_restart, bool fault_on_edge) {
   prime_itlb();
   issue_at(old_pc - 4, 0x0000100f); // fence.i restarts at the very same S2 PC
   tick_model(); // the fence invalidates in WB, one stage after a MEM redirect
   start_old_fetch();
   cache_word = jump_block;
   array_lookup_in.pready = !stall_restart;
-  eval();
-  CHECK(instruction_invalidate_out.pvalid && redirect_out.pvalid && redirect_out.pbits.ptarget == old_pc);
-  CHECK(s2_physical && !physical_replay && s1_live && s1_address == old_pc + 8 && s1_miss);
-  CHECK(s1_discard && !fetch_packet && !pte_out.prequest.pvalid);
-  CHECK(array_lookup_out.pvalid && array_lookup_out.pbits == old_pc);
+  // The same bytes can preview a JAL or a fault. Neither may escape the
+  // fence, including when its restart cannot transfer on this edge.
+  for (bool fault : {!fault_on_edge, fault_on_edge}) {
+    physical_fault = fault;
+    eval();
+    CHECK(instruction_invalidate_out.pvalid && redirect_out.pvalid && redirect_out.pbits.ptarget == old_pc);
+    CHECK(s2_physical && !physical_replay && s1_live && s1_address == old_pc + 8 && s1_miss);
+    CHECK(s1_discard && !fetch_packet && !pte_out.prequest.pvalid);
+    CHECK(array_lookup_out.pvalid && array_lookup_out.pbits == old_pc);
+  }
   tick_model();
 
+  physical_fault = false;
   cache_word = nops; // replacement code, no jump to discover or execute
   array_lookup_in.pready = 1;
   eval();
@@ -158,6 +164,7 @@ int main() {
       for (bool stall : {false, true})
         for (bool retry : {true, false}) collision(invalid, stall, retry);
     unfenced_jump();
-    for (bool stall : {false, true}) fence_collision(stall);
+    for (bool stall : {false, true})
+      for (bool fault : {false, true}) fence_collision(stall, fault);
   });
 }

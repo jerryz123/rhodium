@@ -18,9 +18,10 @@ void drive() {
   translation_in = {translation_out.prequest.pbits, {0, 0, 0, {}}, 0};
   if (scenario == 18)
     translation_in.paddress = 0x100; // A high guest-Bare PC can translate to low PA.
-  memory_in = {{std::uint8_t(response_valid),
-                {response_data, std::uint8_t(response_error),
-                 std::uint8_t(response_replay)}}};
+  memory_in.presponse = {std::uint8_t(response_valid),
+                         {response_data, std::uint8_t(response_error), std::uint8_t(response_replay)}};
+  memory_in.pcandidate_ufault = response_error;
+  memory_in.pcandidate_ureplay = response_replay;
 }
 std::uint32_t jal(int offset) {
   return (field(((offset >> 20) & low_mask(1)), 1, 31) |
@@ -235,6 +236,27 @@ int main() {
     }
     restart(3, 1);
     check_repair_request();
+    // Discard the live S2 JAL as the sink becomes ready. Restart the same
+    // address without clearing the predictor: a cold entry must stay cold,
+    // and a stale entry must still predict its old target in S1.
+    for (bool warm : {false, true}) {
+      restart(warm ? 3 : 0, warm);
+      instructions_in.pready = 0;
+      until([&] { return response_valid && instructions_out.pvalid; });
+      instructions_in.pready = 1;
+      redirect_in = {1, {branch_pc, source_pc, {0, 0, 0, {}}}};
+      settle();
+      CHECK(!instructions_out.pvalid && virtual_lookup_out.pvalid &&
+            virtual_lookup_out.pbits == source_pc);
+      source_cycle = target_cycle = -1;
+      rising();
+      falling();
+      redirect_in = {};
+      settle();
+      CHECK(!packets && virtual_lookup_out.pvalid &&
+            virtual_lookup_out.pbits == (warm ? 0x700 : source_pc + 8));
+      check_repair_request();
+    }
     restart(4);
     instructions_in.pready = 0;
     inject_younger_error = 1;

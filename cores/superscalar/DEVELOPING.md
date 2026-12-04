@@ -854,6 +854,11 @@ Assembly also refreshes known return targets from the live RAS before the
 accepted packet's stack action. Treat a changed RAS target as a cursor repair,
 not stale BTB contents: retain the entry and its return hint. Straddles wait
 for complete assembly, and stalls emit neither repair nor stack action.
+Scan the live S2 candidate using the physical router's pre-invalidation status.
+A WB discard clears the assembler even if a candidate is present: no packet,
+repair, discovery, or S2 outcome event survives. Keep this veto at delivery,
+not in the parcel scan. A local replay still withholds the candidate without
+discarding older buffered instructions.
 Architectural restart/redirect, accepted assembly repair, fresh S2 direction correction, and S2 replay take
 priority over S1 prediction and the saved cursor in the S0 request mux.
 Architectural and assembly replacements may reuse storage that their clear

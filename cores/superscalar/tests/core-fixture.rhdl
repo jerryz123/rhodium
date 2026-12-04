@@ -160,7 +160,7 @@ sync_circuit CoreFixture(profile :: SuperscalarPipelineConfig = SuperscalarPipel
       interface array_lookup(Decoupled(Bits(64)), ~role: producer)
       interface pte(RiscvTranslationMemory(), ~role: requester)
       input prime: Bool
-      input physical_replay: Bool
+      input(physical_replay, physical_fault): Bool
       input cache_word: Bits(64)
       output(s1_live, s1_miss, s1_discard, s2_physical, fetch_packet): Bool
       output s1_address: Bits(64)
@@ -187,7 +187,7 @@ sync_circuit CoreFixture(profile :: SuperscalarPipelineConfig = SuperscalarPipel
       router.cache.demand_present <== physical
       router.cache.response.valid <== physical & !router.cache.flush & !router.cache.invalidate_all
       router.cache.response.bits.data <== cache_word
-      router.cache.response.bits.access_fault <== Bool(#false)
+      router.cache.response.bits.access_fault <== physical_fault
       router.cache.response.bits.replay <== physical_replay
       router.uncached.request.ready <== Bool(#false)
       router.uncached.response.valid <== Bool(#false)

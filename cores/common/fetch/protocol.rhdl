@@ -33,6 +33,9 @@ interface PhysicalInstructionLookup(address_width :: PosInt, fetch_bits :: PosIn
 
   responder -> requester:
     response: Valid(InstructionCacheResult(fetch_bits))
+    // Classify the same bytes before invalidation; neither bit grants delivery.
+    candidate_fault: Bool
+    candidate_replay: Bool
 
 /* Offers one physical read and holds its reply until consumed or detached by flush.
    Detaching a consumer never discards accepted transport response ownership. */

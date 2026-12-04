@@ -74,20 +74,24 @@ sync_circuit InstructionMemoryRouter(address_width :: PosInt, fetch_bits :: PosI
 
   // Invalidation replays a present demand; it need not change the bytes
   // feeding predecode. Only a valid, non-replayed response can deliver them.
-  def cached_current = cache.demand_present & !core.invalidate_all
   def cached_result = InstructionCacheResult(fetch_bits):
     data: mux(cache.demand_present, cache.response.bits.data, Bits(fetch_bits)(0))
-    access_fault: cached_current & cache.response.bits.access_fault
-    replay: !cached_current ||| cache.response.bits.replay
+    access_fault: cache.demand_present & cache.response.bits.access_fault
+    replay: !cache.demand_present ||| cache.response.bits.replay
 
   def uncached_result = InstructionCacheResult(fetch_bits):
     data: mux(completed_match, response.data, Bits(fetch_bits)(0))
     access_fault: completed_match & response.access_fault
     replay: !completed_match
 
-  s2.egress |> filter_valid(_request => !core.flush)
-    |> map_valid(request => mux(request.cacheable, cached_result, uncached_result))
-    |> core.response
+  def candidate :: InstructionCacheResult(fetch_bits) = mux(attempt.cacheable, cached_result, uncached_result)
+  core.candidate_fault <== candidate.access_fault
+  core.candidate_replay <== candidate.replay
+  def invalidate_cached = attempt.cacheable & core.invalidate_all
+  (s2.egress |> filter_valid(_request => !core.flush) |> map_valid(_request):
+    candidate.updated(~access_fault: candidate.access_fault & !invalidate_cached,
+                      ~replay: candidate.replay ||| invalidate_cached)
+  ) |> core.response
 
 
   /* Progress and cancellation priority.

@@ -316,7 +316,7 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
     def updates_ras = action =/= RasAction.None
     def lane_valid = prefix & complete & !(ras_used & updates_ras)
     def parcel_fault = fault.at_parcel(crosses & !first_block.fault_value().valid)
-    when (lane_valid & fault.valid):
+    when (!clear.valid & lane_valid & fault.valid):
       assert(parcel_fault.address(pc) === fault.value, "superscalar_assembly_fault_parcel")
 
     included[lane] <== lane_valid
@@ -333,7 +333,7 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
     known_predictions[lane] <== known ||| bht_branch
     entry_repairs[lane] <== known & !bht_branch & immediate_control_flow & (predicted.target =/= immediate_target)
     target_repairs[lane] <== entry_repairs[lane] ||| (known & returning & (predicted.target =/= return_target))
-    when (lane_valid & !parcel_fault.valid):
+    when (!clear.valid & lane_valid & !parcel_fault.valid):
       assert(CompactPc.fits(xlen, pc), "superscalar_instruction_success_pc_fits")
 
     fetched[lane] <== SuperscalarInstruction(xlen, hypervisor):
@@ -410,7 +410,7 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
   def released = mux(advance, exhausted, Bits(2)(0))
   def resident_release = mux(released > count, count, released)
   def remaining = count - resident_release
-  def enqueue = blocks.fire() & (released <= count)
+  def enqueue = !discard & blocks.fire() & (released <= count)
   available <== Bits(2)(3) - count + resident_release
   // A packet selects both parents only when its bytes or continuation fault use both blocks.
   describe_interface_window_storage(3, enqueue, resident_release, count, discard, [count.any(), (count > Bits(2)(1)) & uses_second], ~live: (count === Bits(2)(0)) ||| ((count === Bits(2)(1)) & uses_second))

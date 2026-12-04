@@ -14,9 +14,9 @@ std::uint16_t expected_index = 0, expected_history = 0;
 void falling_update() {}
 void drive() {
   translation_in = {translation_out.prequest.pbits, {0, 0, 0, {}}, 0};
-  memory_in = {
-      {std::uint8_t(response_valid),
-       {response_data, std::uint8_t(false), std::uint8_t(response_replay)}}};
+  memory_in.presponse = {std::uint8_t(response_valid), {response_data, 0, std::uint8_t(response_replay)}};
+  memory_in.pcandidate_ufault = false;
+  memory_in.pcandidate_ureplay = response_replay;
 }
 std::uint64_t word(std::uint64_t address) {
   if (scenario == 11 || scenario == 12)

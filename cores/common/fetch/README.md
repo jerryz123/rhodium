@@ -42,6 +42,12 @@ A simultaneous cache invalidation forces a cached demand to replay and suppresse
 its access fault, but leaves its bytes available to predecode. Consume bytes
 only on a valid, non-replayed, non-faulting response.
 
+`candidate_fault` and `candidate_replay` classify the same S2 bytes **before**
+cache invalidation. For example, an invalidated cached fault still has
+`candidate_fault` set, but its response reports replay instead. Use the
+candidate bits only for speculative computation; they do not authorize a
+transfer, predictor update, or new read.
+
 The following illustrates the retained uncached owner:
 
 ```mermaid
