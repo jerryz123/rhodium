@@ -167,6 +167,12 @@ sample, include its vote, then select one offset per level with at least
 64 votes. Ties favor smaller magnitude, then positive offsets. Clear the
 scores, not the access maps.
 
+Register each sample's three pre-insertion vote windows before counting.
+The level-one window also suppresses already-observed candidates. On a
+decision, bypass the newly selected winners to the offer for that sample;
+the following edge retains them. A following sample must not lose its vote
+or inherit scores from a completed epoch.
+
 The latest sample replaces the previous prediction base. Starting the
 following cycle, rotate through the three winners for up to 64 cycles,
 without reissuing duplicate levels or suggesting already-observed lines

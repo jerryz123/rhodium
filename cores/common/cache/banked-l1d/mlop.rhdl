@@ -55,53 +55,72 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
 
   def less_one = seen & !(Bits(64)(1) << recent[0])
   def less_three = less_one & !(Bits(64)(1) << recent[1]) & !(Bits(64)(1) << recent[2])
-  def windows = [neighborhood(seen, position), neighborhood(less_one, position), neighborhood(less_three, position)]
+  // Capture the pre-insertion windows together. Level zero also owns the
+  // observed-line veto for the new base; no later map read may replace it.
+  reg windows(Vec(3, Bits(17)))
+  when (port.train.valid):
+    windows <== vec([neighborhood(seen, position), neighborhood(less_one, position), neighborhood(less_three, position)])
+
   reg epoch(~init: Bits(8)(0))
   reg cold(~init: Bool(#true))
-  reg scores(~init: literal(Vec(3, Vec(16, Bits(8))), 0))
-  def none = Bits(5)(8)
-  reg winners(~init: vec([none, none, none]))
   def cold_decision = cold & (epoch === Bits(8)(31))
   def epoch_end = epoch.all()
   when (port.train.valid):
     epoch <== epoch + Bits(8)(1)
     when cold_decision: cold <== Bool(#false)
+
+
+  /* Count the registered vote. On a decision the offer uses the new
+     winners immediately; the following edge retains them and, at an epoch
+     boundary, clears scores before the next registered vote is counted. */
+
+  reg voting(~init: Bool(#false))
+  reg cold_vote(~init: Bool(#false))
+  reg last_vote(~init: Bool(#false))
+  voting <== port.train.valid
+  cold_vote <== port.train.valid & cold_decision
+  last_vote <== port.train.valid & epoch_end
+  def deciding = cold_vote ||| last_vote
+  reg scores(~init: literal(Vec(3, Vec(16, Bits(8))), 0))
+  def none = Bits(5)(8)
+  reg winners(~init: vec([none, none, none]))
+  wire effective: Vec(3, Bits(5))
   for (level in 0..3):
     def candidates = for List (i in 0..16):
       def magnitude = 1 + (i div 2)
       def delta = if i mod 2 == 0 | magnitude | -magnitude
       def votes = scores[level][i] +& windows[level][8 - delta].as_bits().zext(8)
-      when (port.train.valid):
-        scores[level][i] <== mux(epoch_end, Bits(8)(0), votes[0..8])
+      when voting:
+        scores[level][i] <== mux(last_vote, Bits(8)(0), votes[0..8])
       OffsetScore():
         score: votes
         code: Bits(5)(8 + delta)
     def best :: OffsetScore() = tree_reduce(candidates, best_offset)
-    when (port.train.valid & (cold_decision ||| epoch_end)):
-      def threshold = mux(cold_decision, Bits(9)(24), Bits(9)(64))
-      winners[level] <== mux(best.score >= threshold, best.code, none)
+    def threshold = mux(cold_vote, Bits(9)(24), Bits(9)(64))
+    def decision = mux(best.score >= threshold, best.code, none)
+    effective[level] <== mux(deciding, decision, winners[level])
+    when deciding:
+      winners[level] <== decision
 
 
   /* Newest sample owns the offer window. Rotate near-to-far for 64 cycles;
      presenting a line neither consumes it nor marks it as fetched. */
 
   reg base(Bits(line_bits))
-  reg observed(Bits(17))
   reg level_index(~init: Bits(2)(0))
   reg remaining(~init: Bits(7)(0))
   when (port.train.valid):
     base <== sample
-    observed <== windows[0]
     remaining <== Bits(7)(64)
     level_index <== Bits(2)(0)
   elsewhen (remaining.any()):
     remaining <== remaining - Bits(7)(1)
     level_index <== wrap_increment(level_index, 3)
 
-  def code = winners[level_index]
-  def duplicate = ((level_index =/= Bits(2)(0)) & (code === winners[0])) ||| ((level_index === Bits(2)(2)) & (code === winners[1]))
+  def code = effective[level_index]
+  def duplicate = ((level_index =/= Bits(2)(0)) & (code === effective[0])) ||| ((level_index === Bits(2)(2)) & (code === effective[1]))
   def target = base[0..6].zext(7) + code.zext(7) - Bits(7)(8)
-  port.candidate.valid <== remaining.any() & (code =/= none) & !duplicate & !target[6].into(Bool) & !observed.as_vec(Bool)[code]
+  port.candidate.valid <== remaining.any() & (code =/= none) & !duplicate & !target[6].into(Bool) & !windows[0].as_vec(Bool)[code]
   port.candidate.bits <== base[6..line_bits] ++ target[0..6]
 
 export MLOPPrefetcher

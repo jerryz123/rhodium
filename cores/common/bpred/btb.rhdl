@@ -263,10 +263,15 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
     def write_row = commit & plan.write_entries[i]
     def payload = mux(invalidate_all.valid ||| write_row, write_payload, old)
     def invalidate_match = invalidate_fits & invalidate_pages[old.pc_page] & (old.pc_low === invalidate.bits[0..match_bits])
+    // Resolve each writer's install-versus-page-eviction priority before
+    // the late port grant. A targeted invalidate owns even a nonmatching row.
+    def trained_valid = mux(train.write_entries[i], train.entry.valid, old.valid & !train.clear_entries[i])
+    def discovered_valid = discovery.write_entries[i] ||| (old.valid & !discovery.clear_entries[i])
     def next_valid = priority_mux(~default: old.valid):
-      invalidate_all.valid ||| (invalidate.valid & invalidate_match): Bool(#false)
-      write_row: plan.entry.valid
-      commit & plan.clear_entries[i]: Bool(#false)
+      invalidate_all.valid: Bool(#false)
+      invalidate.valid: old.valid & !invalidate_match
+      update.valid: trained_valid
+      discover.valid & d.valid: discovered_valid
 
     entries[i] <== payload.updated(~valid: next_valid)
 

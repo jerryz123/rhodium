@@ -103,6 +103,16 @@ int main() {
       CHECK(d.step(votes) == (votes == 24 ? Offer(25) : Offer{}));
       CHECK(!d.step()); // The second lookahead has fewer than 24 votes.
     }
+    // Reset on the edge after a cold or full-epoch decision. The forwarded
+    // winner was already visible, but neither it nor its final vote may
+    // leak into the following sparse stream.
+    for (unsigned boundary : {32u, 256u}) {
+      d.clear();
+      for (unsigned i = 0; i < boundary; ++i) d.step(i % 32 + 64 * (i / 32));
+      CHECK(d.ref.winners[0] == 1);
+      d.clear();
+      for (unsigned i = 0; i < 32; ++i) CHECK(!d.step(i * 64 + 12));
+    }
     // At 256, +1 needs its 24 cold votes as well as 40 later votes to qualify.
     // At 288, a strong reverse stream must not trigger another cold decision.
     d.clear();
