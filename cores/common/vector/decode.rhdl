@@ -1382,12 +1382,12 @@ def VectorMultiplyDivideCases = VectorDivideCases ++ VectorMultiplyCases
 def VectorControlCases = VectorConfigurationCases ++ VectorIntegerCases ++ VectorSlideCases ++ VectorGatherCases ++ VectorCompressCases ++ VectorMoveMergeCases ++ VectorWholeRegisterMoveCases ++ VectorMaskLogicCases ++ VectorElementMoveCases ++ VectorMaskScanCases ++ VectorIntegerReductionCases ++ VectorMemoryCases ++ VectorFloatingPointCases ++ VectorFloatingPointMoveCases ++ VectorMultiplyDivideCases
 
 /* Resolves vset AVL/vtype sources and the x0 maximum/keep-VL conventions. */
-fun vector_configuration_request(xlen :: XLen, mode :: VectorConfigMode, instruction :: Bits(32), scalar1 :: Bits(xlen.width), scalar2 :: Bits(xlen.width)) :~ RiscvVectorConfigRequest(xlen):
+fun vector_configuration_request(xlen :: XLen, mode :: VectorConfigMode, instruction :: Bits(32), scalar1 :: Bits(xlen.width), register_type :: RiscvVtypeOperand()) :~ RiscvVectorConfigRequest(xlen):
   def immediate_avl = mode === VectorConfigMode.AllImmediate
   def source_zero = !instruction_field(vs1, instruction).any()
   def destination_zero = !instruction_field(vd, instruction).any()
   RiscvVectorConfigRequest(xlen):
-    vtype: mux(mode === VectorConfigMode.VtypeRegister, scalar2, mux(immediate_avl, instruction_field(vtype10, instruction).zext(xlen.width), instruction_field(vtype11, instruction).zext(xlen.width)))
+    vtype: mux(mode === VectorConfigMode.VtypeRegister, register_type, mux(immediate_avl, vtype_operand(instruction_field(vtype10, instruction)), vtype_operand(instruction_field(vtype11, instruction))))
     avl: mux(immediate_avl, instruction_field(avl5, instruction).zext(xlen.width), scalar1)
     maximum: !immediate_avl & source_zero & !destination_zero
     keep_vl: !immediate_avl & source_zero & destination_zero

@@ -908,9 +908,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
           priority_mux(older_configs, ~default: ex_prior_vector_state)
 
-    def ex_vector_config = vector_configuration_request(xlen, ex.control.vector.configure, ex.fetched.instruction, ex.operands.rs1, ex.operands.rs2)
+    def ex_vector_config = vector_configuration_request(xlen, ex.control.vector.configure, ex.fetched.instruction, ex.operands.rs1, vtype_operand(ex.operands.rs2))
     def ex_configuration = vector_configure(xlen, profile.vector_length, ex_vector_config, ex_vector_base_state.vtype, ex_vector_base_state.vl[0..index_width(profile.vector_length + 1)], ~elen: vector_elen)
-    def ex_configured_state = ex_vector_base_state.updated(~vl: ex_configuration.vl.zext(xlen.width), ~vtype: ex_configuration.vtype, ~vstart: Bits(xlen.width)(0))
+    def ex_configured_state = ex_vector_base_state.updated(~vl: ex_configuration.vl.zext(xlen.width), ~vtype: ex_configuration.vtype.word(xlen), ~vstart: Bits(xlen.width)(0))
     def ex_vector_state = mux(ex_is_vector_config, ex_configured_state, ex_vector_base_state)
     ex_config_states[lane] <== ex_configured_state
     inst ex_vector_legality(VectorOperationLegality(xlen, profile.vector_length, if vector_enabled | profile.vector | VectorProfile.Zve32x, profile.vector_extensions))
@@ -1305,7 +1305,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     wb_service_right <== mem_service_owner.mux(mem_right_words, ~default: Bits(xlen.width)(0))
 
   /* A register-vtype configuration can retire beside the scalar service. The
-     CSR command gets its own rs2; immediate configurations read the instruction. */
+     CSR command retains only rs2's settings and reserved-bit summary. */
   def wb_register_vtype = if vector_enabled
   | block:
       def claims = for List (result in mem_results):
@@ -1313,12 +1313,12 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
         result.valid & forwards_config(token) & (token.vector.configure === VectorConfigMode.VtypeRegister)
 
       def owner = vec(claims).into(MaybeOneHot(issue_width))
-      reg vtype(Bits(xlen.width))
+      reg vtype(RiscvVtypeOperand())
       when (owner.valid):
-        vtype <== owner.mux(mem_right_words, ~default: Bits(xlen.width)(0))
+        vtype <== vtype_operand(owner.mux(mem_right_words, ~default: Bits(xlen.width)(0)))
 
       vtype
-  | Bits(xlen.width)(0)
+  | literal(RiscvVtypeOperand(), 0)
 
   def mem_vector_claims :: List.of(Bool) = for List (result in mem_results):
     def token :: SuperscalarResult(xlen, hypervisor) = result.bits

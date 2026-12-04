@@ -36,12 +36,16 @@ sync_circuit RiscvVectorCsrs(xlen :: XLen, profile :: VectorProfile, vlen :: Vec
   output configuration_vl: Bits(xlen.width)
 
   reg vl(~init: Bits(index_width(vlen + 1))(0))
-  reg vtype(~init: Bits(xlen.width)(1 << (xlen.width - 1)))
+  def reset_vtype = RiscvCommittedVtype():
+    vill: Bool(#true)
+    settings: Bits(8)(0)
+
+  reg vtype(~init: reset_vtype)
   reg vstart(~init: Bits(index_width(vlen))(0))
   reg vxrm(~init: Bits(2)(0))
   reg vxsat(~init: Bool(#false))
   reg vs(~init: Bits(2)(0))
-  def next_config = vector_configure(xlen, vlen, candidate, vtype, vl, ~elen: vector_profile_elen(profile))
+  def next_config = vector_configure(xlen, vlen, candidate, vtype.word(xlen), vl, ~elen: vector_profile_elen(profile))
   configuration_illegal <== next_config.illegal
   configuration_vl <== next_config.vl.zext(xlen.width)
   def configuration_write = configure.valid & !next_config.illegal
@@ -78,7 +82,7 @@ sync_circuit RiscvVectorCsrs(xlen :: XLen, profile :: VectorProfile, vlen :: Vec
 
   state <== RiscvVectorState(xlen):
     vl: vl.zext(xlen.width)
-    vtype: vtype
+    vtype: vtype.word(xlen)
     vstart: vstart.zext(xlen.width)
     vxrm: vxrm
     vxsat: vxsat

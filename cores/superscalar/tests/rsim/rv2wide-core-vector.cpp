@@ -392,7 +392,7 @@ void step() {
       const auto raw = words[request.paddress & ~(std::uint64_t(bytes) - 1)];
       const unsigned width = 8u << request.pwidth;
       auto value = (raw >> (8 * (request.paddress % bytes))) & low_mask(width);
-      if (!request.punsigned) value = sign_extend(value, width);
+      if (!request.punsigned && (value & (UINT64_C(1) << (width - 1)))) value |= ~low_mask(width);
       responses.push_back({value, cycle + response_delay, request.pcontext});
     }
     for (const auto *port : {&memory_stage_0_out, &memory_stage_1_out})
@@ -559,6 +559,14 @@ void vector_type_readback() {
     send(addi(10, 0, policy_type));
     send(set_from_x10);
     CHECK(gprs[5] == avl);
+    send(read_type);
+    send(read_vl);
+    CHECK(gprs[7] == policy_type && gprs[8] == avl);
+    // The same malformed rs2 must trap in keep-VL mode without installing vill or VL=0.
+    constexpr auto keep_from_x10 = 0x80007057u | (10 << 20); // vsetvl x0,x0,x10
+    stream({addi(10, 0, 1), (bit << 20) | (10 << 15) | (1 << 12) | (10 << 7) | 0x13,
+            addi(10, 10, policy_type), keep_from_x10}, true);
+    CHECK(last_cause == 2 && last_tval == keep_from_x10);
     send(read_type);
     send(read_vl);
     CHECK(gprs[7] == policy_type && gprs[8] == avl);

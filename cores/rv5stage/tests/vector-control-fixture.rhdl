@@ -117,7 +117,7 @@ sync_circuit RV5StageVectorControlFixture(vlen :: VectorLength):
     action: decoder.control.system.action
     csr_address: instruction[20..32]
     csr_source: mux(decoder.control.system.immediate, instruction[15..20].zext(xlen.width), scalar1)
-    vector_config: vector_configuration_request(xlen, decoder.control.vector.configure, instruction, scalar1, scalar2)
+    vector_config: vector_configuration_request(xlen, decoder.control.vector.configure, instruction, scalar1, vtype_operand(scalar2))
     exception_valid: exception_valid ||| !decoder.valid ||| decoder.control.vector.integer
     exception_cause: ExceptionCause.IllegalInstruction
     exception_value: instruction.zext(xlen.width)

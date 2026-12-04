@@ -1200,11 +1200,11 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
         mem_config: mem_input.bits.vector_context.state
         wb_config: wb_input.bits.vector_context.state
 
-      ex_vector_config <== vector_configuration_request(xlen, ex_input.bits.vector_control.configure, ex_input.bits.instruction, ex_forwarded_rs1, ex_forwarded_rs2)
+      ex_vector_config <== vector_configuration_request(xlen, ex_input.bits.vector_control.configure, ex_input.bits.instruction, ex_forwarded_rs1, vtype_operand(ex_forwarded_rs2))
       ex_vector_configuration <== vector_configure(xlen, vector_length, ex_vector_config, base.vtype, base.vl[0..index_width(vector_length + 1)], ~elen: vector_elen)
       def configured = RiscvVectorState(xlen):
         vl: ex_vector_configuration.vl.zext(width)
-        vtype: ex_vector_configuration.vtype
+        vtype: ex_vector_configuration.vtype.word(xlen)
         vstart: zero
         vxrm: base.vxrm
         vxsat: base.vxsat
@@ -1342,7 +1342,7 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
     | RV5StageVectorLaunchContext(xlen):
         pointer_masking: ex_input.bits.pointer_masking
         control: ex_input.bits.vector_control
-        state: ex_vector_snapshot
+        state: ex_vector_snapshot.forwarding_snapshot()
         scalar: ex_vector_resolved_rs1
         stride: ex_vector_resolved_rs2
     | literal(RV5StageVectorLaunchContext(xlen), 0)

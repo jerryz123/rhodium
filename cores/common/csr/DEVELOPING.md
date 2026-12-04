@@ -26,6 +26,11 @@ owns reusable state implementation, not a core's pipeline policy.
 - `file.rhdl` owns state, CSR dispatch, trap/return transitions, interrupt
   selection, FP state, counters, and passive cosim observations.
 - `vector.rhdl` owns retained vector configuration, sticky saturation, and VS.
+  Keep pending `vset*` operands distinct from committed `vtype`: pending
+  operands summarize every reserved upper bit, while committed state stores
+  `vill` and the normalized low byte. CSR readback and forwarded snapshots
+  reconstruct the XLEN word with constant reserved bits. A rejected keep-VL
+  transition updates neither `vl` nor `vtype`.
   The bank selects `RiscvVectorCsrs` or `DisabledRiscvVectorCsrs` at instantiation;
   disabled profiles use stateless outputs rather than a conditional bank body.
 

@@ -15,16 +15,36 @@ bundle RiscvVectorType(xlen :: XLen, vlen :: VectorLength):
   lmul: Bits(3)
   vlmax: Bits(index_width(vlen + 1))
 
+/* Unvalidated vset operand. A set bit anywhere above vma makes even an otherwise legal low byte invalid. */
+bundle RiscvVtypeOperand():
+  reserved: Bool
+  settings: Bits(8)
+
+/* Captures either an immediate field or the entire rs2 word before the original bits leave the pipeline. */
+fun vtype_operand(value :: Bits) :~ RiscvVtypeOperand():
+  RiscvVtypeOperand():
+    reserved: value[8..value.type.packed_width()].any()
+    settings: value[0..8]
+
+/* Normalized architectural state. Illegal configurations have vill set and all settings cleared. */
+bundle RiscvCommittedVtype():
+  vill: Bool
+  settings: Bits(8)
+
+  /* Reconstructs an XLEN CSR word for public reads, traces, and forwarding; reserved bits are constant. */
+  method word(state, xlen :: XLen) :: Bits(xlen.width):
+    state.vill.as_bits() ++ state.settings.zext(xlen.width - 1)
+
 /* Carries proposed vtype and AVL with explicit maximum-VL and preserve-VL request modes. */
 bundle RiscvVectorConfigRequest(xlen :: XLen):
-  vtype: Bits(xlen.width)
+  vtype: RiscvVtypeOperand()
   avl: Bits(xlen.width)
   maximum: Bool
   keep_vl: Bool
 
 /* Carries the next vtype/VL and the illegal preserve-VL transition flag. */
 bundle RiscvVectorConfiguration(xlen :: XLen, vlen :: VectorLength):
-  vtype: Bits(xlen.width)
+  vtype: RiscvCommittedVtype()
   vl: Bits(index_width(vlen + 1))
   illegal: Bool
 
@@ -39,35 +59,57 @@ bundle RiscvVectorState(xlen :: XLen):
   /* Encoded width of a supported element in the captured vtype CSR. */
   method sew(state) :: Bits(2): state.vtype[3..5]
 
+  /* Reasserts the committed encoding when a pipeline recirculates a snapshot.
+     This is not a conversion for unvalidated vset operands. */
+  method forwarding_snapshot(state) :: RiscvVectorState(xlen):
+    def committed = RiscvCommittedVtype():
+      vill: state.vtype[xlen.width - 1].into(Bool)
+      settings: state.vtype[0..8]
+
+    state.updated(~vtype: committed.word(xlen))
+
 /* Decodes legal profile-selected SEW/LMUL combinations, normalizing illegal vtype to vill and zero VLMAX. */
 fun vector_type(xlen :: XLen, vlen :: VectorLength, value :: Bits(xlen.width), ~elen: elen :: VectorSEW = VectorSEW.E64) :~ RiscvVectorType(xlen, vlen):
+  def values(normalized :: RiscvCommittedVtype(), maximum) = decode_vtype_operand(vlen, vtype_operand(value), elen)
+  RiscvVectorType(xlen, vlen):
+    value: normalized.word(xlen)
+    vill: normalized.vill
+    sew: value[3..5]
+    lmul: value[0..3]
+    vlmax: maximum
+
+/* Validates the compact request without losing reserved bits from register or immediate forms. */
+fun decode_vtype_operand(vlen :: VectorLength, operand :: RiscvVtypeOperand(), elen :: VectorSEW):
   def count_width = index_width(vlen + 1)
   def cases = for List (encoding in 0..64):
     def config = vector_vtype_config(vlen, encoding, ~elen: elen)
     [encoding, Bits(count_width)(if config | config.vlmax | 0)]
 
+  def value = operand.settings
   def maximum = mux_lookup(value[0..6], ~default: Bits(count_width)(0), cases)
-  def illegal = value[8..xlen.width].any() ||| !maximum.any()
-  RiscvVectorType(xlen, vlen):
-    value: mux(illegal, Bits(xlen.width)(1 << (xlen.width - 1)), value)
+  def illegal = operand.reserved ||| !maximum.any()
+  def normalized = RiscvCommittedVtype():
     vill: illegal
-    sew: value[3..5]
-    lmul: value[0..3]
-    vlmax: mux(illegal, Bits(count_width)(0), maximum)
+    settings: mux(illegal, Bits(8)(0), value)
+
+  values(normalized, mux(illegal, Bits(count_width)(0), maximum))
 
 /* Selects deterministic min(AVL,VLMAX) or requested maximum/preserved VL and diagnoses incompatible preserve-VL transitions. */
 fun vector_configure(xlen :: XLen, vlen :: VectorLength, request :: RiscvVectorConfigRequest(xlen), old_type :: Bits(xlen.width), old_vl :: Bits(index_width(vlen + 1)), ~elen: elen :: VectorSEW = VectorSEW.E64) :~ RiscvVectorConfiguration(xlen, vlen):
   def previous = vector_type(xlen, vlen, old_type, ~elen: elen)
-  def next_type = vector_type(xlen, vlen, request.vtype, ~elen: elen)
-  def maximum = next_type.vlmax.zext(xlen.width)
+  def values(next_type :: RiscvCommittedVtype(), next_maximum :: Bits(index_width(vlen + 1))) = decode_vtype_operand(vlen, request.vtype, elen)
+  def maximum = next_maximum.zext(xlen.width)
   def avl = mux(request.keep_vl, old_vl.zext(xlen.width), request.avl)
   def selected = mux(request.maximum ||| (avl > maximum), maximum, avl)
   RiscvVectorConfiguration(xlen, vlen):
-    vtype: next_type.value
+    vtype: next_type
     vl: mux(next_type.vill, Bits(index_width(vlen + 1))(0), selected[0..index_width(vlen + 1)])
-    illegal: request.keep_vl & (previous.vill ||| next_type.vill ||| (previous.vlmax =/= next_type.vlmax))
+    illegal: request.keep_vl & (previous.vill ||| next_type.vill ||| (previous.vlmax =/= next_maximum))
 
 export:
+  RiscvVtypeOperand
+  RiscvCommittedVtype
+  vtype_operand
   RiscvVectorType
   RiscvVectorConfigRequest
   RiscvVectorConfiguration
