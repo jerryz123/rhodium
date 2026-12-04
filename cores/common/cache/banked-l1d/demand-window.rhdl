@@ -13,7 +13,7 @@ import:
   lib("flow/main.rhdl") open
 
 def DemandEntries = 24
-def WriteEntries = 8
+def WriteEntries = 16
 def DemandIndex = Bits(index_width(DemandEntries))
 def WriteIndex = Bits(index_width(WriteEntries))
 

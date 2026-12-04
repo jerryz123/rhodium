@@ -40,7 +40,7 @@ offered address and do not promise a hit or override the request handshake.
 RV3Wide's eight miss slots share that window. A distinct miss that finds
 all slots occupied waits in the window, not
 in the SRAM lookup path. It rechecks the tags once a slot becomes available.
-Stores, store-conditionals and AMOs also reserve one of eight write-operand
+Stores, store-conditionals and AMOs also reserve one of sixteen write-operand
 slots. Loads need no operand slot, so a full write pool alone does not block
 a load. Neither limit changes the one-request-per-cycle demand port.
 

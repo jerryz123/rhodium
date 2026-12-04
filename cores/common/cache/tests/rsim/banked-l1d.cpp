@@ -4,6 +4,7 @@
 #include "../../../../../rheg/runtime/rheg.h"
 
 constexpr unsigned replay_slots = 24;
+constexpr unsigned write_slots = 16;
 
 std::vector<std::uint64_t> samples(unsigned site, const char* field) {
   std::vector<std::uint64_t> values;
@@ -448,7 +449,8 @@ void check_demand_window(const Line &a, Line b) {
   request(base, load, {}, 0xffff, true, 0);
   const auto txn = accept_request(base, 2);
   request(base + 16, load, {}, 0xffff, true, 1);
-  for (unsigned i = 0; i < 8; ++i) {
+  constexpr unsigned first_load_tag = 2 + write_slots;
+  for (unsigned i = 0; i < write_slots; ++i) {
     Row value{};
     const auto row = i % 4, lane = i / 4;
     b[row].words[lane] = value.words[lane] = 0xa5000000u + i;
@@ -461,20 +463,20 @@ void check_demand_window(const Line &a, Line b) {
     eval(); CHECK(!core_out.prequest.pready);
     req.pvalid = virtual_lookup_in.pvalid = 0;
   };
-  constexpr unsigned remaining = replay_slots - 1 - 8; // One waiter, eight stores.
+  constexpr unsigned remaining = replay_slots - 1 - write_slots; // Exclude the load waiter.
   check_full(store);
   eval(); CHECK(!cached_load_blocked && cached_store_blocked);
   for (unsigned i = 0; i < remaining; ++i)
-    request(dst + 16*(i%4), load, {}, 0xffff, true, 10+i);
+    request(dst + 16*(i%4), load, {}, 0xffff, true, first_load_tag+i);
   check_full(load);
   eval(); CHECK(cached_load_blocked && cached_store_blocked);
   for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 1, a[i]);
   response(a[0], 0); response(a[1], 1);
-  for (unsigned i = 0; i < 8; ++i) response({}, 2+i);
+  for (unsigned i = 0; i < write_slots; ++i) response({}, 2+i);
   // Refill released physical slots while older loads still occupy the ring.
   request(dst, load, {}, 0xffff, true, 0x40);
   request(dst+16, load, {}, 0xffff, true, 0x41);
-  for (unsigned i = 0; i < remaining; ++i) response(b[i%4], 10+i);
+  for (unsigned i = 0; i < remaining; ++i) response(b[i%4], first_load_tag+i);
   response(b[0], 0x40); response(b[1], 0x41);
   until([] { return core_out.pdrained; });
   request(dst, store, a[0], 0xffff, true, 17); response({}, 17);
