@@ -45,7 +45,9 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   reg busy(~init: Bool(#false))
   reg captured(~init: Bool(#false))
   reg dest(ExecuteDestination(Owner))
-  reg a(Bits(dlen))
+  // Each element holds the aligned left operand until issue, then its reply
+  // replaces the same halfwords. Narrowing and mask packing happen at writeback.
+  reg row_data(Vec(chunks, Bits(16)))
   reg b(Bits(dlen))
   reg c(Bits(dlen))
   reg enables(Bits(dlen))
@@ -61,7 +63,6 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   reg right_format(FloatPrecision)
   reg narrowed(Bool)
   reg high_half(Bool)
-  reg values_out(Vec(chunks, Bits(16)))
   reg accrued(Bits(5))
   reg flags_valid(Bool)
   available <== !busy
@@ -84,7 +85,7 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   request.bits <== FpExecutionRequest(xlen, profile, Owner):
     tag: dest.owner
     control: control
-    left: operand(a, left_format)
+    left: operand(row_data.as_bits(), left_format)
     right: operand(b, right_format)
     third: operand(c, element_format)
     left_precision: left_format
@@ -94,11 +95,11 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
     rounding_mode: rm
   response.ready <== captured & in_flight
   write.valid <== captured & !remaining.any()
-  def data = values_out.as_bits()
+  def data = row_data.as_bits()
   def formatted:
     if xlen == XLen.X64
     | block:
-        def comparisons = vec(for List (i in 0..(dlen div 64)): values_out[4*i][0]).as_bits()
+        def comparisons = vec(for List (i in 0..(dlen div 64)): row_data[4*i][0]).as_bits()
         mux(packed_destination, comparisons.zext(dlen) << base, mux(narrowed, fp_narrow_row(data, 64, high_half), data))
     | data
   write.bits <== VectorRegisterWrite(dlen, vlen):
@@ -124,7 +125,6 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
         mux(small, lanes, row)
     | row
   when capture:
-    a <== align_source(left, small_left)
     iterative <== wait_for_reply
     b <== align_source(right, small_right)
     c <== third
@@ -145,6 +145,8 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   when capture: unsent <== live
   elsewhen (request.fire()): unsent <== unsent ^ send.as_bits()
   when capture:
+    def initial = align_source(left, small_left).as_vec(Bits(16))
+    for (i in 0..chunks): row_data[i] <== initial[i]
     remaining <== live
     flags_valid <== Bool(#false)
     accrued <== Bits(5)(0)
@@ -159,7 +161,7 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
         [n, reply.as_bits()[first].into(Bool), response.bits.value[16*offset..16*(offset+1)]]
       def pick = element_format.as_bits()
       def hit = mux_lookup(pick, ~default: slices[0][1], slices.map(fun (s): [s[0],s[1]]))
-      when hit: values_out[i] <== mux_lookup(pick, ~default: slices[0][2], slices.map(fun (s): [s[0],s[2]]))
+      when hit: row_data[i] <== mux_lookup(pick, ~default: slices[0][2], slices.map(fun (s): [s[0],s[2]]))
     when (response.bits.exception_flags_valid):
       flags_valid <== Bool(#true)
       accrued <== accrued ||| response.bits.exception_flags

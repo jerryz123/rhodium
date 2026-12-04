@@ -944,18 +944,19 @@ static void iterative_fp_row(unsigned sew, bool empty, bool sqrt) {
   c.pfp.pexecution.punit=4; launch_in.pbits.pcontext=2; launch_in.pvalid=1;
   read_in.pready=1; fixed_write_credit=reserve_in.pready=read_credit=shared_write_in.pready=0;
   tick_model(); launch_in.pvalid=0;
+  const unsigned predicate=empty?0:(sqrt?0xfb:0xff);
   unsigned live=0;
-  for(unsigned i=d.pstate.pvstart;i<d.pstate.pvl;++i) if(!empty && i!=2) live|=1u<<i;
-  const unsigned predicate=empty?0:0xfb;
+  for(unsigned i=d.pstate.pvstart;i<d.pstate.pvl;++i) live|=predicate & (1u<<i);
   std::memcpy(&operands_in.pbits.ppredicate,&predicate,sizeof(predicate));
   for(unsigned i=0;i<lanes;++i) {
     std::uint64_t v=100+i;
     std::memcpy(reinterpret_cast<char*>(&operands_in.pbits.pdata[0])+size*i,&v,size);
   }
   unsigned unsent=live, replies=0, due=0, lane=0, issued=0, reads=0, held_cycles=0, bits=0;
+  unsigned request_resume=0, post_reply_stalls=0;
   bool returning=false, done=false;
   for(unsigned t=0;t<78 && !done;++t) {
-    operands_in.pvalid=returning; fp_request_in.pready=t%4==0;
+    operands_in.pvalid=returning; fp_request_in.pready=!due && t>=request_resume && t%4==0;
     fp_result_in.pvalid=t==due && due; fp_result_in.pbits.ptag=2;
     fp_result_in.pbits.pvalue=0x3120+lane; fp_result_in.pbits.pexception_uflags_uvalid=1;
     fp_result_in.pbits.pexception_uflags=1u<<(lane%5); shared_write_in.pready=t>=68;
@@ -969,9 +970,13 @@ static void iterative_fp_row(unsigned sew, bool empty, bool sqrt) {
       CHECK(r.ptag==2 && r.pcontrol.pexecution.punit==4 && r.pleft_uprecision==sew-1);
       CHECK(r.pcontrol.pexecution.pdivide_uoperation==unsigned(sqrt));
       CHECK(r.pleft==Transport(box|(100+lane)));
+      if(t<request_resume) ++post_reply_stalls;
       if(fp_request_in.pready) { unsent&=unsent-1; due=t+3+lane%3; }
     }
-    if(fp_result_in.pvalid) { CHECK(fp_result_out.pready); due=0; ++replies; bits|=1u<<(lane%5); }
+    if(fp_result_in.pvalid) {
+      CHECK(fp_result_out.pready && !fp_request_out.pvalid);
+      due=0; ++replies; bits|=1u<<(lane%5); request_resume=t+3;
+    }
     CHECK(bool(issued_out.pvalid)==returning);
     if(returning) { CHECK(issued_out.pbits==2); ++issued; }
     if(shared_write_out.pvalid) {
@@ -990,6 +995,7 @@ static void iterative_fp_row(unsigned sew, bool empty, bool sqrt) {
     tick_model();
   }
   CHECK(done && reads==1 && issued==1 && held_cycles>2 && replies==unsigned(__builtin_popcount(live)));
+  if(replies>1) CHECK(post_reply_stalls==2*(replies-1));
   eval(); CHECK(!chain_out.pfp_upending.pvalid);
 }
 
@@ -1155,10 +1161,10 @@ static void scan_completion_contest(bool divide, bool port_ready) {
   eval(); CHECK(!finished_out.pvalid && !shared_write_out.pvalid);
 }
 
-// VFADD and widening VFWADD use the same pipelined FP64 row. On its last
-// read hand VXSeq to a divide; the divide cannot change the older issue cadence.
+// VFADD and VFWADD share the FP64 row. Check consecutive requests and a
+// lane-zero reply while lane one's (possibly widened) operands are stalled.
 template<class Request, class Reply>
-static void pipelined_double_row(const Request &request, Reply &reply, bool widen) {
+static void pipelined_double_row(const Request &request, Reply &reply, bool widen, bool early) {
   reset=1; launch_in={}; operands_in={}; reply={}; chain_in={}; tick_model(); reset=0;
   auto &d=launch_in.pbits.pdescriptor; auto &c=d.pcontrol;
   c.pwidth_ushape=widen?Widen:Same; c.pcompute_ufamily=FpArithmetic; c.pfloating_upoint=c.pfp_uservice=1;
@@ -1180,19 +1186,24 @@ static void pipelined_double_row(const Request &request, Reply &reply, bool wide
     std::memcpy(reinterpret_cast<char*>(&operands_in.pbits.pdata[1])+i*size,&b,size);
   }
   tick_model(); operands_in.pvalid=0;
-  for(unsigned t=0;t<5;++t) {
-    fp_request_in.pready=t>=3;
-    unsigned i=t==4;
+  const std::uint64_t results[]={UINT64_C(0xc0123456789abcde),UINT64_C(0x401fedcba9876543)};
+  const unsigned last_request=early?8:4;
+  reply.pbits.ptag=2; reply.pbits.pexception_uflags_uvalid=1;
+  for(unsigned t=0;t<=last_request;++t) {
+    fp_request_in.pready=t==3 || t==last_request;
+    const unsigned i=t>3;
+    reply.pvalid=early && t==5; reply.pbits.pvalue=results[0]; reply.pbits.pexception_uflags=1;
     eval(); const auto &r=request.pbits;
     CHECK(request.pvalid && r.ptag==2 && r.pcontrol.pexecution.punit==2 && !read_out.pvalid && !reserve_out.pvalid);
     const auto box=widen?UINT64_C(0xffffffff00000000):0;
     CHECK(r.pleft==(box|(lhs+i)) && r.pright==(box|(rhs+i)));
     CHECK(r.pleft_uprecision==(widen?1:2) && r.pright_uprecision==(widen?1:2) && r.pcontrol.pexecution.pdestination_uprecision==2);
+    if(reply.pvalid) CHECK(fp_result_out.pready && !fp_request_in.pready);
+    CHECK(!shared_write_out.pvalid && !fp_update_out.pvalid);
     tick_model();
   }
-  const std::uint64_t results[]={UINT64_C(0x4000000000000000),UINT64_C(0x4000000000000001)};
-  for(auto value:results) {
-    reply.pvalid=1; reply.pbits.ptag=2; reply.pbits.pvalue=value;
+  for(unsigned i=early?1:0;i<2;++i) {
+    reply.pvalid=1; reply.pbits.pvalue=results[i]; reply.pbits.pexception_uflags=i?16:1;
     eval(); CHECK(fp_result_out.pready && !request.pvalid && !shared_write_out.pvalid); tick_model();
   }
   reply.pvalid=0;
@@ -1201,6 +1212,8 @@ static void pipelined_double_row(const Request &request, Reply &reply, bool wide
     CHECK(shared_write_out.pvalid && shared_write_out.pbits.paddress==32 && !read_out.pvalid && !reserve_out.pvalid);
     CHECK(chain_out.pfp_upending.pvalid && chain_out.pfp_upending.pbits.powner==2 && chain_out.pfp_upending.pbits.prow==32);
     CHECK(!std::memcmp(&shared_write_out.pbits.pdata,results,sizeof(results)));
+    for(unsigned i=0;i<bytes;++i) CHECK(reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pmask)[i]==0xff);
+    CHECK(bool(fp_update_out.pvalid)==(t==4) && (!fp_update_out.pvalid || fp_update_out.pbits==17));
     CHECK(bool(finished_out.pvalid)==(t==4) && (!finished_out.pvalid || finished_out.pbits==2));
     tick_model();
   }
@@ -1260,7 +1273,8 @@ static void held_mask_fragment() {
 int main() {
   return run_test([] {
     if constexpr(bytes==16) held_mask_fragment();
-    if constexpr(bytes==16) for(bool widen:{false,true}) pipelined_double_row(fp_request_out,fp_result_in,widen);
+    if constexpr(bytes==16) for(bool widen:{false,true}) for(bool early:{false,true})
+      pipelined_double_row(fp_request_out,fp_result_in,widen,early);
     scan_completion_contest(false,false);
     for(bool ready:{false,true}) scan_completion_contest(true,ready);
     shared_tail_credit(false); shared_tail_credit(true);
