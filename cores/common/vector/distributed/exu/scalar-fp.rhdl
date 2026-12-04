@@ -15,6 +15,7 @@ import:
   lib("riscv/isa/vector.rhm").VectorLength
   lib("hardfloat/main.rhdl").RoundingMode
   lib("rhodium/std/bits.rhdl").Pow2Int
+  lib("rhodium/std/bits.rhdl").expand_mask
   lib("flow/main.rhdl") open
 
 /* A bit in each bitmap identifies the first halfword of an active element.
@@ -28,7 +29,7 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   def profile = fp_transport_profile(xlen)
   interface allocate(Valid(ExecuteDestination(Owner)), ~role: consumer)
   input(capture, wait_for_reply): Bool
-  input(left, right, third, mask): Bits(dlen)
+  input(left, right, third): Bits(dlen)
   input live: Bits(chunks)
   input precision: FloatPrecision
   input offset: Bits(index_width(dlen))
@@ -50,7 +51,7 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   reg row_data(Vec(chunks, Bits(16)))
   reg b(Bits(dlen))
   reg c(Bits(dlen))
-  reg enables(Bits(dlen))
+  reg write_lanes(Bits(chunks))
   reg base(Bits(index_width(dlen)))
   reg packed_destination(Bool)
   reg iterative(Bool)
@@ -95,17 +96,23 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
     rounding_mode: rm
   response.ready <== captured & in_flight
   write.valid <== captured & !remaining.any()
-  def data = row_data.as_bits()
-  def formatted:
+  /* Project data and enables from execution lanes into the same VRF fragment.
+     A false compare still enables its destination bit; a masked lane does not. */
+  fun format_write(data :: Bits(dlen)) :~ Bits(dlen):
     if xlen == XLen.X64
     | block:
-        def comparisons = vec(for List (i in 0..(dlen div 64)): row_data[4*i][0]).as_bits()
+        def comparisons = vec(for List (i in 0..(dlen div 64)): data[64*i]).as_bits()
         mux(packed_destination, comparisons.zext(dlen) << base, mux(narrowed, fp_narrow_row(data, 64, high_half), data))
     | data
+  def mask_cases = for List (n in 1..(if width == 64 | 3 | 2)):
+    def stride = 1 << n
+    def lanes = vec(for List (i in 0..(chunks div stride)): write_lanes[stride*i]).as_bits()
+    [n, expand_mask(lanes, 16*stride)]
+  def lane_mask = mux_lookup(element_format.as_bits(), ~default: expand_mask(write_lanes, 16), mask_cases)
   write.bits <== VectorRegisterWrite(dlen, vlen):
     address: dest.row
-    data: formatted
-    mask: enables
+    data: format_write(row_data.as_bits())
+    mask: format_write(lane_mask)
   flags.valid <== write.fire() & flags_valid
   flags.bits <== accrued
   when (allocate.valid):
@@ -135,7 +142,7 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
     right_format <== mux(small_right, FloatPrecision.Single, precision)
     narrowed <== small_dest
     high_half <== upper
-    enables <== mask
+    write_lanes <== live
     base <== offset
     packed_destination <== mask_fragment
     rm <== rounding

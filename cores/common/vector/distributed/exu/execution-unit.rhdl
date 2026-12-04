@@ -241,7 +241,6 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
       shared_fp.left <== a
       shared_fp.right <== b
       shared_fp.third <== third
-      shared_fp.mask <== mask
       shared_fp.mask_fragment <== control.mask_fragment
       def step = control.widths.step
       def enabled = for List (n in 1..(if xlen == XLen.X64 | 4 | 3)):
@@ -315,22 +314,21 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
       fp_free <== Bool(#true)
       fp_flags <== Bits(5)(0)
       fp_flags_valid <== Bool(#false)
+  /* Integer service and product masks always select whole bytes. */
+  fun byte_enables(bit_mask :: Bits(dlen)) :~ Bits(row_bytes):
+    vec(for List (i in 0..row_bytes): bit_mask[8*i]).as_bits()
   // Both routes use one operand store; only a product consumes the MAC factor permutation.
   def dividing = control.route === RowUnit.SharedDivide
   (operands |> filter_valid(_r => !fold_return & (return_policy === RowWriteback.IntegerAdapter)) |> map_valid(r => ScalarIntegerRowOperands(dlen)):
      left: mux(dividing, r.data[0], factors.operands.left)
      right: right
-     mask: mask
+     byte_enables: byte_enables(mask)
      sew: control.sew.as_bits()
      divide: dividing
      division: control.division
      mode: control.product.mode
      multiply_context: factors.context
   ) |> scalar_integer.operands
-  /* Extract byte enables for products and FP, whose write masks always
-     select whole bytes. Mask-register results retain their full bit enables. */
-  fun byte_enables(bit_mask :: Bits(dlen)) :~ Bits(row_bytes):
-    vec(for List (i in 0..row_bytes): bit_mask[8*i]).as_bits()
   def product_mask = tag |> map_valid(_r => byte_enables(mask)) |> valid_pipe(SimdMultiplyAccumulateStages)
   assert(product_mask.valid === product.response.valid, "execute_product_mask_matches_response")
 

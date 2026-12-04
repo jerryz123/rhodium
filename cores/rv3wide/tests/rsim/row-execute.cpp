@@ -503,6 +503,7 @@ static void scalar_integer_claim(bool empty, bool fractional, bool divide=false)
   }
   eval(); CHECK(chain_out.pinteger_upending.pvalid && launch_out.pready && !issued_out.pvalid);
   tick_model(); operands_in.pvalid=0;
+  std::memset(&operands_in.pbits.ppredicate,0xaa,bytes);
   if(!empty) {
     for(unsigned i=0;i<3;++i) {
       eval(); CHECK(bool(divide_request_out.pvalid)==divide && bool(multiply_request_out.pvalid)==!divide);
@@ -670,7 +671,7 @@ static void fp_family(unsigned sew) {
         std::memcpy(reinterpret_cast<char*>(&operands_in.pbits.pdata[1])+i*size,scalar?&v:&b,size);
         std::memcpy(reinterpret_cast<char*>(&operands_in.pbits.pdata[2])+i*size,&v,size);
       }
-      fixed_write_credit=reserve_in.pready=read_credit=t>=3; fp_request_in.pready=t>=7;
+      fixed_write_credit=reserve_in.pready=t>=3; read_credit=size!=8 || t>=3; fp_request_in.pready=t>=7;
       fp_result_in.pvalid=received; fp_result_in.pbits.ptag=2; fp_result_in.pbits.pvalue=expected;
       fp_result_in.pbits.pexception_uflags_uvalid=unit!=5 && unit!=10;
       fp_result_in.pbits.pexception_uflags=flags;
@@ -699,6 +700,7 @@ static void fp_family(unsigned sew) {
         std::uint64_t data=0,mask=0; std::memcpy(&data,&w.pdata,size); std::memcpy(&mask,&w.pmask,size);
         CHECK(mask==(unit==7?1:size==8?UINT64_MAX:(UINT64_C(1)<<(size*8))-1));
         CHECK((data&mask)==(expected&mask));
+        if(unit==7) CHECK(((~mask | (data&mask)) & 3u)==(2u | (expected&1u)));
         CHECK(bool(fp_update_out.pvalid)==(unit!=5 && unit!=10));
         if (fp_update_out.pvalid) CHECK(fp_update_out.pbits==flags);
         CHECK(finished_out.pvalid && finished_out.pbits==2); ++writes;
@@ -759,7 +761,7 @@ static void mixed_rows(bool narrow) {
   unsigned reads=0,writes=0; bool returning=false;
   const auto active=[](unsigned i){ return i>=first && i<end && i%4!=2; };
   for(unsigned t=0;t<24 && writes<stop;++t) {
-    read_credit=fixed_write_credit=reserve_in.pready=reads!=1 || t>=8;
+    read_credit=1; fixed_write_credit=reserve_in.pready=reads!=1 || t>=8;
     operands_in.pvalid=returning; auto &p=operands_in.pbits; p={};
     const unsigned r=reads?reads-1:0;
     unsigned predicate=0;
@@ -1220,9 +1222,49 @@ static void pipelined_double_row(const Request &request, Reply &reply, bool wide
   eval(); CHECK(!chain_out.pfp_upending.pvalid && read_out.pvalid && issued_out.pbits==1);
 }
 
+// Two FP64 source rows target opposite halves of one FP32 destination row.
+static void held_narrow_double() {
+  reset=1; launch_in={}; operands_in={}; fp_result_in={}; chain_in={}; tick_model(); reset=0;
+  auto &d=launch_in.pbits.pdescriptor; auto &c=d.pcontrol;
+  d.pinstruction=8u<<20 | 16u<<7; d.pstate.pvtype=16; d.pstate.pvl=4; d.pmasked=1;
+  c.pcompute_ufamily=FpArithmetic; c.pwidth_ushape=Narrow; c.preads.pvs2=c.pfloating_upoint=c.pfp_uservice=1;
+  c.pfp.pexecution.punit=8; c.pfp.prounding=2;
+  fixed_write_credit=reserve_in.pready=shared_write_in.pready=0;
+  read_credit=read_in.pready=fp_request_in.pready=1;
+  launch_in.pbits.pcontext=2; launch_in.pvalid=1; tick_model(); launch_in.pvalid=0;
+  for(unsigned half=0;half<2;++half) {
+    eval(); CHECK(read_out.pvalid && !reserve_out.pvalid); tick_model();
+    operands_in.pvalid=1; operands_in.pbits={};
+    reinterpret_cast<unsigned char*>(&operands_in.pbits.ppredicate)[0]=9;
+    const std::uint64_t src[]={UINT64_C(0x4000000000000000),UINT64_C(0x4008000000000000)};
+    std::memcpy(&operands_in.pbits.pdata[0],src,bytes);
+    tick_model(); operands_in.pvalid=0; operands_in.pbits={};
+    eval(); CHECK(fp_request_out.pvalid && fp_request_out.pbits.pleft==src[half]);
+    CHECK(fp_request_out.pbits.pcontrol.pexecution.pdestination_uprecision==1);
+    tick_model(); fp_result_in.pvalid=1; fp_result_in.pbits.ptag=2;
+    const unsigned value=half?0x40400000u:0x40000000u;
+    fp_result_in.pbits.pvalue=UINT64_C(0xffffffff00000000)|value;
+    fp_result_in.pbits.pexception_uflags_uvalid=1; fp_result_in.pbits.pexception_uflags=1u<<half;
+    eval(); CHECK(fp_result_out.pready && !fp_request_out.pvalid); tick_model(); fp_result_in.pvalid=0;
+    for(unsigned t=0;t<4;++t) {
+      shared_write_in.pready=t==3; eval();
+      const auto &w=shared_write_out.pbits; CHECK(shared_write_out.pvalid && w.paddress==32);
+      for(unsigned i=0;i<bytes/4;++i) {
+        unsigned data,mask; std::memcpy(&data,reinterpret_cast<const char*>(&w.pdata)+4*i,4);
+        std::memcpy(&mask,reinterpret_cast<const char*>(&w.pmask)+4*i,4);
+        CHECK(mask==(i==3*half?UINT32_MAX:0) && (!mask || data==value));
+      }
+      CHECK(bool(fp_update_out.pvalid)==(t==3) && (!fp_update_out.pvalid || fp_update_out.pbits==(1u<<half)));
+      CHECK(bool(finished_out.pvalid)==(half && t==3));
+      tick_model();
+    }
+    shared_write_in.pready=0;
+  }
+}
+
 // While the completed FP64 row waits for the VRF, a local FP32 class result
 // replaces the live execute context. The adapter must retain its own layout.
-static void held_mask_fragment() {
+static void held_mask_fragment(bool truth) {
   reset=1; launch_in={}; operands_in={}; fp_result_in={}; chain_in={}; tick_model(); reset=0;
   shared_write_in.pready=0; fp_request_in.pready=read_credit=read_in.pready=fixed_write_credit=reserve_in.pready=1;
   auto &d=launch_in.pbits.pdescriptor; auto &c=d.pcontrol;
@@ -1238,7 +1280,7 @@ static void held_mask_fragment() {
   operands_in.pbits.ppredicate={}; reinterpret_cast<unsigned char*>(&operands_in.pbits.ppredicate)[0]=8;
   tick_model(); operands_in.pvalid=0;
   eval(); CHECK(fp_request_out.pvalid && fp_request_out.pbits.pleft==src[1]); tick_model();
-  fp_result_in.pvalid=1; fp_result_in.pbits.ptag=1; fp_result_in.pbits.pvalue=1;
+  fp_result_in.pvalid=1; fp_result_in.pbits.ptag=1; fp_result_in.pbits.pvalue=truth;
   fp_result_in.pbits.pexception_uflags_uvalid=1; eval(); CHECK(fp_result_out.pready && !fp_request_out.pvalid);
   tick_model(); fp_result_in.pvalid=0;
   d={}; d.pinstruction=8u<<20 | 24u<<7; d.pstate.pvtype=16; d.pstate.pvl=1;
@@ -1259,7 +1301,7 @@ static void held_mask_fragment() {
     CHECK(shared_write_out.pvalid && shared_write_out.pbits.paddress==0);
     for(unsigned i=0;i<bytes;++i) {
       const unsigned m=reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pmask)[i];
-      CHECK(m==(i?0:8) && (reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pdata)[i]&m)==m);
+      CHECK(m==(i?0:8) && (reinterpret_cast<const unsigned char*>(&shared_write_out.pbits.pdata)[i]&m)==(truth?m:0));
     }
     CHECK(chain_out.pfp_upending.pvalid && chain_out.pfp_upending.pbits.powner==1 && chain_out.pfp_upending.pbits.prow==0);
     CHECK(bool(finished_out.pvalid)==(t==3 || t==6));
@@ -1272,7 +1314,7 @@ static void held_mask_fragment() {
 
 int main() {
   return run_test([] {
-    if constexpr(bytes==16) held_mask_fragment();
+    if constexpr(bytes==16) { held_narrow_double(); held_mask_fragment(false); held_mask_fragment(true); }
     if constexpr(bytes==16) for(bool widen:{false,true}) for(bool early:{false,true})
       pipelined_double_row(fp_request_out,fp_result_in,widen,early);
     scan_completion_contest(false,false);

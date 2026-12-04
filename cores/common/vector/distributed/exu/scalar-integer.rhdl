@@ -20,13 +20,14 @@ import:
   lib("riscv/isa/vector.rhm").VectorLength
   lib("flow/main.rhdl") open
   lib("rhodium/std/bits.rhdl").Pow2Int
+  lib("rhodium/std/bits.rhdl").expand_mask
 
 /* Retains the numeric operation and enabled bytes of one synchronous operand return.
    Only multiplication needs an addend or rounding control. */
 bundle ScalarIntegerRowOperands(dlen :: PosInt):
   left: Bits(dlen)
   right: Bits(dlen)
-  mask: Bits(dlen)
+  byte_enables: Bits(dlen / 8)
   sew: Bits(2)
   divide: Bool
   division: VectorDivideControl()
@@ -70,7 +71,7 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
   reg division(VectorDivideControl())
   reg sew(Bits(2))
   reg row_saturated(Bool)
-  reg enabled(Bits(dlen))
+  reg enabled(Enables)
   reg unsent(~init: Enables(0))
   reg unreturned(~init: Enables(0))
   // Each product consumes its lane's addend on the edge that replaces it.
@@ -81,8 +82,7 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
   def formats = if width == 64 | [0, 1, 2, 3] | [0, 1, 2]
   def starts = for List (e in formats):
     [e, vec(for List (i in 0..row_bytes): Bool(i mod (1 << e) == 0)).as_bits()]
-  def byte_enables = vec(for List (i in 0..row_bytes): operands.bits.mask[8*i]).as_bits()
-  def live = byte_enables & mux_lookup(operands.bits.sew, ~default: starts[0][1], starts)
+  def live = operands.bits.byte_enables & mux_lookup(operands.bits.sew, ~default: starts[0][1], starts)
   def send = priority_encoder_oh(unsent)
   def send_lane = send.as_bits()
   def returning = priority_encoder_oh(unreturned)
@@ -119,7 +119,7 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
   write.bits <== VectorRegisterWrite(dlen, vlen):
     address: destination.row
     data: row_data.as_bits()
-    mask: enabled
+    mask: expand_mask(enabled, 8)
   saturate.valid <== write.fire() & row_saturated
 
   /* Format one scalar reply, not a row of parallel products. XLEN is static;
@@ -153,7 +153,7 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
     division <== operands.bits.division
     sew <== operands.bits.sew
     control <== operands.bits.multiply_context.control
-    enabled <== operands.bits.mask
+    enabled <== operands.bits.byte_enables
   when (operands.valid):
     unsent <== live
   elsewhen sent: unsent <== unsent ^ send_lane
