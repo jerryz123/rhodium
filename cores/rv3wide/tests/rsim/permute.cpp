@@ -601,8 +601,80 @@ static void empty_extract() {
   CHECK(reads==1 && offers==1 && results==1);
 }
 
+static void discard_and_reacquire_indices() {
+  reset=1; start_in={}; result_in={}; discard_indices=0; tick_model(); reset=0;
+  older_writes=0; read_in.pready=0; ahead_in.pready=0;
+  auto &d=start_in.pbits.pchecked.pdescriptor;
+  d.pcontrol.pmemory=1; d.pcontrol.pmemory_uaddressing=2;
+  d.pinstruction=8u<<20; d.pstate.pvl=2*bytes;
+  const auto first=UINT64_C(1)<<16;
+  start_in.pvalid=1; eval(); CHECK(start_out.pready); tick_model(); start_in.pvalid=0;
+  for(unsigned t=0;t<3;++t) { eval(); CHECK(unread==3*first && read_out.pvalid && read_out.pbits==16); tick_model(); }
+  read_in.pready=1; eval(); tick_model();
+  result_in.pvalid=discard_indices=1; read_in.pready=0;
+  eval(); CHECK(unread==3*first); tick_model();
+  result_in.pvalid=discard_indices=0; eval(); CHECK(!unread && !vps_busy);
+  start_in.pbits.powner=1; d.pstate.pvstart=bytes; start_in.pvalid=1;
+  eval(); CHECK(start_out.pready); tick_model(); start_in.pvalid=0;
+  eval(); CHECK(unread==2*first && read_out.pvalid && read_out.pbits==17);
+  read_in.pready=1; tick_model(); result_in.pvalid=1; eval(); CHECK(unread==2*first);
+  tick_model(); result_in.pvalid=0; eval(); CHECK(!unread && vps_busy);
+  discard_indices=1; tick_model(); discard_indices=0; eval(); CHECK(!vps_busy && !unread);
+}
+
+static void overlapping_gather_to_compress() {
+  reset=1; start_in={}; result_in={}; discard_indices=0; tick_model(); reset=0;
+  older_writes=0; read_in.pready=1; ahead_in.pready=0; write_available=0;
+  auto &d=start_in.pbits.pchecked.pdescriptor;
+  d.pinstruction=(8u<<20)|(8u<<15)|(16u<<7); d.pstate.pvl=2;
+  d.pcontrol.pinteger=d.pcontrol.preads.pvs1=d.pcontrol.preads.pvs2=1;
+  d.pcontrol.pvps=PermuteVps; d.pcontrol.pdata_uresult=Permuted; d.pcontrol.ppermutation=GatherVector;
+  start_in.pvalid=1; eval(); CHECK(start_out.pready); tick_model();
+  // The next instruction reuses physical row 16 for its selection mask.
+  start_in.pbits.powner=1; d.pcontrol.ppermutation=Compress; d.pinstruction=(12u<<20)|(8u<<15)|(20u<<7);
+  const auto idx=UINT64_C(1)<<16, src=UINT64_C(1)<<24;
+  unsigned owner=0, reads=0, writes=0, finishes=0, stalls=0, row=0;
+  bool returning=false;
+  for(unsigned t=0;t<60 && finishes<2;++t) {
+    write_available=stalls==4;
+    result_in.pvalid=returning;
+    auto *data=reinterpret_cast<unsigned char*>(&result_in.pbits);
+    std::memset(data,0,bytes);
+    // Gather v8[v8]: indices 2 and 0 select bytes from the same physical row.
+    if(row==16) { data[0]=2; data[2]=0xa6; }
+    else if(row==24) data[1]=0xdb;
+    eval();
+    if(!owner) {
+      CHECK(unread==3*idx); // The VS1 return cannot release the still-readable VS2 group.
+      CHECK(bool(start_out.pready)==bool(reserving));
+      if(offering_row && !write_available) ++stalls;
+    } else {
+      unsigned captures=reads-unsigned(returning);
+      CHECK(unread==((captures<3 ? idx : 0) | (captures<4 ? src : 0)));
+    }
+    const bool handoff=start_in.pvalid && start_out.pready;
+    if(handoff) CHECK(stalls==4 && reads==2 && offering_row);
+    returning=read_out.pvalid && read_in.pready;
+    if(returning) { CHECK(reads<4); row=read_out.pbits; CHECK(row==(reads==3 ? 24u : 16u)); ++reads; }
+    if(write_out.pvalid) {
+      const auto &w=write_out.pbits; CHECK(writes<2 && w.paddress==(writes?40:32));
+      for(unsigned b=0;b<bytes;++b) {
+        const bool live=b<(writes?1u:2u);
+        CHECK(reinterpret_cast<const unsigned char*>(&w.pmask)[b]==(live?255:0));
+        if(live) CHECK(reinterpret_cast<const unsigned char*>(&w.pdata)[b]==(writes?0xdb:b?2:0xa6));
+      }
+      ++writes;
+    }
+    if(finish) { CHECK(write_owner==finishes); ++finishes; }
+    tick_model(); if(handoff) { ++owner; start_in.pvalid=0; }
+  }
+  CHECK(owner==1 && reads==4 && writes==2 && finishes==2 && !unread);
+}
+
 int main() {
   return run_test([] {
+    discard_and_reacquire_indices();
+    overlapping_gather_to_compress();
     slide_compress_handoffs();
     for(auto kind:{Fold::Min8,Fold::Max8,Fold::Sum32}) fold_to_gather(kind);
     if constexpr(bytes==16) fold_to_gather(Fold::Sum64);

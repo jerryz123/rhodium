@@ -32,7 +32,8 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
   interface demand(Valid(SpecialRead()), ~role: producer)
   interface ahead(Valid(SpecialRead()), ~role: producer)
   interface result(Decoupled(PermutedRow(dlen)), ~role: producer)
-  output unread: RowSet
+  output unread_data: RowSet
+  output index_captured: Bool
   output busy: Bool
   output tail_offered: Bool
 
@@ -56,9 +57,9 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
   reg source_end(Offset)
   reg element(Count)
   reg data_claims(RowSet)
-  reg index_claims(RowSet)
   busy <== active
-  unread <== mux(active, data_claims ||| index_claims, RowSet(0))
+  unread_data <== mux(active, data_claims, RowSet(0))
+  index_captured <== capture.valid & (indexed ||| compress) & !capture.bits.slot.any()
   def d :: VectorDescriptor(xlen) = install.bits
   def size = d.state.sew()
   def geometry = permutation_geometry(xlen, vlen, d)
@@ -189,12 +190,10 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
     distance <== geometry.distance
     element <== first
     data_claims <== vector_span_cover(vlen, geometry.data, bytes, PhysicalRows, group_row(d.vs2()))
-    index_claims <== vector_span_cover(vlen, geometry.indices, bytes, PhysicalRows, group_row(d.vs1()))
   elsewhen active:
     when (capture.valid):
       def captured = RowSet(1) << capture.bits.row
       when (!indexed & (!compress ||| capture.bits.slot.any())): data_claims <== data_claims & !captured
-      when ((indexed ||| compress) & !capture.bits.slot.any()): index_claims <== index_claims & !captured
     when consume:
       element <== element + row_elements
       scan_done <== !more

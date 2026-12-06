@@ -312,15 +312,18 @@ sync_circuit PermuteFixture(xlen :: XLen):
   interface start(Decoupled(VectorDispatchEntry(xlen, 4)), ~role: consumer)
   def control = start.bits.checked.descriptor.control
   def needs_vps = control.vps =/= VectorVpsUse.None
-  (start |> gate_flow(!needs_vps ||| vps.install_ready) |> map_flow(e => VectorInstruction(xlen, Bits(2))):
+  def Array(compute, memory) = start |> demux_flow(2, e => e.checked.descriptor.control.memory)
+  memory.ready <== vps.install_ready
+  (compute |> gate_flow(!needs_vps ||| vps.install_ready) |> map_flow(e => VectorInstruction(xlen, Bits(2))):
      context: e.owner
      descriptor: e.checked.descriptor
   ) |> vx.launch
   output vps_busy: Bool
   vps_busy <== vps.busy
-  vps.install.valid <== start.fire() & needs_vps
+  vps.install.valid <== (compute.fire() & needs_vps) ||| memory.fire()
   vps.install.bits <== start.bits
-  vps.discard <== Bool(#false)
+  input discard_indices: Bool
+  vps.discard <== discard_indices
   vps.rows.ready <== Bool(#false)
   vps.permutation |> vx.permutation
   interface read(Decoupled(RowAddress), ~role: producer)

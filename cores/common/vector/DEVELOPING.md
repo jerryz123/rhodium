@@ -258,6 +258,11 @@ descriptor; once installed, the row scoreboards enforce cross-sequencer hazards.
 VPS uses both operand slots for indices and permutations. During a reduction,
 slot zero instead holds the packed identity, VS1 seed, and successive feedback
 values until release. A seed return does not make either operand slot valid.
+VPS shares one unread-index bitmap between indexed memory (VS2 indices) and
+register permutations (VS1 indices or selection mask). A captured index releases
+only that claim. Permutation VS2 data claims remain independent, even when both
+roles name the same physical row. A replacement installs fresh claims on the
+handoff edge, ahead of any return or discard for the old owner.
 The permutation cursor's assembly row holds the slide-one scalar or a partially
 assembled gather/compress result. Initialize it for the incoming kind only on
 install: an outgoing slide transfers its last row on that edge, while compress

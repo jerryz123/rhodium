@@ -37,7 +37,7 @@ sync_circuit VectorSpecialSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   reg owner(Owner)
   reg head(RowAddress)
   reg last(RowAddress)
-  reg unread(~init: RowSet(0))
+  reg index_claims(~init: RowSet(0))
   reg present(~init: Bits(2)(0).as_vec(Bool))
   reg data(Vec(2, Bits(dlen)))
   reg pending(~init: Bool(#false))
@@ -126,21 +126,22 @@ sync_circuit VectorSpecialSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   // synchronous return can supply the old tail now, never the next owner.
   install_ready <== !busy ||| (permuting & perm.tail_offered & (!pending ||| result.valid))
   chain.owner <== owner
-  chain.unread <== mux(fold, row_event(!seeded, seed_row), mux(perm.busy, perm.unread, unread))
+  chain.unread <== mux(fold, row_event(!seeded, seed_row), perm.unread_data ||| mux(active ||| perm.busy, index_claims, RowSet(0)))
   def indices = memory_operand_geometry(xlen, vlen, d).indices
   def values(first, end) = vector_span_bounds(vlen, indices, dlen div 8, PhysicalRows, group_row(d.vs2()))
+  def index_span = mux(d.control.memory, indices, permutation_geometry(xlen, vlen, d).indices)
+  def index_base = group_row(mux(d.control.memory, d.vs2(), d.vs1()))
   when (install.valid):
     assert(install_ready, "special_install_has_capacity")
     when busy: assert(perm.result.fire() & !grant, "special_replacement_consumes_tail_without_new_read")
     owner <== install.bits.owner
-  when memory_install:
-    last <== end
-    unread <== vector_span_cover(vlen, indices, dlen div 8, PhysicalRows, group_row(d.vs2()))
-  elsewhen discard:
-    unread <== RowSet(0)
-  elsewhen (result.valid & active):
-    assert(pending & active, "index_result_has_owner")
-    unread <== unread & !row_event(Bool(#true), granted_row)
+  // A replacement installs its entire set even if the old owner's read returns now.
+  when (memory_install ||| perm.install.valid):
+    index_claims <== vector_span_cover(vlen, index_span, dlen div 8, PhysicalRows, index_base)
+  elsewhen (discard & active): index_claims <== RowSet(0)
+  elsewhen ((result.valid & active) ||| perm.index_captured): index_claims <== index_claims & !row_event(Bool(#true), granted_row)
+  when (result.valid & active & !discard): assert(pending, "index_result_has_owner")
+  when memory_install: last <== end
   when (memory_install ||| discard ||| (rows.fire() & (head === last))): active <== memory_install & (indices.begin < indices.end)
   when memory_install: head <== first
   elsewhen (rows.fire()): head <== next
