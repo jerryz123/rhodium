@@ -1,5 +1,5 @@
 #lang rhodium
-/* Sequences special operands and owns the DLEN reduction accumulator shared with VXSeq. */
+/* Sequences special operands and reuses the first operand slot for VXSeq reduction feedback. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -16,6 +16,7 @@ import:
   lib("riscv/isa/xlen.rhm").XLen
   lib("riscv/isa/vector.rhm").VectorLength
   lib("rhodium/std/bits.rhdl").Pow2Int
+  lib("rhodium/std/bits.rhdl").masked_merge
 
 /* One instruction owns both slots and the synchronous return tag. Sequential
    reads alternate slots; a vector gather keeps its index and data rows apart. */
@@ -48,8 +49,8 @@ sync_circuit VectorSpecialSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   def permuting = !d.control.memory & (d.control.vps === VectorVpsUse.Permutation)
 
 
-  /* Reduction context: initialize every packed lane with its identity, then
-     replace only element zero with VS1. Reuse that storage for all feedback. */
+  /* A reduction owns slot zero from install through release. Its seed replaces
+     only element zero of the packed identity; it never fills a tagged slot. */
 
   def reducing = !d.control.memory & (d.control.vps === VectorVpsUse.ReductionSeed)
   def allocate_fold = install.valid & reducing
@@ -57,9 +58,9 @@ sync_circuit VectorSpecialSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   reg seeded(~init: Bool(#false))
   reg seed_row(RowAddress)
   reg seed_size(Bits(2))
-  reg accumulator(Bits(dlen))
   def memory_install = install.valid & d.control.memory
   def seed_capture = fold & result.valid
+  def fills = vec(for List (i in 0..2): !fold & result.valid & (granted_slot === Bits(1)(i)))
   def size = compute_dest_eew(d.control.width_shape, d.state.sew())
   def lane_signs = for List (n in 0..bits.length(xlen.width div 8)):
     def w = 8 << n
@@ -77,14 +78,16 @@ sync_circuit VectorSpecialSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
     seeded <== Bool(#false)
     seed_row <== group_row(d.vs1())
     seed_size <== size
-    accumulator <== mux(d.control.integer, fill, Bits(dlen)(0))
   elsewhen (reduction.release.valid): fold <== Bool(#false)
-  elsewhen seed_capture:
-    seeded <== Bool(#true)
-    accumulator <== (accumulator & !seed_mask) ||| (result.bits & seed_mask)
-  elsewhen (reduction.update.valid): accumulator <== reduction.update.bits
+  elsewhen seed_capture: seeded <== Bool(#true)
+
+  when allocate_fold: data[0] <== mux(d.control.integer, fill, Bits(dlen)(0))
+  elsewhen seed_capture: data[0] <== masked_merge(data[0], result.bits, seed_mask)
+  elsewhen (reduction.update.valid): data[0] <== reduction.update.bits
+  elsewhen (fills[0]): data[0] <== result.bits
+  when (fills[1]): data[1] <== result.bits
   reduction.value.valid <== fold & seeded
-  reduction.value.bits <== accumulator
+  reduction.value.bits <== data[0]
   perm.install.valid <== install.valid & permuting
   perm.install.bits <== d
   perm.result |> permutation
@@ -93,11 +96,10 @@ sync_circuit VectorSpecialSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
     row: granted_row
     slot: granted_slot
   def window = for List (i in 0..2):
-    def forwarding = result.valid & (granted_slot === Bits(1)(i))
     SpecialRow(dlen):
-      valid: present[i] ||| forwarding
-      address: mux(forwarding, granted_row, tags[i])
-      data: mux(forwarding, result.bits, data[i])
+      valid: present[i] ||| fills[i]
+      address: mux(fills[i], granted_row, tags[i])
+      data: mux(fills[i], result.bits, data[i])
   perm.buffer <== vec(window)
   def next = head + RowAddress(1)
   def slot = head[0]
@@ -143,12 +145,9 @@ sync_circuit VectorSpecialSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   when memory_install: head <== first
   elsewhen (rows.fire()): head <== next
   for (i in 0..2):
-    def fill = result.valid & (granted_slot === Bits(1)(i))
     def pop = rows.fire() & (slot === Bits(1)(i))
     when (install.valid ||| discard ||| pop): present[i] <== Bool(#false)
-    elsewhen fill: present[i] <== Bool(#true)
-    when fill:
-      tags[i] <== granted_row
-      data[i] <== result.bits
+    elsewhen (fills[i]): present[i] <== Bool(#true)
+    when (fills[i]): tags[i] <== granted_row
 
 export VectorSpecialSequencer

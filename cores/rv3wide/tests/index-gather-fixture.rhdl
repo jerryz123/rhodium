@@ -298,9 +298,10 @@ sync_circuit PermuteFixture(xlen :: XLen):
   gpr_done <== vx.scalar_result.valid
   gpr_data <== vx.scalar_result.bits.data
   vx.floating_writeback.ready <== Bool(#false)
-  vx.fp_request.ready <== Bool(#false)
-  vx.fp_result.valid <== Bool(#false)
-  vx.fp_result.bits <== dont_care(vx.fp_result.bits.type)
+  interface fp_request(Decoupled(vx.fp_request.bits.type), ~role: producer)
+  interface fp_result(Decoupled(vx.fp_result.bits.type), ~role: consumer)
+  vx.fp_request |> fp_request
+  fp_result |> vx.fp_result
   vx.divide_request.ready <== Bool(#false)
   vx.divide_result.valid <== Bool(#false)
   vx.divide_result.bits <== dont_care(vx.divide_result.bits.type)

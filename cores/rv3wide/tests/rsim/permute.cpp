@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "test.hpp"
+#include <bit>
 #include <cstring>
 
 using Data = decltype(result_in.pbits);
@@ -429,6 +430,81 @@ static void fold_with_stalls(bool scalar, bool masked_off, bool widening=false) 
   CHECK(stalled && seed_reads==!scalar && bookings==1 && writes==!scalar && gprs==scalar);
 }
 
+enum class Fold { Min8, Max8, Sum32, Sum64 };
+
+// Keep a gather offered from fold allocation through publication. Its index
+// row reuses the seed address; it selects bytes from two distinct VS2 rows.
+static void fold_to_gather(Fold kind) {
+  const bool fp=kind==Fold::Sum32 || kind==Fold::Sum64, shared=kind==Fold::Sum64, maximum=kind==Fold::Max8;
+  const unsigned size=shared?8:fp?4:1;
+  reset=1; start_in={}; result_in={}; fp_result_in={}; tick_model(); reset=0;
+  older_writes=0; write_available=ahead_in.pready=0;
+  auto &d=start_in.pbits.pchecked.pdescriptor; auto &c=d.pcontrol;
+  d.pinstruction=8u<<20 | 12u<<15 | 16u<<7; d.pstate.pvtype=shared?24:fp?16:0; d.pstate.pvl=2;
+  c.pinteger=!fp; c.pfloating_upoint=c.pfp_uservice=fp;
+  c.pcursor=FoldCursor; c.pvps=SeedVps; c.psequence=1; c.preads.pvs1=c.preads.pvs2=1;
+  c.pcompute_ufamily=fp?FpArithmetic:IntegerData; c.pfp.pexecution.punit=2; // ordered FP add
+  c.preduction_uidentity=fp?0:maximum?3:2; // Zero, SignedMin or SignedMax
+  c.pinteger_urow.palu.presult_uselect=4; c.pinteger_urow.palu.psigned_ucompare=1; c.pinteger_urow.palu.pmaximum=maximum;
+  auto element=[&](unsigned integer, unsigned floating) -> std::uint64_t {
+    if(shared) return std::bit_cast<std::uint64_t>(double(floating));
+    if(fp) return std::bit_cast<std::uint32_t>(float(floating));
+    return static_cast<std::uint8_t>(maximum?-int(integer):int(integer));
+  };
+  const auto seed=element(43,1), a=element(67,2), b=element(37,4), expected=element(37,7);
+  std::memcpy(&vs2,&a,size); std::memcpy(reinterpret_cast<char*>(&vs2)+size,&b,size);
+  start_in.pbits.powner=1; start_in.pvalid=1; eval(); CHECK(start_out.pready); tick_model();
+  d={}; d.pinstruction=8u<<20 | 12u<<15 | 24u<<7; d.pstate.pvl=2;
+  c.pinteger=c.preads.pvs1=c.preads.pvs2=1; c.pvps=PermuteVps; c.ppermutation=GatherVector; c.pdata_uresult=Permuted;
+  start_in.pbits.powner=2;
+
+  bool admitted=false,returning=false; unsigned reads=0,writes=0,sent=0,replies=0,due=0;
+  Data reply{};
+  for(unsigned t=0;t<100 && writes<2;++t) {
+    result_in.pvalid=returning; result_in.pbits=reply;
+    read_in.pready=t>=4; write_available=t>=48; fp_request_in.pready=t%5==4;
+    fp_result_in.pvalid=due && due==t; fp_result_in.pbits.ptag=1;
+    fp_result_in.pbits.pvalue=sent==1?element(0,3):expected; // 1+2=3, 3+4=7
+    eval();
+    if(t<48) CHECK(vps_busy && !start_out.pready && !finish);
+    const bool accept=start_in.pvalid && start_out.pready;
+    if(!admitted && !vps_busy) CHECK(accept);
+    if(fp_request_out.pvalid) {
+      CHECK(shared && sent==replies && sent<2 && !admitted);
+      CHECK(fp_request_out.pbits.pleft==(sent?element(0,3):seed));
+      CHECK(fp_request_out.pbits.pright==(sent?b:a));
+      if(fp_request_in.pready) { ++sent; due=t+7; }
+    }
+    if(fp_result_in.pvalid) { CHECK(fp_result_out.pready); due=0; ++replies; }
+    returning=read_out.pvalid && read_in.pready;
+    if(returning) {
+      const unsigned rows[]={24,24,16,17};
+      CHECK(reads<4 && read_out.pbits==rows[reads] && admitted==(reads!=0));
+      // Unselected seed bytes are worse than either signed extremum operand.
+      std::memset(&reply,maximum?0x7f:0x80,bytes);
+      auto *p=reinterpret_cast<unsigned char*>(&reply);
+      if(!reads) std::memcpy(p,&seed,size);
+      else if(reads==1) { p[0]=bytes-1; p[1]=bytes; }
+      else std::memset(p,reads==2?0xa4:0x59,bytes);
+      ++reads;
+    } else std::memset(&reply,0xdb,bytes);
+    CHECK(bool(finish)==bool(write_out.pvalid));
+    if(finish) {
+      CHECK(write_owner==writes+1 && write_out.pbits.paddress==(writes?48:32));
+      auto *data=reinterpret_cast<const unsigned char*>(&write_out.pbits.pdata);
+      auto *mask=reinterpret_cast<const unsigned char*>(&write_out.pbits.pmask);
+      for(unsigned i=0;i<bytes;++i) CHECK(mask[i]==(i<(writes?2:size)?255:0));
+      if(!writes) { std::uint64_t value=0; std::memcpy(&value,data,size); CHECK(value==expected); }
+      else CHECK(data[0]==0xa4 && data[1]==0x59);
+      ++writes;
+    }
+    tick_model();
+    if(accept) { admitted=true; start_in.pvalid=0; }
+  }
+  CHECK(admitted && writes==2 && reads==4 && replies==(shared?2u:0u));
+  fp_result_in={};
+}
+
 // With no active body, extract still reads element zero and returns once.
 static void empty_extract() {
   reset=1; start_in={}; result_in={}; tick_model(); reset=0;
@@ -454,6 +530,8 @@ static void empty_extract() {
 
 int main() {
   return run_test([] {
+    for(auto kind:{Fold::Min8,Fold::Max8,Fold::Sum32}) fold_to_gather(kind);
+    if constexpr(bytes==16) fold_to_gather(Fold::Sum64);
     empty_extract();
     for(bool boxed:{false,true}) splat_to_fp_insert(boxed);
     copy_to_compare();
