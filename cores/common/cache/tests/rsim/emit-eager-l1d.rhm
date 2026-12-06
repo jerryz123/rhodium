@@ -13,7 +13,12 @@ def program = elaborate(BankedL1DCache(XLen.X64, CacheConfig(8, 2), ~chi: test_c
 fun site_header(manifest):
   def sites = for List (site in manifest.sites, i in 0..manifest.sites.length()):
     if site.label == "dcache/writeback" | to_string(i) ++ "," | ""
-  "constexpr unsigned WritebackSites[] = {" ++ String.join(sites, "") ++ "};\n"
+  def constants = for List (site in manifest.sites, i in 0..manifest.sites.length()):
+    match site.label
+    | "dcache/discover.acquire": "constexpr unsigned DiscoverSite = " ++ to_string(i) ++ ";\n"
+    | "dcache/install.tags": "constexpr unsigned InstallSite = " ++ to_string(i) ++ ";\n"
+    | ~else: ""
+  "constexpr unsigned WritebackSites[] = {" ++ String.join(sites, "") ++ "};\n" ++ String.join(constants, "")
 
 def target = traced_target(site_header, EventInstrumentationConfig(~partial: #true))
 export program target

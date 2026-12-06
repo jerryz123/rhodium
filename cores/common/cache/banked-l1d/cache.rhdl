@@ -1030,7 +1030,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // snapshot that races an authorized write. Failed probes fall back to replay.
   def retained_barrier = (miss_active ||| resolved_valid) & (!retained_request.access.is_load_or_store() ||| (retained_request.locality =/= RiscvMemoryLocality.Default) ||| (retained_set === early_set))
   def using_set = (first_read & (first_set === early_set)) ||| (read_tag.egress.valid & (lookup_set === early_set)) ||| (pipeline.request.valid & (spec_phys_set === early_set))
-  def early_safe = background_capacity & !reserved_set(early_set) & !retained_barrier & !using_set & stores.empty & !store_candidate.egress.valid & !pending_mutation_valid & !reservation_valid & !maintenance_active & !management_waiting & !chi.snoops.valid & !snoop_pending & !snoop_reading & !snoop.update.valid & !misses.protect & !install_line & !writeback_complete
+  // Every publishing or releasing MSHR still owns its set on this edge.
+  // A disjoint CompAck, publication or release does not stale these tags.
+  def early_safe = background_capacity & !reserved_set(early_set) & !retained_barrier & !using_set & stores.empty & !store_candidate.egress.valid & !pending_mutation_valid & !reservation_valid & !maintenance_active & !management_waiting & !chi.snoops.valid & !snoop_pending & !snoop_reading & !snoop.update.valid
   def early = inspected |> filter_valid(_probe => scheduler.prefetch_result.valid & !vec(early_matches).any() & victim_known & early_safe) |> offer_decoupled() |> map_flow(probe => L1DMissAllocation(width, ways)):
     victim:
       L1DLineState(width):
@@ -1581,12 +1583,14 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      Snoop retirement and copyback completion may invalidate different ways
      together; a victim stays visible until its entire data handoff finishes. */
 
-  // An unordered background publication may coincide with a foreground
-  // allocation in another set. Preserve both writes on that edge.
+  // The allocator selects at most one of prefetch and discovery. Apply its
+  // clean-victim removal before disjoint completion or release updates.
   def background_publish = install_line & background_done
   def evict_clean = background_admit & replacing_clean
-  def evict_set = candidate_command.target.address[offset_width..(offset_width + set_width)]
-  def remaining = mux(evict_clean, valid_lines.updated(evict_set, valid_lines[evict_set].updated(candidate_command.target.way, Bool(#false))), valid_lines)
+  def drop_early = early_miss.fire() & !early_dirty
+  def evict_set = mux(drop_early, early_set, candidate_command.target.address[offset_width..(offset_width + set_width)])
+  def evict_way = mux(drop_early, early_way, candidate_command.target.way)
+  def remaining = mux(evict_clean ||| drop_early, valid_lines.updated(evict_set, valid_lines[evict_set].updated(evict_way, Bool(#false))), valid_lines)
   def installed_valids = remaining.updated(install_set, remaining[install_set].updated(install_way, Bool(#true)))
   def published = mux(background_publish, installed_valids, remaining)
   def snooped_set_valids = published[snoop_update_set].updated(snoop_way, Bool(#false))
@@ -1599,13 +1603,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     valid_lines <== snooped_valid_lines.updated(retained_set, snooped_valid_lines[retained_set].updated(direct_way, Bool(#false)))
   elsewhen (younger & !younger_dirty):
     valid_lines <== snooped_valid_lines.updated(lookup_set, snooped_valid_lines[lookup_set].updated(lookup_allocation_way, Bool(#false)))
-  elsewhen (early_miss.fire() & !early_dirty):
-    valid_lines <== snooped_valid_lines.updated(early_set, snooped_valid_lines[early_set].updated(early_way, Bool(#false)))
   elsewhen (snoop_invalidates ||| background_publish):
     valid_lines <== snooped_valid_lines
   elsewhen install_line:
     valid_lines <== installed_valids
-  elsewhen evict_clean:
+  elsewhen (evict_clean ||| drop_early):
     valid_lines <== remaining
 
   def pipeline_replacement_touch = pipeline.request.valid & spec_outcome.is_one_of(CachePipelineOutcome.LoadHit, CachePipelineOutcome.StoreHit)

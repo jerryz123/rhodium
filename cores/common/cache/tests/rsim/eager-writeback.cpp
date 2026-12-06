@@ -2,6 +2,96 @@
 #include "wide-l1d-contract.hpp"
 #include "test-sites.h"
 
+void check_discovery_edge(const Line &a, const Line &b, bool copyback) {
+  constexpr unsigned stride = 8*64, old_a = base, new_a = base+2*stride;
+  constexpr unsigned old_b = base+64, new_b = old_b+2*stride;
+  reset = 1; tick_model(); reset = 0;
+  for (auto addr : {old_b, old_b+stride}) {
+    request(addr, load); refill(addr, 2, b); response(b[0]);
+  }
+  if (copyback)
+    for (auto addr : {old_a, old_a+stride}) {
+      request(addr, store, a[0]); refill(addr, 7, a); response({});
+    }
+  request(new_a, copyback ? store : load, a[0]);
+  if (copyback) {
+    auto txn = accept_request(old_a, 0x1b);
+    auto &rsp = chi_in.presponses;
+    rsp.pbits = {}; rsp.pbits.popcode = 5; rsp.pbits.psrc_uid = 1;
+    rsp.pbits.ptgt_uid = 3; rsp.pbits.ptxn_uid = txn; rsp.pbits.pdbid_uor_ugroup_uid = 0x56;
+    rsp.pvalid = 1; until([] { return chi_out.presponses.pready; }); tick_model(); rsp.pvalid = 0;
+  }
+  const auto ta = accept_request(new_a, copyback ? 7 : 2);
+  if (copyback) {
+    for (unsigned i = 0; i < 4; ++i) {
+      until([] { return chi_out.prequest_udata.pvalid; });
+      CHECK(chi_out.prequest_udata.pbits.pdata_uid == i && chi_out.prequest_udata.pbits.pdata == a[i]);
+      if (i < 3) { chi_in.prequest_udata.pready = 1; tick_model(); chi_in.prequest_udata.pready = 0; }
+    }
+  } else {
+    chi_in.prequester_uresponses.pready = 0;
+    for (unsigned i = 0; i < 4; ++i) refill_packet(ta, i, 1, a[i]);
+    until([] { return chi_out.prequester_uresponses.pvalid; });
+  }
+  // An older request to a different line of A's reserved set pins the
+  // classifier. B can only acquire by early discovery.
+  request(new_a+stride, load);
+  for (unsigned i = 0; i < 8; ++i) tick_model();
+  request(new_b, load);
+  chi_in.prequest_udata.pready = copyback;
+  chi_in.prequester_uresponses.pready = 1;
+  tick_model(); // Last DAT or CompAck transfers on B's tag-read edge.
+  chi_in.prequest_udata.pready = 0;
+  tick_model(); // Release or publication coincides with B's acquisition.
+  const auto &graph = rheg::graph();
+  std::optional<std::uint64_t> discovery, completion;
+  for (const auto &[ref, node] : graph.nodes) {
+    if (ref.site == DiscoverSite && graph.field(ref, "address").unsigned_value() == new_b)
+      discovery = node.cycle;
+    if (!copyback && ref.site == InstallSite && graph.field(ref, "index").unsigned_value() == 0)
+      completion = node.cycle;
+    for (auto site : WritebackSites)
+      if (copyback && ref.site == site && graph.field(ref, "address").unsigned_value() == old_a)
+        completion = node.end_cycle;
+  }
+  CHECK(discovery.has_value());
+  CHECK(discovery == completion);
+  const auto tb = accept_request(new_b, 2);
+  // Before B gets any DAT, its PLRU victim must already be invalid.
+  // A's disjoint publication/invalidation must also have survived.
+  auto probe = [](unsigned address, unsigned state) {
+    offer_snoop(address, 0x53, 3); accept_snoop();
+    until([] { CHECK(!chi_out.prequest_udata.pvalid); return chi_out.prequester_uresponses.pvalid; });
+    CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x53 && chi_out.prequester_uresponses.pbits.presp == state);
+    tick_model();
+  };
+  probe(old_b, 0); probe(copyback ? old_a : new_a, copyback ? 0 : 1);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(tb, i, 1, b[i]);
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  tick_model(); tick_model();
+  probe(new_b, 1);
+}
+
+void check_same_set_discovery_wait(const Line &a, const Line &b) {
+  constexpr unsigned sibling = base + 8*64;
+  reset = 1; tick_model(); reset = 0;
+  request(base, load);
+  const auto ta = accept_request(base, 2);
+  chi_in.prequester_uresponses.pready = 0;
+  for (unsigned i = 0; i < 4; ++i) refill_packet(ta, i, 1, a[i]);
+  request(sibling, load);
+  for (unsigned i = 0; i < 12; ++i) {
+    eval(); CHECK(chi_out.prequester_uresponses.pvalid && !chi_out.prequests.pvalid);
+    tick_model();
+  }
+  chi_in.prequester_uresponses.pready = 1;
+  tick_model(); // CompAck, then publication; the outgoing owner still reserves this set.
+  eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
+  refill(sibling, 2, b);
+  response(a[0]); response(b[0]);
+  hit(base, load, a[0]); hit(sibling, load, b[0]);
+}
+
 int main() {
   constexpr unsigned stride = 8 * 64; // Another way in the same set.
   return run_test([&] {
@@ -14,6 +104,10 @@ int main() {
       dirty[i].words[0] = 0xa100 + i;
       other[i].words[0] = 0xb200 + i;
     }
+    check_discovery_edge(dirty, other, false);
+    check_discovery_edge(dirty, other, true);
+    check_same_set_discovery_wait(dirty, other);
+    reset = 1; tick_model(); reset = 0;
     request(base, store, dirty[0]); refill(base, 7, dirty); response({});
     request(base+stride, load); refill(base+stride, 2, other); response(other[0]);
     until([] { return core_out.pdrained; });
