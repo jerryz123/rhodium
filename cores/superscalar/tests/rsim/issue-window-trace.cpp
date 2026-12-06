@@ -18,7 +18,8 @@ int main() {
     auto cycle = [&](unsigned append, unsigned remove, bool flush = false) {
       ingress_in.pvalid = append != 0;
       ingress_in.pbits.pcount = append;
-      consume = remove;
+      for (unsigned lane = 0; lane < issued.size(); ++lane)
+        admitted[lane] = lane < remove;
       clear_in.pvalid = flush;
       eval();
       const bool ready = !flush && parents.size() - remove <= 6;

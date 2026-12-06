@@ -1063,6 +1063,8 @@ measurements pending complete functionally passing artifacts.
 The affected Simple Spike, Simple RV5Stage Embench, and Tiled8 Spike and
 RV5Stage multihart baselines use 206 functionally passing measurements from
 [CI run 47064402612](https://github.com/jerryz123/rhodium/actions/runs/47064402612).
+The Simple RV3Wide SKL baseline was refreshed from all 28 functionally passing
+workloads in [CI run 47290971763](https://github.com/jerryz123/rhodium/actions/runs/47290971763).
 Files map workload names directly to counter-name/value maps, matching the
 runtime measurement without additional wrappers. Sort workload and counter names
 deterministically. Missing expectations are collected and reported without a

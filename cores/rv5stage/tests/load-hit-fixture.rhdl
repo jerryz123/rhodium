@@ -81,6 +81,8 @@ sync_circuit RV5StageLoadHit(~vector: vector_profile :: VectorProfile = DefaultV
   mmu.instruction_lookup.ready <== Bool(#true)
   mmu.instruction_memory.response.valid <== Bool(#false)
   mmu.instruction_memory.response.bits <== literal(mmu.instruction_memory.response.bits.type, 0)
+  mmu.instruction_memory.candidate_fault <== Bool(#false)
+  mmu.instruction_memory.candidate_replay <== Bool(#false)
   cache.node_id <== Bits(7)(3)
   def traced_requests = cache.chi.requests |> trace_event("dcache/chi.txreq", ~fields: request):
     address: request.address

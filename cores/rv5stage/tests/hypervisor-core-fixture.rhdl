@@ -94,6 +94,8 @@ sync_circuit RV5StageHypervisorCoreFixture():
   instruction_address <== mmu.instruction_memory.request.bits.address
   instruction_cacheable <== mmu.instruction_memory.request.bits.cacheable
   instruction_device <== mmu.instruction_memory.request.bits.device
+  mmu.instruction_memory.candidate_fault <== Bool(#false)
+  mmu.instruction_memory.candidate_replay <== Bool(#false)
   (mmu.instruction_memory.request |> map_valid(_request => InstructionCacheResult(32)):
     data: instruction_word
     access_fault: Bool(#false)
