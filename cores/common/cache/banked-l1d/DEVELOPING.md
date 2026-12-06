@@ -67,8 +67,9 @@ Book an ordinary head load's read against space in the two-entry reply FIFO
 stays ready next cycle. The scalar speculative hit
 does not use this FIFO. Plain store hits and ordered store fills check the
 separate two-entry ACK FIFO before committing their write. It retains only
-the context; arbitrate its head ahead of data without locking a stalled
-offer. Neither queue may be omitted from fence or management drain. In
+the retained store context. Enqueue disjoint returning load data independently
+on the same edge, with its own producer and context. Only the output arbiter
+prioritizes the ACK. Neither queue may be omitted from fence or management drain. In
 `cache-banked-l1d`, the four-row replay
 case checks uninterrupted returns with one physical row-6 read, then holds
 the first return for eight cycles and requires exactly one row-6 read

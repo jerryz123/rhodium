@@ -1379,6 +1379,53 @@ void check_older_load_barrier(const Line& a) {
   response(a[0], 0x50); response(a[0], 0xd1);
 }
 
+void check_concurrent_data_and_ack(const Line& a, const Line& b) {
+  constexpr unsigned src = base+64;
+  request(base, store, a[0]); refill(base, 7, a); response({});
+  request(src, load); refill(src, 2, a); response(a[0]);
+  core_in.presponse.pready = 0;
+  request(base+16, store, b[1], 0xffff, true, 0x51);
+  request(src+32, load, {}, 0xffff, true, 0x72);
+  until([] { return core_out.presponse.pvalid; });
+  for (unsigned i = 0; i < 8; ++i) {
+    eval(); CHECK(!core_out.pdrained && core_out.presponse.pbits.pcontext == 0x51);
+    tick_model();
+  }
+  response({}, 0x51); response(a[2], 0x72);
+  eval(); CHECK(core_out.pdrained && !core_out.presponse.pvalid);
+
+  // Each queued reply retains its own producer on the same enqueue edge,
+  // even though the external response port drained them on different edges.
+  const auto &g = rheg::graph();
+  std::uint64_t ack_cycle = 0, data_cycle = 0;
+  unsigned edges = 0;
+  for (const auto &[parent, child] : g.edges) {
+    if (child.site != ReplySite) continue;
+    const auto ctx = g.field(child, "context").unsigned_value();
+    if (ctx != 0x51 && ctx != 0x72) continue;
+    const bool ack = ctx == 0x51;
+    CHECK(parent.site == (ack ? ResolveSite : RowHitSite));
+    CHECK(g.field(parent, "address").unsigned_value() == (ack ? base+16 : src+32));
+    (ack ? ack_cycle : data_cycle) = g.nodes.at(parent).cycle;
+    ++edges;
+  }
+  CHECK(edges == 2 && ack_cycle && ack_cycle == data_cycle);
+  hit(base+16, load, b[1]);
+
+  // Fill the ACK FIFO and leave a third store waiting on it. Load data
+  // must already be enqueued before the external sink releases any ACK.
+  for (unsigned i = 0; i < 3; ++i)
+    request(base+16*i, store, b[i], 0xffff, true, 0x80+i);
+  request(src+48, load, {}, 0xffff, true, 0x93);
+  until([&] {
+    const auto hits = samples(RowHitSite, "address");
+    return std::count(hits.begin(), hits.end(), src+48) == 1;
+  });
+  for (unsigned i = 0; i < 3; ++i) response({}, 0x80+i);
+  response(a[3], 0x93);
+  eval(); CHECK(core_out.pdrained && !core_out.presponse.pvalid);
+}
+
 void check_scalar_load_order(const Line& a, const Line& b) {
   constexpr unsigned src = base+64;
   for (auto addr : {base, src}) {
@@ -1540,6 +1587,8 @@ int main() {
     check_older_load_barrier(a);
     reset = 1; tick_model(); reset = 0;
     check_scalar_load_order(a, b);
+    reset = 1; tick_model(); reset = 0;
+    check_concurrent_data_and_ack(a, b);
     reset = 1; tick_model(); reset = 0;
     check_lookup_before_full_window(a, b);
     reset = 1; tick_model(); reset = 0;

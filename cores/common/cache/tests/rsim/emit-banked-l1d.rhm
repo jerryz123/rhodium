@@ -99,6 +99,7 @@ fun site_header(manifest):
     | "test/reply": "constexpr unsigned ReplySite = " ++ to_string(i) ++ ";\n"
     | "dcache/refill.data": "constexpr unsigned FillSite = " ++ to_string(i) ++ ";\n"
     | "dcache/replay.hit": "constexpr unsigned ReplaySite = " ++ to_string(i) ++ ";\n"
+    | "dcache/row.hit": "constexpr unsigned RowHitSite = " ++ to_string(i) ++ ";\n"
     | "dcache/service.resolve": "constexpr unsigned ResolveSite = " ++ to_string(i) ++ ";\n"
     | "dcache/service.lookup": "constexpr unsigned LookupSite = " ++ to_string(i) ++ ";\n"
     | "dcache/arrays.tags": "constexpr unsigned TagSite = " ++ to_string(i) ++ ";\n"

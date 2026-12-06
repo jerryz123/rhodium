@@ -710,7 +710,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def publish_line = completed.context.install & !(background_done & discard_background)
   def completion_turn = refill_can_complete & !writeback_complete
   scheduler.publish.valid <== misses.complete.valid & completion_turn & publish_line
-  def completed_paths = misses.complete |> gate_flow(completion_turn & (!publish_line ||| scheduler.publish.ready)) |> to_valid() |> fork_valid(2)
+  def Array(refill_data_parent, waiter_completion, refill_ack_parent) = misses.complete |> gate_flow(completion_turn & (!publish_line ||| scheduler.publish.ready)) |> to_valid() |> fork_valid(3)
   def complete_refill = misses.complete.fire() & completed.context.ordered
   install_line <== misses.complete.fire() & publish_line
   def install_refill = install_line & completed.context.ordered
@@ -989,7 +989,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def capture_first = first_offer.fire()
   def accept_resolution = resolution_slot.ingress.fire()
   retire_head <== replay_reply ||| (replay_result.fire() & !read_tag.egress.bits.prefetch) ||| forward_waiter
-  describe_replay_waits(read_tag.egress, lookup, completed_paths[1], install_set, publish_line,
+  describe_replay_waits(read_tag.egress, lookup, waiter_completion, install_set, publish_line,
                         classified, wait_on_line, mux(join_miss, next_request.address[offset_width..tag_start], lookup_set),
                         service_requests.classification_id, service_requests.releases, service_requests.lookup_id,
                         (replay_reply ||| replay_result.fire()) & parked.any() & standard & permitted_hit)
@@ -1324,9 +1324,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   def resolved_load_hit = resolved_local.valid & resolved_load & resolved_hit & (!resolved_lr ||| resolved_state.is_unique())
   def resolved_failed_sc = resolved_local.valid & resolved_sc & !resolved_sc_authorized
-  def immediate_response = resolved_load_hit ||| store_hit_write ||| resolved_failed_sc
+  def immediate_data = resolved_load_hit ||| resolved_failed_sc
   def refill_response = complete_refill & !miss_prefetch & !miss_replied
-  def ordered_reply = replay_reply ||| maintenance_complete ||| immediate_response ||| local_mutation_complete ||| forward_row ||| refill_response
+  def refill_ack = refill_response & refill_access.is_store()
+  def refill_data_reply = refill_response & !refill_access.is_store()
+  def ordered_data = replay_reply ||| maintenance_complete ||| immediate_data ||| local_mutation_complete ||| forward_row ||| refill_data_reply
   // A disjoint ordinary store may already have left the window for resolution
   // or acquisition. All other retained operations are ordering barriers.
   def bypass_load = service_requests.returned_load
@@ -1349,7 +1351,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def certified_conflict = row_known & ((resolved_valid & (retained_set === row_set)) ||| (read_tag.egress.valid & classifying & (lookup_set === row_set)))
   def row_current = row_read.valid & row_clear & !certified_conflict
   def row_hit = (row_current ||| (fresh_load & row_clear)) & row_way.valid & !(cleaning_set(row_set) & (row_way.index === clean_target.way)) & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data
-  def row_reply = row_hit & !ordered_reply & service_responses.ingress.ready & (fresh_load ||| !(service_requests.returned_at_head & retire_head))
+  def row_reply = row_hit & !ordered_data & service_responses.ingress.ready & (fresh_load ||| !(service_requests.returned_at_head & retire_head))
   service_requests.bypass_complete <== row_reply & !fresh_load
   front_done <== capture_first ||| (row_reply & fresh_load)
   def fresh_parent = load_parent |> filter_valid(_req => fresh_load) |> map_valid(_req => Bool(#true))
@@ -1365,7 +1367,6 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     missed_id <== row_read.bits
   elsewhen (service_requests.releases[missed_id] ||| !row_candidate.valid ||| (missed_id =/= row_candidate.bits)):
     row_missed <== Bool(#false)
-  def produces_response = ordered_reply ||| row_reply
   def bypass_row = row_way.mux(for List (w in 0..ways): scheduler.spec_result.bits.rows[w], ~default: Bits(beat_width)(0))
   inst bypass_format(LoadGen(xlen, beat_bytes))
   bypass_format.data <== bypass_row
@@ -1385,19 +1386,22 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     data: response_data
     context: mux(row_reply, mux(fresh_load, first_req.context, bypass_load.context), load_source.context)
 
-  def reply = inject_interface(Valid(PhysicalMemoryBeatResp(xlen, Context, beat_bytes)), ~valid: produces_response, ~bits: response)
-  def store_reply = store_hit_write ||| (refill_response & refill_access.is_store())
-  def Array(data_reply, ack_reply) = reply |> to_decoupled() |> demux_flow(2, _reply => store_reply)
-  data_reply |> service_responses.ingress
-  ack_reply |> map_flow(r => r.context) |> store_acks.ingress
+  // A retained store and an independently returning load own separate enqueue
+  // ports and contexts. Only the external response arbiter serializes them.
+  def data_reply = inject_interface(Valid(PhysicalMemoryBeatResp(xlen, Context, beat_bytes)), ~valid: ordered_data ||| row_reply, ~bits: response)
+  def ack_reply = inject_interface(Valid(Context), ~valid: store_hit_write ||| refill_ack, ~bits: retained_request.context)
+  data_reply |> to_decoupled() |> service_responses.ingress
+  ack_reply |> to_decoupled() |> store_acks.ingress
   // Requests can enter the window before a prefetch starts tracking their
   // line. Credit the hit that actually supplies the reply, not a tag probe.
   queued_load_hit <== service_responses.ingress.fire() & (replay_reply ||| row_reply ||| (resolved_load_hit & (resolved_access === CacheOperation.Load)))
   queued_hit_line <== mux(row_reply, row_address, load_source.address.zext(width))[offset_width..physical_width]
   def reply_count = service_responses.count
-  next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!((ordered_reply & !store_reply) ||| row_read.valid ||| fresh_load) ||| !reply_count.any()))
-  when produces_response:
-    assert(mux(store_reply, store_acks.ingress.ready, service_responses.ingress.ready), "l1d_slow_response_capacity")
+  next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!(ordered_data ||| row_read.valid ||| fresh_load) ||| !reply_count.any()))
+  when (data_reply.valid):
+    assert(service_responses.ingress.ready, "l1d_data_reply_capacity")
+  when (ack_reply.valid):
+    assert(store_acks.ingress.ready, "l1d_store_ack_capacity")
 
   // A fence observes accepted or queued requests, lookup work, active refills,
   // and the backing store buffer. Same-cycle acceptance is included so no
@@ -1489,13 +1493,16 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   // The install port can write an unrelated row on any reply cycle. Select
   // it as a parent only when its bytes actually bypass to the leader or waiter.
-  def Array(immediate, mutation_start) = resolved_local |> fork_valid(2)
+  def Array(immediate, mutation_start, store_ack_parent) = resolved_local |> fork_valid(3)
   def mutation_done = inject_interface(Valid(Bool), ~valid: local_mutation_complete, ~bits: pending_zero)
   describe_interface_retained_storage(local_mutation_capture, local_mutation_complete, pending_mutation_valid, ~name: "mutation")
   describe_interface_contract(mutation_start, mutation_done, "mutation", ~trace_model: interface_trace_retained(~name: "mutation"))
-  describe_interface_selection([replay_reply, maintenance_complete, immediate_response, local_mutation_complete, forward_row, refill_response, row_reply], ~name: "service-reply")
-  describe_interface_contract(Array(returning, maintenance_done, immediate, mutation_done, forwarded, completed_paths[0], row_return), reply,
+  describe_interface_selection([replay_reply, maintenance_complete, immediate_data, local_mutation_complete, forward_row, refill_data_reply, row_reply], ~name: "service-reply")
+  describe_interface_contract(Array(returning, maintenance_done, immediate, mutation_done, forwarded, refill_data_parent, row_return), data_reply,
                               "service-reply", ~trace_model: interface_trace_selection(~name: "service-reply"))
+  describe_interface_selection([store_hit_write, refill_ack], ~name: "store-ack")
+  describe_interface_contract(Array(store_ack_parent, refill_ack_parent), ack_reply,
+                              "store-ack", ~trace_model: interface_trace_selection(~name: "store-ack"))
 
   /* Persistent mutation, miss, and gather updates.
      Event-oriented state transitions preserve same-edge priorities;
