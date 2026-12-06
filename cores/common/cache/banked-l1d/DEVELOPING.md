@@ -282,6 +282,13 @@ head takes the service lookup first. If the already-classified head is waiting o
 reserved set, the classifier can use that turn even when only background work is
 active.
 
+An ordinary store at the unclassified FIFO head can issue a tag-only lookup
+while disjoint demand slots are busy. Only the current head's owned hit can
+skip classification and enter ordered resolution; a miss or missing write
+permission follows the classifier. Recheck the reservation on return, including
+the cleaner's whole set. This exception does not authorize younger stores to
+write, or remove the write-bank and ACK-capacity checks.
+
 Independently of that prefix, enqueue nominates an ordinary demand if no
 older unfinished entry is in its set or is an ordering barrier. The oldest
 nominee may probe tags and state through the auxiliary bank port. A miss

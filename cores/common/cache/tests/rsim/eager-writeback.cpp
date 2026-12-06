@@ -179,6 +179,32 @@ int main() {
       }
     };
 
+    // A store to a different owned way of the cleaner's set must wait. Once
+    // the clean releases the set it must retire even with B's CompAck held.
+    reset = 1; tick_model(); reset = 0;
+    request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+    request(base+stride, load);
+    const auto warm = accept_request(base+stride, 2);
+    for (unsigned i = 0; i < 4; ++i) refill_packet(warm, i, 2, other[i]);
+    response(other[0]);
+    hit(base+stride, load, other[0]);
+    const auto held_clean = accept_request(base, 0x17);
+    request(base+stride, store, other[2], 0xffff, true, 0x41);
+    request(base+64, store, other[3], 0xffff, true, 0x42);
+    const auto disjoint = accept_request(base+64, 7);
+    chi_in.prequester_uresponses.pready = 0;
+    for (unsigned i = 0; i < 4; ++i) refill_packet(disjoint, i, 2, dirty[i]);
+    until([] { return chi_out.prequester_uresponses.pvalid; });
+    for (unsigned i = 0; i < 12; ++i) {
+      eval(); CHECK(!core_out.presponse.pvalid); tick_model();
+    }
+    finish_clean(held_clean);
+    response({}, 0x41);
+    eval(); CHECK(chi_out.prequester_uresponses.pvalid && !core_out.presponse.pvalid);
+    chi_in.prequester_uresponses.pready = 1;
+    response({}, 0x42);
+    hit(base+stride, load, other[2]); hit(base+64, load, other[3]);
+
     // Park a store hit behind an ordered miss. Touch its sibling to start
     // cleaning the store's set, then finish the ordered miss but not the clean.
     reset = 1; tick_model(); reset = 0;
