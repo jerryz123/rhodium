@@ -42,6 +42,17 @@ int main() {
     tick_model(); eval();
     CHECK(service_result_out.pbits.prows[0].words[0] == 0x104);
     CHECK(spec_result_out.pbits.prows[0].words[0] == 0x202);
+    // A certified replay and a real tag lookup may use the same set on the
+    // same edge. They still conflict if both request the same row bank.
+    lookup(issue_in, 4); issue_in.pbits.pskip_utags = 1;
+    lookup(demand_in, 4);
+    eval(); CHECK(issue_out.pready && !demand_out.pready);
+    lookup(demand_in, 5, false);
+    eval(); CHECK(issue_out.pready && demand_out.pready);
+    tick_model(); eval();
+    CHECK(service_result_out.pvalid && service_result_out.pbits.prows[0].words[0] == 0x104);
+    CHECK(spec_result_out.pvalid && !spec_result_out.pbits.pwith_udata);
+    issue_in.pbits.pskip_utags = 0;
     // Publication needs both metadata writes. A probe excludes the entire
     // action; on release the tag and permission appear together.
     demand_in.pvalid = issue_in.pvalid = 0;

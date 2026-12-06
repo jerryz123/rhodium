@@ -303,12 +303,20 @@ cannot mark a descriptor classified, consume data, write bytes or issue an
 acknowledgement. The eager-writeback fixture pins the head's set and tests
 acquisition before its release, both with and without an intervening LR.
 
-Each dirty
-miss can start its writeback before the other is granted. Replay the ordered head against current permissions before consuming data or writing bytes: snoops
-can invalidate previously acquired lines. A descriptor attached to an
-acquisition sleeps until its set publishes or discards that acquisition;
-the wakeup permits a lookup, not a response using old permissions. The one exception is the installing
-row of the active ordered load miss: enqueue the leader's response first, then
+Each dirty miss can start its writeback before the other is granted. A
+set wakeup releases waiting descriptors but grants no permission. Only full
+publication certifies a way for live ordinary requests to that physical line;
+stores require unique permission. Clear that proof on a new reservation or
+snoop state change in its set, maintenance, or slot release. A certified
+load requests only its data bank. A certified store skips the tag read but
+still needs the ordered masked-write, dirty-mark and ACK grants. Pair the
+return with its slot and reject a revoked proof; never interpret unrelated
+SRAM outputs as tags, permissions, or a cleaner nomination. Normal lookup is
+the fallback. The integrated fixture holds replies, reuses an invalidated
+way, and downgrades a store's unique permission before replay.
+
+Before publication, only the installing row of the active ordered load
+can forward: enqueue the leader's response first, then
 only forward to a classified ordinary load at the FIFO head matching the line
 and row. A matching probe disables further forwarding for that miss. Never
 hold installation or CompAck for a forwarded response or publish a partial tag.

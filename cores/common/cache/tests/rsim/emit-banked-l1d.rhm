@@ -102,6 +102,7 @@ fun site_header(manifest):
     | "dcache/service.resolve": "constexpr unsigned ResolveSite = " ++ to_string(i) ++ ";\n"
     | "dcache/service.lookup": "constexpr unsigned LookupSite = " ++ to_string(i) ++ ";\n"
     | "dcache/arrays.tags": "constexpr unsigned TagSite = " ++ to_string(i) ++ ";\n"
+    | "dcache/demand.tags": "constexpr unsigned DemandTagSite = " ++ to_string(i) ++ ";\n"
     | "dcache/prefetch.probe": "constexpr unsigned ProbeSite = " ++ to_string(i) ++ ";\n"
     | "dcache/install.tags": "constexpr unsigned InstallSite = " ++ to_string(i) ++ ";\n"
     | "dcache/prefetch.acquire": "constexpr unsigned AcquireSite = " ++ to_string(i) ++ ";\n"

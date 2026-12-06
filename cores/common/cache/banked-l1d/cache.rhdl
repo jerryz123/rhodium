@@ -169,6 +169,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     L1DRead(data_address_width):
       row: address[row_offset_width..(offset_width + set_width)]
       with_data: with_data
+      skip_tags: Bool(#false)
 
   def has_background = prefetcher != #false && line_allowed != #false
   inst stores(CacheStoreBuffer(store_address_width, way_width, ~beat_bytes: beat_bytes, ~query_width: snoop_width, ~check_replacement: has_background))
@@ -214,7 +215,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   snoop.node_id <== node_id
   // Registered capacity owns acceptance even when a paired virtual lookup can
   // bypass this buffer. Busy arrays retain permitted physical requests here.
-  inst service_requests(L1DDemandWindow(xlen, Context, beat_bytes, retained_width, offset_width, set_width))
+  inst service_requests(L1DDemandWindow(xlen, Context, beat_bytes, retained_width, offset_width, set_width, way_width))
+  reg service_known(~init: Bool(#false))
+  reg row_known(~init: Bool(#false))
   inst read_tag(ValidPipe(L1DReadTag(retained_width), 1))
   inst resolution_slot(Pipe(L1DResolved(way_width), 1))
   def lookup_data_valid = scheduler.service_result.bits.with_data
@@ -487,7 +490,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Prefetch keys are addresses, not indices into the demand window.
   service_requests.lookup_id <== mux(demand_in_lookup, read_tag.egress.bits.key[0..index_width(DemandEntries)], Bits(index_width(DemandEntries))(0))
   service_requests.lookup_in_flight <== demand_in_lookup
-  def current_read = read_tag.egress.valid & (read_tag.egress.bits.prefetch ||| service_requests.lookup_current)
+  def current_read = read_tag.egress.valid & (read_tag.egress.bits.prefetch ||| service_requests.lookup_current) & (!service_known ||| service_requests.lookup_known)
   def issue_index = service_requests.issue_offset
   def demand = authorized |> map_flow(payload):
     def request :: PhysicalMemoryBeatReq(xlen, Context, beat_bytes) = payload
@@ -543,6 +546,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def row_issue = row_candidate |> filter_valid(_id => bypass_offer & scheduler.demand.ready)
   def row_read = row_issue |> valid_pipe(1)
   row_read |> service_requests.bypass_return
+  def certified_row_set = service_requests.returned_load.address.zext(width)[offset_width..tag_start]
+  /* A returning tagless row owns its way through the reply edge. Prevent
+     a background reservation from selecting that set on the same edge. */
+  fun certified_read(set :: Bits) :~ Bool:
+    row_read.valid & row_known & (certified_row_set === set)
   def ordinary_requests :: Endpoint = ordinary_endpoint
   def management_requests :: Endpoint = management_endpoint
   service_requests.classified <== classified
@@ -591,9 +599,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def lookup_set = lookup_address[offset_width..(offset_width + set_width)]
   def lookup_tag = lookup_address[tag_start..(tag_start + tag_width)]
   def lookup_valids = valid_lines[lookup_set]
-  def lookup_matches = vec(for List (way in 0..ways): lookup_valids[way] & (scheduler.service_result.bits.tags[way] === lookup_tag))
+  def lookup_matches = vec(for List (way in 0..ways): lookup_valids[way] & mux(service_known, service_requests.lookup_way === Bits(way_width)(way), scheduler.service_result.bits.tags[way] === lookup_tag))
   def lookup_hit_way = priority_encoder_oh(lookup_matches)
-  def lookup_state = lookup_hit_way.mux(for List (way in 0..ways): scheduler.service_result.bits.states[way], ~default: CHICacheState.Invalid).into(CHICacheState)
+  def bank_state = lookup_hit_way.mux(for List (way in 0..ways): scheduler.service_result.bits.states[way], ~default: CHICacheState.Invalid)
+  // A certified store always marks dirty, even if an earlier row already did.
+  def lookup_state = mux(service_known, mux(lookup_request.access.is_store(), CHICacheState.UniqueClean, CHICacheState.SharedClean), bank_state).into(CHICacheState)
   def lookup_allocation_way = plru_replacement_way(ways, lookup_valids, replacement_state[lookup_set])
   def service_words = scheduler.service_result.bits.rows
   def lookup_word = lookup_hit_way.mux(for List (way in 0..ways): service_words[way], ~default: Bits(beat_width)(0))
@@ -708,6 +718,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def install_way = completed.context.way
   service_requests.wake.valid <== misses.complete.fire() ||| clean_release
   service_requests.wake.bits <== mux(clean_release, clean_set, install_set)
+  service_requests.installed_line.valid <== install_line
+  service_requests.installed_line.bits <== completed.context.address[offset_width..retained_width]
+  service_requests.installed_way <== install_way
+  service_requests.revoke_set.valid <== snoop.update.valid
+  service_requests.revoke_set.bits <== snoop.update.bits.address[offset_width..tag_start]
+  service_requests.clear_hints <== maintenance_active ||| management_requests.fire()
 
   when complete_refill:
     assert(!completed.pass_dirty, "l1d_refill_not_dirty")
@@ -1037,7 +1053,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Never displace an in-flight access's way, or decide clean/dirty from a
   // snapshot that races an authorized write. Failed probes fall back to replay.
   def retained_barrier = (miss_active ||| resolved_valid) & (!retained_request.access.is_load_or_store() ||| (retained_request.locality =/= RiscvMemoryLocality.Default) ||| (retained_set === early_set))
-  def using_set = (first_read & (first_set === early_set)) ||| (read_tag.egress.valid & (lookup_set === early_set)) ||| (pipeline.request.valid & (spec_phys_set === early_set))
+  def using_set = certified_read(early_set) ||| (first_read & (first_set === early_set)) ||| (read_tag.egress.valid & (lookup_set === early_set)) ||| (pipeline.request.valid & (spec_phys_set === early_set))
   // Every publishing or releasing MSHR still owns its set on this edge.
   // A disjoint CompAck, publication or release does not stale these tags.
   def early_safe = background_capacity & !reserved_set(early_set) & !retained_barrier & !using_set & stores.empty & !store_candidate.egress.valid & !pending_mutation_valid & !reservation_valid & !maintenance_active & !management_waiting & !chi.snoops.valid & !snoop_pending & !snoop_reading & !snoop.update.valid
@@ -1103,7 +1119,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def probe_line = cache_chi_snoop_address(p, snoop_width, chi.snoops.bits.address).align_down(CacheLineBytes)
   def probes_background = background_active & (probe_line === background_address.zext(snoop_width))
   scheduler.issue.valid <== service_offer
-  scheduler.issue.bits <== service_read
+  def skip_service_tags = !candidate_lookup.bits.prefetch & service_requests.issue_known
+  scheduler.issue.bits <== service_read.updated(~skip_tags: skip_service_tags)
+  service_known <== scheduler.issue.fire() & skip_service_tags
   wire queued_load_hit: Bool
   wire queued_hit_line: Bits(physical_width - offset_width)
   /* A candidate uses only its tag bank. A grant carries no demand descriptor
@@ -1180,7 +1198,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           // demand lookup, coherence action, or miss already owns the choice of way.
           def incoming_set_busy = core.request.valid & (core.request.bits.address[offset_width..(offset_width + set_width)] === set)
           def service_set_busy = (service_requests.issue.valid & (next_request.address[offset_width..(offset_width + set_width)] === set)) ||| (prefetch_valid & (prefetch_request.address[offset_width..(offset_width + set_width)] === set))
-          def lookup_set_busy = (read_tag.egress.valid & (lookup_set === set)) ||| (first_read & (first_set === set))
+          def lookup_set_busy = certified_read(set) ||| (read_tag.egress.valid & (lookup_set === set)) ||| (first_read & (first_set === set))
           def retained_set_busy = (resolved_valid ||| pending_mutation_valid) & (retained_set === set)
           def demand_set_busy = incoming_set_busy ||| service_set_busy ||| lookup_set_busy ||| retained_set_busy
           def snoop_set_busy = (chi.snoops.valid & (probe_line[offset_width..(offset_width + set_width)] === set)) ||| (snoop_pending & (snoop_set === set))
@@ -1283,7 +1301,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   cleaner.current_plru <== replacement_state[inspected_set]
   cleaner.set_eligible <== background_capacity & !reserved_set(inspected_set) & valid_lines[inspected_set].as_bits().all()
   def pending_store = !stores.empty ||| store_candidate.egress.valid ||| pending_mutation_valid
-  def set_in_lookup = (resolved_valid & (retained_set === inspected_set)) ||| (read_tag.egress.valid & (lookup_set === inspected_set)) ||| (first_read & (first_set === inspected_set)) ||| (pipeline.request.valid & (spec_phys_set === inspected_set))
+  def set_in_lookup = certified_read(inspected_set) ||| (resolved_valid & (retained_set === inspected_set)) ||| (read_tag.egress.valid & (lookup_set === inspected_set)) ||| (first_read & (first_set === inspected_set)) ||| (pipeline.request.valid & (spec_phys_set === inspected_set))
   cleaner.mutation_busy <== snoop_pending ||| chi.snoops.valid ||| maintenance_active ||| management_waiting ||| reservation_valid ||| pending_store ||| set_in_lookup
   stat_count("dcache_eager_clean", cleaner.allocate.fire())
 
@@ -1325,9 +1343,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     (!(resolved_valid ||| miss_active) ||| past_store(address)) & !pending_mutation_valid & !maintenance_active & !snoop_pending & !snoop_metadata_pending & !chi.snoops.valid & !snoop.update.valid & can_probe(address[offset_width..tag_start], address.align_down(CacheLineBytes) =/= clean_target.address) & stores.empty & !store_candidate.egress.valid
   def row_clear = mux(fresh_load, service_requests.incoming_disjoint, service_requests.returned_live) & row_safe(row_address)
   def row_matches = for List (w in 0..ways):
-    valid_lines[row_set][w] & (scheduler.spec_result.bits.tags[w] === row_tag) & scheduler.spec_result.bits.states[w].into(CHICacheState).is_valid()
+    valid_lines[row_set][w] & mux(row_known, service_requests.returned_known & (service_requests.returned_way === Bits(way_width)(w)),
+                                  (scheduler.spec_result.bits.tags[w] === row_tag) & scheduler.spec_result.bits.states[w].into(CHICacheState).is_valid())
   def row_way = priority_encoder_oh(vec(row_matches))
-  def row_current = row_read.valid & row_clear
+  def certified_conflict = row_known & ((resolved_valid & (retained_set === row_set)) ||| (read_tag.egress.valid & classifying & (lookup_set === row_set)))
+  def row_current = row_read.valid & row_clear & !certified_conflict
   def row_hit = (row_current ||| (fresh_load & row_clear)) & row_way.valid & !(cleaning_set(row_set) & (row_way.index === clean_target.way)) & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data
   def row_reply = row_hit & !ordered_reply & service_responses.ingress.ready & (fresh_load ||| !(service_requests.returned_at_head & retire_head))
   service_requests.bypass_complete <== row_reply & !fresh_load
@@ -1340,7 +1360,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // own acquisition and will handle it if it reaches the head.
   reg row_missed(~init: Bool(#false))
   reg missed_id(Bits(index_width(DemandEntries)))
-  when (row_current & !row_way.valid & !service_requests.releases[row_read.bits]):
+  when (row_current & !row_known & !row_way.valid & !service_requests.releases[row_read.bits]):
     row_missed <== Bool(#true)
     missed_id <== row_read.bits
   elsewhen (service_requests.releases[missed_id] ||| !row_candidate.valid ||| (missed_id =/= row_candidate.bits)):
@@ -1430,6 +1450,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     way: install_way
     tag: completed.context.address[tag_start..(tag_start + tag_width)]
     state: mux(completed.context.ordered & refill_access.needs_unique(), CHICacheState.UniqueDirty, installed_state)
+  service_requests.installed_unique <== scheduler.publish.bits.state.into(CHICacheState).is_unique()
+  service_requests.reserve_set.valid <== misses.allocate.fire()
+  service_requests.reserve_set.bits <== misses.allocate.bits.target.address[offset_width..tag_start]
 
   def live = core.request.bits.into(PhysicalMemoryBeatReq(xlen, Context, beat_bytes))
   def first_turn = capture.valid & front_candidate & !pipeline_lookup.valid
@@ -1441,7 +1464,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def probe_turn = !row_read.valid ||| row_reply
   bypass_offer <== !first_read & !fresh_offer & !pipeline_lookup.valid & row_candidate.valid & row_safe(probe_address) & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & past_store(probe_address))) & probe_turn & !(row_missed & (missed_id === row_candidate.bits)) & next_reply_free
   scheduler.demand.valid <== fresh_offer ||| spec_offer ||| bypass_offer
-  scheduler.demand.bits <== read_command(mux(bypass_offer, probe_address, demand_address), bypass_offer ||| demand_load)
+  def skip_row_tags = bypass_offer & service_requests.candidate_known
+  scheduler.demand.bits <== read_command(mux(bypass_offer, probe_address, demand_address), bypass_offer ||| demand_load).updated(~skip_tags: skip_row_tags)
+  row_known <== scheduler.demand.fire() & skip_row_tags
   first_read <== fresh_offer & scheduler.demand.ready
   // A speculative load may pass ordinary ordered requests only in other
   // sets. Committed store bytes are checked again at physical resolution.
@@ -1631,7 +1656,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     pipeline_replacement_touch: spec_hit_way.index
     capture_first: first_way.index
   def states = mux(spec_touch, scheduler.spec_result.bits.states, scheduler.service_result.bits.states)
-  def nominate = spec_touch ||| replay_reply ||| (transaction.fire() & lookup_hit_way.valid)
+  // Tagless replays still touch PLRU, but have no full-set dirty snapshot
+  // from which to nominate a new cleaner victim.
+  def nominate = mux(spec_touch, !(row_reply & row_known), !service_known & (replay_reply ||| (transaction.fire() & lookup_hit_way.valid)))
   cleaner.hint.valid <== nominate & eager_victim(ways, valid_lines[selected_set], replacement_state[selected_set], selected_way, states)
   cleaner.hint.bits <== selected_set
   def transaction_replacement_touch = replay_reply ||| (resolution.fire() & resolved_hit)

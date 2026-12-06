@@ -537,6 +537,88 @@ void check_invalidated_head(const Line &a, const Line &b) {
   refill(cached, 2, b); response(b[1], 2); response(a[0], 3);
 }
 
+enum class ReplayRace { None, Reuse, Downgrade };
+
+void check_installed_store(const Line &a, const Line &b) {
+  constexpr unsigned line = base + 64;
+  request(base, load, {}, 0xffff, true, 1);
+  const auto leader = accept_request(base, 2);
+  request(line, store, b[2], 0xffff, true, 2);
+  refill(line, 7, a);
+  until([] { return !samples(InstallSite, "index").empty(); });
+  const auto before = samples(TagSite, "index");
+  for (unsigned i = 0; i < 4; ++i) refill_packet(leader, i, 1, a[i]);
+  bool data = false, ack = false;
+  core_in.presponse.pready = 1;
+  while (!data || !ack) {
+    until([] { return core_out.presponse.pvalid; });
+    const auto &r = core_out.presponse.pbits;
+    if (r.pcontext == 1) { CHECK(!data && r.pdata == a[0]); data = true; }
+    else { CHECK(r.pcontext == 2 && !ack && r.pdata == Row{}); ack = true; }
+    tick_model();
+  }
+  core_in.presponse.pready = 0;
+  const auto after = samples(TagSite, "index");
+  CHECK(std::count(before.begin(), before.end(), 1) == std::count(after.begin(), after.end(), 1));
+  hit(line, load, b[2]);
+}
+
+void check_installed_way(const Line &a, const Line &b, ReplayRace race) {
+  constexpr unsigned line = base + 64, replacement = line + 256;
+  // A keeps all younger loads in the window while B publishes and its
+  // acquisition slot is released. No waiter can consume an installing row.
+  request(base, load, {}, 0xffff, true, 1);
+  const auto first = accept_request(base, 2);
+  request(line, load, {}, 0xffff, true, 2);
+  const auto second = accept_request(line, 2);
+  request(line+16, race == ReplayRace::Downgrade ? store : load, b[3], 0xffff, true, 3);
+  if (race == ReplayRace::None) request(line+32, load, {}, 0xffff, true, 4);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(second, i, 2, b[i]);
+  until([] { return !samples(InstallSite, "index").empty(); });
+  if (race == ReplayRace::Reuse) {
+    invalidate_clean(line, 0x51);
+    // Both publications select the first invalid way in this otherwise
+    // empty set. The old descriptor must never read the replacement bytes.
+    request(replacement, load, {}, 0xffff, true, 4);
+    refill(replacement, 2, a);
+    until([] { return samples(InstallSite, "index").size() == 2; });
+  } else if (race == ReplayRace::Downgrade) {
+    auto &snp = chi_in.psnoops;
+    snp.pbits = {}; snp.pbits.paddress = line >> 3; snp.pbits.popcode = 2; // SnpClean
+    snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x52; snp.pvalid = 1;
+    until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+    until([] { return chi_out.prequester_uresponses.pvalid; });
+    CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x52);
+    tick_model();
+  }
+  const auto reads = [] {
+    const auto tags = samples(TagSite, "index");
+    const auto demand = samples(DemandTagSite, "index");
+    return std::count(tags.begin(), tags.end(), 1) + std::count(demand.begin(), demand.end(), 1);
+  };
+  const auto before = reads();
+  for (unsigned i = 0; i < 4; ++i) refill_packet(first, i, 1, a[i]);
+  for (unsigned i = 0; i < 10; ++i) {
+    eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 1);
+    tick_model();
+  }
+  response(a[0], 1);
+  if (race == ReplayRace::Reuse) {
+    refill(line, 2, b);
+    response(b[0], 2); response(b[1], 3); response(a[0], 4);
+  } else if (race == ReplayRace::Downgrade) {
+    response(b[0], 2);
+    const auto upgrade = accept_request(line, 7);
+    for (unsigned i = 0; i < 5; ++i) { eval(); CHECK(!core_out.presponse.pvalid); tick_model(); }
+    for (unsigned i = 0; i < 4; ++i) refill_packet(upgrade, i, 2, b[i]);
+    response({}, 3); hit(line+16, load, b[3]);
+  } else {
+    response(b[0], 2); response(b[1], 3); response(b[2], 4);
+    CHECK(reads() == before);
+  }
+  until([] { return core_out.pdrained; });
+}
+
 void check_refill_forwarding(Line a, bool probe) {
   a[1].words[1] = 0x800000ab;
   request(base, load, {}, 0xffff, true, 1);
@@ -1520,6 +1602,12 @@ int main() {
     check_demand_window(a, b);
     reset = 1; tick_model(); reset = 0;
     check_invalidated_head(a, b);
+    reset = 1; tick_model(); reset = 0;
+    check_installed_store(a, b);
+    for (auto race : {ReplayRace::None, ReplayRace::Reuse, ReplayRace::Downgrade}) {
+      reset = 1; tick_model(); reset = 0;
+      check_installed_way(a, b, race);
+    }
     reset = 1; tick_model(); reset = 0;
     check_shared_upgrade_barrier(a, b);
     reset = 1; tick_model(); reset = 0;

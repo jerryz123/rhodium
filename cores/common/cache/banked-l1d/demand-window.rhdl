@@ -37,7 +37,7 @@ bundle WriteOperand(beat_bytes :: Pow2Int):
 /* Holds descriptors at stable physical IDs in acceptance order. Classification
    changes no ownership; a returned load or ordered head can release a slot. */
 sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Pow2Int,
-                             address_width :: PosInt, offset_width :: PosInt, set_width :: PosInt):
+                             address_width :: PosInt, offset_width :: PosInt, set_width :: PosInt, way_width :: PosInt):
   def Request = AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, address_width)
   def raw = beat_bytes > xlen.width / 8
   def Descriptor = DemandDescriptor(address_width, Context)
@@ -62,6 +62,14 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   output releases: Vec(DemandEntries, Bool)
   input wait_for_acquisition: Bool
   interface wake(Valid(Bits(set_width)), ~role: consumer)
+  interface installed_line(Valid(Bits(address_width - offset_width)), ~role: consumer)
+  input installed_way: Bits(way_width)
+  input installed_unique: Bool
+  interface reserve_set(Valid(Bits(set_width)), ~role: consumer)
+  interface revoke_set(Valid(Bits(set_width)), ~role: consumer)
+  input clear_hints: Bool
+  output (issue_known, lookup_known, candidate_known, returned_known): Bool
+  output (lookup_way, returned_way): Bits(way_width)
   output (head_waiting, issue_waiting): Bool
   output bypass_at_head: Bool
   output bypass_load: Descriptor
@@ -140,8 +148,10 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   assert(prefix <= occupancy, "l1d_classified_prefix_within_window")
   // The queue, not a reusable MSHR number, owns each waiter. Distinct live
   // acquisitions reserve distinct sets, so completion wakes by set even on
-  // discard. A woken descriptor still rechecks tag and permission at replay.
+  // discard. Only full-line publication can also certify a way for replay.
   reg waiting(~init: Bits(DemandEntries)(0).as_vec(Bool))
+  reg known(~init: Bits(DemandEntries)(0).as_vec(Bool))
+  reg ways(Vec(DemandEntries, Bits(way_width)))
   def issue_slot = order[cursor]
   issue.valid <== cursor < occupancy
   issue.bits <== issue_slot
@@ -211,6 +221,12 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   row_candidate.bits <== slot
   bypass_at_head <== slot === head
   bypass_load <== load
+  issue_known <== known[issue_slot]
+  lookup_known <== known[lookup_id]
+  lookup_way <== ways[lookup_id]
+  candidate_known <== known[slot]
+  returned_known <== known[returning]
+  returned_way <== ways[returning]
 
   when enqueue:
     entries[free_slot] <== DemandDescriptor(address_width, Context):
@@ -252,6 +268,18 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
     def entry :: DemandDescriptor(address_width, Context) = entries[i]
     def set = entry.address.zext(math.max(address_width, offset_width + set_width))[offset_width..(offset_width + set_width)]
     def woke = wake.valid & (wake.bits === set)
+    // Revoke conservatively for the whole set before a replacement (including
+    // a cleaner) starts, not when a reused way finally publishes its new tag.
+    def revoke = clear_hints ||| (reserve_set.valid & (reserve_set.bits === set)) ||| (revoke_set.valid & (revoke_set.bits === set))
+    def matched = installed_line.bits === entry.address[offset_width..address_width]
+    def ordinary = (entry.locality === RiscvMemoryLocality.Default) & ((entry.access === CacheOperation.Load) ||| ((entry.access === CacheOperation.Store) & installed_unique))
+    when (!live[i] ||| releases[i] ||| revoke):
+      known[i] <== Bool(#false)
+    elsewhen (installed_line.valid & matched & ordinary):
+      known[i] <== Bool(#true)
+      ways[i] <== installed_way
+    elsewhen (installed_line.valid & (installed_line.bits.zext(math.max(set_width, address_width - offset_width))[0..set_width] === set)):
+      known[i] <== Bool(#false)
     when (releases[i]): waiting[i] <== Bool(#false)
     elsewhen (classified & (next_class === DemandIndex(i))):
       waiting[i] <== wait_for_acquisition & !woke

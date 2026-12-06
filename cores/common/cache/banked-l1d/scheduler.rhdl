@@ -18,6 +18,7 @@ import:
 bundle L1DRead(row_bits :: PosInt):
   row: Bits(row_bits)
   with_data: Bool
+  skip_tags: Bool
 
 /* A synchronous return belongs only to the client whose lookup transferred. */
 bundle L1DReadResult(ways :: PosInt, tag_bits :: PosInt, row_bytes :: Pow2Int):
@@ -132,17 +133,17 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
     def set = row[row_offset..row_bits]
     def meta_busy = replacing(set) ||| (probe.fire() & same_meta(probe.bits, set))
     def row_busy = line_traffic(row) ||| (writing & same_row_bank(write.row_number, row))
-    !meta_busy & !(command.with_data & row_busy)
+    (command.skip_tags ||| !meta_busy) & !(command.with_data & row_busy)
 
   issue.ready <== lookup_fits(issue.bits)
   def servicing = issue.fire()
   def service = issue.bits
-  def meta_collision = same_meta(service.row[row_offset..row_bits], demand.bits.row[row_offset..row_bits])
+  def meta_collision = !service.skip_tags & !demand.bits.skip_tags & same_meta(service.row[row_offset..row_bits], demand.bits.row[row_offset..row_bits])
   def row_collision = service.with_data & demand.bits.with_data & same_row_bank(service.row, demand.bits.row)
   demand.ready <== lookup_fits(demand.bits) & !(servicing & (meta_collision ||| row_collision))
   // Observe grants, not offers. A denied compound lookup uses no tag bank.
   def prefetch_set = prefetch.bits.set
-  def foreground_tag = (servicing & same_meta(service.row[row_offset..row_bits], prefetch_set)) ||| (demand.fire() & same_meta(demand.bits.row[row_offset..row_bits], prefetch_set))
+  def foreground_tag = (servicing & !service.skip_tags & same_meta(service.row[row_offset..row_bits], prefetch_set)) ||| (demand.fire() & !demand.bits.skip_tags & same_meta(demand.bits.row[row_offset..row_bits], prefetch_set))
   def coherence_tag = (probe.fire() & same_meta(probe.bits, prefetch_set)) ||| (publish.fire() & same_meta(publish.bits.set, prefetch_set))
   def state_conflict = prefetch.bits.with_state & update.fire() & same_meta(update.bits.set, prefetch_set)
   prefetch.ready <== !(foreground_tag ||| coherence_tag ||| state_conflict)
@@ -156,29 +157,32 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   /* Translate one granted lookup to its synchronous ports, with a distinct
      registered result route for each client regardless of next-cycle grants. */
-  fun lookup(grant :: Bool, command :: L1DRead(row_bits), tag :: Endpoint, state :: Endpoint, data :: Endpoint, result :: Endpoint, tag_label :: String, data_label :: String):
+  fun lookup(grant :: Bool, command :: L1DRead(row_bits), no_array_return :: Bool, tag :: Endpoint, state :: Endpoint, data :: Endpoint, result :: Endpoint, tag_label :: String, data_label :: String):
     def set = command.row[row_offset..row_bits]
-    (inject_interface(Valid(Tag), ~valid: grant, ~bits: tag_read.updated(~address: set))
+    def metadata = grant & !command.skip_tags
+    (inject_interface(Valid(Tag), ~valid: metadata, ~bits: tag_read.updated(~address: set))
        |> trace_valid_event(tag_label, ~fields: r):
             index: r.address
             write: r.write
     ) |> tag.request
-    state.request.valid <== grant
+    state.request.valid <== metadata
     state.request.bits <== state_read.updated(~address: set)
     (inject_interface(Valid(Data), ~valid: grant & command.with_data, ~bits: row_read.updated(~address: command.row))
        |> trace_valid_event(data_label, ~fields: r):
             index: r.address
             write: r.write
     ) |> data.request
-    result.valid <== tag.response.valid
+    result.valid <== tag.response.valid ||| data.response.valid ||| no_array_return
     result.bits <== L1DReadResult(ways, tag_width, beat_bytes):
       tags: tag.response.bits
       states: state.response.bits
       rows: data.response.bits.as_bits().as_vec(Bits(beat_bytes * 8))
       with_data: data.response.valid
 
-  lookup(servicing, service, banks.tags, banks.states, banks.data, service_result, "dcache/arrays.tags", "dcache/arrays.data")
-  lookup(demand.fire(), demand.bits, banks.demand_tags, banks.demand_states, banks.demand_data, spec_result, "dcache/demand.tags", "dcache/demand.data")
+  reg service_proof_only(~init: Bool(#false))
+  service_proof_only <== servicing & service.skip_tags & !service.with_data
+  lookup(servicing, service, service_proof_only, banks.tags, banks.states, banks.data, service_result, "dcache/arrays.tags", "dcache/arrays.data")
+  lookup(demand.fire(), demand.bits, Bool(#false), banks.demand_tags, banks.demand_states, banks.demand_data, spec_result, "dcache/demand.tags", "dcache/demand.data")
   banks.prefetch_tags.request.valid <== prefetch.fire()
   banks.prefetch_tags.request.bits <== tag_read.updated(~address: prefetch_set)
   banks.prefetch_states.request.valid <== prefetch.fire() & prefetch.bits.with_state
