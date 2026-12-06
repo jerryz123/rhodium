@@ -82,6 +82,17 @@ sync_circuit VectorRowExecute(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   fold.datapath <=> vxu.fold
   operands |> vxu.operands
   operands |> fold.operands
+
+  /* A granted permutation can hand off VXSeq to a fold on the same edge.
+     VXU consumes that row before the fold's synchronous source read returns.
+     The fold then owns the row across all element requests and feedback. */
+  reg held_row(Bits(dlen))
+  when (sequencer.capture_permutation): held_row <== permutation.bits.data
+  elsewhen (fold.capture_source): held_row <== operands.bits.data[0]
+  assert(!(sequencer.capture_permutation & fold.capture_source), "execute_row_capture_has_one_owner")
+  vxu.permutation_row <== held_row
+  fold.source_row <== held_row
+
   vxu.fold_active <== fold.busy
   vxu.fold_book.valid <== fold.book
   vxu.fold_book.bits <== fold.destination

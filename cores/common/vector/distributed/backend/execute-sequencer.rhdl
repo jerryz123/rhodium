@@ -52,6 +52,7 @@ sync_circuit VectorExecuteSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   interface launch(Decoupled(ExecuteCommand(VectorDescriptor(xlen), Owner)), ~role: consumer)
   input read_credit: Bool
   interface permutation(Decoupled(PermutedRow(dlen)), ~role: consumer)
+  output capture_permutation: Bool
   input scan_can_finish: Bool
   interface scan_finished(Pulse(), ~role: producer)
   interface issue(VectorRowIssue(dlen, Owner), ~role: scheduler)
@@ -96,6 +97,7 @@ sync_circuit VectorExecuteSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   read.valid <== eligible & issue.available & operands_available & !end_token
   permutation.ready <== active & permuting & mux(end_token, scan_can_finish, eligible & issue.available & read.ready)
   def finish_scan = (permutation.fire() & end_token) ||| (active & empty & scan_can_finish)
+  capture_permutation <== permutation.fire() & !end_token
   scan_finished.valid <== finish_scan
   read.bits <== VectorRowRead():
     left: left
@@ -221,9 +223,6 @@ sync_circuit VectorExecuteSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   issued.valid <== (read.fire() & last & !compress) ||| finish_scan
   issued.bits <== owner
   reg context(ExecuteRowContext(dlen))
-  reg permute_data(Bits(dlen))
-  when (permutation.fire() & !end_token): permute_data <== permutation.bits.data
-  issue.permuted <== permute_data
   when (read.fire()):
     def head = !Bits(dlen)(0) << first_bit
     def tail = mux(last, !Bits(dlen)(0) >> !last_bit, !Bits(dlen)(0))

@@ -59,6 +59,8 @@ sync_circuit VectorFoldCursor(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   interface reduction(ReductionAccumulator(dlen), ~role: execute)
   interface read(Decoupled(VectorRowRead()), ~role: producer)
   interface operands(Valid(VectorRowOperands(dlen)), ~role: consumer)
+  input source_row: Bits(dlen)
+  output capture_source: Bool
   input write_available: Bool
   output book: Bool
   output destination: ExecuteDestination(Owner)
@@ -81,7 +83,6 @@ sync_circuit VectorFoldCursor(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   reg is_reduce(Bool)
   reg step(Bits(2))
   reg floating(Bool)
-  reg row_bits(Bits(dlen))
   reg active_lanes(Bits(bytes))
   reg final_row(Bool)
   reg accrued(Bits(5))
@@ -245,7 +246,8 @@ sync_circuit VectorFoldCursor(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   def lane = priority_encoder_oh(active_lanes).index
   def byte_offset = lane << size
   datapath.fp_step.valid <== (phase === FoldPhase.Element) & active_lanes.any()
-  datapath.fp_step.bits <== row_bits >> (byte_offset ++ Bits(3)(0))
+  datapath.fp_step.bits <== source_row >> (byte_offset ++ Bits(3)(0))
+  capture_source <== phase === FoldPhase.Capture
   when (launch.valid):
     assert(!busy, "fold_allocates_idle_cursor")
     phase <== mux(has_body, FoldPhase.Source, mux(extent.scalar_result, FoldPhase.Scalar, FoldPhase.Empty))
@@ -298,9 +300,8 @@ sync_circuit VectorFoldCursor(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
       when (distance === (lane_bytes.zext(mb) << 3)): phase <== FoldPhase.Publish
       distance <== distance >> 1
     elsewhen ((source & last) ||| publish): phase <== mux(source & scalar, FoldPhase.Scalar, FoldPhase.Idle)
-  elsewhen (phase === FoldPhase.Capture):
+  elsewhen capture_source:
     assert(operands.valid, "fp_fold_has_granted_row")
-    row_bits <== operands.bits.data[0]
     active_lanes <== valid_bits[0..bytes]
     phase <== FoldPhase.Element
   elsewhen (phase === FoldPhase.Element):

@@ -87,7 +87,6 @@ interface VectorRowIssue(dlen :: PosInt, Owner :: DataType):
     route: RowUnit
     grant: Valid(ExecuteDestination(Owner))
     context: ExecuteRowContext(dlen)
-    permuted: Bits(dlen)
   unit -> scheduler:
     available: Bool
     handoff_credit: Bool

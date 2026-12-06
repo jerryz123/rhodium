@@ -42,6 +42,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
   def row_bytes = dlen div 8
   def Owner = Bits(index_width(slots))
   interface issue(VectorRowIssue(dlen, Owner), ~role: unit)
+  input permutation_row: Bits(dlen)
   interface fold(FoldDatapath(dlen, Owner), ~role: unit)
   input(fold_active, fold_read): Bool
   input fixed_write_credit: Bool
@@ -153,7 +154,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
   def data_row = mux_lookup(control.data_result, ~default: integer.result):
     VectorDataResult.MaskBits: integer.mask_bits.zext(dlen) << ctx.offset
     VectorDataResult.CopyVs2: operands.bits.data[0]
-    VectorDataResult.Permutation: issue.permuted
+    VectorDataResult.Permutation: permutation_row
   /* Feed-forward multiply: reserve at read issue, never stall a returning
      product. MACs add or subtract the low product within each SEW lane. */
 

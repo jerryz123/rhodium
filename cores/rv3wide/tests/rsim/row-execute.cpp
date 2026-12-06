@@ -815,6 +815,40 @@ static void mixed_rows(bool narrow) {
   CHECK(reads==stop && writes==stop);
 }
 
+// Offer a fold behind a stalled gather. Its admission and the outgoing VPS
+// transfer must coincide, but the gather still owns the next VXU operand cycle.
+static bool launch_fold_after_gather() {
+  const auto fold=launch_in.pbits;
+  launch_in.pbits={}; launch_in.pbits.pcontext=1;
+  auto &g=launch_in.pbits.pdescriptor;
+  g.pinstruction=8u<<20 | 12u<<15 | 24u<<7; g.pstate.pvl=bytes;
+  g.pcontrol.pinteger=g.pcontrol.preads.pvs1=g.pcontrol.preads.pvs2=1;
+  g.pcontrol.pvps=1; g.pcontrol.ppermutation=6; g.pcontrol.pdata_uresult=Permuted;
+  permutation_in={}; read_credit=read_in.pready=1;
+  fixed_write_credit=reserve_in.pready=0;
+  eval(); CHECK(launch_out.pready); tick_model();
+  launch_in.pbits=fold; permutation_in.pvalid=1; permutation_in.pbits.penabled=(1u<<bytes)-1;
+  auto *data=reinterpret_cast<unsigned char*>(&permutation_in.pbits.pdata);
+  for(unsigned i=0;i<bytes;++i) data[i]=0xa0+i;
+  eval(); CHECK(!launch_out.pready && !permutation_out.pready); tick_model();
+  fixed_write_credit=reserve_in.pready=1;
+  eval(); CHECK(launch_out.pready && permutation_out.pready && issued_out.pvalid && issued_out.pbits==1 && reserve_out.pvalid);
+  tick_model();
+  launch_in.pvalid=permutation_in.pvalid=0; std::memset(data,0xd3,bytes);
+  read_credit=read_in.pready=fixed_write_credit=reserve_in.pready=0;
+  operands_in.pvalid=1; std::memset(&operands_in.pbits.pdata[0],0xb5,bytes);
+  tick_model(); operands_in.pvalid=0; read_in.pready=1;
+  eval(); CHECK(write_out.pvalid && write_out.pbits.paddress==48 && finished_out.pvalid && finished_out.pbits==1);
+  for(unsigned i=0;i<bytes;++i) {
+    CHECK(reinterpret_cast<const unsigned char*>(&write_out.pbits.pdata)[i]==0xa0+i);
+    CHECK(reinterpret_cast<const unsigned char*>(&write_out.pbits.pmask)[i]==0xff);
+  }
+  const bool source=read_out.pvalid;
+  CHECK(source==bool(reduction_in.pvalue.pvalid));
+  if(source) CHECK(read_out.pbits.psources.pvector_ulhs && read_out.pbits.pleft==16);
+  tick_model(); return source;
+}
+
 // Emulate VPS seed/feedback and independently withhold the final VRF booking.
 // The ordered FP32 sum is (2^24 + 1 - 2^24) + 1 = 1, raising NX once.
 static void fp_fold(unsigned mode, bool empty=false) {
@@ -835,9 +869,12 @@ static void fp_fold(unsigned mode, bool empty=false) {
   auto &acc=reduction_in.pvalue; acc.pvalid=!empty;
   std::memcpy(&acc.pbits,&seed,4);
   read_credit=0; read_in.pready=1; fixed_write_credit=reserve_in.pready=0;
-  launch_in.pbits.pcontext=3; launch_in.pvalid=1; eval(); CHECK(launch_out.pready); tick_model(); launch_in.pvalid=0;
+  launch_in.pbits.pcontext=3; launch_in.pvalid=1;
+  bool returning=false;
+  if(mode==0 && !empty) returning=launch_fold_after_gather();
+  else { eval(); CHECK(launch_out.pready); tick_model(); launch_in.pvalid=0; }
   c.pfp.plocal_uresult=minmax?RawThenRound:DirectNoFlags; // feedback belongs to the accepted fold
-  unsigned reads=0,writes=0,steps=0,bookings=0; bool returning=false,done=false;
+  unsigned reads=returning,writes=0,steps=0,bookings=0,previous_step=0; bool done=false;
   for(unsigned t=0;t<150 && !done;++t) {
     fixed_write_credit=reserve_in.pready=t>=100;
     operands_in.pvalid=returning; auto &p=operands_in.pbits; p={};
@@ -855,6 +892,8 @@ static void fp_fold(unsigned mode, bool empty=false) {
         std::memcpy(reinterpret_cast<char*>(&p.pdata[0])+i*4,&v,4);
       }
     }
+    if(!returning) std::memset(&p.pdata[0],0x90+t,bytes);
+    std::memset(&permutation_in.pbits.pdata,0xd0+t,bytes);
     eval(); CHECK(!fp_request_out.pvalid);
     if(t==90 && !empty) {
       CHECK(reads==rows && !bookings && !writes && chain_out.punissued.pwrites==(UINT64_C(1)<<32));
@@ -866,7 +905,15 @@ static void fp_fold(unsigned mode, bool empty=false) {
     }
     bookings+=reserve_out.pvalid && reserve_in.pready;
     const auto next=reduction_out.pupdate;
-    if(next.pvalid) ++steps;
+    if(next.pvalid) {
+      if(mode==0) {
+        constexpr std::uint32_t expected[]={0x4b800000,0,0x3f800000};
+        std::uint32_t value; std::memcpy(&value,&next.pbits,sizeof(value));
+        CHECK(steps<3 && value==expected[steps]);
+        CHECK(!steps || t>previous_step+1); previous_step=t;
+      }
+      ++steps;
+    }
     if(write_out.pvalid) {
       unsigned value=0; std::memcpy(&value,&write_out.pbits.pdata,4);
       CHECK(value==(all_masked?seed:invalid?0x7fc00000:wide?0x40400000:mode==4?0xbf800000:0x3f800000));
@@ -893,13 +940,15 @@ static void double_fold() {
   c.pfloating_upoint=c.pfp_uservice=1; c.pfp.pexecution.punit=2;
   c.pcompute_ufamily=FpArithmetic; c.pwidth_ushape=Widen;
   launch_in.pbits.pcontext=2; launch_in.pvalid=1; read_in.pready=1; read_credit=fixed_write_credit=reserve_in.pready=0;
-  tick_model(); launch_in.pvalid=0;
+  CHECK(!launch_fold_after_gather());
   auto &acc=reduction_in.pvalue; acc.pvalid=1;
   unsigned reads=0,sent=0,due=0,replies=0,updates=0,stalls=0; bool returned=false,done=false;
   for(unsigned t=0;t<110 && !done;++t) {
     operands_in.pvalid=returned; reinterpret_cast<unsigned char*>(&operands_in.pbits.ppredicate)[0]=5;
     const unsigned src[4]={0x3f800000,0x7f800001,0x40000000,0x7f800001};
     std::memcpy(&operands_in.pbits.pdata[0],src,bytes);
+    if(!returned) std::memset(&operands_in.pbits.pdata[0],0x90+t,bytes);
+    std::memset(&permutation_in.pbits.pdata,0xd0+t,bytes);
     fp_request_in.pready=t%9==0; fp_result_in.pvalid=due && t==due;
     fp_result_in.pbits.ptag=2; fp_result_in.pbits.pexception_uflags_uvalid=1;
     // Deliberately distinct flags demonstrate that replies accrue until publication.

@@ -258,6 +258,11 @@ descriptor; once installed, the row scoreboards enforce cross-sequencer hazards.
 VPS uses both operand slots for indices and permutations. During a reduction,
 slot zero instead holds the packed identity, VS1 seed, and successive feedback
 values until release. A seed return does not make either operand slot valid.
+Independently of the VPS accumulator, `VectorRowExecute` shares one DLEN row
+between an accepted permutation payload and a returning FP fold source. A final
+permutation grant still captures the outgoing owner's data even when a fold
+launches on that edge. Only the fold's operand-return edge replaces the row;
+FP requests and feedback leave it intact.
 A checked macro waits for precision at the VXDQ head; its resolved address
 commands use VMDQ. A queued launch and a same-page continuation share one
 pre-issue slot. The last physical fragment frees that slot, including for
