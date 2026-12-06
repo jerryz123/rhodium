@@ -276,6 +276,10 @@ between an accepted permutation payload and a returning FP fold source. A final
 permutation grant still captures the outgoing owner's data even when a fold
 launches on that edge. Only the fold's operand-return edge replaces the row;
 FP requests and feedback leave it intact.
+For GPR/FPR fold results, reservation delays only the selected valid pulse.
+The fold's `rd` and `carry` supply the payload: the last operand return precedes
+reservation, and even a successor launched on the result cycle replaces them
+only at its trailing edge.
 On each granted VXSeq read, retain inclusive first/last bit positions and
 eligible bytes with that row's control. VXU refines the boundary bytes and
 applies the returning predicate; neither mask may come from a successor

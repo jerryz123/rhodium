@@ -157,15 +157,20 @@ sync_circuit VectorFoldCursor(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   def terminal = book & destination.last
   issued.valid <== terminal ||| reserved ||| empty
   issued.bits <== owner
-  def result = RegisterFileWrite(xlen):
+  // The grant has drained the last operand return; the next launch cannot
+  // replace rd or carry until the trailing edge of this result cycle.
+  reg gpr_return(~init: Bool(#false))
+  reg fpr_return(~init: Bool(#false))
+  gpr_return <== scalar_writeback.fire()
+  fpr_return <== floating_writeback.fire()
+  scalar_result.valid <== gpr_return
+  scalar_result.bits <== RegisterFileWrite(xlen):
     address: rd
     data: carry
-  def sw = inject_interface(Valid(RegisterFileWrite(xlen)), ~valid: scalar_writeback.fire(), ~bits: result)
-  sw |> valid_pipe(1) |> scalar_result
-  def fw = FloatingPointRegisterWrite(profile):
+  floating_result.valid <== fpr_return
+  floating_result.bits <== FloatingPointRegisterWrite(profile):
     address: rd
     data: carry
-  inject_interface(Valid(FloatingPointRegisterWrite(profile)), ~valid: floating_writeback.fire(), ~bits: fw) |> valid_pipe(1) |> floating_result
   def done = inject_interface(Valid(Owner), ~valid: reserved ||| empty, ~bits: owner)
   done |> valid_pipe(1) |> finished
 

@@ -601,6 +601,53 @@ static void empty_extract() {
   CHECK(reads==1 && offers==1 && results==1);
 }
 
+// A new extract may launch while the reserved result of its predecessor is visible.
+static void extract_turnover(bool first_fp) {
+  using Word=decltype(start_in.pbits.pchecked.pdescriptor.pscalar);
+  reset=1; start_in={}; result_in={}; tick_model(); reset=0;
+  older_writes=0; write_available=1; gpr_ready=fpr_ready=0;
+  auto offer=[&](unsigned i) {
+    auto &d=start_in.pbits.pchecked.pdescriptor; d={};
+    const bool fp=first_fp^(i!=0);
+    d.pinstruction=((10+i)<<20)|((7+12*i)<<7);
+    d.pstate.pvl=1; d.pstate.pvtype=(fp?1:0)<<3; // e16 NaN-box or e8 sign-extend
+    d.pcontrol.pfloating_upoint=fp; d.pcontrol.pinteger=!fp;
+    d.pcontrol.presult_ukind=fp?3:2; d.pcontrol.pcursor=FoldCursor;
+    d.pcontrol.psequence=3; d.pcontrol.preads.pvs2=1;
+    start_in.pbits.powner=i?1:3; start_in.pvalid=1;
+  };
+  offer(0); eval(); CHECK(start_out.pready); tick_model(); offer(1);
+  unsigned accepted=1, reads=0, stalls=0, returns=0;
+  bool due=false;
+  for(unsigned t=0;t<32 && returns<2;++t) {
+    const bool fp=first_fp^(returns!=0);
+    gpr_ready=fp || stalls==4; fpr_ready=!fp || stalls==4;
+    std::memset(&vs2,0x4d,bytes);
+    // The live VRF input changes after each read, including during the stall.
+    if(reads==returns) {
+      auto *v=reinterpret_cast<unsigned char*>(&vs2); v[0]=fp?0x35:0xd2; v[1]=0x72;
+    }
+    eval();
+    const bool launch=start_in.pvalid && start_out.pready;
+    CHECK(launch==(due && returns==0)); // Exactly the return edge, not the reservation.
+    CHECK(bool(fpr_done)==(due && fp) && bool(gpr_done)==(due && !fp) && bool(fold_done)==due);
+    if(due) {
+      const Word expected=fp ? Word(~Word(0xffff))|Word(0x7235) : Word(~Word(0xff))|Word(0xd2);
+      CHECK((fp?fpr_data:gpr_data)==expected && (fp?fpr_address:gpr_address)==7+12*returns);
+      CHECK(fold_owner==(returns?1:3) && !gpr_offer && !fpr_offer);
+      ++returns; stalls=0;
+    }
+    CHECK(!(fp?gpr_offer:fpr_offer));
+    const bool waiting=fp?fpr_offer:gpr_offer;
+    due=waiting && (fp?fpr_ready:gpr_ready);
+    if(waiting) { CHECK(reads==returns+1); if(!due) ++stalls; else CHECK(stalls==4); }
+    reads+=read_src; tick_model();
+    if(launch) { ++accepted; start_in.pvalid=0; }
+  }
+  CHECK(accepted==2 && reads==2 && returns==2);
+  for(unsigned i=0;i<3;++i) { eval(); CHECK(!fold_done && !gpr_done && !fpr_done); tick_model(); }
+}
+
 static void discard_and_reacquire_indices() {
   reset=1; start_in={}; result_in={}; discard_indices=0; tick_model(); reset=0;
   older_writes=0; read_in.pready=0; ahead_in.pready=0;
@@ -673,6 +720,7 @@ static void overlapping_gather_to_compress() {
 
 int main() {
   return run_test([] {
+    for(bool first_fp:{false,true}) extract_turnover(first_fp);
     discard_and_reacquire_indices();
     overlapping_gather_to_compress();
     slide_compress_handoffs();

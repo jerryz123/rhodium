@@ -290,14 +290,23 @@ sync_circuit PermuteFixture(xlen :: XLen):
   inst vps(VectorSpecialSequencer(xlen, vlen, 4))
   inst vx(VectorRowExecute(xlen, vlen, 4))
   vps.reduction <=> vx.reduction
-  input gpr_ready: Bool
-  output(gpr_offer, gpr_done): Bool
-  output gpr_data: Bits(xlen.width)
+  input(gpr_ready, fpr_ready): Bool
+  output(gpr_offer, gpr_done, fpr_offer, fpr_done, fold_done): Bool
+  output(gpr_address, fpr_address): Bits(5)
+  output(gpr_data, fpr_data): Bits(xlen.width)
+  output fold_owner: Bits(2)
   vx.scalar_writeback.ready <== gpr_ready
   gpr_offer <== vx.scalar_writeback.valid
   gpr_done <== vx.scalar_result.valid
   gpr_data <== vx.scalar_result.bits.data
-  vx.floating_writeback.ready <== Bool(#false)
+  gpr_address <== vx.scalar_result.bits.address
+  vx.floating_writeback.ready <== fpr_ready
+  fpr_offer <== vx.floating_writeback.valid
+  fpr_done <== vx.floating_result.valid
+  fpr_address <== vx.floating_result.bits.address
+  fpr_data <== vx.floating_result.bits.data
+  fold_done <== vx.fold_finished.valid
+  fold_owner <== vx.fold_finished.bits
   interface fp_request(Decoupled(vx.fp_request.bits.type), ~role: producer)
   interface fp_result(Decoupled(vx.fp_result.bits.type), ~role: consumer)
   vx.fp_request |> fp_request
