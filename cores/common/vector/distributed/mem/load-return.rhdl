@@ -30,7 +30,7 @@ sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   input issue_owner: Owner
   input drain_active: Bool
   input drain_owner: Owner
-  output head_pending: Bool
+  output head_credits: MemoryPendingCount
   def buffered = returned |> queue(MemoryRowCredits)
   def loads = buffered |> gate_flow(drain_active & (buffered.bits.credit.owner === drain_owner))
 
@@ -49,7 +49,7 @@ sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   merger.displacement <== format.displacement
   loads |> merger.beat
   credits <== count
-  head_pending <== pending[drain_owner].any()
+  head_credits <== pending[drain_owner]
   element_drained.valid <== loads.fire() & loads.bits.credit.element_end
   element_drained.bits <== loads.bits.credit.owner
   reg ordinal(~init: Bits(3)(0))

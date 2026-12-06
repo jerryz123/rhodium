@@ -889,6 +889,82 @@ void independent_row_credits() {
   CHECK(writes==load_beats && finished==((1u<<3)|1u));
 }
 
+// A fills the data FIFO. B and C share eight reservations behind A even
+// though all of A's replies have left the metadata FIFO.
+void shared_younger_load_credits() {
+  constexpr std::array<unsigned,3> owners{2,3,0}, rows{8,3,7}, first{0,8,11};
+  launch_0_in={}; launch_1_in={}; prepare_in={}; memory_in={}; write_in={};
+  chain_in={}; read_result_in={}; oldest_owner=1;
+  read_in.pready=memory_in.prequest.pready=1;
+  unsigned requests=0, returns=0, writes=0, finishes=0, stores=0, acks=0;
+  bool send_ack=false;
+  auto owner_index=[&](unsigned beat){return unsigned(beat>=first[1])+unsigned(beat>=first[2]);};
+  auto edge=[&] {
+    const bool load_reply=returns<requests && !send_ack;
+    memory_in.presponse.pvalid=load_reply || send_ack;
+    memory_in.presponse.pbits.pstore=send_ack;
+    memory_in.presponse.pbits.pdata.words=data(returns);
+    eval();
+    if (memory_out.prequest.pvalid) {
+      const auto& req=memory_out.prequest.pbits;
+      if (req.pstore) { CHECK(!stores && req.paddress==0x70000); ++stores; }
+      else {
+        const auto i=owner_index(requests);
+        CHECK(requests<18 && req.paddress==(0x60+i)*4096+16*(requests-first[i]));
+        ++requests;
+      }
+    }
+    if (memory_out.presponse.pready) { returns+=load_reply; acks+=send_ack; }
+    if (write_out.pvalid && write_in.pready) {
+      const auto i=owner_index(writes);
+      CHECK(chain_out.powner==owners[i] && write_out.pbits.paddress==16+writes-first[i]);
+      CHECK(write_out.pbits.pdata.words==data(writes));
+      for (auto word : write_out.pbits.pmask.words) CHECK(word==~0u);
+      ++writes;
+    }
+    if (finished_out.pvalid && finished_out.pbits.powner!=1) {
+      CHECK(finishes<3 && finished_out.pbits.powner==owners[finishes]);
+      CHECK(writes==first[finishes]+rows[finishes]); ++finishes;
+    }
+    const bool capture=read_out.pvalid && read_in.pready;
+    tick_model(); read_result_in.pvalid=capture;
+  };
+  auto select_load=[&](unsigned i) {
+    auto& issue=launch_0_in.pbits.pissue;
+    issue.powner=owners[i]; issue.pdescriptor.pstate.pvl=16*rows[i];
+    issue.pdescriptor.pstate.pvtype=3; issue.pdescriptor.pinstruction=8u<<7;
+    launch_0_in.pbits.ppages[0]=0x60+i;
+  };
+  auto& store=launch_1_in.pbits.pissue;
+  store.powner=1; store.pdescriptor.pcontrol.pstore=1; store.pdescriptor.pstate.pvl=16;
+  store.pdescriptor.pinstruction=24u<<7; launch_1_in.pbits.ppages[0]=0x70;
+  launch_1_in.pvalid=1; offer_operands(true); eval(); CHECK(launch_1_out.pready && prepare_out.pready);
+  edge(); launch_1_in.pvalid=prepare_in.pvalid=0;
+  for (unsigned n=0;n<12;++n) edge();
+  CHECK(stores==1 && !acks);
+  chain_in.polder_uaccesses=1u<<16;
+  for (unsigned i=0;i<3;++i) {
+    select_load(i); launch_0_in.pvalid=1;
+    if (!i) offer_operands(false);
+    eval(); CHECK(launch_0_out.pready && (i || prepare_out.pready)); edge();
+    launch_0_in.pvalid=prepare_in.pvalid=0;
+  }
+  for (unsigned n=0;n<30;++n) edge();
+  CHECK(requests==8 && returns==8 && !writes); // A still needs an older VRF access.
+  chain_in.polder_uaccesses=0;
+  for (unsigned n=0;n<30;++n) edge();
+  CHECK(requests==16 && returns==8 && !writes); // B has three; C has five, not eight.
+  send_ack=true; edge(); send_ack=false; CHECK(acks==1 && requests==16);
+  for (unsigned i=0;i<3;++i) {
+    if (i) {
+      select_load(i); offer_operands(false); eval(); CHECK(prepare_out.pready); edge(); prepare_in.pvalid=0;
+    }
+    for (unsigned t=0;t<80 && finishes<=i;++t) { write_in.pready=t%3!=0; edge(); }
+    CHECK(finishes==i+1);
+  }
+  CHECK(requests==18 && returns==18 && writes==18);
+}
+
 // A valid offer to an occupied start port must not hide its eligible peer.
 // Each head has a real descriptor; only the admitted pair may reach L1D.
 void independent_starts(bool older_store) {
@@ -955,6 +1031,7 @@ int main() {
     round_robin_rows(true,Admission::store_only);
     round_robin_rows(true,Admission::uncached_store);
     independent_row_credits();
+    shared_younger_load_credits();
     for (bool store : {false,true}) independent_starts(store);
     splat_lineage();
     store_lineage(StorePath::contiguous);

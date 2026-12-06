@@ -147,8 +147,11 @@ skip. A newly eligible cursor can therefore displace an unaccepted offer.
 A direct, unmasked, single-field contiguous cached load can use the sixteen
 request metadata entries without reserving return slots if it is oldest, or
 if it owns VLSeq and its remaining destination rows have no older VRF
-conflicts. An older disjoint store awaiting an ACK does not by itself limit
-the load to eight requests. A maximum-size group spans 16 rows, or 17 physical beats if
+conflicts. Once its address cursor finishes, later direct loads can share eight
+outstanding beats behind that drainable load, even while VRF writeback stalls.
+The eight are shared across those loads, not granted to each. An older disjoint
+store awaiting an ACK does not by itself limit the load to eight requests.
+A maximum-size group spans 16 rows, or 17 physical beats if
 displaced. The VLSU still buffers only eight returned beats. Admission uses registered
 occupancy, not same-cycle credit release. Once in VLAQ or VSAQ, a blocked
 address head cannot hide an eligible head of the other kind. VMDQ itself

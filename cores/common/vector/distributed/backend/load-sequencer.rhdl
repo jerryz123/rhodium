@@ -100,6 +100,8 @@ sync_circuit VectorLoadSequencer(xlen :: XLen, vlen :: VectorLength, slots :: Po
   elsewhen (!stream): unwritten <== unwritten & !(row_event(skip, row.bits.row) ||| row_event(write.fire(), write.bits.address))
   chain.unwritten_vd <== mux(active, mux(current.layout.nf.any(), segments.claims, unwritten), RowSet(0))
   chain.unread_v0 <== mux(active, predicates, PredicateSet(0))
+  output drain_independent: Bool
+  drain_independent <== autonomous_rows(current.kind, current.masked, current.layout.nf) & !(unwritten & chain.older_accesses).any()
   def complete = active & issued & !returns_pending
   finished.valid <== complete & !stream & !chain.unwritten_vd.any()
   finished.bits <== MemoryEvent(slots):

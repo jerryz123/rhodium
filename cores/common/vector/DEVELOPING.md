@@ -236,8 +236,12 @@ neither a store ACK nor a masked skip needs a load slot. Normally a load reserve
 return space at request acceptance. An unmasked, single-field contiguous cached
 load may use free metadata without reserving return space if it is oldest,
 or if it owns VLSeq and no older VRF access conflicts with its remaining
-destination rows. Recheck the live owners and claims as the cursor ages. The
-banked L1D can deliver an older store ACK around blocked load data; a store
+destination rows. Once AGEN advances past such a drainable VLSeq owner, younger
+direct loads share eight reservations in total: subtract only the drain owner's
+pending fragments from the global count. Ordered load replies put that owner's
+entire prefix ahead of every younger reply. A masked, segmented, or conflicting
+drain owner grants no discount. Recheck the live owners and claims as the cursor ages.
+The banked L1D can deliver an older store ACK around blocked load data; a store
 that still needs a conflicting operand read is a distinct dependency.
 A displaced prefix can enter the merger without its suffix; a completed row
 needs only the fair VRF grant, never a later cache reply. Keep every accepted
