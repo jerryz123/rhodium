@@ -371,6 +371,79 @@ static void compress(unsigned sew, Selection selection) {
   for(unsigned i=0;i<5;++i) { result_in.pvalid=0; eval(); CHECK(!finish && !write_out.pvalid && !reserving); tick_model(); }
 }
 
+// Pass one assembly row from slide-one down to sparse compress to slide-one up.
+// Both successors wait at install while the previous owner's final data row stalls.
+static void slide_compress_handoffs() {
+  using Scalar=decltype(start_in.pbits.pchecked.pdescriptor.pscalar);
+  constexpr unsigned size=sizeof(Scalar);
+  static_assert(bytes==2*size);
+  constexpr Scalar down=static_cast<Scalar>(UINT64_C(0xfedcba987654c3a8)), up=static_cast<Scalar>(UINT64_C(0x8192a3b4c5d6e7f8));
+  reset=1; start_in={}; result_in={}; tick_model(); reset=0;
+  older_writes=0; read_in.pready=1; ahead_in.pready=0;
+  auto offer=[&](unsigned owner) {
+    auto &d=start_in.pbits.pchecked.pdescriptor; d={};
+    const bool compress=owner==1;
+    d.pinstruction=((8+2*owner)<<20) | (14u<<15) | ((16+4*owner)<<7);
+    d.pstate.pvtype=compress ? 0 : (bytes==8 ? 16 : 24);
+    d.pstate.pvl=compress ? 2*bytes : 2;
+    d.pcontrol.pinteger=d.pcontrol.preads.pvs2=1; d.pcontrol.preads.pvs1=compress;
+    d.pcontrol.pvps=PermuteVps; d.pcontrol.pdata_uresult=Permuted;
+    d.pcontrol.ppermutation=compress ? Compress : owner==0 ? SlideOneDown : SlideOneUp;
+    d.pcontrol.poperand=compress ? 0 : 1;
+    d.pscalar=owner==0 ? down : compress ? ~Scalar(0) : up;
+    start_in.pvalid=1; start_in.pbits.powner=owner;
+  };
+  offer(0); eval(); CHECK(start_out.pready); tick_model(); offer(1);
+  unsigned owner=0,grants=0,writes=0,finishes=0,held=0,row=0;
+  bool returning=false;
+  for(unsigned t=0;t<80 && finishes<3;++t) {
+    result_in.pvalid=returning;
+    auto *src=reinterpret_cast<unsigned char*>(&result_in.pbits);
+    std::memset(src,0xee,bytes);
+    if(returning) {
+      if(row==28) { // Pick element 1 from the first row and element 2 from the second.
+        std::memset(src,0,bytes); src[0]=2; src[bytes/8]=4;
+      } else {
+        CHECK(row==16 || row==20 || row==21 || row==24);
+        for(unsigned b=0;b<bytes;++b) src[b]=row+b;
+      }
+    }
+    write_available=grants==owner && held==4;
+    eval();
+    if(held && grants==owner) CHECK(offering_row);
+    if(offering_row && !write_available) { CHECK(grants==owner && !reserving); ++held; }
+    if(reserving) { CHECK(held==4 && write_available); ++grants; }
+    const bool handoff=start_in.pvalid && start_out.pready;
+    CHECK(handoff==((owner==0 && reserving) || (owner==1 && accepting_end)));
+    if(accepting_end) CHECK(!reserving && !write_available && writes==2 && !write_out.pvalid);
+    if(write_out.pvalid) {
+      const auto &w=write_out.pbits;
+      CHECK(writes<3 && w.paddress==32+8*writes);
+      for(unsigned b=0;b<bytes;++b) {
+        const bool enabled=writes!=1 || b<2;
+        CHECK(reinterpret_cast<const unsigned char*>(&w.pmask)[b]==(enabled?255:0));
+        if(!enabled) continue;
+        const unsigned want=writes==0 ? (b<size ? 16+size+b : (down>>(8*(b-size)))&255) :
+                            writes==1 ? (b==0 ? 21 : 23) :
+                            b<size ? (up>>(8*b))&255 : 24+b-size;
+        CHECK(reinterpret_cast<const unsigned char*>(&w.pdata)[b]==want);
+      }
+      CHECK(bool(finish)==(writes!=1)); ++writes;
+    }
+    if(finish) { CHECK(write_owner==finishes && (write_out.pvalid || accepting_end)); ++finishes; }
+    returning=read_out.pvalid && read_in.pready; if(returning) row=read_out.pbits;
+    tick_model();
+    if(handoff) {
+      ++owner; held=0;
+      if(owner==1) offer(2);
+      else { start_in.pvalid=0; start_in.pbits.pchecked.pdescriptor.pscalar=0; }
+    }
+  }
+  CHECK(owner==2 && grants==3 && writes==3 && finishes==3);
+  result_in.pvalid=0;
+  eval(); CHECK(!write_out.pvalid && !finish && !reserving);
+}
+
 static void fold_with_stalls(bool scalar, bool masked_off, bool widening=false) {
   reset=1; start_in={}; result_in={}; tick_model(); reset=0;
   auto& d=start_in.pbits.pchecked.pdescriptor;
@@ -530,6 +603,7 @@ static void empty_extract() {
 
 int main() {
   return run_test([] {
+    slide_compress_handoffs();
     for(auto kind:{Fold::Min8,Fold::Max8,Fold::Sum32}) fold_to_gather(kind);
     if constexpr(bytes==16) fold_to_gather(Fold::Sum64);
     empty_extract();

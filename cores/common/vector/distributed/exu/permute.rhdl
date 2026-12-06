@@ -41,7 +41,6 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
   def slide = is_register_slide(kind)
   def compress = kind === VectorPermutationKind.Compress
   def slide_one = slide_inserts_scalar(kind)
-  reg insert_value(Bits(xlen.width))
   def up = slide_moves_up(kind)
   def indexed = gather_uses_vs1(kind)
   reg scan_done(Bool)
@@ -125,12 +124,14 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
   def inside = vec(for List (b in 0..bytes): origin + Offset(b) < capacity).as_bits()
   def prefix = vec(for List (b in 0..bytes): cursor + Offset(b) >= distance).as_bits()
   def insert_at = mux(up, Offset(0), limit - distance)
+  // Slide-one holds its scalar in the low bytes; gather and compress build a row instead.
+  reg assembled(Bits(dlen))
   def slide_bytes = for List (b in 0..bytes):
     def pos = cursor + Offset(b)
     def byte_cases = for List (n in 1..vector_format_count(xlen)):
       def offset = 8 * (b % (2 ** n))
-      [n, insert_value[offset..offset+8]]
-    def scalar_byte = mux_lookup(sew, ~default: insert_value[0..8], byte_cases)
+      [n, assembled[offset..offset+8]]
+    def scalar_byte = mux_lookup(sew, ~default: assembled[0..8], byte_cases)
     mux(slide_one & (pos >= insert_at) & (pos < insert_at + distance), scalar_byte, mux(inside[b].into(Bool), rotated[8*b..8*b+8], Bits(8)(0)))
   def value = mux(valid_source, pick(buffer[1].data, target, sew), Bits(element_bits)(0))
   def broadcast = mux_lookup(sew, ~default: Bits(dlen)(0), for List (n in 0..(bits.length(element_bits div 8 - 1)+1)): [n, vec(for List (_ in 0..(dlen div (8 << n))): value[0..(8 << n)]).as_bits()])
@@ -140,7 +141,6 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
   def row_done = !indexed ||| !next_byte[0..lanes].any() ||| (next_byte === limit)
   def shift = dest_byte[0..lanes] ++ Bits(3)(0)
   def select = ((!Bits(dlen)(0) >> (Bits(index_width(dlen+1))(dlen) - (Bits(index_width(dlen+1))(8) << sew))) << shift)
-  reg assembled(Bits(dlen))
   def updated = (assembled & !select) ||| ((value.zext(dlen) << shift) & select)
   def ready = active & !miss_first & !miss_second
 
@@ -175,8 +175,8 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
     kind <== d.control.permutation
     scan_done <== Bool(#false)
     fill <== Fill(0)
-    assembled <== Bits(dlen)(0)
-    insert_value <== d.scalar_operand(xlen.width)
+    def scalar = d.scalar_operand(xlen.width)[0..math.min(xlen.width, dlen)]
+    assembled <== mux(slide_inserts_scalar(d.control.permutation), scalar.zext(dlen), Bits(dlen)(0))
     sew <== size
     index_eew <== geometry.index_eew
     vs2 <== d.vs2()

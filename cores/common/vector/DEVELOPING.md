@@ -258,6 +258,10 @@ descriptor; once installed, the row scoreboards enforce cross-sequencer hazards.
 VPS uses both operand slots for indices and permutations. During a reduction,
 slot zero instead holds the packed identity, VS1 seed, and successive feedback
 values until release. A seed return does not make either operand slot valid.
+The permutation cursor's assembly row holds the slide-one scalar or a partially
+assembled gather/compress result. Initialize it for the incoming kind only on
+install: an outgoing slide transfers its last row on that edge, while compress
+must first drain its partial row and transfer its end-of-scan token.
 Independently of the VPS accumulator, `VectorRowExecute` shares one DLEN row
 between an accepted permutation payload and a returning FP fold source. A final
 permutation grant still captures the outgoing owner's data even when a fold
