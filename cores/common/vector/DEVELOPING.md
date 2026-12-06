@@ -263,6 +263,10 @@ between an accepted permutation payload and a returning FP fold source. A final
 permutation grant still captures the outgoing owner's data even when a fold
 launches on that edge. Only the fold's operand-return edge replaces the row;
 FP requests and feedback leave it intact.
+On each granted VXSeq read, retain inclusive first/last bit positions and
+eligible bytes with that row's control. VXU refines the boundary bytes and
+applies the returning predicate; neither mask may come from a successor
+accepted on the same edge.
 A checked macro waits for precision at the VXDQ head; its resolved address
 commands use VMDQ. A queued launch and a same-page continuation share one
 pre-issue slot. The last physical fragment frees that slot, including for

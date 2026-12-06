@@ -182,6 +182,45 @@ static void mask_fragments(unsigned sew,unsigned first,unsigned end,bool empty_f
   chain_in.polder_uaccesses=chain_in.polder_uwrites=0;
 }
 
+static void compare_handoff() {
+  reset=1; launch_in={}; operands_in={}; chain_in={}; permutation_in={}; tick_model(); reset=0;
+  auto &d=launch_in.pbits.pdescriptor;
+  d.pinstruction=8u<<20 | 12u<<15; // Masked vmseq.vv into v0, bits 2..5 inclusive.
+  d.pstate.pvstart=2; d.pstate.pvl=6; d.pmasked=1;
+  d.pcontrol.pinteger=d.pcontrol.preads.pvs1=d.pcontrol.preads.pvs2=d.pcontrol.presult_ukind=1;
+  d.pcontrol.prow_ulayout=ElementsToMask; d.pcontrol.pdata_uresult=MaskBits;
+  d.pcontrol.pinteger_urow.palu.presult_uselect=3;
+  launch_in.pbits.pcontext=1; launch_in.pvalid=1; read_credit=read_in.pready=1;
+  fixed_write_credit=reserve_in.pready=0; eval(); CHECK(launch_out.pready); tick_model();
+  // The offered successor writes whole bytes 1 and 2 at a different vd.
+  d={}; d.pinstruction=8u<<20 | 12u<<15 | 24u<<7;
+  d.pstate.pvstart=1; d.pstate.pvl=3; d.pcontrol.pinteger=d.pcontrol.preads.pvs1=d.pcontrol.preads.pvs2=1;
+  launch_in.pbits.pcontext=2;
+  for(unsigned i=0;i<3;++i) {
+    eval(); CHECK(!read_out.pvalid && !launch_out.pready && !issued_out.pvalid && chain_out.punissued.pwrites==1);
+    tick_model();
+  }
+  fixed_write_credit=reserve_in.pready=1;
+  eval(); CHECK(read_out.pvalid && launch_out.pready && read_out.pbits.preads_uv0 && issued_out.pvalid && issued_out.pbits==1);
+  tick_model(); launch_in.pvalid=0;
+  operands_in.pvalid=1; auto &p=operands_in.pbits;
+  std::memset(&p.ppredicate,0xef,bytes); // Mask off bit 4, even though its comparison is true.
+  reinterpret_cast<unsigned char*>(&p.pdata[1])[3]=1; // Bit 3 is enabled but compares false.
+  eval(); CHECK(read_out.pvalid && issued_out.pvalid && issued_out.pbits==2 && !read_out.pbits.preads_uv0);
+  tick_model(); std::memset(&p.ppredicate,0,bytes);
+  std::memset(&p.pdata[0],3,bytes); std::memset(&p.pdata[1],4,bytes);
+  for(unsigned i=0;i<2;++i) {
+    eval(); const auto &w=write_out.pbits;
+    CHECK(write_out.pvalid && finished_out.pvalid && finished_out.pbits==1+i && w.paddress==(i?48:0));
+    for(unsigned b=0;b<bytes;++b) {
+      unsigned mask=i ? (b==1 || b==2 ? 0xff : 0) : (b==0 ? 0x2c : 0);
+      CHECK(reinterpret_cast<const unsigned char*>(&w.pmask)[b]==mask);
+      if(mask) CHECK((reinterpret_cast<const unsigned char*>(&w.pdata)[b]&mask)==(i?7:0x24));
+    }
+    tick_model(); operands_in.pvalid=0;
+  }
+}
+
 static void mac_stream(bool stall) {
   constexpr unsigned rows=16, base=32, owner=1;
   constexpr unsigned pause_at=4, resume=20;
@@ -1363,6 +1402,7 @@ static void held_mask_fragment(bool truth) {
 
 int main() {
   return run_test([] {
+    compare_handoff();
     if constexpr(bytes==16) { held_narrow_double(); held_mask_fragment(false); held_mask_fragment(true); }
     if constexpr(bytes==16) for(bool widen:{false,true}) for(bool early:{false,true})
       pipelined_double_row(fp_request_out,fp_result_in,widen,early);

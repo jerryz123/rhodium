@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("cores/common/vector-layout.rhm").vector_row_bytes
   lib("hardfloat/main.rhdl").RoundingMode
   "../../../fp/types.rhdl".FloatExecutionControl
   "../../../simd-alu.rhdl" open
@@ -77,7 +78,9 @@ bundle ExecuteRowContext(dlen :: PosInt):
   control: ExecuteOperandControl()
   part: Bits(3)
   offset: Bits(index_width(dlen))
-  range_mask: Bits(dlen)
+  first_bit: Bits(index_width(dlen))
+  last_bit: Bits(index_width(dlen))
+  byte_enables: Bits(vector_row_bytes(dlen))
 
 interface VectorRowIssue(dlen :: PosInt, Owner :: DataType):
   role scheduler

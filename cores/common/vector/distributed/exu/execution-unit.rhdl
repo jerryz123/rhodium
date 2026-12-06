@@ -169,7 +169,16 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
     [format, Bits(dlen)((1 << (row_bytes >> format)) - 1)]
   def fragment = mux_lookup(control.destination_eew, ~default: lane_masks[0][1], lane_masks) << ctx.offset
   def fragment_mask = fragment & mux(predicated, operands.bits.predicate, !Bits(dlen)(0))
-  def mask = ctx.range_mask & mux(control.mask_fragment, fragment_mask, expand_mask(mux(predicated, predicate, !Bits(row_bytes)(0)), 8))
+  // Whole-byte exclusions were captured at grant. Only the two boundary
+  // bytes can need finer enables, including when both bounds fall in one byte.
+  def head = !Bits(8)(0) << ctx.first_bit[0..3]
+  def tail = !Bits(8)(0) >> !ctx.last_bit[0..3]
+  def byte_masks = for List (i in 0..row_bytes):
+    def byte = Bits(index_width(row_bytes))(i)
+    def lower = mux(byte === ctx.first_bit[3..index_width(dlen)], head, !Bits(8)(0))
+    def upper_bits = mux(byte === ctx.last_bit[3..index_width(dlen)], tail, !Bits(8)(0))
+    mux(ctx.byte_enables[i].into(Bool), lower & upper_bits, Bits(8)(0))
+  def mask = vec(byte_masks).as_bits() & mux(control.mask_fragment, fragment_mask, expand_mask(mux(predicated, predicate, !Bits(row_bytes)(0)), 8))
   /* The active-element mask lives in source-lane coordinates even for a packed compare result. */
   fun active_lanes(width :: PosInt) :~ Bits(dlen div width):
     def packed = mask >> ctx.offset

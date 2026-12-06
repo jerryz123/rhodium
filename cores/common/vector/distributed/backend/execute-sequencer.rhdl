@@ -224,16 +224,19 @@ sync_circuit VectorExecuteSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   issued.bits <== owner
   reg context(ExecuteRowContext(dlen))
   when (read.fire()):
-    def head = !Bits(dlen)(0) << first_bit
-    def tail = mux(last, !Bits(dlen)(0) >> !last_bit, !Bits(dlen)(0))
+    def final_bit = mux(last, last_bit, !Bits(mask_bits)(0))
+    def head = !Bits(row_bytes)(0) << first_bit[3..mask_bits]
+    def tail = !Bits(row_bytes)(0) >> !final_bit[3..mask_bits]
     def selected_bytes = mux(permuting, permutation.bits.enabled, !Bits(row_bytes)(0))
-    def half = Bits(dlen)((1 << (dlen div 2))-1)
+    def half = Bits(row_bytes)((1 << (row_bytes div 2))-1)
     def piece = mux(part[0].into(Bool), !half, half)
     context <== ExecuteRowContext(dlen):
       control: control
       part: part
       offset: first_element[0..mask_bits]
-      range_mask: head & tail & expand_mask(selected_bytes, 8) & mux(control.widths.dest_lag.any(), piece, !Bits(dlen)(0))
+      first_bit: first_bit
+      last_bit: final_bit
+      byte_enables: head & tail & selected_bytes & mux(control.widths.dest_lag.any(), piece, !Bits(row_bytes)(0))
   issue.context <== context
 
 export VectorExecuteSequencer resolve_row_unit
