@@ -105,13 +105,13 @@
   ;; Only the independent trace oracle uses the old FIFO transition.
   (define child (verified-arbiter-queue-transactions-at 2))
   (test-case "the same real RTL cannot certify an incorrect reset or successor relation"
-    (define other (bad_hint #f))
-    (check-exn #rx"reset/initial not proved" (lambda () (prove-transaction rob (bad_hint #t) cuts)))
+    (define other (bad_hint rob #f))
+    (check-exn #rx"reset/initial not proved" (lambda () (prove-transaction rob (bad_hint rob #t) cuts)))
     (check-exn #rx"step/successor not proved" (lambda () (prove-transaction rob other cuts)))
     (check-exn #rx"expected certified evidence" (lambda () (transaction-step verified-rob-transactions other (hash) (hash)))))
   (test-case "the actual child specialization determines the type of its public history"
     (check-exn #rx"unknown or mistyped child monitor state: q"
-               (lambda () (prove-transaction rob (bad_hint #f 1) cuts))))
+               (lambda () (prove-transaction rob (bad_hint rob #f 1) cuts))))
   (test-case "TwoTagROB retirement safety without child cycle state or offers"
     (check-true (transaction-for? verified-rob-transactions rob view))
     (check-false (transaction-for? verified-rob-transactions swapped_rob view))

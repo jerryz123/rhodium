@@ -12,13 +12,14 @@ import:
   "spec-helper.rhm".routed_pair
   lib("rhodium/frontend/foundation.rhm").elaborate
   lib("rhodium/frontend/tests/sync-composed.rhdl") as sync
+  lib("examples/rtl/nested-interface.rhdl") as nested_rtl
   "spec-dsl-fixture.rhdl" as rtl
   "shift-queue-fixture.rhdl" as pairs
   "queue-pair.rspl" as views
   lib("examples/formal/queue-pair-series.rspl").QueuePairSeries
   "../fifo-view.rhm".sample_fifo_events
   lib("rspecl/rtl-boundary.rhm").step_events
-  lib("rspecl/contracts/broadcast.rspl").broadcast_events
+  lib("rspecl/contracts/broadcast.rspl").reset_epoch
   "../../../examples/formal/two-tag-rob.rspl" as rob_specs
   "../../../examples/formal/logged-two-tag-rob.rhdl" as logged_rtl
   lib("rspecl/rtl-boundary.rhm").transaction_parts
@@ -241,13 +242,22 @@ check:
 def tx = rob_specs.TwoTagROB(rob, ~transaction_view: #true)
 
 // Detached and elaborated helpers obey the same directional handshake rules.
-fun detached_transfer(p): rv_event_set(~retired: port_ref(p, retire))
+fun detached_transfer(p):
+  def port :: SampledReadyValid = port_ref(p, retire)
+  events:
+    event retired = port.bits when port.fire()
 def controls = {"retire.ready": Bool}
 def offered = {"retire.valid": Bool, "retire.bits": Bits(8)}
+fun detached_pulse(p):
+  def port :: Endpoint = port_ref(p, retire)
+  events:
+    event pulse when port.fire()
 check:
   sampler_from_signature(SampledPorts(controls, offered), detached_transfer) is_a Function.of_arity(2) ~is #true
   sampler_from_signature(SampledPorts(controls ++ offered, {}), detached_transfer) ~throws "invalid valid/ready/payload"
+  sampler_from_signature(SampledPorts(controls ++ {"retire.bits": Bits(8)}, {"retire.valid": Bool}), detached_transfer) ~throws "invalid valid/ready/payload"
   sampler_from_signature(SampledPorts(controls, controls ++ offered), detached_transfer) ~throws "duplicate directional pin"
+  sampler_from_signature(SampledPorts(controls, {"retire.valid": Bool}), detached_pulse) is_a Function.of_arity(2) ~is #true
 
 // Agreement is on the event definition, not just the batch name and sort.
 fun misbound_retirement():
@@ -284,6 +294,71 @@ fun one_event(_read, write):
 
 // Read the same event through a helper and its lexical name, including an indexed family.
 fun occurred(event_value): event_value.present
+
+// A named transfer and a direct output can coexist; only actual reads become dependencies.
+def mixed_view:
+  spec for offers.OfferRegister:
+    events handshakes:
+      event release when egress.fire()
+    monitor:
+      sample handshakes
+      publish [release]
+      state seen: Bool initially #false
+      guarantee "zero-while-stalled" = egress.bits === 0 when egress.valid && !egress.ready
+      next seen = seen || release.present
+  OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
+def held = {"seen": #false}
+fun mixed_sample(v, r, w):
+  step_spec(mixed_view.sampler, {}, {"egress.valid": v, "egress.ready": r, "egress.bits": w}).events
+check:
+  mixed_view.cycle_names ~is ["release"]
+  mixed_view.sampler.inputs.keys().sort() ~is ["egress.bits", "egress.ready", "egress.valid"]
+  step_events(mixed_view, held, mixed_sample(#true, #false, 0)).outputs["allowed"] ~is #true
+  step_events(mixed_view, held, mixed_sample(#true, #false, 1)).outputs["allowed"] ~is #false
+  step_events(mixed_view, held, mixed_sample(#false, #false, 1)).outputs["allowed"] ~is #true
+  step_events(mixed_view, held, mixed_sample(#true, #true, 1)).next_state ~is {"seen": #true}
+  step_events(mixed_view, held, {"release": #true}).outputs["allowed"] ~is #false
+  step_events(mixed_view, held, {"release": #true}).next_state ~is held
+// A published-only event stays in the public view. An unrelated read never leaks its pin.
+def shared_view:
+  spec for offers.OfferRegister:
+    observations pins:
+      event accepted when egress.fire()
+      event word = egress.bits
+      event epoch when reset
+    monitor:
+      publish [word]
+      guarantee "no-phantom" = accepted.present || !accepted.present
+  OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~event_view: #true).sampler
+check:
+  shared_view.events.keys().sort() ~is ["accepted", "word"]
+  shared_view.inputs.keys().sort() ~is ["egress.bits", "egress.ready", "egress.valid"]
+
+fun zero_when_valid(ep :: Endpoint):
+  monitor:
+    guarantee "zero" = ep.bits === 0 when ep.valid
+def factory_view:
+  spec for offers.OfferRegister:
+    requires monitor zero_when_valid(update)
+    events:
+      event accepted when egress.fire()
+    monitor:
+      publish [accepted]
+      guarantee "transfer" = egress.valid when accepted.present
+    refinement:
+      event delivery from accepted.present
+      cover seen = delivery
+  OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~proof_plan: #true)
+def factory_requirement = factory_view[3]
+def factory_public = factory_view[1]
+check:
+  factory_public.sampler.events.keys().sort() ~is ["@pin/egress.valid", "accepted"]
+  factory_requirement.sampler.inputs.keys().sort() ~is ["update.bits", "update.valid"]
+  step_events(factory_requirement, {}, {}).outputs["allowed"] ~is #false
+for (valid in [#false, #true]):
+  for (word in [0, 1]):
+    def sample = step_spec(factory_requirement.sampler, {}, {"update.valid": valid, "update.bits": word})
+    check: step_events(factory_requirement, {}, sample.events).outputs["allowed"] ~is (!valid || (word == 0))
 def typed_events:
   spec for offers.OfferRegister:
     events:
@@ -292,7 +367,7 @@ def typed_events:
         event flag[i] = reset when egress.valid
     // Even a later, incompatible sampler must not replace the primary event scope.
     sampler diagnostic:
-      event item = #true when reset
+      event item when reset
     monitor:
       publish [item, flag[0..1]]
       guarantee "zero" = item.data === Bits(2)(0) when occurred(item)
@@ -348,6 +423,36 @@ check:
         guarantee "ok" = #true
     OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
   ~throws "unknown physical pin: egress.absent"
+
+// Opposite-direction nested channels retain independent offers, ready values, and payloads.
+def nested_top = elaborate(nested_rtl.NestedInterfaceSource(2)).top
+fun nested_sampler(~bad: bad = #false):
+  spec for nested_rtl.NestedInterfaceSource:
+    events samples:
+      def command :: SampledReadyValid = bus.command
+      def response :: SampledReadyValid = bus.response
+      event sent = command.bits when command.fire()
+      event received = response.bits when response.fire()
+      event epoch when enable
+      for (i in 0..1):
+        event offered[i] when bus.command.valid
+      when bad | bus.command.absent
+    monitor:
+      sample samples
+      publish []
+      guarantee "ok" = #true
+  NestedInterfaceSource(nested_top, ~event_view: #true).sampler
+def nested_ports = nested_sampler()
+fun sample_channels(command_ready, response_ready, epoch):
+  step_spec(nested_ports, {}, {"bus_out.command": 4, "bus_in.command": command_ready,
+                               "bus_in.response": 7, "bus_out.response": response_ready, "enable": epoch}).events
+check:
+  sample_channels(0, 0, #false) ~is {"offered[0]": #true}
+  sample_channels(0, 1, #false) ~is {"offered[0]": #true, "received": 3}
+  sample_channels(1, 0, #false) ~is {"offered[0]": #true, "sent": 0}
+  sample_channels(1, 1, #true) ~is {"offered[0]": #true, "epoch": #true, "received": 3, "sent": 0}
+check:
+  nested_sampler(~bad: #true) ~throws "unknown sampled interface member"
 
 // Output identifiers (including grouped declarations) exist only inside the sampler.
 check:
@@ -511,6 +616,44 @@ def guarded_head:
 check:
   step_spec(guarded_head, {"q": []}, {"item.present": #false}).outputs ~is {"head": #true, "allowed": #true}
   step_spec(guarded_head, {"q": [#false]}, {"item.present": #true}).outputs ~is {"head": #false, "allowed": #false}
+
+// Each grouped check keeps its label; a disabled group does not demand front(empty).
+def grouped:
+  monitor:
+    sample one_event as ev
+    publish []
+    state q: Seq(Bool, 1) initially []
+    state seen: Bool initially #false
+    when (ev.item.present):
+      guarantee "head" = front(q) when seen
+      when (!empty(q)):
+        for (i in 0..2):
+          guarantee ("copy-" ++ to_string(i)) = front(q)
+    guarantee "outside" = !seen || ev.item.present
+    next seen = #true
+def values(_, grouped_model, _, _) = transaction_parts(grouped)
+fun judge(q, seen, present):
+  step_spec(grouped_model, {"q": q, "seen": seen}, {"item.present": present})
+check:
+  judge([], #false, #false).next_state ~is {"q": [], "seen": #true}
+  judge([], #true, #false).outputs ~is {"head": #true, "copy-0": #true, "copy-1": #true, "outside": #false, "allowed": #false}
+  judge([], #false, #true).outputs["allowed"] ~is #true
+  judge([#false], #false, #true).outputs ~is {"head": #true, "copy-0": #false, "copy-1": #false, "outside": #true, "allowed": #false}
+  judge([#false], #false, #true).next_state ~is {"q": [#false], "seen": #false}
+  judge([#true], #true, #true).outputs["allowed"] ~is #true
+
+// A statically disabled group preserves Rhombus short-circuiting of the narrower guard.
+check:
+  block:
+    def view:
+      monitor:
+        sample one_event
+        publish []
+        when (#false):
+          guarantee "unused" = #false when error("disabled guard was evaluated")
+    def values(_, model, _, _) = transaction_parts(view)
+    step_spec(model, {}, {}).outputs
+  ~is {"unused": #true, "allowed": #true}
 
 // A private relation captures ordinary helpers and bindings at the refinement block's lexical site.
 check:
@@ -775,7 +918,7 @@ fun pulses(fire):
   events:
     event pulse = #false when fire
     event always = #true
-    event never = #true when #false
+    event never when #false
 def bool_samples = make_spec({"fire": Bool}, {}, {}, {}, pulses(input_ref("fire", Bool)), {})
 check:
   step_spec(bool_samples, {}, {"fire": #true}).events ~is {"always": #true, "pulse": #false}
@@ -792,7 +935,7 @@ def partial_set:
 fun guarded_set(gate):
   events:
     include partial_set when gate
-    event reset = #true when !gate
+    event reset when !gate
 check:
   step_spec(make_spec({}, {}, {}, {}, guarded_set(#false), {}), {}, {}).events ~is {"reset": #true}
   guarded_set(Bits(1)(1)) ~throws "expected a boolean expression"
@@ -810,7 +953,7 @@ for (n in [1, 2, 3]):
     events:
       for (i in 0..n):
         event delivery[i] = #false when valid
-  def fields = broadcast_events(input_ref("reset", Bool), transfers(input_ref, input_ref))
+  def fields = reset_epoch(input_ref("reset", Bool), transfers(input_ref, input_ref))
   def model = make_spec({"flags": Seq(Bool, 1), "reset": Bool}, {}, {}, {}, fields, {})
   def delivered = for Map (i in 0..n): values("delivery[" ++ to_string(i) ++ "]", #false)
   check:

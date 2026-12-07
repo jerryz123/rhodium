@@ -15,16 +15,16 @@ import:
   lib("rhodium/formal/fifo-view.rhm").make_fifo_view
 
 export declared_ports interface_prefixes Endpoint sampling_endpoint sampler_from_signature SampledPorts
-export rv_event_set rv_transfers ready_valid_events bind_event_source event_reader read_physical
+export rv_transfers ready_valid_events bind_event_source event_reader read_physical
 export indexed_key
-export capture_events attach_monitor event_value
+export capture_events attach_monitor event_value SharedObservations
 export:
   only_space annot: EventNamespace
 export step_events transaction_view check_transaction_ports transaction_parts event_projection_model
 export attach_refinement refinement_parts child_transaction child_definition checked_leaf_hints
-export deferred_refinement child_history
+export deferred_refinement child_history group_member
 export:
-  only_space annot: ChildHistory
+  only_space annot: ChildHistory SignatureEndpoint SampledReadyValid
 export combine_transactions shared_contract shared_expectation check_shared_contract
 export projection_target
 export clocked_pin_schema
@@ -54,14 +54,44 @@ fun read_physical(reads :: MutableMap, ports :: SampledPorts, key :: String):
   input_ref(key, sort)
 
 /* Keep endpoint identity separate from the member reads permitted in this lexical scope. */
-class Group(top :: Module, name :: String, read_member :: Function.of_arity(1), input_member :: Function.of_arity(1), sampled :: Boolean = #false)
+class Group(top :: Module, name :: String, read_member :: Function.of_arity(1), input_member :: Function.of_arity(1),
+            sampled :: Boolean = #false, nested_sampler :: maybe(Function.of_arity(1)) = #false)
 
 /* A detached endpoint has only public sampled fields, never an RTL occurrence or internal state. */
-class SignatureEndpoint(read_member :: Function.of_arity(1), input_member :: Function.of_arity(1))
+class SignatureEndpoint(read_member :: Function.of_arity(1), input_member :: Function.of_arity(1)):
+  /* Keep a detached endpoint's transfer operation available through an ordinary lexical alias. */
+  method fire(): sampled_fire(this)
 
 /* Give a sampler both directions of this endpoint, registering each member only when referenced. */
 fun sampling_endpoint(group :: Group, read :: Function.of_arity(1)):
-  Group(group.top, group.name, (fun (key :: String): read(group.name ++ "." ++ key)), group.input_member, #true)
+  if group.nested_sampler
+  | (group.nested_sampler)(read)
+  | Group(group.top, group.name, (fun (key :: String): read(group.name ++ "." ++ key)), group.input_member, #true)
+
+/* One physical direction of a logical endpoint; defer the actual sample until a data leaf is used. */
+class SampleSide(layout :: hw.RecordType, input :: Boolean, read :: Function.of_arity(1))
+
+/* Follow declared interface members across both physical directions. A data record stays a packed payload. */
+fun logical_sample(type :: iface.InterfaceType, sides :: List.of(SampleSide)):
+  /* A data leaf has exactly one driver, even when its enclosing interface spans both ports. */
+  fun data_side(name :: String):
+    def matches = sides.filter(~keep: fun (s): s.layout.field(name))
+    unless matches.length() == 1 | error("expected one sampled data member: " ++ type.name ++ "." ++ name)
+    matches[0]
+  /* Descend through directional record layouts without introducing new physical IR input names. */
+  fun member(name :: String):
+    def m = type.members.find(fun (m): m.name == name)
+    unless m | error("unknown sampled interface member: " ++ type.name ++ "." ++ name)
+    cond
+    | m.type is_a iface.InterfaceType:
+        def children = for List (s in sides):
+          def field = s.layout.field(name)
+          keep_when field
+          SampleSide(field.type, s.input, fun (key): record_field((s.read)(name), key))
+        // A one-way subinterface is already one complete packed value. Keep whole-record observations valid.
+        if children.length() == 1 | ((data_side(name)).read)(name) | logical_sample(m.type, children)
+    | ~else: ((data_side(name)).read)(name)
+  SignatureEndpoint(member, fun (key): data_side(key).input)
 
 /* Resolve a real interface member in either direction, without reading its signal. */
 fun member_type(group :: Group, member :: String):
@@ -85,6 +115,21 @@ fun group_member(group :: Group || SignatureEndpoint, key :: String): group.read
 
 annot.macro 'Endpoint':
   annot_meta.pack_predicate('fun (v): v is_a Group || v is_a SignatureEndpoint', '(($(statinfo_meta.dot_provider_key), endpoint_dot))')
+
+/* A payload sampler must read bits from the valid side, not from the ready side.
+   Check roles without registering reads or adding an epoch policy to fire(). */
+fun sampled_ready_valid(port :~ matching(_)):
+  cond
+  | port is_a Group || port is_a SignatureEndpoint:
+      def direction = port.input_member
+      unless direction("valid") == direction("bits") && direction("valid") != direction("ready")
+      | error("invalid valid/ready/payload pin directions on sampled endpoint")
+      port is_a SignatureEndpoint || port.sampled
+  | ~else: #false
+
+annot.macro 'SampledReadyValid':
+  annot_meta.pack_predicate('sampled_ready_valid', '(($(statinfo_meta.dot_provider_key), endpoint_dot))')
+
 dot.macro 'endpoint_dot $left $dot $right':
   ~tail: '$tail ...'
   match '$right $tail ...'
@@ -111,8 +156,13 @@ fun interface_prefixes(top :: Module):
   def prefixes = group_prefixes(top)
   def physical = MutableMap{}
   for (g in iface.module_interface_groups(top)):
-    for (b in g.bindings): physical[b.port_name] := prefixes.get(g.name, g.name)
+    for (b in g.bindings): physical[b.port_name] := if split_group(g) | b.port_name | prefixes.get(g.name, g.name)
   physical.snapshot()
+
+/* A nested bidirectional member has two different record sorts. Never collapse them to one net. */
+fun split_group(g :: iface.InterfaceGroup):
+  def names = for List (b in g.bindings): b.direction.type.fields.map(fun (f): f.name)
+  names.length() == 2 && names[0].find(fun (key): key in names[1])
 
 /* Split directional records using their real group bindings, not a physical-port naming convention. */
 fun declared_ports(top :: Module, family :: CircuitIdentity, synchronous :: Boolean):
@@ -136,6 +186,7 @@ fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):
   def array_groups = iface.module_interface_array_groups(top)
   for (g in iface.module_interface_groups(top)):
     def prefix = prefixes.get(g.name, g.name)
+    def split = split_group(g)
     def members = MutableMap{}
     for (b in g.bindings):
       def input = b.direction.from_role != g.role
@@ -143,8 +194,10 @@ fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):
       unless p && hw.type_equal(p.type, b.direction.type) && !(b.port_name in covered)
       | error("invalid interface binding: " ++ b.port_name)
       covered.add(b.port_name)
+      when split
+      | endpoints[b.port_name] := Group(top, b.port_name, (fun (k): input_ref(b.port_name ++ "." ++ k, ins[b.port_name ++ "." ++ k])), (fun (_): input))
       for (f in b.direction.type.fields):
-        def key = prefix ++ "." ++ f.name
+        def key = (if split | b.port_name | prefix) ++ "." ++ f.name
         def sort = sampled_type(f.type, Bool)
         if input
         | block:
@@ -156,7 +209,14 @@ fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):
     fun cycle_input(key :: String):
       unless inputs.has_key(key) | error("not a cycle input: " ++ prefix ++ "." ++ key)
       inputs[key]
-    endpoints[prefix] := Group(top, prefix, cycle_input, (fun (key): inputs.has_key(key)))
+    /* Use the recorded binding names for split ports; single-direction groups keep their logical prefix. */
+    fun nested(read :: Function.of_arity(1)):
+      def sides = for List (b in g.bindings):
+        def physical = if split | b.port_name | prefix
+        SampleSide(b.direction.type, b.direction.from_role != g.role, fun (key): read(physical ++ "." ++ key))
+      logical_sample(g.type, sides)
+    endpoints[prefix] := Group(top, prefix, cycle_input, (fun (key): inputs.has_key(key)), #false,
+                               if g.type.members.find(fun (m): m.type is_a iface.InterfaceType) | nested | #false)
   for (a in array_groups):
     arrays[a.name] := a.groups.map(fun (g): endpoints[prefixes[g.name]])
   for (p in top.inputs ++ top.outputs):
@@ -172,7 +232,7 @@ fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):
 /* Keep group provenance; explicit descriptors may name only real scalar pins, not flattened aliases. */
 fun endpoint_members(top :: Module, endpoint :: ReadyValidEndpoint):
   match endpoint
-  | Group(owner, name, _, _, _):
+  | Group(owner, name, _, _, _, _):
       unless owner === top | error("ready/valid endpoint belongs to a different elaboration")
       [name ++ ".valid", name ++ ".ready", name ++ ".bits"]
   | ScalarPins(v, r, w):
@@ -203,26 +263,6 @@ fun rv_transfers(endpoints :: Map = {}, ~& extra :: Map):
     | for (port in endpoint, i in 0..endpoint.length()): put(indexed_key(base, i), port)
     | put(base, endpoint)
   transfer_source(named.snapshot())
-
-/* Sample lexical ready/valid endpoints as ordinary event values, recording each field in its active scope. */
-fun rv_event_set(~& named :: Map):
-  def fields = MutableMap{}
-  /* Register each named transfer once, preserving the shape of indexed families. */
-  fun add(name :: String, port :: Endpoint):
-    when fields.has_key(name) | error("duplicate transfer name: " ++ name)
-    def is_input:
-      match port
-      | Group(_, _, _, direction, _): direction
-      | SignatureEndpoint(_, direction): direction
-    unless is_input("valid") == is_input("bits") && is_input("valid") != is_input("ready")
-    | error("invalid valid/ready/payload pins for transfer: " ++ name)
-    fields[name] := Observed(port.bits, port.fire())
-  for ((key, port) in named):
-    def name = to_string(key)
-    if port is_a List
-    | for (p in port, i in 0..port.length()): add(indexed_key(name, i), p)
-    | add(name, port)
-  fields.snapshot()
 
 /* Sample each named endpoint independently on valid && ready. Infer physical direction and
    payload type from the elaboration; do not suppress reset edges or merge concurrent transfers. */
@@ -590,8 +630,41 @@ fun step_events(view :: TransactionView, old :: Map, events :: Map):
 fun event_projection_model(view :: TransactionView): view.projection
 
 /* One specialization of the sampler, plus the monitor input projections actually used. */
-class EventScope(sampler :: LeafModel, inputs :: Map, outputs :: Map):
+class EventScope(sampler :: LeafModel, inputs :: Map, outputs :: Map, selective :: Boolean = #false):
   field sorts = MutableMap{}
+  field pin_events = MutableMap{}
+  field pin_inputs = MutableMap{}
+  field pin_outputs = MutableMap{}
+  field required = MutableMap{}
+
+  /* Lower a lexical pin read through the existing event projection. Boolean presence is
+     the wire level; a data wire always supplies a value, including zero and idle payloads. */
+  method read_pin(ports :: SampledPorts, key :: String):
+    def source = "@pin/" ++ key
+    when sampler.events.has_key(source) | error("sampled event collides with monitor pin: " ++ source)
+    def incoming = ports.inputs.has_key(key)
+    unless incoming || ports.outputs.has_key(key) | error("unknown physical pin: " ++ key)
+    def type = if incoming | ports.inputs[key] | ports.outputs[key]
+    def pins = if incoming | pin_inputs | pin_outputs
+    pins[key] := type
+    def pin = input_ref(key, type)
+    def pulse = type is_a SpecBool
+    pin_events[source] := if pulse | Observed(literal(SpecBool(), #true), pin) | Observed(pin)
+    def present = source ++ ".present"
+    sorts[present] := SpecBool()
+    if pulse
+    | input_ref(present, SpecBool())
+    | block:
+        required[present] := input_ref(present, SpecBool())
+        def data = source ++ ".data"
+        sorts[data] := type
+        input_ref(data, type)
+
+  /* An abstract batch cannot invent a zero-valued pin by omitting a required data sample. */
+  method pin_domain():
+    def mutable ok = literal(SpecBool(), #true)
+    for (key in required.keys().sort()): ok := bool_and(ok, required[key])
+    ok
   /* Lower only the properties actually read, using the event's declared payload type. */
   method project(source :: String, data :: Boolean):
     unless sampler.events.has_key(source) | error("unknown sampled event: " ++ source)
@@ -618,6 +691,12 @@ annot.macro 'EventNamespace':
 dot.macro 'event_dot $left $dot $right':
   'event_value($left, $(right.to_source_string()))'
 
+/* A reusable reader; each monitor selects its events without changing the source's pin expressions. */
+class SharedObservations(reader :: Function.of_arity(2)):
+  implements Callable
+  /* Supply the usual directional pin readers to ordinary monitor helpers. */
+  override method call(read :: Function.of_arity(2), output :: Function.of_arity(2)): reader(read, output)
+
 /* Execute a sampler once to discover its typed events and physical input/output dependencies. */
 fun capture_events(build :: Function.of_arity(2)):
   def ins = MutableMap{}
@@ -632,7 +711,7 @@ fun capture_events(build :: Function.of_arity(2)):
   def events = build(reader(ins, outs), reader(outs, ins))
   def pins = ins.snapshot() ++ outs.snapshot()
   def sampler = make_spec(pins, {}, {}, {}, events, {})
-  EventScope(sampler, ins.snapshot(), outs.snapshot())
+  EventScope(sampler, ins.snapshot(), outs.snapshot(), build is_a SharedObservations)
 
 /* Check publication against the same sampler used to infer the payload sorts. */
 fun attach_monitor(monitor :: LeafModel, cycle_names :: List.of(String), scope :: EventScope):
@@ -640,7 +719,16 @@ fun attach_monitor(monitor :: LeafModel, cycle_names :: List.of(String), scope :
     unless scope.sampler.events.has_key(name) | error("unknown published transaction event: " ++ name)
     name
   unless published.length() == cycle_names.length() | error("duplicate published transaction event")
-  TransactionView(scope.sampler, monitor, cycle_names, scope.inputs, scope.outputs)
+  def selected:
+    if !scope.selective && scope.pin_events.length() == 0
+    | scope
+    | block:
+        def fields = for Map ((name, field) in scope.sampler.events):
+          keep_when !scope.selective || name in published || monitor.inputs.has_key(name ++ ".present") || monitor.inputs.has_key(name ++ ".data")
+          values(name, field)
+        def ports = SampledPorts(scope.inputs ++ scope.pin_inputs.snapshot(), scope.outputs ++ scope.pin_outputs.snapshot())
+        capture_events(fields_reader(fields ++ scope.pin_events.snapshot(), ports))
+  TransactionView(selected.sampler, monitor, cycle_names, selected.inputs, selected.outputs)
 
 /* Attach a handwritten monitor to its checked event sampler without naming private fields twice. */
 fun transaction_view(monitor :: LeafModel, cycle_names :: List.of(String), build :: Function.of_arity(2)):

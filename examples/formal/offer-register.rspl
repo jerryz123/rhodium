@@ -26,7 +26,7 @@ spec for rtl.OfferRegister:
     def rst = reset
     def has_offer = !rst && egress.valid
     def outgoing = egress.bits
-    event reset = #true when rst
+    event reset when rst
     event installed = update.bits when !rst && update.valid
     event offered = outgoing when has_offer
     event delivered = outgoing when !rst && egress.fire()

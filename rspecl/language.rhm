@@ -38,9 +38,9 @@ export:
   rename: boundary.shared_contract as shared_contract
   only_space annot:
     rename: boundary.Endpoint as Endpoint
+    rename: boundary.SampledReadyValid as SampledReadyValid
   rename: boundary.sampler_from_signature as sampler_from_signature
   SampledPorts
-  rename: boundary.rv_event_set as rv_event_set
   rename: boundary.ready_valid_events as ready_valid_events
   rename: boundary.rv_transfers as rv_transfers
   rename: boundary.rv_pins as rv_pins
@@ -50,6 +50,15 @@ export:
 class CycleBoundary(bound :: boundary.Boundary, mutable base :: maybe(ir.LeafModel) = #false)
 
 Parameter.def current_cycle_builder = #false
+
+/* A pin-bound monitor factory and its arguments share one projection; detached event readers do not. */
+Parameter.def current_monitor_scope = #false
+
+/* Resolve the passive pin projection for a monitor built by an ordinary helper. */
+fun factory_monitor_scope():
+  match current_monitor_scope()
+  | #false: error("pin monitor needs a bound spec for occurrence")
+  | active: active
 
 /* Include the named occurrence's complete cycle on the enclosing pins and return it
    so ordinary helpers can read its pre-edge events and observations. */
@@ -268,6 +277,35 @@ meta:
           | ~else: translate(entry)
         'for ($args, ...): $lowered; ...'
 
+  /* Share an explicit monitor guard across guarantees, leaving verdict names and
+     ordinary host control alone. Lower to the same lazy per-guarantee predicate. */
+  fun guarded_guarantees(lines :: List, outer :: maybe(Syntax) = #false):
+    /* Recognize monitor declarations, not arbitrary host when expressions. */
+    fun contains_goal(line :: Syntax):
+      match line
+      | 'guarantee $rest ...': #true
+      | 'when ($g ...): $body; ...': [body, ...].find(contains_goal)
+      | 'for ($(args :: Group), ...): $body; ...': [body, ...].find(contains_goal)
+      | ~else: #false
+    def mutable result = []
+    for (line in lines):
+      match line
+      | 'when ($guard ...): $body; ...' when contains_goal(line):
+          def id = Syntax.make_temp_id("guarantee_guard")
+          def condition = if outer | '$outer && ($guard ...)' | '($guard ...)'
+          result := result ++ ['def $id = $condition'] ++ guarded_guarantees([body, ...], id)
+      | 'for ($(args :: Group), ...): $body; ...' when contains_goal(line):
+          let [lowered, ...] = guarded_guarantees([body, ...], outer)
+          result := result ++ ['for ($args, ...): $lowered; ...']
+      | 'guarantee $label = $value ... when $guard ...' when outer:
+          result := result ++ ['guarantee $label = $value ... when $outer && ($guard ...)']
+      | 'guarantee $label = $value ...' when outer:
+          result := result ++ ['guarantee $label = $value ... when $outer']
+      | ~else:
+          when outer | syntax_meta.error("a guarantee group contains only guarantees or nested guarantee groups/loops", line)
+          result := result ++ [line]
+    result
+
   /* A family is an elaboration-time list of ordinary named state references, not a new IR sort. */
   fun state_families(emit :: Function):
     def values(add_state, states) = iterated_fields("states", emit)
@@ -347,12 +385,13 @@ meta:
     values(states, initial, updates, record, model_clause, fun (): body)
 
 /* A monitor verdict is observable, not an assumption. Reject the entire batch before any update is evaluated. */
-fun monitor_model(inputs :: Map, states :: Map, initial :: Map, guarantees :: Map, updates :: Map):
+fun monitor_model(inputs :: Map, states :: Map, initial :: Map, guarantees :: Map, updates :: Map,
+                  ~domain: domain :: SpecExpr = operand(#true)):
   when guarantees.length() == 0 || guarantees.has_key("allowed")
   | error("expected nonempty guarantees; allowed is reserved for the combined verdict")
   for (key in inputs.keys()):
     when states.has_key(key) | error("batch and state share a name: " ++ key)
-  def mutable allowed = operand(#true)
+  def mutable allowed = domain
   for (name in guarantees.keys().sort()):
     allowed := ir.bool_and(allowed, guarantees[name])
   def outputs = for Map ((name, predicate) in guarantees):
@@ -403,6 +442,7 @@ expr.macro 'monitor_view: $line; ...':
   def mutable split = 0
   def mutable namespace = #false
   def mutable anchor = #false
+  def mutable bind_ports = #false
   def values(add_goal, all_goals) = iterated_fields("guarantees", model_clause)
   def values(declare_family, update, all_states, all_initial, all_updates) = state_families(model_clause)
   def mutable loop_goals = #false
@@ -418,8 +458,12 @@ expr.macro 'monitor_view: $line; ...':
           | ~else: 'operand($rhs ...)'
         add_goal('($label ...)', predicate)
     | ~else: line
-  for (clause in guarded_updates([line, ...])):
+  for (clause in guarded_updates(guarded_guarantees([line, ...]))):
     match clause
+    | 'monitor_ports $bound ($scalar, ...) ($ep, ...) ($arr, ...)':
+        bind_ports := fun (body :: Syntax):
+          def getter = 'fun (key): $(scope) . read_pin($(bound) . ports, key)'
+          'with_sampled_ports($bound, ($getter)) ($scalar, ...) ($ep, ...) ($arr, ...): $body'
     | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
         model_clause(declare_family(id, '($names ...)', '($t ...)', '($v ...)'))
     | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, monitor_line, ~updates: #true))
@@ -450,29 +494,32 @@ expr.macro 'monitor_view: $line; ...':
     | 'publish $names ...': record(attachment, "publish", '($names ...)', clause)
     | 'assume $rest ...': syntax_meta.error("a monitor judges batches with guarantees, not assumptions", clause)
     | ~else: model_clause(clause)
-  unless attachment.has_key("sample") && attachment.has_key("publish") && (guarantees.length() > 0 || loop_goals)
-  | syntax_meta.error("monitor requires sample, publish, and at least one guarantee", [line, ...][0])
+  unless (guarantees.length() > 0 || loop_goals) && (!attachment.has_key("sample") || attachment.has_key("publish"))
+  | syntax_meta.error("monitor requires a guarantee and explicit publication for a named sample", [line, ...][0])
   let [before, ...] = declarations().take(split)
   let [decl, ...] = declarations().drop(split)
-  def reader = attachment["sample"]
+  def reader = attachment.get("sample", #false)
   def build = 'block:
                  $decl
                  ...
                  def goals = $(all_goals(guarantees))
                  def model = monitor_model($(scope) . sorts . snapshot(),
-                                           $(all_states(states)), $(all_initial(initial)), goals, $(all_updates(updates)))
-                 boundary.attach_monitor(model, $(attachment["publish"]), $scope)'
+                                           $(all_states(states)), $(all_initial(initial)), goals, $(all_updates(updates)),
+                                           ~domain: $(scope) . pin_domain())
+                 boundary.attach_monitor(model, $(attachment.get("publish", '[]')), $scope)'
   def body:
-    if namespace
-    | 'block:
-         def $namespace :: boundary.EventNamespace = $scope
-         $build'
-    | 'with_event_names($scope, $reader, $anchor): $build'
+    cond
+    | !reader: build
+    | namespace:
+        'block:
+           def $namespace :: boundary.EventNamespace = $scope
+           $build'
+    | ~else: 'with_event_names($scope, $reader, $anchor): $build'
   'block:
      $before
      ...
-     def $scope = boundary.capture_events($reader)
-     $body'
+     def $scope = $(if reader | 'boundary.capture_events($reader)' | 'factory_monitor_scope()')
+     $(if bind_ports | bind_ports(body) | body)'
 
 /* Lower implementation-state hints and separate pin-dependent obligations to ordinary spec IR. */
 expr.macro 'refined_view($view, $parent, $defer): $line; ...':
@@ -722,6 +769,9 @@ expr.macro 'events: $line; ...':
   /* Preserve loop bindings and reject collisions even between a family and a static event. */
   fun physical_line(clause :: Syntax):
     match clause
+    | 'event $(id :: Identifier) when $guard ...': physical_line('event $id = #true when $guard ...')
+    | 'event $(id :: Identifier)[$i ...] when $guard ...': physical_line('event $id[$i ...] = #true when $guard ...')
+    | 'event ($key ...) when $guard ...': physical_line('event ($key ...) = #true when $guard ...')
     | 'event $(id :: Identifier)[$i ...] = $rhs ...': physical_line('event (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
     | 'event ($key ...) = $rhs ...':
         generated := #true
@@ -752,19 +802,25 @@ expr.macro 'events: $line; ...':
 
 /* Build stateless observations with lexical physical ports and ordinary local helpers. */
 expr.macro 'physical_sampler($bound) ($scalar, ...) ($ep, ...) ($arr, ...): $line; ...':
+  'fun (read):
+     with_sampled_ports($bound, read) ($scalar, ...) ($ep, ...) ($arr, ...):
+       events: $line; ...'
+
+/* Bind physical fields lazily in either a sampler or a monitor; cycle scopes never use this binder. */
+expr.macro 'with_sampled_ports($bound, $get) ($scalar, ...) ($ep, ...) ($arr, ...): $body; ...':
   let [pin_key, ...] = [scalar.to_source_string(), ...]
   let [ep_key, ...] = [ep.to_source_string(), ...]
   let [arr_key, ...] = [arr.to_source_string(), ...]
-  'fun (read):
+  'block:
+     def read = $get
      bind_sampled_scalar $scalar(read, $pin_key)
      ...
      def $ep :: boundary.Endpoint = boundary.sampling_endpoint($(bound) . endpoints[$ep_key], read)
      ...
      def $arr :: List.of(boundary.Endpoint) = $(bound) . arrays[$arr_key].map(fun (g): boundary.sampling_endpoint(g, read))
      ...
-     events:
-       $line
-       ...'
+     $body
+     ...'
 
 /* Delay scalar access until referenced so unused boundary pins never enter sampler IR. */
 defn.macro 'bind_sampled_scalar $id($read, $key)':
@@ -777,8 +833,7 @@ defn.macro 'bind_sampled_scalar $id($read, $key)':
 expr.macro 'sample_pin($reader, $path ..., $sort ...)':
   '$reader($(iterated_path('$path ...')), ($sort ...))'
 
-/* Honor ordinary Rhombus dot providers (including interface endpoints). At a dynamic
-   lookup, only spec expressions gain field projection; ordinary objects keep their methods. */
+/* Honor ordinary Rhombus dot providers and project sampled endpoints and record fields by name. */
 expr.macro '$left record_dot $(field :: Identifier) $tail ...':
   ~order: member_access
   ~op_stx: self
@@ -790,15 +845,18 @@ expr.macro '$left record_dot $(field :: Identifier) $tail ...':
   | ~else:
       def (ordinary, after) = expr_meta.parse_dot(left, access, ~as_static: static, ~disable_generic: #false)
       let '$remaining ...' = after
+      def field_access = !(field.unwrap() in [#'type, #'op, #'args, #'datum, #'get])
       // A consumed tail is a Rhombus assignment, not a record field read.
       if static || [remaining, ...].length() != [tail, ...].length()
-         || field.unwrap() in [#'type, #'op, #'args, #'datum, #'get]
       | values(ordinary, after)
       | values('block:
                   def receiver = $left
-                  if receiver is_a ir.SpecExpr && !($(field.unwrap() == #'lookup) && receiver.type is_a ir.SpecVec)
-                  | ir.record_field(receiver, $(field.to_source_string()))
-                  | receiver . $field', '$tail ...')
+                  cond
+                  | receiver is_a boundary.SignatureEndpoint && $(field.unwrap() != #'fire):
+                      boundary.group_member(receiver, $(field.to_source_string()))
+                  | $field_access && receiver is_a ir.SpecExpr && !($(field.unwrap() == #'lookup) && receiver.type is_a ir.SpecVec):
+                      ir.record_field(receiver, $(field.to_source_string()))
+                  | ~else: receiver . $field', '$tail ...')
 
 /* Look up a lexical port path in the supplied elaborated endpoint or sort map. */
 expr.macro 'port_ref($ports ..., $path ...)':
@@ -852,6 +910,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   def values(declare_family, update, all_states, all_initial, all_updates) = state_families(model_clause)
   def mutable has_family = #false
   def mutable iterates_observations = #false
+  def mutable shared_observations = #false
   /* Both named source forms share direction checks, event domains and specialization caching. */
   fun named_reader(reader :: Syntax, view :: Syntax, clause :: Syntax, labels :: List = []):
     when event_source | syntax_meta.error("duplicate sampled event source", clause)
@@ -860,10 +919,27 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
     event_source := bound_events
     model_clause('def $bound_events = $view')
     let [label, ...] = labels
-    model_clause('def $reader = label_reader(boundary.event_reader($(bound_events) . sampler with (assumptions = {}), bound.ports), ($label, ...))')
+    def source = 'boundary.event_reader($(bound_events) . sampler with (assumptions = {}), bound.ports)'
+    model_clause('def $reader = label_reader($(if shared_observations | 'boundary.SharedObservations($source)' | source), ($label, ...))')
+  /* Bind pin-only monitors to this occurrence without inventing a named transaction. */
+  fun ensure_reader(site :: Syntax):
+    unless primary_reader
+    | block:
+        shared_observations := #true
+        named_reader(Syntax.make_temp_id("pins"), 'bound.pin_events(fun (_): {})', site)
+  /* Evaluate factory arguments in the passive pin scope, not in the input-only cycle scope. */
+  fun factory(expr :: Syntax):
+    def scope = Syntax.make_temp_id("factory_scope")
+    def getter = 'fun (key): $(scope) . read_pin(bound.ports, key)'
+    'block:
+       def $scope = boundary.capture_events(fun (_in, _out): {})
+       parameterize {current_monitor_scope: $scope}:
+         with_sampled_ports(bound, ($getter)) ($pin, ..., $out, ...) ($ep, ...) ($arr, ...): $expr'
   /* Ordinary expressions stay local; either emitted events or outputs require full cycle checking. */
   fun cycle_line(line :: Syntax):
     match line
+    | 'event $(id :: Identifier)[$i ...] when $g ...': cycle_line('event $id[$i ...] = #true when $g ...')
+    | 'event $(id :: Identifier) when $g ...': cycle_line('event ($(field_name(id))) = #true when $g ...')
     | 'event $(id :: Identifier)[$i ...] = $rhs ...': cycle_line('event (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
     | 'event ($key ...) = $rhs ...':
         iterates_observations := #true
@@ -889,6 +965,11 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
     def clause:
       match original
       | 'events: $entry; ...': 'events $(Syntax.make_temp_id("primary_events")): $entry; ...'
+      | 'event $(id :: Identifier) when $g ...': 'event $id = #true when $g ...'
+      | 'event $(id :: Identifier)[$i ...] when $g ...': 'event $id[$i ...] = #true when $g ...'
+      | 'observations $(reader :: Identifier): $entry; ...':
+          shared_observations := #true
+          'events $reader: $entry; ...'
       | ~else: original
     match clause
     | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
@@ -925,18 +1006,39 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
         when event_source | syntax_meta.error("duplicate sampled event source", clause)
         event_source := Syntax.make_temp_id("event_source")
         model_clause('def $event_source = $rhs ...')
+    | 'monitor $(id :: Identifier)($(param :: Group), ...): $entry; ...':
+        ensure_reader(clause)
+        def explicit = [entry, ...].find(fun (c): has_head(c, {"sample"}))
+        let [source, ...] = if explicit | [] | ['sample $primary_reader']
+        model_clause('fun $id($param, ...):
+                        monitor_view: $source; ...; monitor_ports bound ($pin, ..., $out, ...) ($ep, ...) ($arr, ...); $entry; ...')
+    | 'monitor $(id :: Identifier)($(arg :: Group), ...)':
+        when transaction | syntax_meta.error("duplicate transaction view", clause)
+        ensure_reader(clause)
+        transaction := factory('$id($arg, ...)')
     | 'monitor as $(ns :: Identifier): $entry; ...':
         when transaction | syntax_meta.error("duplicate transaction view", clause)
         unless primary_reader | syntax_meta.error("inline monitor needs a preceding primary event sampler", clause)
-        transaction := 'monitor_view: sample $primary_reader as $ns; $entry; ...'
+        transaction := 'monitor_view: sample $primary_reader as $ns; monitor_ports bound ($pin, ..., $out, ...) ($ep, ...) ($arr, ...); $entry; ...'
     | 'monitor: $entry; ...':
         when transaction | syntax_meta.error("duplicate transaction view", clause)
         def explicit = [entry, ...].find(fun (c): has_head(c, {"sample"}))
-        if explicit || !primary_reader
-        | transaction := 'monitor_view: $entry; ...'
-        | block:
+        cond
+        | explicit && primary_reader:
+            transaction := 'monitor_view: monitor_ports bound ($pin, ..., $out, ...) ($ep, ...) ($arr, ...); $entry; ...'
+        | explicit: transaction := 'monitor_view: $entry; ...'
+        | ~else:
+            def pin_only = !primary_reader
+            ensure_reader(clause)
             def keyword = Syntax.make_id("sample", original.unwrap_group()[0])
-            transaction := 'monitor_view: $keyword $primary_reader; $entry; ...'
+            def default_publish = if pin_only && ![entry, ...].find(fun (c): has_head(c, {"publish"})) | ['publish []'] | []
+            let [p, ...] = default_publish
+            transaction := 'monitor_view: $keyword $primary_reader; monitor_ports bound ($pin, ..., $out, ...) ($ep, ...) ($arr, ...); $p; ...; $entry; ...'
+    | 'requires monitor $(id :: Identifier)($(arg :: Group), ...)':
+        when requirement | syntax_meta.error("duplicate temporal requirement", clause)
+        requirement := Syntax.make_temp_id("input_requirement")
+        def view = factory('$id($arg, ...)')
+        model_clause('def $requirement = boundary.check_transaction_ports($view, bound.ports)')
     | 'requires exchange $v ...':
         when requirement | syntax_meta.error("duplicate temporal requirement", clause)
         requirement := Syntax.make_temp_id("exchange_requirement")
@@ -1070,6 +1172,14 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   def no_cycle_clauses = !has_family && !iterates_observations && ignored.length() == 0
                          && ![states, outputs, events, assumptions, updates].find(fun (table): table.length() != 0)
   def passive = event_source && no_cycle_clauses
+  def event_result:
+    if shared_observations | '($bound_events with (sampler = view.sampler))' | bound_events
+  def passive_event_result:
+    if shared_observations
+    | 'block:
+         def view = specialized_view(top, fun (): boundary.check_transaction_ports($transaction, bound.ports))
+         $event_result'
+    | bound_events
   def monitor_only = transaction && no_cycle_clauses
   when premise_source && !(monitor_only && (child_specs.length() > 0 || child_family) && !event_source && !rtl_hint)
   | syntax_meta.error("under requires a monitor-only child refinement with no local cycle clauses or assumptions", name)
@@ -1082,7 +1192,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
          def checked = check_output_types($build, bound.ports.outputs, [$skip, ...])
          cond
          | plan: $cycle_plan
-         | ~else: $(result_expr('cond | tx_only: view | view_only: $bound_events | ~else: checked'))
+         | ~else: $(result_expr('cond | tx_only: view | view_only: $event_result | ~else: checked'))
        »'
     | transaction: '«
          def view = boundary.check_transaction_ports(attached, bound.ports)
@@ -1108,7 +1218,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
          | plan || tx_only:
              def view = specialized_view(top, fun (): boundary.check_transaction_ports($transaction, bound.ports))
              if plan | $parent_plan | view
-         | view_only: $bound_events
+         | view_only: $passive_event_result
          | ~else: error("passive-only spec: request a transaction or event view")
        »'
     | monitor_only: '«

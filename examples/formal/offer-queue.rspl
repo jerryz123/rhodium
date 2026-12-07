@@ -9,9 +9,9 @@ import "shift-queue.rspl".ShiftQueue
 spec for rtl.OfferQueue:
   def w = update.bits.type.width
   events:
-    event reset = #true when reset
+    event reset when reset
     event install = update.bits when !reset && update.valid
-    event ready = #true when !reset && handoff_ready
+    event ready when !reset && handoff_ready
     event retire = egress.bits when !reset && egress.fire()
   monitor as ev:
     publish []

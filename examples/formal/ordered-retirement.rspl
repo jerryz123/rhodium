@@ -8,7 +8,7 @@ export ordered_retirement ordered_events retirement_events
 fun retirement_events(rst :: SpecExpr, retire :: Endpoint, result :: SpecExpr):
   def take = !rst && retire.fire()
   events:
-    event reset = #true when rst
+    event reset when rst
     event retired = retire.bits when take
     event retired_value = result when take
 
@@ -72,9 +72,10 @@ fun ordered_retirement(samples :: Function, w :: PosInt):
     guarantee "history" = head =/= second when !reset && two
     guarantee "fresh-grant" = !contains(order, grant_tag) && (!two || retire) when grant
     // If B finishes before an older A, B must wait. These checks constrain a retirement if it happens, not when it happens.
-    guarantee "oldest-tag" = live && (retire_tag === head) when retire
-    guarantee "completed-before-retirement" = mux(head, done_b, done_a) when retire
-    guarantee "retired-payload" = retire_data === mux(head, saved_b, saved_a) when retire
+    when (retire):
+      guarantee "oldest-tag" = live && (retire_tag === head)
+      guarantee "completed-before-retirement" = mux(head, done_b, done_a)
+      guarantee "retired-payload" = retire_data === mux(head, saved_b, saved_a)
 
     next order = mux(reset, cleared, seq_update(order, ~pop: retire, ~push: grant, ~item: grant_tag))
 

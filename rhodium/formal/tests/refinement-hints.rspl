@@ -3,22 +3,18 @@
 
 import "../../../examples/formal/two-tag-rob.rhdl" as rtl
 import "../../../examples/formal/arbiter-queue.rspl".ArbiterQueue
-import "../spec.rhm".Observed
 export bad_hint
 
 // The monitor claims a flag that always stays true. Inverting the projected
 // emptiness breaks reset; without inversion it breaks on the first grant.
-fun bad_hint(invert :: Boolean, capacity :: PosInt = 2):
+fun bad_hint(top, invert :: Boolean, capacity :: PosInt = 2):
   spec for rtl.TwoTagROB:
     monitor:
-      sample (fun (read, _write): (events: event rst = #true when sample_pin(read, reset, Bool))) as ev
-      publish []
-      let rst = ev.rst.present
       state flag: Bool initially #true
-      next flag = #true
+      next flag = reset || flag
       guarantee "ok" = #true
     refinement:
       child order: ArbiterQueue
       history tags from order.q: Seq(Bits(2), capacity)
       relate flag = (if invert | !empty(tags) | empty(tags))
-  TwoTagROB(~transaction_view: #true)
+  TwoTagROB(top, ~transaction_view: #true)

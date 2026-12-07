@@ -170,6 +170,9 @@ Use `mux(condition, yes, no)` on sampled conditions. Like RHDL, `concat(high, ..
 or `concat(parts)` joins at least two packed values, most significant first.
 Inside a sampler, `port.fire()` means `port.valid && port.ready`; add a reset guard
 if the protocol requires one. Cycle expressions cannot use it to read back DUT outputs.
+For a sampler helper that records payloads, bind the port as `port :: SampledReadyValid`
+and write `event sent = port.bits when port.fire()`. The binding checks that
+`bits` travels with `valid`, opposite `ready`; a bare `.fire()` needs no payload.
 An ordinary Rhombus helper used by **both languages** can import
 [`rspecl/packed.rhm`](packed.rhm) for `mux` and `concat`: one call builds either
 RTL or spec expressions, without mixing the two domains.
@@ -187,15 +190,36 @@ operations such as reading an empty sequence. See the [capture monitor](../examp
 for a complete `sample` / `publish` / `guarantee` example, and the
 [ordinary FIFO helper](contracts/fifo.rspl) for a sequence monitor that different modules reuse.
 
-An inline `monitor:` uses the preceding primary `events:` block. Its declared
+An inline `monitor:` in a `spec for` can read the circuit's pins directly,
+including DUT outputs. For example, [Queue](../examples/formal/queue.rspl) checks
+`guarantee "oldest" = egress.bits === front(q) when egress.valid`.
+The check still applies while stalled: `valid` is an offer, not a transfer.
+Use `egress.fire()` for an update that requires both `valid` and `ready`.
+With no named events there is no need for an `events:` or `publish []` clause.
+Cycle expressions remain input-only.
+
+For a reusable pin-level monitor, pass the endpoints to an ordinary helper
+and attach its result with `monitor helper(...)`, as
+[CompletionQueue](../examples/formal/completion-system.rspl) does. Use
+`requires monitor helper(...)` for an input requirement. Both forms bind
+the helper's arguments to the current occurrence; a call does not share
+sampled pins with another contract. A local `monitor name(args...):` can
+instead read the enclosing ports directly.
+
+If a primary `events:` block precedes the monitor, its declared
 events are lexical values: `.present` is Boolean and `.data` has the payload
 type, including any record fields. Pass either to an ordinary helper.
 `publish` separately chooses which events are also exposed by the cycle model.
 
 Use `monitor as ev:` to read computed or included events such as
 `ev.delivery[i]`, or to avoid a name collision. A secondary `sampler name:`
-does not change the default. Standalone monitor helpers still select their
-source with `sample sampler as ev`; explicit selection also works inline.
+does not change the default. Helpers that operate on a named event contract
+select their source with `sample sampler as ev`; explicit selection also works inline.
+
+When monitors share pin observations but expose different contracts, declare
+them once in `observations name:` and use `sample name as ev` in each monitor.
+Each monitor keeps only the events it reads or publishes and the pins those
+events need. Reading an event does not publish it in the cycle model.
 
 ```rhombus
 guarantee "deliver-oldest" = !empty(q) && (delivered.data === front(q)) when delivered.present
@@ -211,6 +235,10 @@ In the Rosette proof API, `transaction-step` accepts a map from sampler event na
 to `(event-value present data)`. Omitting a name means absent. `sample-transaction`
 returns such a map from physical pins; `fresh-transaction-events` supplies independent
 symbolic events for theorem callers. Use `event-present` and `event-data` to read them.
+For direct monitor reads, prefer sampling the pins with `sample-transaction`.
+In a hand-built batch, `@pin/<physical name>` encodes a Boolean wire by presence
+and a data wire by its always-present payload. Omitting a required data wire
+rejects the batch; it does not supply zero. These fields are not published cycle events.
 Unknown events and mistyped values are errors. In concrete rspecsim replay,
 `step_events(view, old, events)` from `rspecl/rtl-boundary.rhm` accepts the
 sparse event map returned by `step_spec`: a present false payload is a key
@@ -221,7 +249,18 @@ monitor, `Name(top, ~transaction_view: #true)` returns its description,
 A guarded guarantee still returns a verdict on **every** sample:
 `guarantee "left-payload" = incoming === left_word when take && send_left`
 passes when the guard is false without evaluating the body. It does not assume
-that the two events coincide; that needs its own guarantee.
+that the two events coincide; that needs its own guarantee. Group checks with a
+common guard in a monitor. Each check keeps its own name and any narrower guard:
+
+```rhombus
+when (!reset.present):
+  guarantee "response-valid" = valid === !empty(responses)
+  guarantee "response-payload" = word === front(responses) when valid
+```
+
+This is shorthand for guarding each guarantee individually. A false outer guard
+disables all verdict bodies in the group; it does not guard unrelated updates or
+imply a reset policy. Use separate guarded blocks for state updates.
 
 For custom transfers, declare an `events` block inside `spec for`. Within
 that block, scalar ports and interface members in either direction refer to
@@ -243,8 +282,11 @@ The [OfferRegister spec](../examples/formal/offer-register.rspl)
 also samples stalled offers without publishing them as deliveries. This form
 requires an elaborated top, including when requesting a transaction view.
 
-Inside a sampler, a loop can bind an indexed event to an actual pin:
-`event grant[i] = #true when ingress[i].ready`. The index selects
+Write `event reset when reset` for a pulse and `event occupancy = count` for
+a value present on every edge. `event offered = ingress.bits when ingress.valid`
+is different: it carries the offered word, including zero, only while valid.
+The reset pulse does not guard other events. A loop
+can likewise bind an indexed event: `event grant[i] when ingress[i].ready`. The index selects
 both the event reference and the physical port at elaboration. Static and
 indexed events share one name space; duplicate labels are rejected.
 The [Arbiter spec](../examples/formal/arbiter.rspl) samples requests and
@@ -275,10 +317,10 @@ using the same rules as a named sampler but does not bind new ports: the helper
 uses its arguments and lexical scope. For example:
 
 ```rhombus
-fun reset_epoch(transfers, rst):
+fun reset_epoch(rst, transfers):
   events:
     include transfers when !rst
-    event reset = #true when rst
+    event reset when rst
 ```
 
 `include` adds every event from another set. Its optional `when` guards
@@ -289,6 +331,16 @@ A plain `event pulse = #false when fire` emits a present false payload on
 When a shared contract receives a map of elaborated endpoints instead of a
 reader, `port_ref(ports, ingress)` looks up the endpoint by its declared RTL
 name. It does not sample a value.
+
+In an RTL-bound `events:` or `sampler name:` block, a nested interface can be sampled
+by its logical RTL path even when its members occupy opposite physical
+directions. For example, use
+`event sent = bus.command.bits when bus.command.fire()` to record the payload only
+on a handshake (`valid && ready`). To check an offer before it transfers,
+read `bus.command.bits` under `bus.command.valid` in the monitor. Give the offer
+its own event only if a contract consumer needs it. Neither form implicitly
+suppresses transfers during reset. This logical view
+uses RTL interface metadata; a detached flat pin schema alone does not supply it.
 
 For independent ready/valid handshakes, name the endpoints directly:
 
@@ -341,7 +393,7 @@ the monitor promises neither when a recipient is ready nor that it ever retires.
 Compare [Broadcast](../examples/formal/broadcast.rspl), which can accept on that
 edge, with [QueuedFork](../examples/formal/queued-fork.rspl), which waits for
 every branch queue to have space. Both use the same monitor.
-An observer can reuse `broadcast_events(reset, transfers)` to sample the same
+An observer can reuse `broadcast_events(reset, ingress, outputs)` to sample the same
 reset-qualified transfers alongside its own pins, as in
 [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).
 

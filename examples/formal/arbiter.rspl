@@ -33,10 +33,10 @@ def raw_view:
   spec for rtl.Arbiter:
     def count = ingress.length()
     events samples:
-      event ready = #true when egress.ready
+      event ready when egress.ready
       for (i in 0..count):
-        event request[i] = #true when ingress[i].valid
-        event grant[i] = #true when ingress[i].ready
+        event request[i] when ingress[i].valid
+        event grant[i] when ingress[i].ready
     transactions raw_grants(samples, count, eager_ready)
   Arbiter
 

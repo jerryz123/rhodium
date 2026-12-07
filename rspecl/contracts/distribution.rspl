@@ -2,8 +2,18 @@
 /* Defines the public per-recipient suffix contract of a bounded, ordered distribution channel. */
 // SPDX-License-Identifier: Apache-2.0
 
-import "broadcast.rspl".broadcast_events
-export distribution_monitor distribution_contract
+import "broadcast.rspl".delivery_events
+import "broadcast.rspl".reset_epoch
+export distribution_events distribution_monitor distribution_contract
+
+/* Preserve the identity of each source and each recipient across a transfer. */
+fun distribution_events(rst :: SpecExpr, inputs :: List, outputs :: List):
+  def transfers = events:
+    for (i in 0..inputs.length()):
+      def offer :: SampledReadyValid = inputs[i]
+      event accepted[i] = offer.bits when offer.fire()
+    include delivery_events(outputs)
+  reset_epoch(rst, transfers)
 
 /* Count each accepted word once, and retire it independently at each recipient. */
 fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt, capacity :: PosInt, transfers :: Function):
@@ -40,6 +50,6 @@ fun distribution_contract(capacity :: PosInt):
     def inputs = port_ref(ports, ingress)
     def outputs = port_ref(ports, egress)
     def first :: Endpoint = inputs[0]
-    def source = rv_event_set(~accepted: inputs, ~delivery: outputs)
-    distribution_monitor(inputs.length(), outputs.length(), first.bits.type.width, capacity, sample(broadcast_events(port_ref(ports, reset), source)))
+    def source = distribution_events(port_ref(ports, reset), inputs, outputs)
+    distribution_monitor(inputs.length(), outputs.length(), first.bits.type.width, capacity, sample(source))
   shared_contract(bind)

@@ -4,25 +4,14 @@
 import "parallel-monitors.rhdl" as rtl
 
 fun same(a, b): mux(a, b, !b)
-fun mark_events(input, output):
-  events:
-    event reset = #true when sample_pin(input, reset, Bool)
-    event mark = #true when sample_pin(input, mark, Bool)
-    event marked = #true when sample_pin(output, marked, Bool)
-
-fun mark_monitor(toggle :: Boolean):
+fun mark_monitor(reset, mark, marked, toggle :: Boolean):
   monitor:
-    sample mark_events as ev
-    publish []
-    let reset = ev.reset.present
-    let mark = ev.mark.present
-    let marked = ev.marked.present
     state seen: Bool initially #false
     guarantee "marked" = reset || same(marked, seen)
     next seen = !reset && mux(mark, (if toggle | !seen | Bool(#true)), seen)
 
 spec for rtl.StickyMark:
-  transactions mark_monitor(#false)
+  monitor mark_monitor(reset, mark, marked, #false)
   refinement:
     local (seen): Bool
     relate seen = seen
@@ -32,7 +21,7 @@ fun clocked_mark(wrong_state, wrong_care):
     state remembered: Bool initially #false
     observe marked = remembered when !reset
     next remembered = !reset && (remembered || mark)
-    transactions mark_monitor(#false)
+    monitor mark_monitor(reset, mark, marked, #false)
     refinement:
       relate seen = remembered
     rtl_refinement:
@@ -45,18 +34,18 @@ fun clocked_mark(wrong_state, wrong_care):
 export clocked_mark
 
 spec for rtl.ToggleMark:
-  transactions mark_monitor(#true)
+  monitor mark_monitor(reset, mark, marked, #true)
   refinement:
     local (seen): Bool
     relate seen = seen
 
 fun pair_events(input, output):
   events:
-    event reset = #true when sample_pin(input, reset, Bool)
-    event mark_a = #true when sample_pin(input, mark_a, Bool)
-    event marked_a = #true when sample_pin(output, marked_a, Bool)
-    event mark_b = #true when sample_pin(input, mark_b, Bool)
-    event marked_b = #true when sample_pin(output, marked_b, Bool)
+    event reset when sample_pin(input, reset, Bool)
+    event mark_a when sample_pin(input, mark_a, Bool)
+    event marked_a when sample_pin(output, marked_a, Bool)
+    event mark_b when sample_pin(input, mark_b, Bool)
+    event marked_b when sample_pin(output, marked_b, Bool)
 
 spec for rtl.ParallelMarks:
   monitor:

@@ -5,6 +5,7 @@
 import lib("flow/rr-arbiter.rhdl") as rtl
 import lib("rhodium/frontend/layers/memory.rhm").index_width
 import lib("rspecl/contracts/arbitration.rspl").arbitration_monitor
+import lib("rspecl/contracts/arbitration.rspl").arbitration_events
 
 /* Enumerate legal priority positions rather than copying the RTL's mask and encoder. */
 fun legal_position(p :: SpecExpr, n :: PosInt):
@@ -38,7 +39,7 @@ spec for rtl.RRArbiter:
   next priority = mux(reset, first, mux(valid && egress.ready, successor, priority))
 
   events transfers:
-    include rv_event_set(~lane: ingress, ~sent: egress) when !reset
+    include arbitration_events(ingress, egress) when !reset
   transactions arbitration_monitor(n, ingress[0].bits.type.width, transfers)
   refinement:
     invariant legal_priority = legal_position(priority, n)

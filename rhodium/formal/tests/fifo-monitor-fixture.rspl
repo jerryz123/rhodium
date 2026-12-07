@@ -8,7 +8,7 @@ export fifo_view
 fun fifo_view(capacity :: PosInt):
   fun samples(read :: Function.of_arity(2), output :: Function.of_arity(2)):
     events:
-      event reset = #true when sample_pin(read, reset, Bool)
+      event reset when sample_pin(read, reset, Bool)
       event accepted = sample_pin(read, in, Bits(2)) when sample_pin(read, push, Bool)
       event retired = sample_pin(output, out, Bits(2)) when sample_pin(output, pop, Bool)
   fifo_monitor(capacity, 2, samples)

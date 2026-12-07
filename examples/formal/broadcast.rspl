@@ -22,7 +22,7 @@ spec for rtl.Broadcast:
     next slot[i] = mux(reset, vacant, mux(accept, arrival, mux(egress[i].ready, vacant, slot[i])))
 
   events transfers:
-    include broadcast_events(reset, rv_event_set(~accepted: ingress, ~delivery: egress))
+    include broadcast_events(reset, ingress, egress)
   transactions broadcast_monitor(n, word.width, transfers)
   refinement:
     for (i in 0..n): relate owed[i] = slot[i]

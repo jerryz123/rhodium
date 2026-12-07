@@ -454,7 +454,7 @@
 (test-case "two conditional grant monitors cannot admit one another on the same edge"
   (define high (prove-leaf high_grant conditional interface_prefixes (flags-view '("grant"))))
   (define seal (derive-transaction high high_grant (faulty:HighGrant high_grant #:transaction_view #t) (hash)))
-  (check-equal? (hash-keys (transaction-input-premises seal (faulty:HighGrant #:transaction_view #t))) '("enabled"))
+  (check-equal? (hash-keys (transaction-input-premises seal (faulty:HighGrant high_grant #:transaction_view #t))) '("enabled"))
   (check-exn #rx"circular same-edge transaction premise"
              (lambda () (prove-transaction circular_grants (faulty:CircularGrants circular_grants #:transaction_view #t)
                                            (hash "a" seal "b" seal)))))

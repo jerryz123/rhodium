@@ -4,6 +4,7 @@
          "../../../rspecl/runner.rkt" "../../../rspecl/proof.rkt"
          (only-in "../../../examples/formal/completion-system.rspl" CompletionProducer CompletionQueue CompletionSystem)
          (only-in "../../../examples/formal/queue.rspl" Queue)
+         (only-in "stall-replay.rhm" replay_sample)
          "completion-binding.rhm" "exchange-replay.rkt")
 
 (define (children top)
@@ -16,6 +17,21 @@
              "completion.valid" completed "completion.bits" word))
 
 (module+ test
+  (test-case "Queue checks the offered head while stalled, before a retirement exists"
+    (define queue (child_definition (child_definition (specialized 1 2 2 #f) "bridge") "completed"))
+    (define view (Queue queue #:transaction_view #t))
+    (define (pins occupied head)
+      (hash "reset" #f "ingress.valid" (not occupied) "ingress.ready" (not occupied) "ingress.bits" 2
+            "egress.valid" occupied "egress.ready" #f "egress.bits" head "count" (if occupied 1 0)))
+    (define-values (full installed) (replay_sample view #f (pins #f 0)))
+    (check-true (hash-ref installed "allowed"))
+    (define-values (held good) (replay_sample view full (pins #t 2)))
+    (check-true (hash-ref good "allowed"))
+    (check-equal? held full)
+    (define-values (unchanged bad) (replay_sample view full (pins #t 3)))
+    (check-false (hash-ref bad "oldest"))
+    (check-false (hash-ref bad "allowed"))
+    (check-equal? unchanged full))
   ;; Each specialization gets fresh evidence from the same refinement. Exercise unequal widths
   ;; in both directions and fill a non-power-of-two ring twice to force pointer wrap.
   (for* ([d '(1 2 3)] [pipe '(#f #t)])

@@ -34,31 +34,15 @@ spec for rtl.Queue:
   when flow | error("stored FIFO contract requires flow disabled")
   def word = ingress.bits.type
   def size = Bits(bits.length(depth))
-  events:
-    event rst = #true when reset
-    event offered = ingress.bits when ingress.valid
-    event ready = #true when ingress.ready
-    event output = egress.bits when egress.valid
-    event consume = #true when egress.ready
-    event occupancy = count when #true
-  monitor as ev:
-    publish []
-    let rst = ev.rst.present
-    let offered = ev.offered.present
-    let data = ev.offered.data
-    let ready = ev.ready.present
-    let valid = ev.output.present
-    let head = ev.output.data
-    let consume = ev.consume.present
-    let counted = ev.occupancy.present
-    let n = ev.occupancy.data
+  monitor:
     state q: Seq(word, depth) initially [] as cleared
-    guarantee "admission" = ready === (!full(q) || (pipe && consume)) when !rst
-    guarantee "offer" = valid === (!empty(q)) when !rst
-    guarantee "oldest" = head === front(q) when !rst && valid
-    guarantee "occupancy" = counted && (n === seq_count(q)) when !rst
-    let rest = mux(valid && consume, tail(q), q)
-    next q = mux(rst, cleared, mux(ready && offered, append(rest, data), rest))
+    when (!reset):
+      guarantee "admission" = ingress.ready === (!full(q) || (pipe && egress.ready))
+      guarantee "offer" = egress.valid === (!empty(q))
+      guarantee "oldest" = egress.bits === front(q) when egress.valid
+      guarantee "occupancy" = count === seq_count(q)
+    let rest = mux(egress.fire(), tail(q), q)
+    next q = mux(reset, cleared, mux(ingress.fire(), append(rest, ingress.bits), rest))
   refinement:
     def fields:
       if depth == 1

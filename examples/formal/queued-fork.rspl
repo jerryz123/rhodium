@@ -9,7 +9,7 @@ import lib("rspecl/contracts/broadcast.rspl") open
 
 spec for rtl.QueuedFork:
   events transfers:
-    include broadcast_events(reset, rv_event_set(~accepted: ingress, ~delivery: egress))
+    include broadcast_events(reset, ingress, egress)
   let sites = for List (i in 0..n): rtl.queue_site(i)
   transactions broadcast_monitor(n, width, transfers)
   refinement:

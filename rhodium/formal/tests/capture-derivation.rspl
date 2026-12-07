@@ -198,17 +198,11 @@ export bad_priority
 
 spec for raw.HighGrant:
   monitor:
-    sample (fun (_, out): (events: event grant = #true when sample_pin(out, grant, Bool))) as ev
-    publish []
-    let grant = ev.grant.present
     guarantee "always-grants" = grant
 
 spec for raw.CircularGrants:
   monitor:
-    sample (fun (_, out): (events: event grant = #true when sample_pin(out, granted, Bool))) as ev
-    publish []
-    let grant = ev.grant.present
-    guarantee "always-grants" = grant
+    guarantee "always-grants" = granted
   refinement:
     child a: HighGrant
     child b: HighGrant
@@ -228,16 +222,12 @@ export crossed_payload
 fun reset_readback(top):
   spec for rtl.ArbitratedCapture:
     monitor:
-      sample (fun (read, output): (events: event on_reset = sample_pin(output, selected, Bits(2)) when sample_pin(read, reset, Bool))) as ev
-      publish []
-      let reset = ev.on_reset.present
-      let selected = ev.on_reset.data
-      guarantee "cleared-output" = !reset || (selected === 0)
+      guarantee "cleared-output" = selected === 0 when reset
   ArbitratedCapture(top, ~transaction_view: #true)
 export reset_readback
 
 // Low-level view builders must not turn a packed zero into a truthy monitor verdict.
 fun packed_verdict():
   def raw = ir.make_spec({"on_reset.present": Bool}, {}, {}, {"allowed": ir.Observed(Bits(1)(0))}, {}, {})
-  transaction_view(raw, [], fun (read, _): (events: event on_reset = #true when sample_pin(read, reset, Bool)))
+  transaction_view(raw, [], fun (read, _): (events: event on_reset when sample_pin(read, reset, Bool)))
 export packed_verdict

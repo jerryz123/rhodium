@@ -10,7 +10,7 @@ fun capture_sample(rst :: SpecExpr, enabled :: Boolean || SpecExpr, a :: SpecExp
   def fire = !rst && enabled && (a || b)
   def winner = mux(a, word_a, word_b)
   events:
-    event reset = #true when rst
+    event reset when rst
     event captured = winner when fire
     event readback = selected when fire
 

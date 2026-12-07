@@ -3,14 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "arbitrated-broadcast.rhdl" as rtl
-import lib("rspecl/contracts/broadcast.rspl").broadcast_events
+import lib("rspecl/contracts/distribution.rspl").distribution_events
 import "arbiter-queue.rspl".queue_order
 import lib("rspecl/contracts/broadcast.rspl").broadcast_contract
 import lib("rspecl/contracts/distribution.rspl").distribution_monitor
 
 spec for rtl.ArbitratedBroadcast:
   events transfers:
-    include broadcast_events(reset, rv_event_set(~accepted: ingress, ~delivery: egress))
+    include distribution_events(reset, ingress, egress)
   transactions distribution_monitor(lanes, recipients, width, depth + 1, transfers)
   refinement:
     child queue: queue_order

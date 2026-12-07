@@ -4,7 +4,7 @@
 
 import "distribution-receipt.rhdl" as rtl
 import lib("rspecl/contracts/distribution.rspl").distribution_contract
-import lib("rspecl/contracts/broadcast.rspl").broadcast_events
+import lib("rspecl/contracts/distribution.rspl").distribution_events
 
 /* Is there a word at this offset? Never inspect a tail past the live prefix. */
 fun has_word(q :: SpecExpr, offset :: Nat):
@@ -15,7 +15,7 @@ spec for rtl.DistributionReceipt:
   def word = Bits(width)
   def suffix = Seq(word, capacity)
   events:
-    include broadcast_events(reset, rv_event_set(~accepted: ingress, ~delivery: egress))
+    include distribution_events(reset, ingress, egress)
     event receipt = receipt_word when receipt
   monitor as ev:
     publish [reset, accepted[0..lanes], delivery[0..recipients], receipt]

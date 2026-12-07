@@ -7,8 +7,8 @@ import lib("rspecl/contracts/broadcast.rspl") open
 
 spec for rtl.BroadcastReceipt:
   events:
-    include broadcast_events(reset, rv_event_set(~accepted: ingress, ~delivery: egress))
-    event pulse = #true when receipt
+    include broadcast_events(reset, ingress, egress)
+    event pulse when receipt
   monitor as ev:
     publish [reset, accepted, pulse, delivery[0..n]]
     let rst = ev.reset.present

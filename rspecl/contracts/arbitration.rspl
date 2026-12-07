@@ -3,7 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("rhodium/formal/wiring.rhm").leaf_protocol
-export arbitration_monitor arbitration_contract
+export arbitration_events arbitration_monitor arbitration_contract
+
+/* Record each lane's accepted payload and the word actually sent, independent of grant policy. */
+fun arbitration_events(lanes :: List, output :: SampledReadyValid):
+  events:
+    for (i in 0..lanes.length()):
+      def offer :: SampledReadyValid = lanes[i]
+      event lane[i] = offer.bits when offer.fire()
+    event sent = output.bits when output.fire()
 
 /* Count actual handshakes, not asserted readies. A synchronous reset starts a new epoch. */
 fun arbitration_monitor(n :: PosInt, width :: PosInt, transfers :: Function):
@@ -17,8 +25,9 @@ fun arbitration_monitor(n :: PosInt, width :: PosInt, transfers :: Function):
     for (i in 0..n):
       let take = ev.lane[i].present
       let incoming = ev.lane[i].data
-      guarantee ("one-winner-" ++ to_string(i)) = !admitted when take
-      guarantee ("forward-" ++ to_string(i)) = incoming === out when take
+      when (take):
+        guarantee ("one-winner-" ++ to_string(i)) = !admitted
+        guarantee ("forward-" ++ to_string(i)) = incoming === out
       admitted := admitted || take
     guarantee "conserve-transfer" = send === admitted
 
@@ -27,7 +36,7 @@ fun arbitration_contract(top :~ matching(_), ~transaction_view: view :: Boolean 
   def clocked = leaf_protocol(top) == "single-clock-reset"
   def contract = shared_contract(fun (ports :: Map, sample :: Function):
                                    def lanes = port_ref(ports, ingress)
-                                   def source = rv_event_set(~lane: lanes, ~sent: port_ref(ports, egress))
+                                   def source = arbitration_events(lanes, port_ref(ports, egress))
                                    def granted:
                                      if clocked
                                      | events:

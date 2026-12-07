@@ -2,14 +2,28 @@
 /* Checks one independently retired copy per recipient, without prescribing ready timing. */
 // SPDX-License-Identifier: Apache-2.0
 
-export broadcast_monitor broadcast_events broadcast_contract
+export broadcast_monitor broadcast_events broadcast_contract delivery_events reset_epoch
 
 /* Turn the caller's handshakes into reset epochs. Do not read
    transfer pins on reset, when even valid and ready can be outside the cycle contract. */
-fun broadcast_events(rst :: SpecExpr, transfers :: Map):
+fun reset_epoch(rst :: SpecExpr, transfers :: Map):
   events:
     include transfers when !rst
-    event reset = #true when rst
+    event reset when rst
+
+/* A recipient delivers independently when its own ready and valid are both asserted. */
+fun delivery_events(outputs :: List):
+  events:
+    for (i in 0..outputs.length()):
+      def out :: SampledReadyValid = outputs[i]
+      event delivery[i] = out.bits when out.fire()
+
+/* One source accepts a word for all recipients; no handshakes count on reset. */
+fun broadcast_events(rst :: SpecExpr, ingress :: SampledReadyValid, outputs :: List):
+  def transfers = events:
+    event accepted = ingress.bits when ingress.fire()
+    include delivery_events(outputs)
+  reset_epoch(rst, transfers)
 
 /* Each branch has room for one outstanding word. Check retirements against the
    old copies before installing a simultaneous replacement for every recipient. */
@@ -44,7 +58,7 @@ fun broadcast_monitor(n :: PosInt, width :: PosInt, transfers :: Function.of_ari
 fun bind_broadcast(ports :: Map, sample :: Function.of_arity(1)):
   def ingress :: Endpoint = port_ref(ports, ingress)
   def outputs = port_ref(ports, egress)
-  def transfers = rv_event_set(~accepted: ingress, ~delivery: outputs)
-  broadcast_monitor(outputs.length(), ingress.bits.type.width, sample(broadcast_events(port_ref(ports, reset), transfers)))
+  def source = broadcast_events(port_ref(ports, reset), ingress, outputs)
+  broadcast_monitor(outputs.length(), ingress.bits.type.width, sample(source))
 
 def broadcast_contract = shared_contract(bind_broadcast)

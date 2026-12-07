@@ -30,8 +30,8 @@ fun reservation(samples :: Function, depth :: PosInt):
 
 spec for rtl.CompletionProducer:
   events exchange:
-    event reset = #true when reset
-    event issue = #true when issued.valid
+    event reset when reset
+    event issue when issued.valid
     event completion = completed.bits when completed.valid
   transactions reservation(exchange, depth)
   refinement:
@@ -39,51 +39,32 @@ spec for rtl.CompletionProducer:
     relate unpaid = mux(pending, Bits(bits.length(depth))(1), 0)
 
 /* Track reservations separately from completed words: a stalled valid response still owns its slot. */
-fun bridge_monitor(samples :: Function, depth :: PosInt, pipe :: Boolean, rq :: Bits, rs :: Bits):
+fun bridge_monitor(reset :: SpecExpr, request :: Endpoint, issue :: Endpoint, completion :: Endpoint,
+                   response :: Endpoint, depth :: PosInt, pipe :: Boolean):
   def size = Bits(bits.length(depth))
   monitor:
-    sample samples as ev
-    publish []
-    let rst = ev.reset.present
-    let offered = ev.requested.present
-    let request_word = ev.requested.data
-    let ready = ev.admission.present
-    let issued = ev.issue.present
-    let issue_word = ev.issue.data
-    let complete = ev.completion.present
-    let result = ev.completion.data
-    let valid = ev.response.present
-    let word = ev.response.data
-    let consume = ev.consume.present
     state reserved: size initially 0 as zero
-    state responses: Seq(rs, depth) initially [] as cleared
-    let retire = valid && consume
-    let accept = offered && ready
-    guarantee "admission" = ready === ((reserved =/= depth) || (pipe && retire)) when !rst
-    guarantee "one-issue-per-request" = issued === accept when !rst
-    guarantee "issue-payload" = issue_word === request_word when !rst && issued
-    guarantee "response-valid" = valid === (!empty(responses)) when !rst
-    guarantee "response-payload" = word === front(responses) when !rst && valid
-    guarantee "space-for-completion" = !full(responses) || retire when !rst && complete
-    next reserved = mux(rst, zero, balance(reserved, accept, retire))
+    state responses: Seq(response.bits.type, depth) initially [] as cleared
+    let retire = response.fire()
+    let accept = request.fire()
+    when (!reset):
+      guarantee "admission" = request.ready === ((reserved =/= depth) || (pipe && retire))
+      guarantee "one-issue-per-request" = issue.valid === accept
+      guarantee "issue-payload" = issue.bits === request.bits when issue.valid
+      guarantee "response-valid" = response.valid === (!empty(responses))
+      guarantee "response-payload" = response.bits === front(responses) when response.valid
+      guarantee "space-for-completion" = !full(responses) || retire when completion.valid
+    next reserved = mux(reset, zero, balance(reserved, accept, retire))
     let rest = mux(retire, tail(responses), responses)
-    next responses = mux(rst, cleared, mux(complete, append(rest, result), rest))
+    next responses = mux(reset, cleared, mux(completion.valid, append(rest, completion.bits), rest))
 
 spec for flow.CompletionQueue:
-  events samples:
-    event reset = #true when reset
-    event requested = request.bits when request.valid
-    event admission = #true when request.ready
-    event issue = issue.bits when issue.valid
-    event completion = completion.bits when completion.valid
-    event response = response.bits when response.valid
-    event consume = #true when response.ready
   sampler exchange:
-    event reset = #true when reset
-    event issue = #true when issue.valid
-    event completion = #true when completion.valid
+    event reset when reset
+    event issue when issue.valid
+    event completion when completion.valid
   requires exchange reservation(exchange, depth)
-  transactions bridge_monitor(samples, depth, pipe, request.bits.type, completion.bits.type)
+  monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
   refinement:
     child completed: Queue
     def size = Bits(bits.length(depth))
@@ -96,15 +77,7 @@ spec for flow.CompletionQueue:
     relate responses = completed.q
 
 spec for rtl.CompletionSystem:
-  events samples:
-    event reset = #true when reset
-    event requested = request.bits when request.valid
-    event admission = #true when request.ready
-    event issue = issue.bits when issue.valid
-    event completion = completion.bits when completion.valid
-    event response = response.bits when response.valid
-    event consume = #true when response.ready
-  transactions bridge_monitor(samples, depth, pipe, Bits(width), Bits(response_width))
+  monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
   refinement:
     child bridge: CompletionQueue
     child producer: CompletionProducer

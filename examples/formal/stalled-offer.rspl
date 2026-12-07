@@ -9,9 +9,9 @@ import "stalled-offer.rhdl" as rtl
 /* Payload is observable whenever valid, not just on retirement; reset starts a new epoch. */
 fun offer_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr):
   events:
-    event reset = #true when rst
+    event reset when rst
     event offer = word when !rst && valid
-    event ready = #true when !rst && ready
+    event ready when !rst && ready
 
 /* A stalled offer remains visible and unchanged on the very next non-reset edge, even if accepted. */
 fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
@@ -25,8 +25,9 @@ fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
     state pending: Bool initially #false
     // After a stall, compare the next sample with this remembered word. Reset cancels the comparison.
     state last: Bits(w) initially 0
-    guarantee "stable-valid" = offered when !rst && pending
-    guarantee "stable-payload" = last === word when !rst && pending
+    when (!rst && pending):
+      guarantee "stable-valid" = offered
+      guarantee "stable-payload" = last === word
     next pending = offered && !ready
     next last = mux(offered && !ready, word, 0)
 

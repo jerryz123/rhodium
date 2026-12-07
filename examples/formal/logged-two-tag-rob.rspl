@@ -33,8 +33,9 @@ fun last_record(samples :: Function, w :: PosInt):
     state tag: Bool initially #false
     state data: Bits(w) initially 0
     guarantee "reset-quiets-retirement" = !retire when reset
-    guarantee "record-valid" = valid === occupied when !reset
-    guarantee "record-value" = (last_tag === tag) && (last_payload === data) when !reset && valid
+    when (!reset):
+      guarantee "record-valid" = valid === occupied
+      guarantee "record-value" = (last_tag === tag) && (last_payload === data) when valid
     // Reset invalidates the record. An offered retirement with ready low leaves the last captured tag and data alone.
     next occupied = !reset && (occupied || retire)
     when (retire):
