@@ -1,4 +1,4 @@
-// Checks that the DPI memory returns an unstalled 64-byte read in four consecutive beats.
+// Checks continuous line requests and DAT beats through the DPI read expander.
 // SPDX-License-Identifier: Apache-2.0
 #include "test.hpp"
 
@@ -7,7 +7,7 @@ extern "C" char rhodium_chi_memory_init(int, long long, long long) { return 0; }
 extern "C" char rhodium_chi_memory_access(int, long long, char beat_bytes,
                                           unsigned char write, long long address,
                                           const std::uint32_t*, long long, std::uint32_t* data) {
-  CHECK(!write && beat_bytes == 16 && address >= 0 && address < 64 && address % 16 == 0);
+  CHECK(!write && beat_bytes == 16 && address >= 0 && address < 128 && address % 16 == 0);
   std::fill_n(data, 16, 0);
   data[0] = static_cast<std::uint32_t>(address);
   return 0;
@@ -35,17 +35,23 @@ int main() {
     eval();
     CHECK(port_out.preq.pready);
     tick_model();
-    req.pvalid = 0;
-    eval();
-
+    req.pbits.ptxn_uid = req.pbits.preturn_utxn_uid_uor_ustash_ulpid = 6;
+    req.pbits.paddress += 64;
     const auto& dat = port_out.pdat.presponse;
-    for (unsigned wait = 0; !dat.pvalid && wait < 20; ++wait) tick_model();
-    for (unsigned beat = 0; beat < 4; ++beat) {
-      require(dat.pvalid, "bubble in unstalled DAT response");
-      CHECK(dat.pbits.popcode == 4 && dat.pbits.ptxn_uid == 5);
-      CHECK(dat.pbits.pdata_uid == beat && dat.pbits.pdata.words[0] == beat * 16);
+    unsigned beat = 0;
+    for (unsigned cycle = 1; cycle <= 24 && beat < 8; ++cycle) {
+      eval();
+      if (cycle <= 4) CHECK(bool(port_out.preq.pready) == (cycle == 4));
+      if (dat.pvalid) {
+        CHECK(dat.pbits.popcode == 4 && dat.pbits.ptxn_uid == 5 + beat / 4);
+        CHECK(dat.pbits.pdata_uid == beat % 4 && dat.pbits.pdata.words[0] == beat * 16);
+        ++beat;
+      } else {
+        require(beat == 0, "bubble in unstalled DAT stream");
+      }
       tick_model();
+      if (cycle == 4) req.pvalid = 0;
     }
-    CHECK(!dat.pvalid);
+    CHECK(beat == 8 && !dat.pvalid);
   });
 }

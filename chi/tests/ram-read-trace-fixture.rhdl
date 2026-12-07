@@ -10,7 +10,7 @@ import:
 
 sync_circuit RamReadTrace():
   def p = CHIFlitParams()
-  inst ram(CHIRam(CHIRamConfig(p, 128, ~max_outstanding: 2, ~max_transfer_bytes: 64)))
+  inst ram(CHIRam(CHIRamConfig(p, 256, ~max_outstanding: 3, ~max_transfer_bytes: 64)))
   interface port(CHISNChannels(p), ~role: node)
   ram.identity <== CHIRamIdentity(p):
     node_id: Bits(p.node_id_width)(9)

@@ -74,8 +74,10 @@ response readiness from propagating into CHI request admission. The shared
 scheduler fairly selects one backend issue per cycle. Transaction slots accept
 simultaneous read and write retirements. Storage and DPI policy remain
 backend-owned. The read expander captures lineage when it accepts an allocation
-and releases it when the final DataID enters the operation queue. Each queued
-beat then carries its own copy through backend issue, completion, and DAT stalls.
+and releases it when the final DataID enters the operation queue. On that
+same edge, a new allocation may take ownership: the enqueued beat still
+belongs to the old request. A stalled final DataID does not release ownership.
+Each queued beat carries its own copy through backend issue, completion, and DAT stalls.
 For writes, sample the arbitrated RSP transfer to mark the DBID visible. The
 slot's awaiting-DAT bit defines that grant's lifetime. Its receipt mask counts
 earlier packets until acceptance of the last expected DataID. The operation
@@ -120,8 +122,9 @@ behavioral benches in [`../tests/circt/`](../tests/circt/).
 - Slot/controller changes: RAM configuration and DPI ABI host tests,
   `chi-ram` including simultaneous allocation/DAT, incomplete reset, and the
   expected invalid-request assertion, native DPI memory, and Mini/Single SoC smoke.
-  Run `chi-ram-read-trace` for per-beat request ancestry across stalled DAT and
-  two outstanding reads. Run `chi-ram-write-trace` for interleaved DAT, stalled
+  Run `chi-dpi-memory-read` for consecutive line throughput and `chi-ram-read-trace`
+  for per-beat ancestry across stalled DAT and same-edge allocation handoff.
+  Run `chi-ram-write-trace` for interleaved DAT, stalled
   DBID and Comp responses, and slot reuse.
   Test public behavior, not incidental hierarchy or instance counts.
 - Range handling: RAM and BootROM top-of-address-space windows, plus the
