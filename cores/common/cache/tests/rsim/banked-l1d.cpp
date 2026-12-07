@@ -942,6 +942,40 @@ void check_store_miss_admission(Line a, Line b, bool invalidate) {
   eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid && core_out.pdrained);
 }
 
+void check_head_load_during_compack(const Line &a, const Line &b, bool same_set) {
+  const unsigned filling = base + (same_set ? 256 : 64);
+  request(base, load); refill(base, 2, a); response(a[0]);
+  until([] { return core_out.pdrained; });
+  chi_in.prequester_uresponses.pready = 0;
+  request(filling, load, {}, 0xffff, true, 1);
+  refill(filling, 2, b);
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  response(b[0], 1);
+
+  // Deny the first-lookup lane so the resident row has to use the FIFO head.
+  pipeline_lookup_in.pbits = {};
+  pipeline_lookup_in.pbits.paddress = base + 128;
+  pipeline_lookup_in.pbits.paccess = load;
+  pipeline_lookup_in.pvalid = 1;
+  request(base+16, load, {}, 0xffff, true, 2);
+  tick_model(); pipeline_lookup_in.pvalid = 0;
+  const auto before = samples(LookupSite, "address");
+  for (unsigned i = 0; i < 12; ++i) {
+    eval(); CHECK(chi_out.prequester_uresponses.pvalid);
+    CHECK(chi_out.prequester_uresponses.pbits.popcode == 2);
+    if (same_set) CHECK(!core_out.presponse.pvalid);
+    tick_model();
+  }
+  const auto after = samples(LookupSite, "address");
+  CHECK((std::count(after.begin(), after.end(), base+16) >
+         std::count(before.begin(), before.end(), base+16)) == !same_set);
+  if (!same_set) response(a[1], 2);
+  chi_in.prequester_uresponses.pready = 1; tick_model();
+  if (same_set) response(a[1], 2);
+  until([] { return core_out.pdrained; });
+  CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid);
+}
+
 void check_store_head_under_refill(Line a, const Line &b, unsigned packet_delay) {
   constexpr unsigned other = base + 128;
   request(base, store, b[0], 0xffff, true, 1);
@@ -1672,6 +1706,10 @@ int main() {
       check_buffered_replacement(a, b, reverse);
       reset = 1; tick_model(); reset = 0;
       check_store_behind_load(a, b, reverse);
+      reset = 1; tick_model(); reset = 0;
+    }
+    for (bool same_set : {false, true}) {
+      check_head_load_during_compack(a, b, same_set);
       reset = 1; tick_model(); reset = 0;
     }
     for (unsigned delay = 0; delay < 8; ++delay) {

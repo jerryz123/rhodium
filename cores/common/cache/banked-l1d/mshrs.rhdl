@@ -216,7 +216,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   output occupied: Vec(count, Bool)
   output targets: Vec(count, Target)
   output acquiring_unique: Vec(count, Bool)
-  output protect: Bool
+  output metadata_pending: Vec(count, Bool)
   output install_pending: Bool
   interface requests(Decoupled(CHIReqFlit(p)), ~role: producer)
   interface acknowledgements(Decoupled(CHIRspFlit(p)), ~role: producer)
@@ -271,7 +271,6 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   acks.egress |> acknowledgements
   results.egress |> complete
 
-  wire metadata_pending: Vec(count, Bool)
   wire installing: Vec(count, Bool)
   wire writes: Vec(count, Bool)
   wire chunks: Vec(count, CacheLineChunk(p.data_bytes))
@@ -375,7 +374,6 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
     def received = mux(arrival, Bits(packets)(1) << incoming.index, Bits(packets)(0))
     present <== (present & !mux(drain, next_packet.as_bits(), Bits(packets)(0))) ||| received
 
-  protect <== metadata_pending.any()
   install_pending <== installing.any()
   packet.valid <== writer.valid ||| drain
   def staged_packet = CacheLineChunk(p.data_bytes):

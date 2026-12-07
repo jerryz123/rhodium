@@ -858,7 +858,16 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def resolve_room = resolution_slot.ingress.ready & arrays_available & !snoop_pending
   def normal_head_turn = backing_engines_ready ||| replay_head
   def head_read_turn = resolve_room & (normal_head_turn ||| (head_store_probe & !issue_index.any()))
-  def classify_turn = classifying & !misses.protect & !snoop_pending & !snoop_reading & !snoop_lookup_start & !writeback_complete & !reservation_valid
+  def metadata_pending = misses.metadata_pending.any()
+  def classify_safe = classifying & !snoop_pending & !snoop_reading & !snoop_lookup_start & !writeback_complete & !reservation_valid
+  def classify_turn = classify_safe & !metadata_pending
+  // Only a read-only classification of the unclassified FIFO head may overlap
+  // another set's pending metadata. A following cursor never inherits its grant.
+  def head_set = head.bits.address[offset_width..tag_start]
+  def head_pending = for List (i in 0..mshr_count):
+    misses.metadata_pending[i] & (misses.targets[i].address[offset_width..tag_start] === head_set)
+  def classify_head_load = classify_safe & head.valid & head_load & !parked.any() & !vec(head_pending).any()
+  def classify_issue = classify_turn ||| (classify_head_load & !issue_index.any())
   def standard = !read_tag.egress.bits.prefetch & lookup_request.access.into(CacheOperation).is_load_or_store() & (lookup_request.locality === RiscvMemoryLocality.Default)
   /* An installing owner covers another read, or a store if acquiring unique permission. */
   fun covers_line(address :: Bits, store :: Bool) :~ Bool:
@@ -878,7 +887,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def other_way_load = plain_load & lookup_hit_way.valid & lookup_state.is_valid() & (lookup_hit_way.index =/= clean_target.way)
   def load_set_accessible = independent ||| (cleaning_set(lookup_set) & other_way_load)
   def can_park = covered ||| (load_set_accessible & lookup_hit_way.valid & (!lookup_request.access.is_store() ||| lookup_state.is_unique()))
-  def classify = classify_turn & standard & lookup_metadata_valid
+  def head_hit = classify_head_load & service_requests.lookup_current & plain_load & load_set_accessible & lookup_hit_way.valid & !covered
+  def classify = (classify_turn ||| head_hit) & standard & lookup_metadata_valid
   def lookup_plain_store = !read_tag.egress.bits.prefetch & lookup_request.access.is_store()
   // A classifying store can invalidate an old data read or change a victim's
   // dirty status. Only another proved owned store is independent of both.
@@ -1092,7 +1102,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Do not look past a result that failed to advance the window this edge.
   // The tag pulse expires regardless, leaving the same cursor to retry.
   def can_issue_next = !current_read ||| consumed
-  def issue_turn = !join_miss & can_issue_next & !capture_first & !management_waiting & (head_read_turn ||| classify_turn) & older_stores_clear & !store_candidate.egress.valid
+  def issue_turn = !join_miss & can_issue_next & !capture_first & !management_waiting & (head_read_turn ||| classify_issue) & older_stores_clear & !store_candidate.egress.valid
   def demand_lookup = ordinary_requests |> map_flow(request => L1DLookup(xlen, Context, beat_bytes, retained_width)):
     request: request
     prefetch: Bool(#false)
@@ -1699,7 +1709,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   chi.response_data |> misses.data
   // Stop new probes, not an already accepted snoop. In particular protect the
   // acknowledged grant until SRAM installation; Home may probe after CompAck.
-  def protect_refill = misses.protect & !probes_background
+  def protect_refill = metadata_pending & !probes_background
   def protect_core = reservation_protected ||| core_service_count.any()
   misses.probe_address <== probe_line[0..width]
   def protect_copyback = (probe_line === probe_line[0..width].zext(snoop_width)) & misses.victim_protected

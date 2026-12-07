@@ -283,6 +283,14 @@ head takes the service lookup first. If the already-classified head is waiting o
 reserved set, the classifier can use that turn even when only background work is
 active.
 
+A pending MSHR CompAck or completion protects its target set. An
+unclassified ordinary load at the FIFO head may still classify a resident
+hit in a different set. Check the head identity and pending sets again on
+the lookup return; issuing the read grants neither a reply nor a miss slot.
+Miss allocation, waiter attachment, and younger classification keep their
+global metadata interlock. The banked fixture withholds CompAck to test
+both cases with a resident row forced through head replay.
+
 An ordinary store at the unclassified FIFO head can issue a tag-only lookup
 while disjoint demand slots are busy. Only the current head's owned hit can
 skip classification and enter ordered resolution; a miss or missing write
