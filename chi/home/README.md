@@ -55,8 +55,9 @@ succeeds. A failed writeback drains an issued refill and restores the complete
 post-snoop victim in its reserved way. Resident snoops issue on consecutive
 accepted cycles with distinct transaction IDs and may complete out of order;
 the owning Home transaction advances only after every targeted RN-F completes.
-Final fill installation reserves the line-data port; directory commits can
-proceed independently.
+A completed fill can install while another set receives copyback data or issues
+a backing request. Installation and lookup still share one line-data port;
+neither operation requires an unrelated requester output to drain.
 The transaction-slot parameter defaults to one for compatibility. The
 [SoC presets](../../socs/README.md) select the capacity for each inclusive Home.
 

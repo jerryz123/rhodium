@@ -118,7 +118,6 @@ hardware_enum CHIInclusiveHNFInputEventKind(~width: 2):
   RequesterData = 0
   RequesterResponse = 1
   VictimWritebackCompletion = 2
-  FinishFill = 3
 
 /* Associate one selected ingress event kind with its owning demand slot. */
 bundle CHIInclusiveHNFInputEvent(slot_width :: PosInt):
@@ -415,8 +414,8 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   victim_writebacks.response.valid <== home_active & subordinate_response.valid & subordinate_response_is_writeback
   victim_writebacks.response.bits <== subordinate_response.bits
 
-  /* Local work may proceed under a stalled external grant. Finishing a
-     received fill competes for a work turn, never for memory ingress. */
+  /* A received fill owns its slot until installation. It competes for a
+     line-array port, not for the protocol scheduler's work turn. */
 
   def completed_fills = vec(
     for List (index in 0..slots):
@@ -426,21 +425,19 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def requester_data_pending = requester_data.valid
   def requester_response_pending = requester_response.valid & !incoming_comp_ack
   def writeback_completion_pending = victim_writebacks.completion.valid & writeback_completion_eligible
-  def input_pending = requester_data_pending ||| requester_response_pending ||| writeback_completion_pending ||| fill_choice.valid
+  def input_pending = requester_data_pending ||| requester_response_pending ||| writeback_completion_pending
   def input_event = CHIInclusiveHNFInputEvent(slot_width):
     valid: input_pending
     kind: (
-      priority_mux(~default: CHIInclusiveHNFInputEventKind.FinishFill):
+      priority_mux(~default: CHIInclusiveHNFInputEventKind.VictimWritebackCompletion):
         requester_data_pending: CHIInclusiveHNFInputEventKind.RequesterData
         requester_response_pending: CHIInclusiveHNFInputEventKind.RequesterResponse
-        writeback_completion_pending: CHIInclusiveHNFInputEventKind.VictimWritebackCompletion
     )
 
     slot: (
-      priority_mux(~default: fill_choice.index):
+      priority_mux(~default: writeback_completion_slot):
         requester_data_pending: requester_data_slot
         requester_response_pending: requester_response_slot
-        writeback_completion_pending: writeback_completion_slot
     )
 
   /* Recognize phases eligible to advance without selecting a new ingress event. */
@@ -532,7 +529,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def maintenance = chi_cache_maintenance(request.opcode)
   def maintenance_discard = request.opcode === CHIReqOpcode.MakeInvalid
   def request_write = chi_hnf_subordinate_opcode(request.opcode).is_initial_write()
-  def request_installs_miss = (request.opcode =/= CHIReqOpcode.ReadOnce) ||| request.mem_attr.allocate
   def selected_dirty = directory_entries[work_slot].dirty
   def advance_request = requests[advance_slot]
   def advance_selected_line = line_buffers[advance_slot]
@@ -840,8 +836,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   comp_acks.publish.bits <== response_comp_ack_slot
 
 
-  /* Line assembly and the single SRAM write port
-     Rollback, fill installation, merge, and snoop recovery retain their existing priority. */
+  /* Assemble requester and snoop updates before arbitrating the single line-data port. */
 
   def requester_write_valids = requester_write_line_valids[work_slot].as_vec(Bool)
   def merged_line = vec(
@@ -856,32 +851,44 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def merged_snoop_packet = selected_line[snoop_line_packet].masked_merge(requester_data.bits.data, requester_data.bits.byte_enable.expand_mask(8))
   def fill_line_packet = chi_transfer_beat(fill_response.bits.data_id, p)[0..packet_index_width]
 
-  /* Autonomous line work and write qualification */
+  /* Protocol writes own their transfer edge. Otherwise an allocating fill
+     shares the port fairly with lookup, independently of shared slot work. */
 
   def after_snoops = work_from_advance & (phase === CHIInclusiveHNFPhase.AfterSnoops)
   def merge_requester_data = work_from_advance & (phase === CHIInclusiveHNFPhase.MergeRequesterData)
   def finish_copyback = work_from_advance & (phase === CHIInclusiveHNFPhase.FinishCopyBack)
   def finish_maintenance = work_from_advance & (phase === CHIInclusiveHNFPhase.FinishMaintenance)
-  def finish_fill = selected_input(CHIInclusiveHNFInputEventKind.FinishFill)
-  when finish_fill:
-    fill_next_priority <== wrap_increment(work_slot, slots)
   def restore_victim = writeback_completion_fire & (writeback_completion_error =/= CHIRespErr.OK)
-  def error_completion_phase = mux(request_write, CHIInclusiveHNFPhase.SendRequesterCompletion, CHIInclusiveHNFPhase.SendCachedData)
-  def successful_fill_phase = mux(request_write, CHIInclusiveHNFPhase.MergeRequesterData, CHIInclusiveHNFPhase.SendCachedData)
 
   def write_line_after_snoops = after_snoops & ((!snoop_victim & (!maintenance ||| (maintenance_hits[work_slot] & !maintenance_discard))) ||| (snoop_victim & (completion_error =/= CHIRespErr.OK)))
-  def write_filled_line = finish_fill & (completion_error === CHIRespErr.OK) & request_installs_miss
   def write_merged_line = merge_requester_data ||| (finish_copyback & copyback_dirty)
-  def write_line = write_line_after_snoops ||| write_filled_line ||| write_merged_line ||| restore_victim
-  def selected_way_mask = way_mask(selected_way)
+  def work_writes_line = write_line_after_snoops ||| write_merged_line ||| restore_victim
+  def install_slot = fill_choice.index
+  def install_request = requests[install_slot]
+  def install_set = selected_sets[install_slot]
+  def install_way = selected_ways[install_slot]
+  def fill_allocates = (install_request.opcode =/= CHIReqOpcode.ReadOnce) ||| install_request.mem_attr.allocate
+  def fill_ok = completion_errors[install_slot] === CHIRespErr.OK
+  def fill_needs_port = fill_choice.valid & fill_allocates & fill_ok
+  reg prefer_fill(~init: Bool(#false))
+  def issue_lookup = directory.lookup_accepted
+  def write_filled_line = fill_needs_port & !work_writes_line & !issue_lookup
+  def finish_fill = write_filled_line ||| (fill_choice.valid & !fill_needs_port)
+  when finish_fill:
+    fill_next_priority <== wrap_increment(install_slot, slots)
+  when issue_lookup:
+    prefer_fill <== Bool(#true)
+  elsewhen write_filled_line:
+    prefer_fill <== Bool(#false)
+
+  def write_line = work_writes_line ||| write_filled_line
   def line_write_data :: Vec(line_packets, Bits(p.data_width)) = priority_mux(~default: selected_line):
+    write_filled_line: line_buffers[install_slot]
     restore_victim: victim_writebacks.completion.bits.line.as_vec(Bits(p.data_width))
     write_merged_line: merged_line
 
-  def issue_lookup = directory.lookup_accepted
   def lookup_issue_request = requests[lookup_issue_slot]
   def lookup_issue_set = cache_set(lookup_issue_request.address)
-  def fill_line_address = line_address(request.address)
 
 
   /* Output locks and rotating fairness
@@ -913,7 +920,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   /* Directory and line-SRAM requests
      Line writes block lookup issue; the accepted lookup captures its own owner. */
 
-  directory.lookup_valid <== lookup_choice.valid & !write_line
+  directory.lookup_valid <== lookup_choice.valid & !work_writes_line & !(prefer_fill & fill_needs_port)
   directory.lookup_set <== lookup_issue_set
   directory.commit_valid <== vec(for List (index in 0..slots): occupied[index] & (phases[index] === CHIInclusiveHNFPhase.AwaitDirectoryCommit))
   def directory_commits = for List (index in 0..slots):
@@ -925,10 +932,10 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   directory.commits <== vec(directory_commits)
   lines.port.request.valid <== home_active & (issue_lookup ||| write_line)
   lines.port.request.bits <== ReadWriteRequest(set_width, Bits(512), ways):
-    address: mux(issue_lookup, lookup_issue_set, selected_set)
+    address: mux(issue_lookup, lookup_issue_set, mux(write_filled_line, install_set, selected_set))
     write: write_line
     data: vec(for List (_way in 0..ways): line_write_data.as_bits())
-    mask: mux(write_line, selected_way_mask, Mask(ways)(0))
+    mask: mux(write_line, way_mask(mux(write_filled_line, install_way, selected_way)), Mask(ways)(0))
 
   when issue_lookup:
     lookup_owner <== lookup_issue_slot
@@ -991,14 +998,20 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
   /* Replacement and resident permission updates */
 
-  def retire_backed_victim = finish_fill & request_installs_miss & snoop_victim & (completion_error =/= CHIRespErr.OK)
-  def invalidate_entry = (after_snoops & snoop_victim & !selected_dirty & (completion_error === CHIRespErr.OK)) ||| retire_backed_victim ||| (
+  def retire_backed_victim = finish_fill & fill_allocates & snoop_victims[install_slot] & !fill_ok
+  def invalidate_entry = (after_snoops & snoop_victim & !selected_dirty & (completion_error === CHIRespErr.OK)) ||| (
     finish_maintenance & maintenance_hits[work_slot] & (completion_error === CHIRespErr.OK) & (request.opcode =/= CHIReqOpcode.CleanShared)
   )
-  when (lookup_response_valid & lookup_selection.valid & !lookup_maintenance & !lookup_copyback):
-    replacement_state <== replacement_state.updated(lookup_set, plru_touch(ways, replacement_state[lookup_set], lookup_selection.index))
-  elsewhen write_filled_line:
-    replacement_state <== replacement_state.updated(selected_set, plru_touch(ways, replacement_state[selected_set], selected_way))
+  def touch_lookup = lookup_response_valid & lookup_selection.valid & !lookup_maintenance & !lookup_copyback
+  def lookup_recency = plru_touch(ways, replacement_state[lookup_set], lookup_selection.index)
+  def install_recency = plru_touch(ways, replacement_state[install_set], install_way)
+  when (write_filled_line & lookup_response_valid):
+    assert(install_set =/= lookup_set, "chi_inclusive_hnf_parallel_fill_lookup_sets_distinct")
+  for (set_index in 0..sets):
+    when (write_filled_line & (install_set === Bits(set_width)(set_index))):
+      replacement_state[set_index] <== install_recency
+    elsewhen (touch_lookup & (lookup_set === Bits(set_width)(set_index))):
+      replacement_state[set_index] <== lookup_recency
 
   def responder_index = mux(requester_response_fire, requester_response_target, requester_data_snoop_target)
   def responder_mask = vec(
@@ -1037,7 +1050,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   /* Directory entry transformations
      Resident and write-permission changes remain independent of dirty-state transitions. */
 
-  def clear_resident_entry = write_filled_line ||| invalidate_entry
+  def clear_resident_entry = invalidate_entry
   def remove_responder = directory_line_valid & (absent_control ||| absent_data)
   def release_copyback_resident = finish_copyback & (request.opcode === CHIReqOpcode.WriteBackFull) & maintenance_hits[work_slot]
   def resident_work_update = clear_resident_entry ||| remove_responder ||| release_copyback_resident
@@ -1056,15 +1069,22 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   // These accepted work events are phase-exclusive. Preserve the existing dirty
   // update priority while keeping permission changes independent of dirty state.
   def dirty_set = (snoop_data_fire & (!maintenance ||| maintenance_hits[work_slot])) ||| merge_requester_data ||| (finish_copyback & copyback_dirty)
-  def dirty_clear = retire_backed_victim ||| (finish_maintenance & maintenance_hits[work_slot] & (completion_error === CHIRespErr.OK)) ||| write_filled_line
-  def directory_work_update = invalidate_entry ||| write_filled_line ||| dirty_set ||| dirty_clear ||| writer_work_update
+  def dirty_clear = finish_maintenance & maintenance_hits[work_slot] & (completion_error === CHIRespErr.OK)
+  def directory_work_update = invalidate_entry ||| dirty_set ||| dirty_clear ||| writer_work_update
   def entry_after_work = old_entry.updated(
-    ~line_address: mux(write_filled_line, fill_line_address, old_entry.line_address),
-    ~valid: mux(invalidate_entry, Bool(#false), mux(write_filled_line, Bool(#true), old_entry.valid)),
+    ~valid: old_entry.valid & !invalidate_entry,
     ~dirty: mux(dirty_set, Bool(#true), mux(dirty_clear, Bool(#false), old_entry.dirty)),
     ~residents: residents_after_work,
     ~may_write: writers_after_work
   )
+
+  def fill_edits_entry = write_filled_line ||| retire_backed_victim
+  def entry_after_fill = CHIInclusiveDirectoryEntry(line_address_width, resident_count):
+    line_address: mux(write_filled_line, line_address(install_request.address), directory_entries[install_slot].line_address)
+    valid: write_filled_line
+    dirty: Bool(#false)
+    residents: Mask(resident_count)(0)
+    may_write: Mask(resident_count)(0)
 
   def entry_after_grant = response_entry.updated(~residents: response_entry.residents ||| response_requester_mask, ~may_write: mux(grant_write_permission, response_entry.may_write ||| response_requester_mask, response_entry.may_write))
   def entry_after_lookup = lookup_entry.updated(
@@ -1081,18 +1101,23 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   for (index in 0..slots):
     def index_tag = Bits(slot_width)(index)
     def capture = lookup_response_valid & (lookup_owner === index_tag)
+    def fill_edit = fill_edits_entry & (install_slot === index_tag)
     def edit = directory_work_update & (work_slot === index_tag)
     def grant = grant_copy & (response_data_slot === index_tag)
     def committing = occupied[index] & (phases[index] === CHIInclusiveHNFPhase.AwaitDirectoryCommit)
     when home_active:
       assert(!(capture & (edit ||| grant)) & !(edit & grant), "chi_inclusive_hnf_directory_events_distinct")
-      assert(!committing ||| !(capture ||| edit ||| grant), "chi_inclusive_hnf_directory_commit_frozen")
+      assert(!fill_edit ||| !(capture ||| edit ||| grant), "chi_inclusive_hnf_fill_owns_entry")
+      assert(!committing ||| !(capture ||| edit ||| grant ||| fill_edit), "chi_inclusive_hnf_directory_commit_frozen")
 
     when (request_fire & (allocation_slot === index_tag)):
       directory_modified[index] <== Bool(#false)
     elsewhen capture:
       directory_entries[index] <== entry_after_lookup
       directory_modified[index] <== zero_snoop_clean_victim
+    elsewhen fill_edit:
+      directory_entries[index] <== entry_after_fill
+      directory_modified[index] <== Bool(#true)
     elsewhen (edit ||| grant):
       directory_entries[index] <== mux(grant, entry_after_grant, entry_after_work)
       directory_modified[index] <== Bool(#true)
@@ -1179,6 +1204,9 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
       phases[index] <== CHIInclusiveHNFPhase.SendVictimData
     elsewhen ((phases[index] === CHIInclusiveHNFPhase.AwaitVictimCompletion) & maintenance_comp_seen[index]):
       phases[index] <== CHIInclusiveHNFPhase.FinishMaintenance
+    elsewhen (finish_fill & (install_slot === index_tag)):
+      def fill_write = chi_hnf_subordinate_opcode(install_request.opcode).is_initial_write()
+      phases[index] <== mux(!fill_write, CHIInclusiveHNFPhase.SendCachedData, mux(fill_ok, CHIInclusiveHNFPhase.MergeRequesterData, CHIInclusiveHNFPhase.SendRequesterCompletion))
     elsewhen work_index:
       when (requester_output_response_fire & send_requester_dbid):
         phases[index] <== CHIInclusiveHNFPhase.ReceiveRequesterData
@@ -1239,8 +1267,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
         phases[index] <== mux(final_victim_data, CHIInclusiveHNFPhase.AwaitVictimCompletion, CHIInclusiveHNFPhase.SendVictimData)
       elsewhen finish_maintenance:
         phases[index] <== CHIInclusiveHNFPhase.SendRequesterCompletion
-      elsewhen finish_fill:
-        phases[index] <== mux(completion_error === CHIRespErr.OK, successful_fill_phase, error_completion_phase)
       elsewhen merge_requester_data:
         phases[index] <== CHIInclusiveHNFPhase.SendRequesterCompletion
       elsewhen (requester_output_response_fire & send_requester_completion):

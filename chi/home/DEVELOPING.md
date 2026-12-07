@@ -118,8 +118,15 @@ waits for the replacement's full receipt mask before restoring the old way.
 Backing RSP records DBID and completion independently, including an early
 completion before DBID or the last outbound write beat. Neither channel
 requires a queue or an SRAM grant at receipt; both can transfer on the same
-edge. Final installation, merge, and intervention still reserve the single
-LLC line-data port. Requester DAT
+edge. A separate round-robin selector finishes slots with complete receipts
+and no pending victim. An allocating, successful fill writes its slot's
+reserved set and way, then becomes eligible for response or store merge.
+Failed and nonallocating fills need no line-data port. Existing protocol writes
+(including merge and rollback) take priority; otherwise installation and
+lookup alternate under contention. A directory commit may leave the data
+port free for installation. A lookup *result* for another set can coincide
+with the install, so apply both sets' PLRU and slot-local metadata updates.
+Requester DAT
 and each selected shared RSP, SNP, or subordinate REQ/DAT output retain their
 owner while stalled; do not let another slot or incoming channel change a
 payload before handshake. A successful final read-data transfer publishes a possible
