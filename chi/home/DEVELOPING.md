@@ -105,19 +105,21 @@ One shared SRAM lookup port accepts at most one lookup per cycle. Different
 sets may overlap, but an admitted transaction owns its set until retirement;
 same-set requests remain backpressured through the final directory commit so
 directory and replacement updates cannot conflict. Lookup issue, autonomous
-progress, and requester response DAT use independent rotating slot selectors. Requester DAT/RSP and subordinate
-DAT/RSP enter non-pipelined two-entry buffers. Except for non-final fill DAT,
-these channels arbitrate with victim-writeback completion for the shared work slot. The
-buffers prevent autonomous output readiness from propagating to external
-ingress readiness. A retained autonomous output continues presenting the same
-owner and payload while a stalled handshake permits that ingress event to
-advance; an available autonomous handshake wins before another ingress event
-so only one autonomous phase transition commits per cycle. Lookup response
-remains the nonstallable shared-resource priority. Route a non-final subordinate
-fill beat by its TxnID directly to that slot's packet, receipt mask and error
-state. It can coincide with a different slot's lookup result, output transfer,
-or state transition; shared work for the same slot takes priority. A final fill,
-merge, or intervention update reserves the single LLC array port instead. Requester DAT
+progress, and requester response DAT use independent rotating slot selectors.
+Requester DAT/RSP enter two-entry buffers; ordinary requester inputs and
+victim completion arbitrate for shared work. Lookup response remains the
+nonstallable shared-resource priority.
+
+Backing DAT and RSP are independent of that arbitration. Decode TxnID to the
+reserved demand or victim slot. DAT updates the line buffer by DataID and
+records receipt and error; the complete receipt mask makes the slot eligible
+for a later install once its victim writeback has succeeded. An errored victim
+waits for the replacement's full receipt mask before restoring the old way.
+Backing RSP records DBID and completion independently, including an early
+completion before DBID or the last outbound write beat. Neither channel
+requires a queue or an SRAM grant at receipt; both can transfer on the same
+edge. Final installation, merge, and intervention still reserve the single
+LLC line-data port. Requester DAT
 and each selected shared RSP, SNP, or subordinate REQ/DAT output retain their
 owner while stalled; do not let another slot or incoming channel change a
 payload before handshake. A successful final read-data transfer publishes a possible

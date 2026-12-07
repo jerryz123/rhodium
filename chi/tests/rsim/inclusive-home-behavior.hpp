@@ -617,7 +617,7 @@ void copyback(std::uint64_t address, std::uint8_t state,
 
 // Two dirty sets let a maintenance slot and a buffered eviction compete for
 // the same subordinate channels. Each DBID identifies a distinct trace parent.
-void check_competing_writebacks() {
+void check_competing_writebacks(bool failed_eviction = false) {
   reset = 1;
   home_tick();
   reset = 0;
@@ -643,9 +643,10 @@ void check_competing_writebacks() {
   accept_memory_request_transaction(LINE1, WRITE_NO_SNP_FULL, maintenance);
   CHECK(eviction != maintenance && eviction != fill && maintenance != fill);
 
-  auto grant_dbid = [](std::uint16_t txn, std::uint16_t dbid) {
+  auto offer_rsp = [](unsigned opcode, std::uint16_t txn, std::uint16_t dbid, unsigned error = 0) {
     subordinate_responses_in = {};
-    subordinate_responses_in.pbits.popcode = DBID_RESP;
+    subordinate_responses_in.pbits.popcode = opcode;
+    subordinate_responses_in.pbits.presp_uerr = error;
     subordinate_responses_in.pbits.psrc_uid = MEMORY_ID;
     subordinate_responses_in.pbits.ptgt_uid = HOME_ID;
     subordinate_responses_in.pbits.ptxn_uid = txn;
@@ -653,19 +654,40 @@ void check_competing_writebacks() {
     subordinate_responses_in.pvalid = 1;
     eval();
     CHECK(port_out.psubordinate.prsp.pready);
-    home_tick();
-    subordinate_responses_in = {};
   };
   constexpr unsigned maintenance_dbid = MEMORY_DBID + 1;
-  grant_dbid(eviction, MEMORY_DBID);
+  offer_rsp(DBID_RESP, eviction, MEMORY_DBID);
+  home_tick();
+  subordinate_responses_in = {};
   accept_victim_packet(0, eviction_data);
-  grant_dbid(maintenance, maintenance_dbid);
+  offer_rsp(COMP, maintenance, maintenance_dbid);
+  home_tick();
+  offer_rsp(DBID_RESP, maintenance, maintenance_dbid);
+  home_tick();
+  subordinate_responses_in = {};
   for (unsigned beat = 1; beat < 4; ++beat)
     accept_victim_packet(beat, eviction_data + beat);
   for (unsigned beat = 0; beat < 4; ++beat)
     accept_victim_packet(beat, maintenance_data + beat, maintenance_dbid);
   eval();
   CHECK(!port_out.psubordinate.pdat.prequest.pvalid);
+  // Leave the maintenance completion and requester DAT blocked while the
+  // replacement receives its final beat and the eviction completes together.
+  for (unsigned id : {3u, 0u, 2u}) return_fill_packet(id, 0x40 + id, 0, fill);
+  offer_rsp(COMP, eviction, MEMORY_DBID, failed_eviction ? 2 : 0);
+  return_fill_packet(1, 0x41, 0, fill);
+  subordinate_responses_in = {};
+  finish_maintenance();
+  for (unsigned id = 0; id < 4; ++id) {
+    while (!port_out.prequester.presponse_udata.pvalid) home_tick();
+    CHECK(port_out.prequester.presponse_udata.pbits.presp_uerr == (failed_eviction ? 2 : 0));
+    accept_routed_packet(1620, id, 0x40 + id);
+  }
+  if (failed_eviction) {
+    send_request(LINE0, READ_NO_SNP);
+    for (unsigned id = 0; id < 4; ++id) expected_line[id] = eviction_data + id;
+    finish_cached();
+  }
 }
 
 void run_case() {

@@ -44,8 +44,11 @@ so the configuration enforces that combined limit even though TxnID is 12 bits.
 coherent transactions. `CHIInclusiveHNF` uses those slots as Home TxnIDs/DBIDs,
 permits distinct sets to overlap, and serializes requests that address an owned
 set. An LLC hit may return while a distinct-set miss waits for subordinate
-memory; non-final fill data can also enter the miss slot while the hit response
-is stalled. Once a buffered writeback owns a resolved dirty victim, its parent
+memory. After initialization the inclusive Home accepts one backing DAT and
+one backing RSP every cycle, even with all slots occupied, requester outputs
+stalled, or the SRAM busy. Each fill packet, including the last, lands in
+the issuing slot; accepting it does not mean the line is installed. Once a
+buffered writeback owns a resolved dirty victim, its parent
 slot may issue the replacement refill without waiting for the backing write
 completion. The new line is not installed or returned until that completion
 succeeds. A failed writeback drains an issued refill and restores the complete
