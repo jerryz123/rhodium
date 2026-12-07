@@ -1136,6 +1136,57 @@ std::pair<unsigned, unsigned> accept_buffered_pair() {
   return {refill_id, wb_id};
 }
 
+void check_buffered_head_turn(const Line &a, const Line &b, bool buffered_head) {
+  const auto wa = prepare_dirty_pair(a, b);
+  // A itself is already in the service register. Put a waiter for A before B
+  // when the direct line should own the demand-window head.
+  if (!buffered_head) request(base+512+16, load, {}, 0xffff, true, 4);
+  request(base+576, load, {}, 0xffff, true, 2);
+  const auto [tb, wb] = accept_buffered_pair();
+  for (unsigned i = 0; i < 4; ++i) refill_packet(tb, i, 1, b[i]);
+  grant_copyback(wa, 0x51);
+  const auto ta = accept_request(base+512, 7);
+  drain_copyback(0x51, a, true);
+  auto direct = ta;
+  if (buffered_head) {
+    // Retire A, leaving staged B at the head with a younger direct refill C.
+    for (unsigned i = 0; i < 4; ++i) refill_packet(ta, i, 2, a[i]);
+    response({}, 1);
+    request(base+128, load, {}, 0xffff, true, 3);
+    direct = accept_request(base+128, 2);
+  }
+  grant_copyback(wb, 0x52);
+  drain_copyback(0x52, b, true);
+  unsigned stalled = 0;
+  for (unsigned i = 0; i < 4; ++i) {
+    offer_packet(direct, i, buffered_head ? 1 : 2, a[i]);
+    eval();
+    if (!chi_out.presponse_udata.pready) {
+      ++stalled;
+      tick_model(); eval(); // The displaced DAT remains valid and must win next.
+      CHECK(chi_out.presponse_udata.pready);
+    }
+    tick_model();
+    chi_in.presponse_udata.pvalid = 0;
+  }
+  CHECK(buffered_head ? stalled > 0 : stalled == 0);
+  if (buffered_head) {
+    response(b[0], 2); response(a[0], 3);
+  } else {
+    bool acked = false, read_a = false;
+    for (unsigned i = 0; i < 3; ++i) {
+      until([] { return core_out.presponse.pvalid; });
+      switch (core_out.presponse.pbits.pcontext) {
+      case 1: CHECK(!acked); acked = true; response({}, 1); break;
+      case 4: CHECK(!read_a); read_a = true; response(a[1], 4); break;
+      default: CHECK(read_a); response(b[0], 2); break;
+      }
+    }
+    CHECK(acked && read_a);
+  }
+  for (unsigned i = 0; i < 4; ++i) hit(base+576+16*i, load, b[i]);
+}
+
 void check_buffered_replacement(const Line &a, const Line &b, bool invalidate_replacement) {
   const auto wa = prepare_dirty_pair(a, b);
   request(base+576+32, load, {}, 0xffff, true, 2);
@@ -1717,6 +1768,7 @@ int main() {
       check_store_miss_admission(a, b, reverse);
       check_two_dirty_misses(a, b, reverse);
       check_buffered_replacement(a, b, reverse);
+      check_buffered_head_turn(a, b, reverse);
       reset = 1; tick_model(); reset = 0;
       check_store_behind_load(a, b, reverse);
       reset = 1; tick_model(); reset = 0;

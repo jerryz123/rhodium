@@ -200,6 +200,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   def Result = CacheLineRefillResult(Target, width)
   input node_id: Bits(p.node_id_width)
   input ordered_ready: Bool
+  interface demand_head(Valid(Bits(retained_width - alignment_bits(CacheLineBytes))), ~role: consumer)
   interface snoop_update(Valid(L1DLineState(width)), ~role: consumer)
   input snoop_pending: Bool
   input probe_address: Bits(width)
@@ -288,7 +289,14 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   wire buffered_write: Vec(count, Bool)
   wire finished: Vec(count, Bool)
   def next_packet = priority_encoder_oh(present.as_vec(Bool))
-  def drain = buffered & released & !discarded & next_packet.valid & packet_ready & !writes.any()
+  def can_drain = buffered & released & !discarded & next_packet.valid & packet_ready
+  wire at_head: Bool
+  // After spending a head turn with DAT offered, give direct DAT first
+  // choice on the next available install cycle. Never stall DAT into staging.
+  reg yield_to_dat(~init: Bool(#false))
+  def head_turn = can_drain & at_head & !yield_to_dat
+  when packet_ready: yield_to_dat <== head_turn & data.valid
+  def drain = can_drain & !writes.any()
 
   def snoop_updates = snoop_update |> fork_valid(count)
   output cleaner_active: Bool
@@ -331,7 +339,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
     /* The bank accepts DAT only when its destination can take the packet.
        A staged clean line is not visible until the victim is released and the rows drain. */
 
-    returns[i] |> gate_flow(staged ||| (!slot.pinned & packet_ready)) |> slot.read_data
+    returns[i] |> gate_flow(staged ||| (!slot.pinned & packet_ready & !head_turn)) |> slot.read_data
     buffered_write[i] <== staged & slot.packet.valid
     writes[i] <== !staged & slot.packet.valid
     chunks[i] <== slot.packet.bits
@@ -347,6 +355,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
     slot.packet
 
   def buffer_target = targets[buffer_slot]
+  at_head <== demand_head.valid & (demand_head.bits === buffer_target.address[alignment_bits(CacheLineBytes)..retained_width])
   def drop = probe.valid & (probe.bits.align_down(CacheLineBytes) === buffer_target.address)
   when reserve:
     buffered <== Bool(#true)

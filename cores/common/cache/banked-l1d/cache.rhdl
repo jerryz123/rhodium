@@ -704,6 +704,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def refill_packet_last = if rows_per_packet == 1 | Bool(#true) | refill_row[0..packet_offset_bits].all()
   def packet_capacity = !refill_packet_live ||| (refill_install_word & refill_packet_last)
   misses.ordered_ready <== miss_prefetch ||| miss_replied ||| retained_reply_room
+  misses.demand_head.valid <== service_requests.egress.valid
+  misses.demand_head.bits <== service_requests.egress.bits.address[offset_width..retained_width]
   def completed = misses.complete.bits
   def install_set = completed.context.address[offset_width..(offset_width + set_width)]
   // The live row belongs to the captured packet, even on a packet handoff.

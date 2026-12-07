@@ -255,7 +255,11 @@ until publication is safe, and suppresses installation on discard. Route
 that slot's DAT by transaction ID even while copyback owns
 the SRAM; send CompAck independently of victim release. Track arrived packets
 by DataID and drain them through the existing installation port only after
-the owning victim completes. Keep the MSHR until every buffered row installs
+the owning victim completes. Direct DAT normally takes the install lane. If
+the buffered line matches the valid demand-window head, give it a turn, then
+let offered direct DAT win the next available turn. This arbitration does not
+delay DAT entering staging or grant early permission to return load data.
+Keep the MSHR until every buffered row installs
 or an accepted snoop to the unpublished line discards it. Never block a victim
 probe on the staged line's CompAck. Only clean acquisitions with their demand
 still in the ordered window can discard a line this way.
