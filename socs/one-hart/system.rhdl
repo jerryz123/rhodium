@@ -232,10 +232,11 @@ class SingleCoreSoCParams(fabric :: SingleCoreSystemParams,
                           model :: NonemptyString,
                           compatible :: NonemptyList.of(NonemptyString),
                           llc_sets :: Pow2Int,
-                          llc_ways :: PosInt):
+                          llc_ways :: PosInt,
+                          llc_comp_ack_entries :: Int.in(1 ..= 4096)):
   implements StableCircuitParam
 
-  /* Captures implementation-neutral platform parameters and the selected LLC geometry. */
+  /* Captures implementation-neutral platform parameters and the LLC's storage and read-grant capacities. */
   constructor (fabric :: SingleCoreSystemParams,
                core_profile :: StableCircuitParam,
                hart_description :: RiscvHartDescription,
@@ -243,23 +244,24 @@ class SingleCoreSoCParams(fabric :: SingleCoreSystemParams,
                model :: NonemptyString,
                compatible :: NonemptyList.of(NonemptyString),
                ~llc_sets: llc_sets :: Pow2Int = 512,
-               ~llc_ways: llc_ways :: PosInt = 8):
-    super(fabric, core_profile, hart_description, clocks, model, compatible, llc_sets, llc_ways)
+               ~llc_ways: llc_ways :: PosInt = 8,
+               ~llc_comp_ack_entries: llc_comp_ack_entries :: Int.in(1 ..= 4096) = 4):
+    super(fabric, core_profile, hart_description, clocks, model, compatible, llc_sets, llc_ways, llc_comp_ack_entries)
 
-  /* Rebuilds a parameter variant while preserving keyword-based LLC set and way selection. */
+  /* Rebuilds a parameter variant without resetting the other LLC capacities. */
   reconstructor (fabric, core_profile, hart_description, clocks, model,
-                 compatible, llc_sets, llc_ways):
+                 compatible, llc_sets, llc_ways, llc_comp_ack_entries):
     SingleCoreSoCParams(
       fabric, core_profile, hart_description, clocks, model, compatible,
       ~llc_sets: llc_sets,
-      ~llc_ways: llc_ways
+      ~llc_ways: llc_ways, ~llc_comp_ack_entries: llc_comp_ack_entries
     )
 
   property llc_config:
     CHIInclusiveHNFConfig(fabric.home_config,
                           StripedAddressLayout(fabric.memory_bytes, 64, 1),
                           ~sets: llc_sets,
-                          ~ways: llc_ways)
+                          ~ways: llc_ways, ~comp_ack_entries: llc_comp_ack_entries)
 
   property description:
     fabric.description(model, compatible, hart_description, clocks)

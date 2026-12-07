@@ -73,7 +73,10 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   // reuse it as the current element address and leave it unchanged between fields.
   reg address_cursor(Word)
   reg repeat_load(~init: Bool(#false))
-  reg outstanding(~init: MemoryCreditCount(0))
+  // Bound checked elements independently of physical beat storage in the VLSU.
+  def checked_entries = 8
+  def CheckedCount = Bits(index_width(checked_entries + 1))
+  reg outstanding(~init: CheckedCount(0))
   reg awaiting_issue(~init: Bool(#false))
   reg page_owned(~init: Bool(#false))
   def d :: VectorDescriptor(xlen) = entry.checked.descriptor
@@ -182,7 +185,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
     pages: slice_pages
     service: slice_service
   def unordered = kind === MemoryIssueKind.ResolvedStream
-  def limit = mux(unordered, MemoryCreditCount(MemoryRowCredits), MemoryCreditCount(1))
+  def limit = mux(unordered, CheckedCount(checked_entries), CheckedCount(1))
   stream_live <== busy & unordered
   def hot = stream_live & page_hit
   // The launch queue can accept a new mapping before AGEN finishes the current
@@ -220,7 +223,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   when (check.release.valid): page_owned <== Bool(#false)
   elsewhen (check.response.fire() & single_page): page_owned <== Bool(#true)
   def final_issue = ((phase === CheckPhase.AwaitIssue) & issued) ||| (scan_done & !issue_pending)
-  def complete = (final_issue ||| (phase === CheckPhase.Finish)) & (outstanding === drained.as_bits().zext(MemoryCreditCount.packed_width()))
+  def complete = (final_issue ||| (phase === CheckPhase.Finish)) & (outstanding === drained.as_bits().zext(CheckedCount.packed_width()))
   authorized <== final_issue
   finished <== complete ||| stopped
   describe_interface_retained_storage(start.fire(), finished, busy, ~name: "checked-descriptor")
@@ -230,7 +233,7 @@ sync_circuit VectorFaultCheck(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   owner <== entry.owner
   store <== d.control.store
   when (accepted ||| issued): awaiting_issue <== accepted
-  when (accepted =/= drained): outstanding <== mux(drained, outstanding - MemoryCreditCount(1), outstanding + MemoryCreditCount(1))
+  when (accepted =/= drained): outstanding <== mux(drained, outstanding - CheckedCount(1), outstanding + CheckedCount(1))
   when (start.fire() ||| accepted ||| advance ||| checked_field):
     second <== Bool(#false)
     exact_slice <== Bool(#false)

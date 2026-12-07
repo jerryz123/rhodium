@@ -70,9 +70,8 @@ interface VectorPredicateTap(dlen :: PosInt):
     data: Bits(dlen)
 
 // Ordinary loads reserve one entry in the returned-beat FIFO per physical request.
-def MemoryRowCredits = 8
+def MemoryRowCredits = 12
 def MemoryStoreAckEntries = 16
-def MemoryCreditCount = Bits(index_width(MemoryRowCredits + 1))
 def MemoryRequestEntries = 16
 // Pending load work includes requests still at L1D and rows buffered at the VLSU.
 def MemoryPendingCount = Bits(index_width(MemoryRequestEntries + MemoryRowCredits + 1))
@@ -178,7 +177,7 @@ bundle ReturnedRow(vlen :: VectorLength, Owner :: DataType):
   credit: RowCredit(vlen, Owner)
   data: Bits(vector_dlen(vlen))
 
-export RegisterSet PhysicalRows RowAddress RowSet RegisterRowIndex PredicateSet group_row MemoryRowCredits MemoryCreditCount MemoryRequestEntries MemoryStoreAckEntries MemoryPendingCount
+export RegisterSet PhysicalRows RowAddress RowSet RegisterRowIndex PredicateSet group_row MemoryRowCredits MemoryRequestEntries MemoryStoreAckEntries MemoryPendingCount
 export PreparedRow PreparedBeat CheckedIndexElement OwnedRow RowCredit ReturnedRow native_row_layout ExecuteSources VectorRowRead VectorRowOperands
 export VectorPredicateTap ScatterOperand IndexOperandRow
 export SplatPosition SpecialRow SpecialRead PermutedRow

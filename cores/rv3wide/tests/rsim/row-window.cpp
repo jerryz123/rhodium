@@ -4,6 +4,7 @@
 
 using Row = std::array<std::uint32_t,4>;
 using Word = std::uint64_t;
+constexpr unsigned return_slots = 12;
 unsigned stalled_results = 0, granted_results = 0;
 extern "C" void observe_load_grant(Word resetting, Word valid, Word ready, Word row,
                                    Word write_valid, Word write_ready, Word destination) {
@@ -558,7 +559,7 @@ void splat_lineage() {
 // Feed three-cycle L1 hit replies, or hold the VRF to fill the registered window.
 enum class Window { hit_stream, cold_oldest, younger, promote, masked_oldest };
 void writeback_window(Window scenario) {
-  constexpr unsigned credits=8, metadata=16, rows=16, claims=(1u<<rows)-1;
+  constexpr unsigned credits=return_slots, metadata=16, rows=16, claims=(1u<<rows)-1;
   const bool cold=scenario==Window::cold_oldest;
   const bool block_write=scenario!=Window::hit_stream, masked=scenario==Window::masked_oldest;
   oldest_owner=(masked || cold) ? 2 : 1;
@@ -623,7 +624,7 @@ void writeback_window(Window scenario) {
     CHECK(requests==rows && responses==rows && grants==rows && finishes==1);
     return;
   }
-  for (unsigned t=0;t<24;++t) edge();
+  for (unsigned t=0;t<4*rows;++t) edge();
   CHECK(requests==credits && responses==credits && !grants);
   chain_in.polder_uaccesses=0; write_in.pready=0;
   if (!masked) {
@@ -816,10 +817,10 @@ void round_robin_rows(bool hold_store, Admission admission=Admission::both) {
   CHECK(stalled_results > stalled_before && granted_results == granted_before + 2);
 }
 
-// Younger hits fill all return slots before the older store's refill. A ninth
+// Younger hits fill all return slots before the older store's refill. The next
 // load reply must not pin the shared cache port ahead of the older store ACK.
 void independent_row_credits() {
-  constexpr unsigned ack_slots=16, store_beats=ack_slots+1, load_beats=16, return_slots=8;
+  constexpr unsigned ack_slots=16, store_beats=ack_slots+1, load_beats=16;
   launch_0_in={}; launch_1_in={}; prepare_in={}; chain_in={}; read_result_in={};
   memory_in={}; write_in={}; read_in.pready=memory_in.prequest.pready=1;
   oldest_owner=3;
@@ -889,10 +890,11 @@ void independent_row_credits() {
   CHECK(writes==load_beats && finished==((1u<<3)|1u));
 }
 
-// A fills the data FIFO. B and C share eight reservations behind A even
+// A fills the data FIFO. B and C share one reservation budget behind A even
 // though all of A's replies have left the metadata FIFO.
 void shared_younger_load_credits() {
-  constexpr std::array<unsigned,3> owners{2,3,0}, rows{8,3,7}, first{0,8,11};
+  constexpr std::array<unsigned,3> owners{2,3,0}, rows{return_slots,3,return_slots-1}, first{0,rows[0],rows[0]+rows[1]};
+  constexpr unsigned total=first[2]+rows[2];
   launch_0_in={}; launch_1_in={}; prepare_in={}; memory_in={}; write_in={};
   chain_in={}; read_result_in={}; oldest_owner=1;
   read_in.pready=memory_in.prequest.pready=1;
@@ -910,7 +912,7 @@ void shared_younger_load_credits() {
       if (req.pstore) { CHECK(!stores && req.paddress==0x70000); ++stores; }
       else {
         const auto i=owner_index(requests);
-        CHECK(requests<18 && req.paddress==(0x60+i)*4096+16*(requests-first[i]));
+        CHECK(requests<total && req.paddress==(0x60+i)*4096+16*(requests-first[i]));
         ++requests;
       }
     }
@@ -950,11 +952,11 @@ void shared_younger_load_credits() {
     launch_0_in.pvalid=prepare_in.pvalid=0;
   }
   for (unsigned n=0;n<30;++n) edge();
-  CHECK(requests==8 && returns==8 && !writes); // A still needs an older VRF access.
+  CHECK(requests==return_slots && returns==return_slots && !writes); // A still needs an older VRF access.
   chain_in.polder_uaccesses=0;
   for (unsigned n=0;n<30;++n) edge();
-  CHECK(requests==16 && returns==8 && !writes); // B has three; C has five, not eight.
-  send_ack=true; edge(); send_ack=false; CHECK(acks==1 && requests==16);
+  CHECK(requests==2*return_slots && returns==return_slots && !writes); // B reserves three; C gets the remaining nine.
+  send_ack=true; edge(); send_ack=false; CHECK(acks==1 && requests==2*return_slots);
   for (unsigned i=0;i<3;++i) {
     if (i) {
       select_load(i); offer_operands(false); eval(); CHECK(prepare_out.pready); edge(); prepare_in.pvalid=0;
@@ -962,7 +964,7 @@ void shared_younger_load_credits() {
     for (unsigned t=0;t<80 && finishes<=i;++t) { write_in.pready=t%3!=0; edge(); }
     CHECK(finishes==i+1);
   }
-  CHECK(requests==18 && returns==18 && writes==18);
+  CHECK(requests==total && returns==total && writes==total);
 }
 
 // A valid offer to an occupied start port must not hide its eligible peer.

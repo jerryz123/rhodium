@@ -4,7 +4,7 @@
 
 enum IssueKind : unsigned { contiguous, stride_kind, inline_index, inline_ordered, resolved, resolved_ordered_index };
 constexpr unsigned bytes=sizeof(memory_in.presponse.pbits.pdata);
-constexpr unsigned load_credits=8;
+constexpr unsigned load_credits=12;
 constexpr unsigned store_ack_entries=16;
 
 static unsigned indexed_limit(bool store, bool ordered) {

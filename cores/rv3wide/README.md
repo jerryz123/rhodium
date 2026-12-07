@@ -110,7 +110,7 @@ several data rows before another VRF read is needed. Gather and scatter share
 one index sequencer: it can read the next index row on an unused VRF port cycle,
 without issuing memory or taking the port from store data. A masked element uses no
 credit. An active element crossing a DLEN boundary issues two masked beats.
-Unordered gathers normally reserve up to eight physical load beats; ordered accesses wait for
+Unordered gathers on this path can reserve up to twelve physical load beats; ordered accesses wait for
 the preceding load response or store ACK.
 Single-field wider-index instructions do not need this certificate. At WB the
 checker reads unsigned VS2 offsets at their encoded width and checks only the
@@ -137,7 +137,7 @@ VLAQ and VSAQ each hold four physical memory instructions and advance separate
 address cursors over one L1D port. VLSeq holds one active destination through VRF writeback. A younger unmasked,
 single-field contiguous load can issue requests and buffer replies without taking
 that destination. Loads normally
-reserve one of eight return slots; stores independently track up to sixteen outstanding
+reserve one of twelve return slots; stores independently track up to sixteen outstanding
 ACKs. The banked L1D reports ingress capacity separately for cached loads and
 stores. When both cursors have work but only one can enter, it gets the port;
 otherwise they arbitrate round-robin. These hints do not predict a cache hit or
@@ -147,12 +147,12 @@ skip. A newly eligible cursor can therefore displace an unaccepted offer.
 A direct, unmasked, single-field contiguous cached load can use the sixteen
 request metadata entries without reserving return slots if it is oldest, or
 if it owns VLSeq and its remaining destination rows have no older VRF
-conflicts. Once its address cursor finishes, later direct loads can share eight
+conflicts. Once its address cursor finishes, later direct loads can share twelve
 outstanding beats behind that drainable load, even while VRF writeback stalls.
-The eight are shared across those loads, not granted to each. An older disjoint
-store awaiting an ACK does not by itself limit the load to eight requests.
+The twelve are shared across those loads, not granted to each. An older disjoint
+store awaiting an ACK does not by itself limit the load to twelve requests.
 A maximum-size group spans 16 rows, or 17 physical beats if
-displaced. The VLSU still buffers only eight returned beats. Admission uses registered
+displaced. The VLSU still buffers only twelve returned beats. Admission uses registered
 occupancy, not same-cycle credit release. Once in VLAQ or VSAQ, a blocked
 address head cannot hide an eligible head of the other kind. VMDQ itself
 drains in order. Delivery of the final physical load reply

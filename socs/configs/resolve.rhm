@@ -46,7 +46,12 @@ class ResolvedSoCConfig(selection :: SoCSelection, hart :: RiscvHartImplementati
   method configuration() :: mini.MiniSoCConfig || simple.SingleCoreSoCConfig || tiled.TiledSoCConfig:
     match selection.shape
     | SoCShape.Mini: mini.mini_soc_config(hart)
-    | SoCShape.Simple: simple.single_core_soc_config(hart)
+    | SoCShape.Simple:
+        def params = simple.single_core_soc_params(hart)
+        def selected = if selection.core == CoreKind.RV3Wide
+        | params with (llc_comp_ack_entries = 8)
+        | params
+        simple.SingleCoreSoCConfig(hart, selected)
     | SoCShape.Tiled8Core: tiled.tiled_soc_config(hart)
     | SoCShape.Tiled4Core: tiled.tiled_soc_config(hart, ~layout: tiled.tiled4core_soc_layout)
 

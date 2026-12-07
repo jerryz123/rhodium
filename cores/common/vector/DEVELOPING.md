@@ -227,7 +227,7 @@ by virtual page parity. Keep the service per field: two fields on the same
 page can have different PMAs. Issue the first device access only after the
 remaining fields have passed their checks.
 
-The VLSU has sixteen load metadata entries and buffers eight returned load beats.
+The VLSU has sixteen load metadata entries and buffers twelve returned load beats.
 Store acknowledgements use a separate sixteen-entry FIFO of owners and element-boundary
 bits so an ACK still belongs to its instruction after the store cursor advances. Replies
 echo the request kind and are ordered within that kind: a cached load hit can precede
@@ -237,7 +237,7 @@ return space at request acceptance. An unmasked, single-field contiguous cached
 load may use free metadata without reserving return space if it is oldest,
 or if it owns VLSeq and no older VRF access conflicts with its remaining
 destination rows. Once AGEN advances past such a drainable VLSeq owner, younger
-direct loads share eight reservations in total: subtract only the drain owner's
+direct loads share twelve reservations in total: subtract only the drain owner's
 pending fragments from the global count. Ordered load replies put that owner's
 entire prefix ahead of every younger reply. A masked, segmented, or conflicting
 drain owner grants no discount. Recheck the live owners and claims as the cursor ages.

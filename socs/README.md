@@ -379,6 +379,9 @@ coherent transaction slots and exports line-capable `CHISNChannels` for SN-F
 NodeID 9 over the 1 GiB range
 `0x80000000..0xbfffffff`. The SoC contains no RAM, fragmenter, or simulator
 binding; an external subordinate owns memory contents and response timing.
+The Simple RV3Wide Home has eight completion-acknowledgement entries; the other
+Single configurations have four. These entries track outstanding read grants
+until CompAck, independently of the eight transaction slots.
 
 ## SingleCoreSpikeSoC
 
