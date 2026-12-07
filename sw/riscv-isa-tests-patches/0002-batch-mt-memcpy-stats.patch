@@ -1,0 +1,152 @@
+Batches the mt-memcpy stats line into one synchronous HTIF write.
+SPDX-License-Identifier: Apache-2.0
+
+Keep measurement, copy, and verification unchanged. Share the pinned runtime's
+existing HTIF handshake; other benchmarks still use their original printer.
+
+diff --git a/benchmarks/common/htif.h b/benchmarks/common/htif.h
+new file mode 100644
+index 0000000..ab89b43
+--- /dev/null
++++ b/benchmarks/common/htif.h
+@@ -0,0 +1,34 @@
++/* Shares the benchmark runtime's synchronous HTIF syscall transport. */
++// SPDX-License-Identifier: BSD-3-Clause
++// See LICENSE for license details.
++
++#ifndef RISCV_TESTS_HTIF_H
++#define RISCV_TESTS_HTIF_H
++
++#include <stdint.h>
++
++#define SYS_write 64
++#define HTIF_DEV_CONSOLE 1
++
++extern volatile uint64_t tohost;
++extern volatile uint64_t fromhost;
++
++static uintptr_t syscall(uintptr_t which, uint64_t arg0, uint64_t arg1, uint64_t arg2)
++{
++  volatile uint64_t magic_mem[8] __attribute__((aligned(64)));
++  magic_mem[0] = which;
++  magic_mem[1] = arg0;
++  magic_mem[2] = arg1;
++  magic_mem[3] = arg2;
++  __sync_synchronize();
++
++  tohost = (uintptr_t)magic_mem;
++  while (fromhost == 0)
++    ;
++  fromhost = 0;
++
++  __sync_synchronize();
++  return magic_mem[0];
++}
++
++#endif
+diff --git a/benchmarks/common/syscalls.c b/benchmarks/common/syscalls.c
+index 8d7c5fc..3e021be 100644
+--- a/benchmarks/common/syscalls.c
++++ b/benchmarks/common/syscalls.c
+@@ -6,10 +6,9 @@
+ #include <stdio.h>
+ #include <limits.h>
+ #include <sys/signal.h>
++#include "htif.h"
+ #include "util.h"
+
+-#define SYS_write 64
+-#define HTIF_DEV_CONSOLE 1
+ #define HTIF_CONSOLE_CMD_PUTC 1
+
+ #undef strcmp
+@@ -17,24 +16,6 @@
+ volatile uint64_t tohost __attribute__ ((section (".tohost")));
+ volatile uint64_t fromhost __attribute__ ((section (".tohost")));
+
+-static uintptr_t syscall(uintptr_t which, uint64_t arg0, uint64_t arg1, uint64_t arg2)
+-{
+-  volatile uint64_t magic_mem[8] __attribute__((aligned(64)));
+-  magic_mem[0] = which;
+-  magic_mem[1] = arg0;
+-  magic_mem[2] = arg1;
+-  magic_mem[3] = arg2;
+-  __sync_synchronize();
+-
+-  tohost = (uintptr_t)magic_mem;
+-  while (fromhost == 0)
+-    ;
+-  fromhost = 0;
+-
+-  __sync_synchronize();
+-  return magic_mem[0];
+-}
+-
+ #define NUM_COUNTERS 2
+ static uintptr_t counters[NUM_COUNTERS];
+ static char* counter_names[NUM_COUNTERS];
+diff --git a/benchmarks/common/util.h b/benchmarks/common/util.h
+index f33b1d1..1eefad7 100644
+--- a/benchmarks/common/util.h
++++ b/benchmarks/common/util.h
+@@ -97,13 +97,14 @@ static uintptr_t insn_len(uintptr_t pc)
+
+ #define stringify_1(s) #s
+ #define stringify(s) stringify_1(s)
+-#define stats(code, iter) do { \
++#define stats_with_printer(code, iter, print) do { \
+     unsigned long _c = -read_csr(mcycle), _i = -read_csr(minstret); \
+     code; \
+     _c += read_csr(mcycle), _i += read_csr(minstret); \
+     if (cid == 0) \
+-      printf("\n%s: %ld cycles, %ld.%ld cycles/iter, %ld.%ld CPI\n", \
++      print("\n%s: %ld cycles, %ld.%ld cycles/iter, %ld.%ld CPI\n", \
+              stringify(code), _c, _c/iter, 10*_c/iter%10, _c/_i, 10*_c/_i%10); \
+   } while(0)
++#define stats(code, iter) stats_with_printer(code, iter, printf)
+
+ #endif //__UTIL_H
+diff --git a/benchmarks/mt-memcpy/mt-memcpy.c b/benchmarks/mt-memcpy/mt-memcpy.c
+index 3a261d3..a78d5ce 100644
+--- a/benchmarks/mt-memcpy/mt-memcpy.c
++++ b/benchmarks/mt-memcpy/mt-memcpy.c
+@@ -32,6 +32,9 @@
+
+ #include "util.h"
+
++void write_copy_stats(const char* format, const char* label, long cycles,
++                      long per_iter, long per_iter_tenth, long cpi, long cpi_tenth);
++
+ static barrier_global_data_t bar;
+
+ //--------------------------------------------------------------------------
+@@ -57,7 +60,7 @@ void thread_entry(int cid, int nc)
+ #endif
+
+    barrier(&bar, &lbar);
+-   stats(memcpy(results_data + block * cid, input_data + block * cid, sizeof(long) * n); barrier(&bar, &lbar), DATA_SIZE);
++   stats_with_printer(memcpy(results_data + block * cid, input_data + block * cid, sizeof(long) * n); barrier(&bar, &lbar), DATA_SIZE, write_copy_stats);
+    barrier(&bar, &lbar);
+
+    if (cid == 0) {
+diff --git a/benchmarks/mt-memcpy/stats.c b/benchmarks/mt-memcpy/stats.c
+new file mode 100644
+index 0000000..6c7d1c7
+--- /dev/null
++++ b/benchmarks/mt-memcpy/stats.c
+@@ -0,0 +1,15 @@
++/* Sends the complete mt-memcpy stats line with one HTIF write. */
++// SPDX-License-Identifier: Apache-2.0
++
++#include <stdio.h>
++#include "htif.h"
++
++/* Formats the fixed benchmark label and five decimal counts after timing ends. */
++void write_copy_stats(const char* format, const char* label, long cycles,
++                      long per_iter, long per_iter_tenth, long cpi, long cpi_tenth)
++{
++  // The fixed text and label use under 150 bytes; five RV64 longs use at most 100.
++  char line[256];
++  int length = sprintf(line, format, label, cycles, per_iter, per_iter_tenth, cpi, cpi_tenth);
++  syscall(SYS_write, HTIF_DEV_CONSOLE, (uintptr_t)line, length);
++}
