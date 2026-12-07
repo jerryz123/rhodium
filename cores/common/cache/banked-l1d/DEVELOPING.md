@@ -310,7 +310,10 @@ publication certifies a way for live ordinary requests to that physical line;
 stores require unique permission. Clear that proof on a new reservation or
 snoop state change in its set, maintenance, or slot release. A certified
 load requests only its data bank. A certified store skips the tag read but
-still needs the ordered masked-write, dirty-mark and ACK grants. Pair the
+still needs the ordered masked-write, dirty-mark and ACK grants. A certified
+load may return while the service port classifies a resident ordinary load to
+the same physical line, even a different row. A same-set classification that
+could replace the line or change ownership still blocks the return. Pair the
 return with its slot and reject a revoked proof; never interpret unrelated
 SRAM outputs as tags, permissions, or a cleaner nomination. Normal lookup is
 the fallback. The integrated fixture holds replies, reuses an invalidated

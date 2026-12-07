@@ -1348,7 +1348,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     valid_lines[row_set][w] & mux(row_known, service_requests.returned_known & (service_requests.returned_way === Bits(way_width)(w)),
                                   (scheduler.spec_result.bits.tags[w] === row_tag) & scheduler.spec_result.bits.states[w].into(CHICacheState).is_valid())
   def row_way = priority_encoder_oh(vec(row_matches))
-  def certified_conflict = row_known & ((resolved_valid & (retained_set === row_set)) ||| (read_tag.egress.valid & classifying & (lookup_set === row_set)))
+  // Classifying a resident ordinary load cannot replace the line or change its
+  // permissions. Its row need not match the row returning on the demand port.
+  def same_line_read = plain_load & (lookup_request.locality === RiscvMemoryLocality.Default) & lookup_metadata_valid & lookup_hit_way.valid & lookup_state.is_valid() & (lookup_address[offset_width..physical_width] === row_address[offset_width..physical_width])
+  def classify_conflict = read_tag.egress.valid & classifying & (lookup_set === row_set) & !same_line_read
+  def certified_conflict = row_known & ((resolved_valid & (retained_set === row_set)) ||| classify_conflict)
   def row_current = row_read.valid & row_clear & !certified_conflict
   def row_hit = (row_current ||| (fresh_load & row_clear)) & row_way.valid & !(cleaning_set(row_set) & (row_way.index === clean_target.way)) & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data
   def row_reply = row_hit & !ordered_data & service_responses.ingress.ready & (fresh_load ||| !(service_requests.returned_at_head & retire_head))

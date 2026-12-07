@@ -539,6 +539,40 @@ void check_invalidated_head(const Line &a, const Line &b) {
 
 enum class ReplayRace { None, Reuse, Downgrade };
 
+void check_certified_read_overlap(const Line &a, const Line &b, bool different_row) {
+  constexpr unsigned src = base + 64;
+  request(base, store, a[0], 0xffff, true, 1);
+  const auto held = accept_request(base, 7);
+  request(src, load, {}, 0xffff, true, 2);
+  const auto fill = accept_request(src, 2);
+  request(src+16, load, {}, 0xffff, true, 3);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(fill, i, 1, b[i]);
+  until([] { return !samples(InstallSite, "index").empty(); });
+  // Only the first two loads were present at publication. The held store
+  // keeps the third load on the classifier as the second one's data returns.
+  const unsigned row = different_row ? 2 : 1;
+  request(src+16*row, load, {}, 0xffff, true, 4);
+  response(b[0], 2); response(b[1], 3); response(b[row], 4);
+  const auto &g = rheg::graph();
+  bool overlapped = false;
+  for (const auto &[hit, reply] : g.edges) {
+    if (hit.site != RowHitSite || reply.site != ReplySite ||
+        g.field(reply, "context").unsigned_value() != 3) continue;
+    const auto &h = g.nodes.at(hit);
+    for (const auto &[lookup, l] : g.nodes) {
+      if (lookup.site != LookupSite || h.cycle != l.cycle) continue;
+      const auto accessed = g.field(lookup, "address").unsigned_value();
+      const auto returned = g.field(hit, "address").unsigned_value();
+      if (accessed == src+16*row && returned == src+16)
+        overlapped = true;
+    }
+  }
+  CHECK(overlapped);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(held, i, 2, a[i]);
+  response({}, 1);
+  until([] { return core_out.pdrained; });
+}
+
 void check_installed_store(const Line &a, const Line &b) {
   constexpr unsigned line = base + 64;
   request(base, load, {}, 0xffff, true, 1);
@@ -1653,6 +1687,10 @@ int main() {
     check_invalidated_head(a, b);
     reset = 1; tick_model(); reset = 0;
     check_installed_store(a, b);
+    for (bool different_row : {false, true}) {
+      reset = 1; tick_model(); reset = 0;
+      check_certified_read_overlap(a, b, different_row);
+    }
     for (auto race : {ReplayRace::None, ReplayRace::Reuse, ReplayRace::Downgrade}) {
       reset = 1; tick_model(); reset = 0;
       check_installed_way(a, b, race);
