@@ -394,7 +394,7 @@ If the client needs only **which word transferred**, it can bind the
 On a non-reset sample an output handshake matches exactly one input handshake,
 with identical payload. The contract says nothing about idle ready or which
 contending lane must win. Supply fixed-priority, eager-ready, or
-[rotating-priority](../../examples/formal/rr-arbiter.rspl) evidence to the same
+[rotating-priority](../../flow/rr-arbiter.rspl) evidence to the same
 [`queue_order` declaration](../../examples/formal/arbiter-queue.rspl). The default `ArbiterQueue`
 cycle model remains specific to the non-eager fixed-priority implementation.
 The raw-ready capture client is deliberately different: with capture enabled

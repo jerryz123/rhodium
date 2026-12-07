@@ -20,7 +20,9 @@ realistic program:
   public IR.
 - Keep RFPL annotations beside their logical design in `rfpl/`; keep optional
   solver-backed examples in `formal/`. Keep example-owned RTL alongside its spec.
-  For a library circuit, import its owning declaration directly in the spec.
+  A production contract belongs beside the RTL it specifies, not beside its
+  example client. Import that contract into the example; shared monitors and
+  refinement helpers needed by production contracts must not depend on examples.
   Put deliberately faulty variants in the formal tests.
 
 Do not use an example as the only specification of a feature. The owning

@@ -10,7 +10,7 @@ import:
   lib("examples/formal/arbiter-queue.rspl") as spec
   lib("examples/formal/arbiter.rspl").arbitrated_transfers
   lib("examples/formal/arbiter.rspl").queue_transfers
-  lib("examples/formal/rr-arbiter.rspl").RRArbiter
+  lib("flow/rr-arbiter.rspl").RRArbiter
   lib("examples/formal/shift-queue.rspl").ShiftQueue
   lib("examples/formal/arbitrated-broadcast.rspl").ArbitratedBroadcast
   lib("examples/formal/broadcast.rspl").Broadcast

@@ -141,7 +141,7 @@ example is work *within* a milestone, not a milestone of its own.
    [CompletionSystem](../../examples/formal/completion-system.rspl)
    uses separate producer and bridge seals. An accepted request reserves the
    slot until response **transfer**, not merely response valid. The bridge uses
-   [Queue's public FIFO history](../../examples/formal/queue.rspl), not its storage.
+   [Queue's public FIFO history](../../flow/queue.rspl), not its storage.
    The same proof takes the elaborated depth and both payload types. Only piped
    admission can replace a full retiring slot. The [proof and replays](tests/completion-system.rkt)
    exercise immediate and delayed completions and reject a producer driven by

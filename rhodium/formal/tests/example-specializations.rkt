@@ -51,7 +51,7 @@
   (run "distribution-receipt" "DistributionReceipt" '(2 2 2 2 "round_robin=true" "queued=true")
        #:children (append (child "distribution" "arbitrated-broadcast" "ArbitratedBroadcast")
                           (child "distribution/fanout" "queued-fork" "QueuedFork")
-                          (child "distribution/queue/arbiter_stage" "rr-arbiter" "RRArbiter")))
+                          (list "--child" "distribution/queue/arbiter_stage" "flow/rr-arbiter.rspl" "RRArbiter")))
   (parameterize ([current-directory root])
     (define args '("examples/formal/queue-pair-series.rhdl" "QueuePairSeries"))
     (check-exn #rx"shared child contract requires supplied evidence" (lambda () (prove-arguments args)))

@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("chi/subordinate/memory-controller.rhdl") as rtl
-import "completion-system.rspl".CompletionQueue
-import "completion-system.rspl".balance
+import lib("flow/completion-queue.rspl").CompletionQueue
+import lib("flow/completion-queue.rspl").balance
 import rhombus.bits as bits
 
 /* A return spends a previously issued credit of its own direction. Neither latency nor

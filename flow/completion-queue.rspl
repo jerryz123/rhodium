@@ -1,0 +1,66 @@
+#lang rspecl
+/* Accounts for reserved response slots independently of FIFO storage and producer timing. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/completion-queue.rhdl") as rtl
+import lib("flow/queue.rspl").Queue
+import rhombus.bits as bits
+
+/* Update a reservation count on unmatched events; simultaneous acquisition and release cancel. */
+fun balance(n :: SpecExpr, acquire :: SpecExpr, release :: SpecExpr):
+  mux(acquire, mux(release, n, n + 1), mux(release, n - 1, n))
+
+export balance reservation bridge_monitor
+
+/* A completion spends a prior issue, or the issue on this edge. This is safety, not eventual return. */
+fun reservation(samples :: Function, depth :: PosInt):
+  def size = Bits(bits.length(depth))
+  monitor:
+    sample samples as ev
+    publish []
+    let rst = ev.reset.present
+    let start = ev.issue.present
+    let finish = ev.completion.present
+    state unpaid: size initially 0 as zero
+    guarantee "reserved-completion" = (unpaid =/= zero) || start when !rst && finish
+    // Saturation never grants an extra credit and does not constrain the bridge's own issue output.
+    let grow = start && (finish || (unpaid =/= depth))
+    next unpaid = mux(rst, zero, balance(unpaid, grow, finish))
+
+/* Track reservations separately from completed words: a stalled valid response still owns its slot. */
+fun bridge_monitor(reset :: SpecExpr, request :: Endpoint, issue :: Endpoint, completion :: Endpoint,
+                   response :: Endpoint, depth :: PosInt, pipe :: Boolean):
+  def size = Bits(bits.length(depth))
+  monitor:
+    state reserved: size initially 0 as zero
+    state responses: Seq(response.bits.type, depth) initially [] as cleared
+    let retire = response.fire()
+    let accept = request.fire()
+    when (!reset):
+      guarantee "admission" = request.ready === ((reserved =/= depth) || (pipe && retire))
+      guarantee "one-issue-per-request" = issue.valid === accept
+      guarantee "issue-payload" = issue.bits === request.bits when issue.valid
+      guarantee "response-valid" = response.valid === (!empty(responses))
+      guarantee "response-payload" = response.bits === front(responses) when response.valid
+      guarantee "space-for-completion" = !full(responses) || retire when completion.valid
+    next reserved = mux(reset, zero, balance(reserved, accept, retire))
+    let rest = mux(retire, tail(responses), responses)
+    next responses = mux(reset, cleared, mux(completion.valid, append(rest, completion.bits), rest))
+
+spec for rtl.CompletionQueue:
+  sampler exchange:
+    event reset when reset
+    event issue when issue.valid
+    event completion when completion.valid
+  requires exchange reservation(exchange, depth)
+  monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
+  refinement:
+    child completed: Queue
+    def size = Bits(bits.length(depth))
+    local (outstanding): size
+    required (unpaid): size
+    // The inequality rules out modular wrap in the accounting equality.
+    invariant accounted = (unpaid <= outstanding) && (outstanding === (unpaid + seq_count(completed.q)))
+    invariant bounded = outstanding <= depth
+    relate reserved = outstanding
+    relate responses = completed.q

@@ -3,7 +3,7 @@
 (require rackunit racket/match "../../../rspecl/runner.rkt" "../../../rspecl/proof.rkt"
          (only-in "../../../rspecl/rtl-boundary.rhm" clocked_pin_schema)
          (only-in "../../../examples/formal/chi-ram-scheduler.rspl" CHIRamOperationScheduler CHIRamReturnPath CHIRamScheduledBackend)
-         (only-in "../../../examples/formal/completion-system.rspl" CompletionQueue)
+         (only-in "../../../flow/completion-queue.rspl" CompletionQueue)
          "scheduler-binding.rhm" "exchange-replay.rkt")
 
 (define (row #:reset [rst #f] #:read [r #f] #:write [w #f] #:return [ret #f]

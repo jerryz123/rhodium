@@ -2,8 +2,9 @@
 ;; SPDX-License-Identifier: Apache-2.0
 (require rackunit racket/match
          "../../../rspecl/runner.rkt" "../../../rspecl/proof.rkt"
-         (only-in "../../../examples/formal/completion-system.rspl" CompletionProducer CompletionQueue CompletionSystem)
-         (only-in "../../../examples/formal/queue.rspl" Queue)
+         (only-in "../../../examples/formal/completion-system.rspl" CompletionProducer CompletionSystem)
+         (only-in "../../../flow/completion-queue.rspl" CompletionQueue)
+         (only-in "../../../flow/queue.rspl" Queue)
          (only-in "stall-replay.rhm" replay_sample)
          "completion-binding.rhm" "exchange-replay.rkt")
 

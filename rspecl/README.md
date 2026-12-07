@@ -191,7 +191,7 @@ for a complete `sample` / `publish` / `guarantee` example, and the
 [ordinary FIFO helper](contracts/fifo.rspl) for a sequence monitor that different modules reuse.
 
 An inline `monitor:` in a `spec for` can read the circuit's pins directly,
-including DUT outputs. For example, [Queue](../examples/formal/queue.rspl) checks
+including DUT outputs. For example, [Queue](../flow/queue.rspl) checks
 `guarantee "oldest" = egress.bits === front(q) when egress.valid`.
 The check still applies while stalled: `valid` is an offer, not a transfer.
 Use `egress.fire()` for an update that requires both `valid` and `ready`.
@@ -200,7 +200,7 @@ Cycle expressions remain input-only.
 
 For a reusable pin-level monitor, pass the endpoints to an ordinary helper
 and attach its result with `monitor helper(...)`, as
-[CompletionQueue](../examples/formal/completion-system.rspl) does. Use
+[CompletionQueue](../flow/completion-queue.rspl) does. Use
 `requires monitor helper(...)` for an input requirement. Both forms bind
 the helper's arguments to the current occurrence; a call does not share
 sampled pins with another contract. A local `monitor name(args...):` can
@@ -427,7 +427,7 @@ Proof hints say **how to check** the contract; they cannot grant it:
   **assumptions**, not its guarantees. See [GatedCapture](../examples/formal/gated-capture.rspl).
   For an assumption spanning samples, see [stalled-offer requirements and suppliers](../examples/formal/stalled-offer.rspl).
 - Use `requires exchange monitor` when legality depends on **both directions**
-  of a clocked boundary. In [CompletionQueue](../examples/formal/completion-system.rspl)
+  of a clocked boundary. In [CompletionQueue](../flow/completion-queue.rspl)
   a completion may spend an earlier issue or one on the same edge. The issue
   is an actual RTL output, not an input assumption or the spec's prediction.
   The seal remains conditional until `supply bridge from producer` proves the

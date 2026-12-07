@@ -81,6 +81,8 @@ fileGroups:
     - "examples/cores/**/*.{rhm,rhdl}"
   examples-formal:
     - "examples/formal/**/*.{rhm,rhdl,rspl,rkt}"
+  library-contracts:
+    - "flow/**/*.rspl"
   examples-rv5stage:
     - "examples/rv5stage/**/*.{rhm,rhdl}"
   examples:

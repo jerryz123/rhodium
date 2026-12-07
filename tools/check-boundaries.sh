@@ -67,6 +67,8 @@ fail_matches "compilation must not import backends, frontend, analysis, or domai
   '^[[:space:]]+"[^"]*(backend|frontend|analysis|formal|std|flow|event|diagram)/' rhodium/compile
 fail_matches "pure host support must remain dependency-neutral" \
   '^[[:space:]]*(import[[:space:]]+)?(lib\()?"[^"]*(rhodium/|flow/|noc/|riscv/|chi/|rfpl/|cores/)' support
+fail_matches "Flow RTL and contracts must not import examples or test fixtures" \
+  '^[[:space:]]*(import[[:space:]]+)?(lib\()?"([^"]*/)?(examples|tests)/' flow
 fail_matches "frontend must not import compilation, backend, or formal modules" \
   '^[[:space:]]+"[^"]*(compile|backend|formal)/' rhodium/frontend
 fail_matches "frontend must not import the clock-analysis compile target" \

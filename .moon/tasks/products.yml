@@ -170,6 +170,7 @@ tasks:
       - "rspecl/**/*"
       - "rhodium/formal/**/*"
       - "examples/formal/**/*"
+      - "@group(library-contracts)"
       - "@group(language)"
       - "@group(library)"
     options: &local-racket-options { cache: false, mutex: racket-cache, runInCI: false }

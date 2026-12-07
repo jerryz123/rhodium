@@ -33,6 +33,12 @@ or protocol can be inferred.
 
 ## Component catalog
 
+For formal clients, [Queue](queue.rspl) specifies the oldest-first contents
+with bypass disabled, [CompletionQueue](completion-queue.rspl) specifies
+reservation and response accounting, and [RRArbiter](rr-arbiter.rspl)
+specifies rotating-priority transfers. These optional RSPECL contracts are
+separate imports; normal RTL elaboration does not load them.
+
 [`main.rhdl`](main.rhdl) re-exports the independently importable generators
 in this library:
 
