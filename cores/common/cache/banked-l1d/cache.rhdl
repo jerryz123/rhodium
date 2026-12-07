@@ -703,18 +703,20 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def refill_install_word = scheduler.fill.fire()
   def refill_packet_last = if rows_per_packet == 1 | Bool(#true) | refill_row[0..packet_offset_bits].all()
   def packet_capacity = !refill_packet_live ||| (refill_install_word & refill_packet_last)
-  def refill_can_complete = !snoop_pending & !snoop_reading & !refill_packet_live & !pending_mutation_valid
   misses.ordered_ready <== miss_prefetch ||| miss_replied ||| retained_reply_room
   def completed = misses.complete.bits
+  def install_set = completed.context.address[offset_width..(offset_width + set_width)]
+  // The live row belongs to the captured packet, even on a packet handoff.
+  // Do not expose that set's tag until the row has reached the data array.
+  def writing_install_set = refill_packet_live & (packet_set === install_set)
   def background_done = background_active & (completed.context.address === background_address)
   def publish_line = completed.context.install & !(background_done & discard_background)
-  def completion_turn = refill_can_complete & !writeback_complete
+  def completion_turn = !writing_install_set & !snoop_pending & !snoop_reading & !pending_mutation_valid & !writeback_complete
   scheduler.publish.valid <== misses.complete.valid & completion_turn & publish_line
   def Array(refill_data_parent, waiter_completion, refill_ack_parent) = misses.complete |> gate_flow(completion_turn & (!publish_line ||| scheduler.publish.ready)) |> to_valid() |> fork_valid(3)
   def complete_refill = misses.complete.fire() & completed.context.ordered
   install_line <== misses.complete.fire() & publish_line
   def install_refill = install_line & completed.context.ordered
-  def install_set = completed.context.address[offset_width..(offset_width + set_width)]
   def install_way = completed.context.way
   service_requests.wake.valid <== misses.complete.fire() ||| clean_release
   service_requests.wake.bits <== mux(clean_release, clean_set, install_set)

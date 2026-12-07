@@ -140,16 +140,17 @@ void check_last_slot_reserved(const Line &data) {
   response(data[0]);
 }
 
+std::vector<std::uint64_t> cycles(unsigned site, const char *field, std::uint64_t value) {
+  std::vector<std::uint64_t> result;
+  const auto &graph = rheg::graph();
+  for (const auto &[ref, node] : graph.nodes)
+    if (ref.site == site && graph.field(ref, field).unsigned_value() == value)
+      result.push_back(node.cycle);
+  return result;
+}
+
 void check_prefetch_probe_filters(const Line &a, const Line &b) {
   constexpr std::uint64_t trigger = 0x1cc0, first = 0x1000010c0, next = 0x1180;
-  auto cycles = [](unsigned site, const char *field, std::uint64_t value) {
-    std::vector<std::uint64_t> result;
-    const auto &graph = rheg::graph();
-    for (const auto &[ref, node] : graph.nodes)
-      if (ref.site == site && graph.field(ref, field).unsigned_value() == value)
-        result.push_back(node.cycle);
-    return result;
-  };
   request(trigger, load); refill(trigger, 2, a); response(a[0]);
   const auto first_txn = accept_request(first, 2);
   refill_packet(first_txn, 0, 1, a[0]);
@@ -428,8 +429,11 @@ void check_overlapping_loads(const Line &a, const Line &b, bool reverse) {
     tick_model();
   }
   if (!reverse) {
-    // B has written a partial packet but cannot install. A's waiters must
-    // return the correct rows despite B's use of the same data SRAM port.
+    // B's first row (set 2, row 1) writes on the edge A publishes. B's
+    // partial line stays invisible while A's waiting loads replay in order.
+    const auto installed = cycles(InstallSite, "index", 0);
+    CHECK(installed.size() == 1 && installed == cycles(FillSite, "index", 9));
+    CHECK(cycles(InstallSite, "index", 2).empty());
     for (unsigned i = 0; i < 4; ++i) response(a[i], 0x10+i);
     eval(); CHECK(!core_out.presponse.pvalid && !core_out.pdrained);
   }
@@ -1155,12 +1159,21 @@ void check_buffered_replacement(const Line &a, const Line &b, bool invalidate_re
   grant_copyback(wa, 0x51);
   const auto ta = accept_request(base+512, 7);
   drain_copyback(0x51, a, true);
+  const auto prior_installs = cycles(InstallSite, "index", 1);
   grant_copyback(wb, 0x52); drain_copyback(0x52, b, invalidate_replacement);
   if (invalidate_replacement) {
     for (unsigned i = 0; i < 16; ++i) { eval(); CHECK(!core_out.presponse.pvalid); tick_model(); }
   } else {
     // Publication makes both disjoint loads eligible, even with A's store DAT withheld.
     response(a[2], 2); response(a[3], 3);
+    // CompAck preceded the drain from the shared refill buffer. Even then,
+    // B's tag cannot publish on or before its own last physical row write.
+    const auto installed = cycles(InstallSite, "index", 1);
+    CHECK(installed.size() == prior_installs.size() + 1 && !prior_installs.empty());
+    for (unsigned row = 4; row < 8; ++row) {
+      const auto writes = cycles(FillSite, "index", row);
+      CHECK(!writes.empty() && prior_installs.back() < writes.back() && writes.back() < installed.back());
+    }
   }
   for (unsigned i = 0; i < 4; ++i) refill_packet(ta, i, 2, a[i]);
   response({}, 1);

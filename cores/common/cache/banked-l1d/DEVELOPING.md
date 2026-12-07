@@ -353,7 +353,11 @@ the replacement update, and refill writes and gather/copyback reads have
 priority over the store's masked write. The write and ACK are one transfer.
 If no response credit remains for the hit, leave the lookup replayable rather
 than blocking probes behind the resolution slot. Atomics and ownership upgrades cannot retire this way.
-Held packets retain their own install set/way.
+Held refill packets retain their own install set/way. Compare that captured
+set, not an incoming packet's set, with the completing MSHR. A data write
+for a different set may coincide with tag publication and waiter wakeup.
+For the same set, wait until the held packet has drained, including its final
+row. Snoop, mutation, copyback release, and tag-port arbitration still apply.
 
 For a queued load bypass, the window selects the oldest unfinished descriptor
 that is not an ordinary store. Only an ordinary load is eligible; compare its
