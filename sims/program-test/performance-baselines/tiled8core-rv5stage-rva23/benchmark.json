@@ -3,7 +3,7 @@
     "cycles": 126136
   },
   "mt-memcpy.riscv": {
-    "cycles": 325557
+    "cycles": 213124
   },
   "mt-vvadd.riscv": {
     "cycles": 355952
