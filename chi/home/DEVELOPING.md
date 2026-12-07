@@ -104,11 +104,17 @@ DBID. The slot index is the Home TxnID/DBID on subordinate and snoop traffic.
 One shared SRAM lookup port accepts at most one lookup per cycle. Different
 sets may overlap, but an admitted transaction owns its set until retirement;
 same-set requests remain backpressured through the final directory commit so
-directory and replacement updates cannot conflict. Lookup issue, autonomous
-progress, and requester response DAT use independent rotating slot selectors.
+directory and replacement updates cannot conflict. Lookup issue, backing REQ,
+autonomous progress, and requester response DAT have independent slot selectors.
 Requester DAT/RSP enter two-entry buffers; ordinary requester inputs and
 victim completion arbitrate for shared work. Lookup response remains the
 nonstallable shared-resource priority.
+
+On backing REQ, rotate among slots waiting to issue a fill or maintenance
+write. With none pending, a lookup can issue its fill directly on the result
+cycle if no victim snoop or dirty writeback is needed. If it loses arbitration
+or is backpressured, the same slot retains the request; no extra flit queue is
+needed. Dirty replacement still enqueues its victim before requesting the fill.
 
 Backing DAT and RSP are independent of that arbitration. Decode TxnID to the
 reserved demand or victim slot. DAT updates the line buffer by DataID and
@@ -205,8 +211,8 @@ The Home and the victim buffer's REQ/DAT/completion arbiters use Flow's
 `RetainedSelection`; CHI still owns their capture events, fairness, and payload
 stability. REQ/completion capture stalled offers, while DAT also captures a
 transferred non-final beat and releases only on the final transfer. The Home's
-blocked-work scheduler reads the subordinate selectors' registered-only
-`retained` outputs, never their candidate-dependent `selected` outputs. Keep the
+blocked-work scheduler reads the subordinate DAT selector's registered-only
+`retained` output, never its candidate-dependent `selected` output. Keep the
 autonomous scheduler and per-beat requester DAT locks separate: their lifetimes
 are not the subordinate packet lifetime.
 Both requester output channels read the selected retained owner; Flow infers

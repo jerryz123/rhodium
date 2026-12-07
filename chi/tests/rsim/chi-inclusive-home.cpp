@@ -1,6 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "inclusive-home-behavior.hpp"
 
+void check_back_to_back_backing_reads(unsigned stall_cycles) {
+  reset = 1; home_tick(); reset = 0;
+  finish_directory_sweep();
+  send_request(LINE0, READ_ONCE, 6, HTIF_ID, false, true, 1, 41);
+  send_request(LINE1, READ_ONCE, 6, HTIF_ID, false, true, 2, 42);
+  // A's synchronous lookup has returned; B's lookup is issuing this cycle.
+  eval();
+  const auto& req = port_out.psubordinate.preq;
+  CHECK(req.pvalid && req.pbits.popcode == READ_NO_SNP && req.pbits.paddress == LINE0);
+  const auto a = req.pbits.ptxn_uid;
+  const auto held = req.pbits;
+  for (unsigned i = 0; i < stall_cycles; ++i) {
+    home_tick();
+    CHECK(req.pvalid && same_request(req.pbits, held));
+  }
+  subordinate_requests_ready_in.pready = 1;
+  home_tick();
+  CHECK(req.pvalid && req.pbits.popcode == READ_NO_SNP && req.pbits.paddress == LINE1);
+  const auto b = req.pbits.ptxn_uid;
+  CHECK(b != a);
+  home_tick();
+  CHECK(!req.pvalid);
+  subordinate_requests_ready_in = {};
+  for (unsigned id = 0; id < 4; ++id) return_fill_packet(id, 0x20 + id, 0, b);
+  for (unsigned id = 0; id < 4; ++id) accept_routed_packet(42, id, 0x20 + id);
+  for (unsigned id = 0; id < 4; ++id) return_fill_packet(id, 0x10 + id, 0, a);
+  for (unsigned id = 0; id < 4; ++id) accept_routed_packet(41, id, 0x10 + id);
+}
+
 void check_fill_during_other_lookup(bool error) {
   reset = 1; home_tick(); reset = 0;
   finish_directory_sweep();
@@ -169,6 +198,9 @@ void check_install_against_store_merge() {
 int main() {
   return run_test([] {
     run_case();
+    check_back_to_back_backing_reads(0);
+    check_back_to_back_backing_reads(1);  // Accept A's retained offer on B's lookup result.
+    check_back_to_back_backing_reads(4);
     check_competing_writebacks(true);
     check_interleaved_full_home();
     check_fill_on_request_edge();
