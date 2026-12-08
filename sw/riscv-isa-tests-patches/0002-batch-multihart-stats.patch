@@ -1,9 +1,31 @@
-Batches the mt-memcpy stats line into one synchronous HTIF write.
+Batches mt-memcpy and mt-vvadd stats lines into synchronous HTIF writes.
 SPDX-License-Identifier: Apache-2.0
 
-Keep measurement, copy, and verification unchanged. Share the pinned runtime's
-existing HTIF handshake; other benchmarks still use their original printer.
+Keep measured kernels, barriers, and verification unchanged. Share the pinned
+runtime's existing HTIF handshake; only opted-in benchmarks link the reporter.
 
+diff --git a/benchmarks/common/htif-stats.inc b/benchmarks/common/htif-stats.inc
+new file mode 100644
+index 0000000..7c79447
+--- /dev/null
++++ b/benchmarks/common/htif-stats.inc
+@@ -0,0 +1,16 @@
++/* Implements the batched HTIF reporter in opted-in benchmark executables. */
++// SPDX-License-Identifier: Apache-2.0
++
++#include <stdio.h>
++#include "htif.h"
++#include "util.h"
++
++/* Formats the fixed benchmark label and five decimal counts after timing ends. */
++void write_htif_stats(const char* format, const char* label, long cycles,
++                      long per_iter, long per_iter_tenth, long cpi, long cpi_tenth)
++{
++  // The fixed text and label use under 150 bytes; five RV64 longs use at most 100.
++  char line[256];
++  int length = sprintf(line, format, label, cycles, per_iter, per_iter_tenth, cpi, cpi_tenth);
++  syscall(SYS_write, HTIF_DEV_CONSOLE, (uintptr_t)line, length);
++}
 diff --git a/benchmarks/common/htif.h b/benchmarks/common/htif.h
 new file mode 100644
 index 0000000..ab89b43
@@ -86,67 +108,71 @@ index 8d7c5fc..3e021be 100644
  static uintptr_t counters[NUM_COUNTERS];
  static char* counter_names[NUM_COUNTERS];
 diff --git a/benchmarks/common/util.h b/benchmarks/common/util.h
-index f33b1d1..1eefad7 100644
 --- a/benchmarks/common/util.h
 +++ b/benchmarks/common/util.h
-@@ -97,13 +97,14 @@ static uintptr_t insn_len(uintptr_t pc)
+@@ -97,13 +97,22 @@ static uintptr_t insn_len(uintptr_t pc)
 
  #define stringify_1(s) #s
  #define stringify(s) stringify_1(s)
--#define stats(code, iter) do { \
-+#define stats_with_printer(code, iter, print) do { \
++
++/* Writes one formatted stats line without one HTIF syscall per character. */
++void write_htif_stats(const char* format, const char* label, long cycles,
++                      long per_iter, long per_iter_tenth, long cpi, long cpi_tenth);
++
++#ifndef BENCHMARK_STATS_PRINTER
++#define BENCHMARK_STATS_PRINTER printf
++#endif
++
+ #define stats(code, iter) do { \
      unsigned long _c = -read_csr(mcycle), _i = -read_csr(minstret); \
      code; \
      _c += read_csr(mcycle), _i += read_csr(minstret); \
      if (cid == 0) \
 -      printf("\n%s: %ld cycles, %ld.%ld cycles/iter, %ld.%ld CPI\n", \
-+      print("\n%s: %ld cycles, %ld.%ld cycles/iter, %ld.%ld CPI\n", \
++      BENCHMARK_STATS_PRINTER("\n%s: %ld cycles, %ld.%ld cycles/iter, %ld.%ld CPI\n", \
               stringify(code), _c, _c/iter, 10*_c/iter%10, _c/_i, 10*_c/_i%10); \
    } while(0)
-+#define stats(code, iter) stats_with_printer(code, iter, printf)
 
  #endif //__UTIL_H
 diff --git a/benchmarks/mt-memcpy/mt-memcpy.c b/benchmarks/mt-memcpy/mt-memcpy.c
-index 3a261d3..a78d5ce 100644
 --- a/benchmarks/mt-memcpy/mt-memcpy.c
 +++ b/benchmarks/mt-memcpy/mt-memcpy.c
-@@ -32,6 +32,9 @@
+@@ -30,6 +30,7 @@
+ //--------------------------------------------------------------------------
+ // Basic Utilities and Multi-thread Support
 
++#define BENCHMARK_STATS_PRINTER write_htif_stats
  #include "util.h"
 
-+void write_copy_stats(const char* format, const char* label, long cycles,
-+                      long per_iter, long per_iter_tenth, long cpi, long cpi_tenth);
-+
  static barrier_global_data_t bar;
-
- //--------------------------------------------------------------------------
-@@ -57,7 +60,7 @@ void thread_entry(int cid, int nc)
- #endif
-
-    barrier(&bar, &lbar);
--   stats(memcpy(results_data + block * cid, input_data + block * cid, sizeof(long) * n); barrier(&bar, &lbar), DATA_SIZE);
-+   stats_with_printer(memcpy(results_data + block * cid, input_data + block * cid, sizeof(long) * n); barrier(&bar, &lbar), DATA_SIZE, write_copy_stats);
-    barrier(&bar, &lbar);
-
-    if (cid == 0) {
 diff --git a/benchmarks/mt-memcpy/stats.c b/benchmarks/mt-memcpy/stats.c
 new file mode 100644
-index 0000000..6c7d1c7
+index 0000000..a309d42
 --- /dev/null
 +++ b/benchmarks/mt-memcpy/stats.c
-@@ -0,0 +1,15 @@
-+/* Sends the complete mt-memcpy stats line with one HTIF write. */
+@@ -0,0 +1,4 @@
++/* Links the shared batched HTIF stats reporter into mt-memcpy only. */
 +// SPDX-License-Identifier: Apache-2.0
 +
-+#include <stdio.h>
-+#include "htif.h"
++#include "htif-stats.inc"
+diff --git a/benchmarks/mt-vvadd/mt-vvadd.c b/benchmarks/mt-vvadd/mt-vvadd.c
+--- a/benchmarks/mt-vvadd/mt-vvadd.c
++++ b/benchmarks/mt-vvadd/mt-vvadd.c
+@@ -29,6 +29,7 @@
+ //--------------------------------------------------------------------------
+ // Basic Utilities and Multi-thread Support
+
++#define BENCHMARK_STATS_PRINTER write_htif_stats
+ #include "util.h"
+
+ static barrier_global_data_t bar;
+diff --git a/benchmarks/mt-vvadd/stats.c b/benchmarks/mt-vvadd/stats.c
+new file mode 100644
+index 0000000..567566d
+--- /dev/null
++++ b/benchmarks/mt-vvadd/stats.c
+@@ -0,0 +1,4 @@
++/* Links the shared batched HTIF stats reporter into mt-vvadd only. */
++// SPDX-License-Identifier: Apache-2.0
 +
-+/* Formats the fixed benchmark label and five decimal counts after timing ends. */
-+void write_copy_stats(const char* format, const char* label, long cycles,
-+                      long per_iter, long per_iter_tenth, long cpi, long cpi_tenth)
-+{
-+  // The fixed text and label use under 150 bytes; five RV64 longs use at most 100.
-+  char line[256];
-+  int length = sprintf(line, format, label, cycles, per_iter, per_iter_tenth, cpi, cpi_tenth);
-+  syscall(SYS_write, HTIF_DEV_CONSOLE, (uintptr_t)line, length);
-+}
++#include "htif-stats.inc"
