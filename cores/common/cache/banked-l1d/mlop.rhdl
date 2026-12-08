@@ -1,5 +1,5 @@
 #lang rhodium
-/* Learns region-local line offsets at three lookaheads and reoffers recent predictions. */
+/* Learns region-local line offsets at four lookaheads and reoffers recent predictions. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -11,7 +11,7 @@ import:
 bundle AccessMap(tag_bits :: PosInt):
   tag: Bits(tag_bits)
   seen: Bits(64)
-  recent: Vec(3, Bits(6))
+  recent: Vec(7, Bits(6))
 
 /* A score including the last sample of the epoch, paired with its biased offset. */
 bundle OffsetScore():
@@ -47,7 +47,7 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
     entries[index] <== AccessMap(line_bits - 10):
       tag: tag
       seen: seen ||| here
-      recent: vec([position, mux(same, recent[0], position), mux(same, recent[1], position)])
+      recent: vec([position] ++ (for List (i in 0..6): mux(same, recent[i], position)))
 
 
   /* Score against the map before insertion. Level L masks the most recent L-1
@@ -55,11 +55,13 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
 
   def less_one = seen & !(Bits(64)(1) << recent[0])
   def less_three = less_one & !(Bits(64)(1) << recent[1]) & !(Bits(64)(1) << recent[2])
+  def older = for List (i in 3..7): Bits(64)(1) << recent[i]
+  def less_seven = less_three & !tree_reduce(older, fun (a, b): a ||| b)
   // Capture the pre-insertion windows together. Level zero also owns the
   // observed-line veto for the new base; no later map read may replace it.
-  reg windows(Vec(3, Bits(17)))
+  reg windows(Vec(4, Bits(17)))
   when (port.train.valid):
-    windows <== vec([neighborhood(seen, position), neighborhood(less_one, position), neighborhood(less_three, position)])
+    windows <== vec(for List (map in [seen, less_one, less_three, less_seven]): neighborhood(map, position))
 
   reg epoch(~init: Bits(8)(0))
   reg cold(~init: Bool(#true))
@@ -81,11 +83,11 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
   cold_vote <== port.train.valid & cold_decision
   last_vote <== port.train.valid & epoch_end
   def deciding = cold_vote ||| last_vote
-  reg scores(~init: literal(Vec(3, Vec(16, Bits(8))), 0))
+  reg scores(~init: literal(Vec(4, Vec(16, Bits(8))), 0))
   def none = Bits(5)(8)
-  reg winners(~init: vec([none, none, none]))
-  wire effective: Vec(3, Bits(5))
-  for (level in 0..3):
+  reg winners(~init: vec([none, none, none, none]))
+  wire effective: Vec(4, Bits(5))
+  for (level in 0..4):
     def candidates = for List (i in 0..16):
       def magnitude = 1 + (i div 2)
       def delta = if i mod 2 == 0 | magnitude | -magnitude
@@ -115,10 +117,11 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
     level_index <== Bits(2)(0)
   elsewhen (remaining.any()):
     remaining <== remaining - Bits(7)(1)
-    level_index <== wrap_increment(level_index, 3)
+    level_index <== wrap_increment(level_index, 4)
 
   def code = effective[level_index]
-  def duplicate = ((level_index =/= Bits(2)(0)) & (code === effective[0])) ||| ((level_index === Bits(2)(2)) & (code === effective[1]))
+  def earlier_matches = for List (i in 0..3): (level_index > Bits(2)(i)) & (code === effective[i])
+  def duplicate = vec(earlier_matches).any()
   def target = base[0..6].zext(7) + code.zext(7) - Bits(7)(8)
   port.candidate.valid <== remaining.any() & (code =/= none) & !duplicate & !target[6].into(Bool) & !windows[0].as_vec(Bool)[code]
   port.candidate.bits <== base[6..line_bits] ++ target[0..6]

@@ -85,16 +85,18 @@ profile and imposes no restriction beyond the cache's whole-line PMA check.
 Standalone cache users can leave the factory unset to omit predictor hardware.
 
 - **Train (cache → predictor):** one sample on each accepted MSHR allocation
-  for an ordinary, installing load miss. The ordered head and younger
-  classifier share this allocation point. Zero-extend the admitted cacheable
-  address when forming the demand training line; candidate probes still use
+  for an ordinary load or store that must install an absent line. The ordered
+  head, younger classifier and discovery path share this allocation point.
+  Zero-extend the admitted cacheable address when forming the demand training
+  line; candidate probes still use
   the full physical line-number width. A hardware-prefetched line also
-  trains once, on its first ordinary load (joining the acquisition or using
-  the installed line). If a load was already queued when tracking began,
-  count its hit when the reply enters the response FIFO, including ordered
-  replay, retained hits and hits bypassing stores. The demand miss takes the train
-  port first; first-use feedback waits without stalling demand. SRAM retries, CHI retries, later
-  row waiters, software hints, ordinary hits, and ownership acquisitions do
+  trains once, on its first ordinary load or store. For a request queued before
+  tracking began, count a load when its hit reply enters the response FIFO,
+  or a store when it writes the owned line or acquires permission to do so.
+  A speculative store hit counts only when committed to the store buffer.
+  The demand miss takes the train port first; first-use feedback waits
+  without stalling demand. SRAM retries, CHI retries, later
+  row waiters, software hints, ordinary hits, and upgrades of resident lines do
   not generate extra samples.
   The port does not identify the instruction or distinguish load origins
   that the cache request itself does not distinguish.
@@ -160,11 +162,11 @@ accepted snoop invalidation, including a stalled snoop response.
 [Multi-Lookahead Offset Prefetching](https://dpc3.compas.cs.stonybrook.edu/pdfs/Multi_lookahead.pdf)
 behind [the shared port](prefetch-port.rhdl). Each of 16 direct-mapped
 entries tracks one tagged 64-line region, its accessed-line bitmap and the
-last three positions. XOR the two lowest nibbles of the physical page number
+last seven positions. XOR the two lowest nibbles of the physical page number
 to select the entry; the stored tag and predicted address remain unhashed.
 Before recording a sample, score offsets ±1 through
-±8 against the map, excluding the last 0, 1 or 3 regional observations for
-lookaheads 1, 2 or 4. Scores are global across regions. Once after reset,
+±8 against the map, excluding the last 0, 1, 3 or 7 regional observations for
+lookaheads 1, 2, 4 or 8. Scores are global across regions. Once after reset,
 the 32nd training sample selects an initial winner per level with at least
 24 votes, including that sample. This selection does not clear the scores
 or restart the epoch. On every 256th
@@ -172,22 +174,22 @@ sample, include its vote, then select one offset per level with at least
 64 votes. Ties favor smaller magnitude, then positive offsets. Clear the
 scores, not the access maps.
 
-Register each sample's three pre-insertion vote windows before counting.
+Register each sample's four pre-insertion vote windows before counting.
 The level-one window also suppresses already-observed candidates. On a
 decision, bypass the newly selected winners to the offer for that sample;
 the following edge retains them. A following sample must not lose its vote
 or inherit scores from a completed epoch.
 
 The latest sample replaces the previous prediction base. Starting the
-following cycle, rotate through the three winners for up to 64 cycles,
+following cycle, rotate through the four winners for up to 64 cycles,
 without reissuing duplicate levels or suggesting already-observed lines
 or lines outside the region. A busy cache may miss every offer; the
 predictor has no acknowledgement, retry obligation, or residency state.
 
 Run `cache-mlop` for cycle-by-cycle comparison with a regional timestamp
-oracle. Run `cache-mlop-acquisition` for a trained predictor offering
-during a withheld demand fill, acquiring the line before that demand gets DAT,
-and serving it on a subsequent demand hit. Its two cacheable regions differ
+oracle. Run `cache-mlop-acquisition` for a store miss triggering a background
+read fill while demand DAT is withheld. A subsequent committed store, but not
+a speculative store probe, trains first use. Its two cacheable regions differ
 only in PA bit 32: first use in the low region must not suppress the prediction
 at the same offset in the high region.
 

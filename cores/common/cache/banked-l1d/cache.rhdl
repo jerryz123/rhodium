@@ -1155,12 +1155,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       def line_bits = physical_width - offset_width
       inst predictor(prefetcher(line_bits))
       def port :: Endpoint.of(L1DPrefetch(line_bits)) = predictor.port
-      def allocation = misses.allocate.bits
-      def ordinary = mux(allocation.target.ordered,
-                         !resolved_prefetch & (resolved_access === CacheOperation.Load),
-                         allocation.opcode === CHIReqOpcode.ReadClean)
-      // Only admitted demands train here; a predictor's candidate has no such width guarantee.
-      def miss_sample = observe_transfer(misses.allocate) |> filter_valid(a => (a.opcode =/= CHIReqOpcode.WriteCleanFull) & !background_admit & a.target.install & ordinary) |> map_valid(a):
+      // Sample the demand that acquired an absent line, not permission upgrades or background traffic.
+      def demand_fill = younger ||| early_miss.fire() ||| (head_acquisition.fire() & !resolved_prefetch & !resolved_hit & resolved_access.is_load_or_store())
+      def miss_sample = observe_transfer(misses.allocate) |> filter_valid(a => a.target.install & demand_fill) |> map_valid(a):
         a.target.address[0..retained_width].zext(physical_width)[offset_width..physical_width]
       def candidate :: Endpoint = port.candidate |> trace_valid_event("dcache/prefetch.offer", ~fields: line):
         address: (line ++ Bits(offset_width)(0)).zext(width)
@@ -1249,7 +1246,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           background_address <== inspected_address
           discard_background <== discarded ||| discard
 
-          def allocated = allocation.target
+          def allocated = misses.allocate.bits.target
           def allocated_set = allocated.address[offset_width..(offset_width + set_width)]
           def allocated_tag = allocated.address[(offset_width + set_width)..physical_width]
           // The result arrives next cycle. Trust the feedback tag only for an
@@ -1265,8 +1262,10 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           def report = priority_encoder_oh(pending)
           port.train.valid <== train_miss ||| report.valid
           port.train.bits <== mux(train_miss, miss_sample.bits, (feedback_tags[report.index] ++ report.index).zext(line_bits))
-          def service_use = core.request.fire() & (core.request.bits.access === CacheOperation.Load)
+          def service_use = core.request.fire() & core.request.bits.access.into(CacheOperation).is_load_or_store()
           def fast_use = pipeline.request.valid & (spec_outcome === CachePipelineOutcome.LoadHit)
+          // A store queued before tracking began may first consume the line by upgrading it.
+          def queued_store_use = store_hit_write ||| (head_acquisition.fire() & resolved_store & resolved_hit)
           for (s in 0..sets):
             def index = Bits(set_width)(s)
             def watched_tag = feedback_tags[s].zext(physical_tag_width)
@@ -1274,7 +1273,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
             def service_match = service_use & (core.request.bits.address.align_down(CacheLineBytes) === watched)
             def fast_match = fast_use & (pipeline.request.bits.address.align_down(CacheLineBytes) === watched)
             def queued_match = queued_load_hit & (queued_hit_line === watched[offset_width..physical_width])
-            def notice = tracked[s] & !used[s] & (service_match ||| fast_match ||| queued_match)
+            def store_match = (stores.enqueue.fire() & (candidate_line.zext(physical_width - offset_width) === watched[offset_width..physical_width])) ||| (queued_store_use & (retained_line_address === watched))
+            def notice = tracked[s] & !used[s] & (service_match ||| fast_match ||| queued_match ||| store_match)
             def replacement = misses.allocate.fire() & !background_admit & allocated.install & (allocated_set === index) & ((allocated.way === marked_way[s]) ||| (allocated_tag === watched_tag))
             def revoked = snoop.update.valid & snoop.update.bits.invalidate & (snoop.update.bits.address === watched.zext(snoop_width))
             def abandoned = misses.complete.fire() & background_done & !publish_line & (background_set === index) & !used[s] & !notice

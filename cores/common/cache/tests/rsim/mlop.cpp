@@ -15,8 +15,8 @@ struct Region {
 };
 struct Reference {
   std::array<Region, 16> table{};
-  std::array<std::array<int, 17>, 3> scores{};
-  std::array<int, 3> winners{};
+  std::array<std::array<int, 17>, 4> scores{};
+  std::array<int, 4> winners{};
   unsigned samples = 0, base = 0, age = 64;
 
   static unsigned slot(unsigned page) { return (page ^ (page >> 4)) % 16; }
@@ -31,13 +31,13 @@ struct Reference {
     for (int off = -8; off <= 8; ++off) {
       const int src = pos - off;
       if (!off || src < 0 || src >= 64 || !r.last[src]) continue;
-      for (int l = 0; l < 3; ++l)
+      for (unsigned l = 0; l < scores.size(); ++l)
         scores[l][off + 8] += (r.time - r.last[src] >= (1u << l));
     }
     r.last[pos] = r.time;
     ++samples;
     if (samples != 32 && samples % 256) return;
-    for (int l = 0; l < 3; ++l) {
+    for (unsigned l = 0; l < scores.size(); ++l) {
       int best = (samples == 32 ? 24 : 64) - 1;
       winners[l] = 0;
       for (int m = 1; m <= 8; ++m)
@@ -50,7 +50,7 @@ struct Reference {
   }
   Offer offer() const {
     if (age >= 64) return {};
-    const unsigned l = age % 3;
+    const unsigned l = age % winners.size();
     const int d = winners[l], pos = int(base % 64) + d;
     if (!d || pos < 0 || pos >= 64 || table[slot(base / 64)].last[pos]) return {};
     if (std::find(winners.begin(), winners.begin() + l, d) != winners.begin() + l) return {};
@@ -134,10 +134,11 @@ int main() {
       CHECK(d.step(start) == start + sign);
       CHECK(d.step() == start + 2*sign);
       CHECK(d.step() == start + 4*sign);
-      for (unsigned i = 3; i < 64; ++i) CHECK(d.step().has_value());
+      CHECK(d.step() == start + 8*sign);
+      for (unsigned i = 4; i < 64; ++i) CHECK(d.step().has_value());
       CHECK(!d.step()); // No repeated offers after the bounded window.
       const unsigned edge = backwards ? 2048 : 2048+63;
-      CHECK(!d.step(edge)); CHECK(!d.step()); CHECK(!d.step());
+      CHECK(!d.step(edge)); CHECK(!d.step()); CHECK(!d.step()); CHECK(!d.step());
     }
     // Exactly one score lies on the 25% boundary; the epoch's last sample decides.
     for (unsigned pairs : {63u, 64u}) {
@@ -148,13 +149,20 @@ int main() {
       }
       CHECK(d.step(64*n + 4).has_value() == (pairs == 64));
     }
-    // Four interleaved streams in one region: +1 wins all three levels,
+    // Four interleaved streams in one region: +1 wins the first three levels,
     // but only the shortest-lookahead slot should present that address.
     d.clear();
     for (unsigned i = 0; i < 256; ++i)
       d.step(64*(i/64) + 16*(i%4) + (i%64)/4);
     CHECK(d.step(4096 + 20) == 4096+21);
     CHECK(!d.step()); CHECK(!d.step());
+    // With eight streams, even the farthest level learns +1. Offer it only once per rotation.
+    d.clear();
+    for (unsigned i = 0; i < 256; ++i)
+      d.step(64*(i/64) + 8*(i%8) + (i%64)/8);
+    CHECK(d.step(4096+20) == 4096+21);
+    CHECK(!d.step()); CHECK(!d.step()); CHECK(!d.step());
+    CHECK(d.step() == 4096+21);
     // Every sample replaces the same AMT slot with a different region.
     // Apparent neighbors across tags must not reinforce the old winners.
     for (unsigned i = 0; i < 255; ++i)

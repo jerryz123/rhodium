@@ -20,8 +20,9 @@ int main() {
     }
     constexpr unsigned trigger = 127 * 4096 + 64, candidate = trigger + 64;
     quiesce_prefetch = 1;
-    request(trigger, load);
-    const auto demand = accept_request(trigger, 2);
+    // A store miss completes the epoch; the resulting prefetch must still be ReadClean.
+    request(trigger, store, data[0]);
+    const auto demand = accept_request(trigger, 7);
     for (unsigned i = 0; i < 18; ++i) {
       eval(); CHECK(!core_out.pdrained && !core_out.presponse.pvalid && !chi_out.prequests.pvalid);
       tick_model();
@@ -49,12 +50,17 @@ int main() {
     quiesce_prefetch = 0;
     // The older demand has not received a single byte. Its distinct-set
     // prefetch can both acquire and fill with the third slot left for demand.
-    refill(candidate, 2, speculative);
+    const auto background = accept_request(candidate, 2); // ReadClean, granted UniqueClean.
+    for (unsigned i = 0; i < 4; ++i) refill_packet(background, i, 2, speculative[i]);
     eval(); CHECK(!core_out.presponse.pvalid && !core_out.pdrained);
-    for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, data[i]);
-    response(data[0]);
+    for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 2, data[i]);
+    response({});
     until([] { return core_out.pdrained; });
-    hit(candidate + 16, load, speculative[1]);
+    hit(candidate + 16, store, speculative[1], 0xffff, true, false);
+    for (unsigned i = 0; i < 5; ++i) tick_model();
+    for (const auto &[ref, node] : graph.nodes)
+      CHECK(ref.site != OfferSite || graph.field(ref, "address").unsigned_value() != candidate + 64);
+    hit(candidate + 16, store, speculative[1]);
     eval(); CHECK(!chi_out.prequests.pvalid);
     unsigned acquisitions = 0;
     for (const auto &[ref, node] : graph.nodes) {

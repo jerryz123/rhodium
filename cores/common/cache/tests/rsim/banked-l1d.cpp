@@ -32,14 +32,18 @@ void check_candidate_priority(const Line &a) {
   const auto idle = samples(TagSite, "index").size();
   hit(addr+32, load, a[2]);
   CHECK(samples(TagSite, "index").size()==idle); // No service tag grant on either demand edge.
-  // These also acquire lines, but neither is an ordinary demand-load allocation.
+  // A software hint contributes nothing; an ordinary store miss contributes one line.
   prefetch_in.pbits.poperation = 2; // software prefetch.read
   prefetch_in.pbits.paddress = base+64;
   prefetch_in.pvalid = 1; tick_model(); prefetch_in.pvalid = 0;
   refill(base+64, 2, a);
   until([] { return core_out.pdrained; });
-  request(base, store, a[0]); refill(base, 7, a); response({});
-  CHECK(samples(TrainSite, "line")==std::vector<std::uint64_t>{addr/64});
+  request(base, store, a[0]);
+  const auto txn = accept_request(base, 7);
+  request(base + 16, store, a[1]);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 2, a[i]);
+  response({}); response({});
+  CHECK((samples(TrainSite, "line")==std::vector<std::uint64_t>{addr/64,base/64}));
 }
 
 enum class PrefetchUse { Waiters, Discard, LateHit, Store };
@@ -216,7 +220,10 @@ void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
   // even though the receiver is still holding the first reply.
   const auto store_txn = row_bypass ? accept_request(dst, 7) : 0;
   for (unsigned i = 0; i < 16; ++i) tick_model();
-  CHECK((samples(TrainSite, "line") == std::vector<std::uint64_t>{trigger/64, first/64}));
+  std::vector<std::uint64_t> expected{trigger/64};
+  if (row_bypass) expected.push_back(dst/64);
+  expected.push_back(first/64);
+  CHECK(samples(TrainSite, "line") == expected);
   eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0xd1);
   // With DAT withheld on the older store, only a bypass hit could have
   // supplied the reply. Free its MSHR before asking for another prefetch.
@@ -228,7 +235,7 @@ void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
   response(b[1], 0xd1); response(b[2], 0xd2);
   refill(next, 2, a);
   until([] { return core_out.pdrained; });
-  CHECK((samples(TrainSite, "line") == std::vector<std::uint64_t>{trigger/64, first/64}));
+  CHECK(samples(TrainSite, "line") == expected);
   CHECK((samples(AcquireSite, "address") == std::vector<std::uint64_t>{first, next}));
 }
 
@@ -354,7 +361,7 @@ void check_background_acquisition(const Line &a, const Line &b, PrefetchUse use)
     if (use == PrefetchUse::Store) {
       refill(predicted, 7, a); // The read acquisition is not write permission.
       response({}); hit(predicted, load, b[0]);
-      CHECK(training() == 0);
+      CHECK(training() == 1); // Store use, not a second sample for the permission upgrade.
     } else {
       until([] { return chi_out.prequester_uresponses.pvalid; });
       CHECK(chi_out.prequester_uresponses.pbits.popcode == 2); // CompAck with core reply blocked.

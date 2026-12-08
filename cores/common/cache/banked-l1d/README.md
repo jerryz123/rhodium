@@ -65,7 +65,9 @@ These are properties of the banked cache, not configuration options on the
 [simple L1D](../l1d/README.md).
 
 RV3Wide always uses the address-only [MLOP predictor](mlop.rhdl). It learns
-signed line offsets from load misses and first uses of prefetched lines.
+signed line offsets from ordinary load and store misses and from the first
+load or store to a hardware-prefetched line. Both streams predict read fills;
+a store still needs ownership before it can modify the line.
 For a readable, idempotent, data-cacheable physical line, the L1D can issue one background
 `ReadClean`. It prefers an invalid way; in a full set it may silently evict a
 clean, unreserved victim selected by tree PLRU. An all-dirty set is left alone.
