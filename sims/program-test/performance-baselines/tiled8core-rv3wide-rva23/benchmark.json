@@ -6,6 +6,6 @@
     "cycles": 246992
   },
   "mt-vvadd.riscv": {
-    "cycles": 335988
+    "cycles": 127604
   }
 }
