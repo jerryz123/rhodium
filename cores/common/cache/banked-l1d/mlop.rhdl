@@ -105,8 +105,8 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
       winners[level] <== decision
 
 
-  /* Newest sample owns the offer window. Rotate near-to-far for 64 cycles;
-     presenting a line neither consumes it nor marks it as fetched. */
+  /* New samples refresh the prediction window independently of the output.
+     The first unconsumed offer retains its address, not the training state. */
 
   reg base(Bits(line_bits))
   reg level_index(~init: Bits(2)(0))
@@ -123,7 +123,13 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
   def earlier_matches = for List (i in 0..3): (level_index > Bits(2)(i)) & (code === effective[i])
   def duplicate = vec(earlier_matches).any()
   def target = base[0..6].zext(7) + code.zext(7) - Bits(7)(8)
-  port.candidate.valid <== remaining.any() & (code =/= none) & !duplicate & !target[6].into(Bool) & !windows[0].as_vec(Bool)[code]
-  port.candidate.bits <== base[6..line_bits] ++ target[0..6]
+  def predicted = remaining.any() & (code =/= none) & !duplicate & !target[6].into(Bool) & !windows[0].as_vec(Bool)[code]
+  def line = base[6..line_bits] ++ target[0..6]
+  reg holding(~init: Bool(#false))
+  reg held_line(Bits(line_bits))
+  port.candidate.valid <== holding ||| predicted
+  port.candidate.bits <== mux(holding, held_line, line)
+  holding <== port.candidate.valid & !port.candidate.ready
+  when (!holding & predicted & !port.candidate.ready): held_line <== line
 
 export MLOPPrefetcher

@@ -59,15 +59,19 @@ struct Reference {
 };
 struct Driver {
   Reference ref;
+  Offer held;
   void clear() {
     port_in.ptrain.pvalid = 0; reset = 1; tick_model(); reset = 0;
-    ref = {}; eval(); CHECK(!port_out.pcandidate.pvalid);
+    ref = {}; held = {}; port_in.pcandidate.pready = 1; eval(); CHECK(!port_out.pcandidate.pvalid);
   }
-  Offer step(Offer input = {}) {
+  Offer step(Offer input = {}, bool ready = true) {
+    port_in.pcandidate.pready = ready;
+    if (ready) held = {};
+    else if (!held) held = ref.offer();
     port_in.ptrain.pvalid = input.has_value();
     port_in.ptrain.pbits = input.value_or(0);
     tick_model(); eval(); ref.step(input);
-    const auto expected = ref.offer();
+    const auto expected = held ? held : ref.offer();
     CHECK(bool(port_out.pcandidate.pvalid) == expected.has_value());
     if (expected) CHECK(port_out.pcandidate.pbits == *expected);
     return expected;
@@ -78,6 +82,14 @@ struct Driver {
 int main() {
   return run_test([] {
     Driver d;
+    // An unconsumed offer crosses both an epoch boundary and the 64-cycle
+    // prediction window while training changes the learned stride.
+    d.clear();
+    for (unsigned i=0; i<32; ++i) d.step(i);
+    for (unsigned i=0; i<224; ++i)
+      CHECK(d.step(4096 + 64*(i/64) + 63-i%64, false) == 32);
+    for (unsigned i=0; i<65; ++i) CHECK(d.step({}, false) == 32);
+    CHECK(d.step(8192+32) == 8192+31);
     // Interleave the verifier's 128 KiB-separated pages at different offsets.
     // Both streams must keep predicting in their own physical page, including
     // after the first steady-state decision at sample 256.

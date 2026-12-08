@@ -1160,7 +1160,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       def demand_fill = younger ||| early_miss.fire() ||| (head_acquisition.fire() & !resolved_prefetch & !resolved_hit & resolved_access.is_load_or_store())
       def miss_sample = observe_transfer(misses.allocate) |> filter_valid(a => a.target.install & demand_fill) |> map_valid(a):
         a.target.address[0..retained_width].zext(physical_width)[offset_width..physical_width]
-      def candidate :: Endpoint = port.candidate |> trace_valid_event("dcache/prefetch.offer", ~fields: line):
+      def candidate = inject_interface(Valid(Bits(line_bits)), ~valid: port.candidate.valid, ~bits: port.candidate.bits) |> trace_valid_event("dcache/prefetch.offer", ~fields: line):
         address: (line ++ Bits(offset_width)(0)).zext(width)
       def address = (candidate.bits ++ Bits(offset_width)(0)).zext(width)
       def probe_set = candidate.bits[0..set_width]
@@ -1172,8 +1172,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
         address: (line ++ Bits(offset_width)(0)).zext(width)
       if line_allowed
       | block:
-          reg inspected_address(Bits(width))
-          when probe_prediction: inspected_address <== address
+          // The predictor owns the address through disposition. Only the
+          // identity of the bank-return client has to cross this edge.
+          reg probing(~init: Bool(#false))
+          probing <== probe_prediction
+          def inspected_address = address
           def set = inspected_address[offset_width..(offset_width + set_width)]
           def tag = inspected_address[tag_start..physical_width]
           def probe_tags = scheduler.prefetch_result.bits.tags
@@ -1217,7 +1220,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           // Report the eligible tag return independently of this cycle's arbitration:
           // ordered IO consults drained before it can issue. Its offer can veto this
           // allocation and further probes without waiting for its own acceptance.
-          background_reservation <== scheduler.prefetch_result.valid & !inspected.valid & !cleaner.awaiting_result & background_capacity & !reserved_set(set) & feedback_free & !resident & victim_available & physical.ordinary_memory & physical.permitted & line_allowed(inspected_address)
+          def returned = probing & scheduler.prefetch_result.valid
+          def permitted = physical.ordinary_memory & physical.permitted & line_allowed(address)
+          background_reservation <== returned & background_capacity & !reserved_set(set) & feedback_free & !resident & victim_available & permitted
           candidate_valid <== background_reservation & allow_background & !maintenance_active & !management_waiting & !demand_set_busy & !snoop_set_busy & !store_race
           candidate_command <== L1DMissAllocation(width, ways):
             victim:
@@ -1243,11 +1248,18 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           def known_resident = tracked[probe_set] & (feedback_tags[probe_set].zext(physical_tag_width) === candidate.bits[set_width..line_bits]) & valid_lines[probe_set][marked_way[probe_set]]
           def skip_resident = known_resident & !acquiring_set & !invalidating_set
           // Don't probe the same speculative fill twice. Independent sets use the spare MSHRs.
-          def same_fill = prefetching_line(address) ||| (background_admit & (address === inspected_address))
+          def same_fill = any(for List (i in 0..mshr_count): misses.occupied[i] & misses.targets[i].install & (misses.targets[i].address === address))
           // Probe only if the registered tag result could allocate without spending the demand reserve.
           def after_grant = mux(misses.allocate.fire(), free_slots & (free_slots - Bits(mshr_count)(1)), free_slots)
           def probe_room = (after_grant & (after_grant - Bits(mshr_count)(1))).any() ||| (misses.complete.fire() & after_grant.any())
-          skip_probe <== same_fill ||| skip_resident ||| !probe_room
+          def already_handled = same_fill ||| skip_resident
+          def excluded = Bool(mshr_count < 2) ||| !line_allowed(address)
+          skip_probe <== probing ||| already_handled ||| excluded ||| !probe_room
+          // An unused resident prediction is the speculation limit for its
+          // set. A pending first-use report or in-flight owner is transient.
+          def set_limit = !feedback_free & !pending[set] & !reserved_set(set)
+          def dismissed = returned & (!permitted ||| resident ||| !victim_available ||| set_limit)
+          port.candidate.ready <== background_admit ||| already_handled ||| dismissed ||| excluded
 
           def reacquired = tracked[allocated_set] & used[allocated_set] & (feedback_tags[allocated_set].zext(physical_tag_width) === allocated_tag)
           def train_miss = miss_sample.valid & !reacquired
@@ -1283,7 +1295,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
             elsewhen (!train_miss & report.valid & (report.index === index)):
               pending[s] <== Bool(#false)
       | block:
-          skip_probe <== Bool(#false)
+          port.candidate.ready <== Bool(#true)
+          skip_probe <== Bool(#true)
           miss_sample |> port.train
   | block:
       prediction_probe <== Bool(#false)

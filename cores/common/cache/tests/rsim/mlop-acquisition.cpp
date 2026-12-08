@@ -35,26 +35,37 @@ int main() {
       CHECK(graph.field(ref, "address").unsigned_value() == candidate);
       ++offers;
     }
-    CHECK(offers >= 2); // Reoffered before demand could possibly have finished.
-    // Allow a probe but veto its allocation on the result edge.
-    quiesce_prefetch = 0;
-    until([&] {
-      for (const auto &[ref, node] : graph.nodes)
-        if (ref.site == ProbeSite && graph.field(ref, "address").unsigned_value() == candidate) return true;
-      return false;
-    });
-    quiesce_prefetch = 1;
-    for (unsigned i = 0; i < 4; ++i) {
-      eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
-    }
-    quiesce_prefetch = 0;
-    // The older demand has not received a single byte. Its distinct-set
-    // prefetch can both acquire and fill with the third slot left for demand.
-    const auto background = accept_request(candidate, 2); // ReadClean, granted UniqueClean.
-    for (unsigned i = 0; i < 4; ++i) refill_packet(background, i, 2, speculative[i]);
-    eval(); CHECK(!core_out.presponse.pvalid && !core_out.pdrained);
+    CHECK(offers >= 2);
     for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 2, data[i]);
     response({});
+    // Arrange for an unrelated demand to allocate on the candidate's tag
+    // return. Its training changes the live prediction base on that same edge.
+    constexpr unsigned competitor = 0x780c0;
+    request(competitor, load);
+    tick_model(); tick_model();
+    quiesce_prefetch = 0;
+    const auto older = accept_request(competitor, 2);
+    const auto background = accept_request(candidate, 2); // ReadClean, granted UniqueClean.
+    std::uint64_t training = 0, acquire = 0;
+    std::vector<std::uint64_t> probe, held;
+    for (const auto &[ref, node] : graph.nodes) {
+      if (ref.site != TrainSite && ref.site != ProbeSite && ref.site != AcquireSite && ref.site != OfferSite) continue;
+      auto address = graph.field(ref, "address").unsigned_value();
+      if (ref.site == TrainSite && address == competitor) training = node.cycle;
+      if (address != candidate) continue;
+      if (ref.site == OfferSite) held.push_back(node.cycle);
+      if (ref.site == ProbeSite) probe.push_back(node.cycle);
+      if (ref.site == AcquireSite) acquire = node.cycle;
+    }
+    CHECK(training && acquire > training);
+    CHECK(std::find(probe.begin(), probe.end(), training-1) != probe.end());
+    CHECK(std::find(probe.begin(), probe.end(), acquire-1) != probe.end());
+    for (auto cycle=training-1; cycle<=acquire; ++cycle)
+      CHECK(std::find(held.begin(), held.end(), cycle) != held.end());
+    for (unsigned i = 0; i < 4; ++i) refill_packet(background, i, 2, speculative[i]);
+    eval(); CHECK(!core_out.presponse.pvalid && !core_out.pdrained);
+    for (unsigned i = 0; i < 4; ++i) refill_packet(older, i, 2, data[i]);
+    response(data[0]);
     until([] { return core_out.pdrained; });
     hit(candidate + 16, store, speculative[1], 0xffff, true, false);
     for (unsigned i = 0; i < 5; ++i) tick_model();

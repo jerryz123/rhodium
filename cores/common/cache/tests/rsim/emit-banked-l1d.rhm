@@ -49,8 +49,13 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
     stream & !delay.any(): Line(0x1180 div 64)
     same_set_stream & !delay.any(): Line(0x12c0 div 64)
   def offer = inject_interface(Valid(Line), ~valid: Bool(#true), ~bits: offered_line)
-  def Array(candidate, observe, early) = offer |> fork_valid(3)
-  candidate |> port.candidate
+  def Array(observe, early) = offer |> fork_valid(2)
+  reg stalled(~init: Bool(#false))
+  reg held(Line)
+  port.candidate.valid <== Bool(#true)
+  port.candidate.bits <== mux(stalled, held, offered_line)
+  when (!stalled & !port.candidate.ready): held <== offered_line
+  stalled <== !port.candidate.ready
   observe |> filter_valid(_line => delay === Bits(6)(1)) |> trace_valid_event("test/candidate", ~fields: line):
     line: line
   early |> filter_valid(_line => delay === Bits(6)(4)) |> trace_valid_event("test/before_candidate", ~fields: line):
@@ -70,7 +75,8 @@ sync_circuit TracedBankedL1D():
     address.is_one_of(Bits(64)(0x11c0), Bits(64)(0x1180), Bits(64)(0x12c0), Bits(64)(0x1000010c0), Bits(64)(0x3000010c0))
   inst cache(BankedL1DCache(xlen, CacheConfig(4, 2), ~chi: config, ~context: Bits(8), ~beat_bytes: 16,
                             ~prefetcher: TestLinePredictor, ~prefetch_line_allowed: line_allowed))
-  cache.quiesce_prefetch <== Bool(#false)
+  input quiesce_prefetch: Bool
+  cache.quiesce_prefetch <== quiesce_prefetch
   output (cached_load_blocked, cached_store_blocked): Bool
   cached_load_blocked <== cache.cached_load_blocked
   cached_store_blocked <== cache.cached_store_blocked

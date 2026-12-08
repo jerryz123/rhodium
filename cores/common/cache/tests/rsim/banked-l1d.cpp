@@ -22,13 +22,12 @@ void check_candidate_priority(const Line &a) {
     CHECK(core_out.pdrained && !core_out.presponse.pvalid && !chi_out.prequests.pvalid);
   }
   const auto tags = samples(ProbeSite, "address");
-  CHECK(tags.size() == before+6);
-  CHECK(std::all_of(tags.begin()+before, tags.end(), [](auto address){ return address==addr; }));
+  CHECK(tags.size() == before); // The platform policy consumes this address before probing.
   CHECK(samples(ReadSite, "index").empty() && samples(TrainSite, "line").empty());
   // The platform denies this line to the predictor. Only the demand misses.
   request(addr, load); refill(addr, 2, a); response(a[0]);
   until([] { return core_out.pdrained; });
-  tick_model(); // A candidate is in flight when the fast demand arrives.
+  tick_model();
   const auto idle = samples(TagSite, "index").size();
   hit(addr+32, load, a[2]);
   CHECK(samples(TagSite, "index").size()==idle); // No service tag grant on either demand edge.
@@ -239,7 +238,7 @@ void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
   CHECK((samples(AcquireSite, "address") == std::vector<std::uint64_t>{first, next}));
 }
 
-void check_drop_candidate(const Line &a, bool full_set) {
+void check_prefetch_disposition(const Line &a, bool full_set) {
   constexpr unsigned trigger = 0x1c00, demand = 0x12c0;
   if (full_set) {
     for (auto addr : {0x10c0u, 0x12c0u}) {
@@ -251,6 +250,10 @@ void check_drop_candidate(const Line &a, bool full_set) {
   if (!full_set) {
     // Authorized same-set demand arrives on the candidate's tag-return edge.
     request(demand, load); refill(demand, 2, a); response(a[0]);
+    // Its transient set reservation delays the prefetch instead of dropping it.
+    refill(0x11c0, 2, a);
+    until([] { return core_out.pdrained; });
+    hit(demand, load, a[0]); hit(0x11c0, load, a[0]);
   }
   for (unsigned i = 0; i < 12; ++i) {
     eval(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid); tick_model();
@@ -265,6 +268,8 @@ void check_drop_candidate(const Line &a, bool full_set) {
 enum class VictimRace { None, Commit, Drain };
 
 void replace_dirty_sibling(unsigned demand, unsigned dirty, const Line &fill, const Line &victim);
+void grant_copyback(unsigned txn, unsigned dbid);
+void drain_copyback(unsigned dbid, const Line &line, bool valid, unsigned first);
 
 void check_clean_victim(const Line &a, const Line &b, VictimRace race) {
   constexpr unsigned dirty = 0x10c0, clean = 0x12c0, prediction = 0x11c0, trigger = 0x1c00;
@@ -284,11 +289,26 @@ void check_clean_victim(const Line &a, const Line &b, VictimRace race) {
     tick_model(); pipeline_in.pcommit = 0;
     const auto probes = samples(ProbeSite, "address");
     CHECK(std::find(probes.begin(), probes.end(), prediction) != probes.end());
+    // A rejected prediction leaves the metadata port available to the eager
+    // cleaner. It may clean the older sibling, never evict the racing store.
+    bool cleaned = false, replaced = false;
     for (unsigned i = 0; i < 12; ++i) {
-      eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
+      eval();
+      if (chi_out.prequests.pvalid && chi_out.prequests.pbits.popcode == 0x17) {
+        CHECK(!cleaned);
+        Line expected = a; expected[0] = b[0];
+        grant_copyback(accept_request(dirty, 0x17), 0x51);
+        drain_copyback(0x51, expected, true, 0);
+        cleaned = true;
+      } else if (chi_out.prequests.pvalid) {
+        CHECK(cleaned && !replaced);
+        refill(prediction, 2, a); replaced = true;
+      }
+      tick_model();
     }
     hit(clean, load, b[0]);
-    hit(dirty, load, b[0]);
+    if (replaced) hit(prediction, load, a[0]);
+    else hit(dirty, load, b[0]);
   } else {
     // PLRU prefers the dirty line. Select the *other* way with no copyback.
     txn = accept_request(prediction, 2);
@@ -1715,6 +1735,8 @@ static void check_nonallocating_loads(const Line& a, const Line& b) {
 
 int main() {
   rheg::graph().bind_manifest(rheg_generated::manifest());
+  // Foreground-only CHI scripts neither issue nor service background cleans.
+  quiesce_prefetch = 1;
   return run_wide_l1d([](const Line& a, const Line& b) {
     reset = 1; tick_model(); reset = 0;
     check_nonallocating_loads(a, b);
@@ -1735,6 +1757,7 @@ int main() {
     reset = 1; tick_model(); reset = 0;
     check_early_refill_retry(a, b);
     check_victim_tag_retry_and_snoop(a, b);
+    quiesce_prefetch = 0;
     check_high_resident_tag(b);
     reset = 1; tick_model(); reset = 0;
     check_candidate_priority(a);
@@ -1758,7 +1781,9 @@ int main() {
       reset = 1; tick_model(); reset = 0;
     }
     for (bool reverse : {true, false}) {
-      check_drop_candidate(a, reverse);
+      quiesce_prefetch = 0;
+      check_prefetch_disposition(a, reverse);
+      quiesce_prefetch = 1;
       reset = 1; tick_model(); reset = 0;
       check_replay_load_credits(a, b, reverse);
       reset = 1; tick_model(); reset = 0;

@@ -5,7 +5,7 @@
 import:
   lib("flow/main.rhdl") open
 
-/* Both channels carry physical line numbers. A suggestion has no acknowledgement. */
+/* Training is a pulse. Keep an offered line stable until the cache acquires or dismisses it. */
 interface L1DPrefetch(line_bits :: PosInt):
   role cache
   role predictor
@@ -13,6 +13,6 @@ interface L1DPrefetch(line_bits :: PosInt):
   cache -> predictor:
     train: Valid(Bits(line_bits))
   predictor -> cache:
-    candidate: Valid(Bits(line_bits))
+    candidate: Irrevocable(Bits(line_bits))
 
 export L1DPrefetch

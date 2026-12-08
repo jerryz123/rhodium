@@ -79,8 +79,8 @@ across the entire stalled run.
 
 `BankedL1DCache` takes an optional host factory, `~prefetcher`. Given the
 physical **line-number** width, it returns a circuit with `port` in the
-predictor role of `L1DPrefetch`. Both channels are Valid, without ready or
-completion. RV3Wide's superscalar memory attachment selects MLOP on every
+predictor role of `L1DPrefetch`. Training is Valid; the candidate is Irrevocable.
+RV3Wide's superscalar memory attachment selects MLOP on every
 profile and imposes no restriction beyond the cache's whole-line PMA check.
 Standalone cache users can leave the factory unset to omit predictor hardware.
 
@@ -109,7 +109,12 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
   predicate probes have no effect. Do not derive permission from a nearby
   training address or wire the predictor into the software hint port.
 
-The inspected address belongs only to the tag result. Once allocated,
+The predictor holds the address until the cache consumes it. A probe grant
+sets a one-cycle result marker, not a candidate acknowledgement. If demand
+wins allocation or capacity is temporarily unavailable, probe again without
+reserving a way. Consume on allocation, an existing fill or resident hit, or
+a policy rejection (including no clean victim or the unused-line limit).
+Neither a held suggestion nor a lost grant owns a demand drain resource. Once allocated,
 the MSHR owns its prefetch bit, address, way and snoop revocation until
 completion. Match demands and snoops against the live slots, not the latest
 probe. Suppress duplicate probes for the same in-flight line (including a
@@ -182,15 +187,19 @@ decision, bypass the newly selected winners to the offer for that sample;
 the following edge retains them. A following sample must not lose its vote
 or inherit scores from a completed epoch.
 
-The latest sample replaces the previous prediction base. Starting the
+The latest sample replaces the prediction base, not a stalled output. Starting the
 following cycle, rotate through the four winners for up to 64 cycles,
 without reissuing duplicate levels or suggesting already-observed lines
-or lines outside the region. A busy cache may miss every offer; the
-predictor has no acknowledgement, retry obligation, or residency state.
+or lines outside the region. Latch the first stalled address on the predictor
+side; keep learning and rotating independently. On transfer, resume from the
+current prediction window without queuing intervening suggestions.
 
 Run `cache-mlop` for cycle-by-cycle comparison with a regional timestamp
-oracle. Run `cache-mlop-acquisition` for a store miss triggering a background
-read fill while demand DAT is withheld. A subsequent committed store, but not
+oracle, including an epoch change while the offered line is stalled.
+`cache-mlop-acquisition` makes a demand take the MSHR allocator and train
+MLOP on a prediction's probe-return edge. The same address must remain
+offered through a fresh probe and acquire before demand DAT arrives.
+A subsequent committed store, but not
 a speculative store probe, trains first use. Its two cacheable regions differ
 only in PA bit 32: first use in the low region must not suppress the prediction
 at the same offset in the high region.
