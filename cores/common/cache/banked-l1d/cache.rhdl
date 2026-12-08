@@ -170,6 +170,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       row: address[row_offset_width..(offset_width + set_width)]
       with_data: with_data
       skip_tags: Bool(#false)
+      speculative: Bool(#false)
 
   def has_background = prefetcher != #false && line_allowed != #false
   inst stores(CacheStoreBuffer(store_address_width, way_width, ~beat_bytes: beat_bytes, ~query_width: snoop_width, ~check_replacement: has_background))
@@ -541,7 +542,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def ordinary_endpoint = service_requests.issue |> filter_valid(_id => !service_requests.issue_asleep & may_issue & !awaiting_background & !next_request.access.into(CacheOperation).is_cache_management()) |> map_valid(_id => next_request) |> offer_decoupled()
   wire bypass_offer: Bool
   def row_candidate = service_requests.row_candidate
-  def row_issue = row_candidate |> filter_valid(_id => bypass_offer & scheduler.demand.ready)
+  def row_issue = row_candidate |> filter_valid(_id => bypass_offer & scheduler.bypass.ready)
   def row_read = row_issue |> valid_pipe(1)
   row_read |> service_requests.bypass_return
   def certified_row_set = service_requests.returned_load.address.zext(width)[offset_width..tag_start]
@@ -655,8 +656,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Installation owns replacement state. A store also needs the data port
   // on the actual write/ACK cycle, not merely on its earlier tag lookup.
   wire install_line: Bool
+  wire publication_turn: Bool
   def retained_reply_room = mux(resolved_access.is_store(), store_acks.ingress.ready, service_responses.ingress.ready)
-  def can_resolve = retained_reply_room & !install_line
+  // Publication reserves resolution before its bank grant. Only a demand
+  // lookup may borrow that turn; WB store credit must not depend on EX.
+  def can_resolve = retained_reply_room & !publication_turn
   def needs_store_write = resolved_store & resolved_owned_mutation
   scheduler.store.valid <== resolved_hit_path.valid & can_resolve & needs_store_write
   def resolved_local = resolved_hit_path |> gate_flow(can_resolve & (!needs_store_write ||| scheduler.store.ready)) |> to_valid()
@@ -713,7 +717,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def background_done = completed.context.prefetch
   def publish_line = completed.context.install
   def completion_turn = !writing_install_set & !snoop_pending & !snoop_reading & !pending_mutation_valid & !writeback_complete
-  scheduler.publish.valid <== misses.complete.valid & completion_turn & publish_line
+  def publish_offer = misses.complete.valid & completion_turn & publish_line
+  publication_turn <== publish_offer
+  scheduler.publish.valid <== publish_offer
   def Array(refill_data_parent, waiter_completion, refill_ack_parent) = misses.complete |> gate_flow(completion_turn & (!publish_line ||| scheduler.publish.ready)) |> to_valid() |> fork_valid(3)
   def complete_refill = misses.complete.fire() & completed.context.ordered
   install_line <== misses.complete.fire() & publish_line
@@ -1474,6 +1480,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     way: install_way
     tag: completed.context.address[tag_start..(tag_start + tag_width)]
     state: mux(completed.context.ordered & refill_access.needs_unique(), CHICacheState.UniqueDirty, installed_state)
+    prefetch: background_done
   service_requests.installed_unique <== scheduler.publish.bits.state.into(CHICacheState).is_unique()
   service_requests.reserve_set.valid <== misses.allocate.fire()
   service_requests.reserve_set.bits <== misses.allocate.bits.target.address[offset_width..tag_start]
@@ -1487,10 +1494,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def probe_address = service_requests.bypass_load.address.zext(width)
   def probe_turn = !row_read.valid ||| row_reply
   bypass_offer <== !first_read & !fresh_offer & !pipeline_lookup.valid & row_candidate.valid & row_safe(probe_address) & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & past_store(probe_address))) & probe_turn & !(row_missed & (missed_id === row_candidate.bits)) & next_reply_free
-  scheduler.demand.valid <== fresh_offer ||| spec_offer ||| bypass_offer
-  def skip_row_tags = bypass_offer & service_requests.candidate_known
-  scheduler.demand.bits <== read_command(mux(bypass_offer, probe_address, demand_address), bypass_offer ||| demand_load).updated(~skip_tags: skip_row_tags)
-  row_known <== scheduler.demand.fire() & skip_row_tags
+  scheduler.demand.valid <== fresh_offer ||| spec_offer
+  scheduler.demand.bits <== read_command(demand_address, demand_load).updated(~speculative: spec_offer)
+  scheduler.bypass.valid <== bypass_offer
+  scheduler.bypass.bits <== read_command(probe_address, Bool(#true)).updated(~skip_tags: service_requests.candidate_known)
+  row_known <== scheduler.bypass.fire() & service_requests.candidate_known
   first_read <== fresh_offer & scheduler.demand.ready
   // A speculative load may pass ordinary ordered requests only in other
   // sets. Committed store bytes are checked again at physical resolution.

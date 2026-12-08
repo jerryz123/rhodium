@@ -19,6 +19,7 @@ bundle L1DRead(row_bits :: PosInt):
   row: Bits(row_bits)
   with_data: Bool
   skip_tags: Bool
+  speculative: Bool
 
 /* A synchronous return belongs only to the client whose lookup transferred. */
 bundle L1DReadResult(ways :: PosInt, tag_bits :: PosInt, row_bytes :: Pow2Int):
@@ -45,6 +46,7 @@ bundle L1DPublish(set_bits :: PosInt, way_bits :: PosInt, tag_bits :: PosInt):
   way: Bits(way_bits)
   tag: Bits(tag_bits)
   state: CHICacheState
+  prefetch: Bool
 
 /* Snoop permission changes do not rewrite the tag. */
 bundle L1DPermission(set_bits :: PosInt, way_bits :: PosInt):
@@ -66,6 +68,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   def Return = L1DReadResult(ways, tag_width, beat_bytes)
   def Write = CacheStoreBufferEntry(row_bits, way_bits, beat_bytes)
   interface demand(Decoupled(Read), ~role: consumer)
+  interface bypass(Decoupled(Read), ~role: consumer)
   interface issue(Decoupled(Read), ~role: consumer)
   interface spec_result(Valid(Return), ~role: producer)
   interface service_result(Valid(Return), ~role: producer)
@@ -96,7 +99,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   probe.ready <== Bool(#true)
   update.ready <== !(probe.valid & same_meta(probe.bits, update.bits.set))
-  publish.ready <== !update.valid & !(probe.valid & same_meta(probe.bits, publish.bits.set))
+  def publish_turn = !update.valid & !(probe.valid & same_meta(probe.bits, publish.bits.set))
 
   gather.ready <== Bool(#true)
   victim.ready <== !(gather.valid & same_row_bank(gather.bits, victim.bits))
@@ -110,6 +113,17 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   fun line_traffic(row :: Bits) :~ Bool:
     reader_busy(row) ||| (fill.fire() & same_row_bank(fill.bits.row_number, row))
 
+  /* Only the scalar speculative lookup would replay the pipeline on denial.
+     Give it one opportunity; an authorized request waits behind the install. */
+  reg install_owed(~init: Bool(#false))
+  def demand_tag = demand.valid & demand.bits.speculative & !demand.bits.skip_tags & same_meta(demand.bits.row[row_offset..row_bits], publish.bits.set)
+  def yield_install = publish.bits.prefetch & !install_owed & demand_tag & !(demand.bits.with_data & line_traffic(demand.bits.row))
+  publish.ready <== publish_turn & !yield_install
+  when (!publish.valid ||| publish.fire()):
+    install_owed <== Bool(#false)
+  elsewhen (publish_turn & yield_install):
+    install_owed <== Bool(#true)
+
   /* A dirty mark uses a separate write port and bypasses same-set reads,
      but not a full state replacement in its bank. */
   fun replacing(set :: Bits) :~ Bool:
@@ -117,7 +131,11 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   /* Reserve the masked data write together with any necessary dirty mark. */
   fun write_fits(command :: CacheStoreBufferEntry(row_bits, way_bits, beat_bytes)) :~ Bool:
-    !line_traffic(command.row_number) & !(command.mark_dirty & replacing(command.row_number[row_offset..row_bits]))
+    def set = command.row_number[row_offset..row_bits]
+    // Only a lookup may borrow the publication turn. Store-drain credit,
+    // which feeds scalar WB, must not depend on this cycle's lookup offer.
+    def mark_conflict = (update.fire() & same_meta(update.bits.set, set)) ||| (publish.valid & publish_turn & same_meta(publish.bits.set, set))
+    !line_traffic(command.row_number) & !(command.mark_dirty & mark_conflict)
 
   mutation.ready <== write_fits(mutation.bits)
   store.ready <== !mutation.fire() & write_fits(store.bits)
@@ -138,12 +156,18 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   issue.ready <== lookup_fits(issue.bits)
   def servicing = issue.fire()
   def service = issue.bits
-  def meta_collision = !service.skip_tags & !demand.bits.skip_tags & same_meta(service.row[row_offset..row_bits], demand.bits.row[row_offset..row_bits])
-  def row_collision = service.with_data & demand.bits.with_data & same_row_bank(service.row, demand.bits.row)
-  demand.ready <== lookup_fits(demand.bits) & !(servicing & (meta_collision ||| row_collision))
+  // A queued bypass uses the spare demand port but cannot defer publication:
+  // its eligibility already depends on responses retiring on this edge.
+  def reader = mux(demand.valid, demand.bits, bypass.bits)
+  def meta_collision = !service.skip_tags & !reader.skip_tags & same_meta(service.row[row_offset..row_bits], reader.row[row_offset..row_bits])
+  def row_collision = service.with_data & reader.with_data & same_row_bank(service.row, reader.row)
+  def read_ready = lookup_fits(reader) & !(servicing & (meta_collision ||| row_collision))
+  demand.ready <== read_ready
+  bypass.ready <== !demand.valid & read_ready
+  def read_grant = demand.fire() ||| bypass.fire()
   // Observe grants, not offers. A denied compound lookup uses no tag bank.
   def prefetch_set = prefetch.bits.set
-  def foreground_tag = (servicing & !service.skip_tags & same_meta(service.row[row_offset..row_bits], prefetch_set)) ||| (demand.fire() & !demand.bits.skip_tags & same_meta(demand.bits.row[row_offset..row_bits], prefetch_set))
+  def foreground_tag = (servicing & !service.skip_tags & same_meta(service.row[row_offset..row_bits], prefetch_set)) ||| (read_grant & !reader.skip_tags & same_meta(reader.row[row_offset..row_bits], prefetch_set))
   def coherence_tag = (probe.fire() & same_meta(probe.bits, prefetch_set)) ||| (publish.fire() & same_meta(publish.bits.set, prefetch_set))
   def state_conflict = prefetch.bits.with_state & update.fire() & same_meta(update.bits.set, prefetch_set)
   prefetch.ready <== !(foreground_tag ||| coherence_tag ||| state_conflict)
@@ -182,7 +206,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   reg service_proof_only(~init: Bool(#false))
   service_proof_only <== servicing & service.skip_tags & !service.with_data
   lookup(servicing, service, service_proof_only, banks.tags, banks.states, banks.data, service_result, "dcache/arrays.tags", "dcache/arrays.data")
-  lookup(demand.fire(), demand.bits, Bool(#false), banks.demand_tags, banks.demand_states, banks.demand_data, spec_result, "dcache/demand.tags", "dcache/demand.data")
+  lookup(read_grant, reader, Bool(#false), banks.demand_tags, banks.demand_states, banks.demand_data, spec_result, "dcache/demand.tags", "dcache/demand.data")
   banks.prefetch_tags.request.valid <== prefetch.fire()
   banks.prefetch_tags.request.bits <== tag_read.updated(~address: prefetch_set)
   banks.prefetch_states.request.valid <== prefetch.fire() & prefetch.bits.with_state

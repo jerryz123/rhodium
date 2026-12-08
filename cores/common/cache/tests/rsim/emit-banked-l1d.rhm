@@ -118,7 +118,7 @@ fun site_header(manifest):
   String.join(constants, "")
 def target = traced_target(site_header, EventInstrumentationConfig(~partial: #true))
 def rv32 = elaborate(BankedL1DCache(XLen.X32, CacheConfig(2, 1), ~chi: config, ~context: Bits(8), ~beat_bytes: 8))
-def resources = elaborate(L1DResourceScheduler(XLen.X64, CacheConfig(4, 2), 24, 16))
+def resources = elaborate(L1DResourceScheduler(XLen.X64, CacheConfig(8, 2), 24, 16))
 def state_arrays = elaborate(BankedL1DArrays(XLen.X64, CacheConfig(16, 4), 24, 16))
 export:
   resources

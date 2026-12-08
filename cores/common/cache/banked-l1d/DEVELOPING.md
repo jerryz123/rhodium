@@ -40,6 +40,15 @@ service port; speculative demand can use disjoint banks alongside it. A
 masked store write takes its dirty-mark resource on the same edge. Run
 `cache-banked-l1d-scheduler` for grants, collisions and returned bytes.
 
+A background fill yields its first eligible tag-publication opportunity to
+a speculative scalar pipeline lookup in the same metadata bank, unless refill or victim/snoop
+row traffic already excludes that lookup. One owed-turn bit prevents repeated
+deferral under sustained demand. Snoop/update priority and demand-fill
+publication are unchanged. Fresh authorized accesses, including vector rows,
+do not defer publication. Queued bypass reads share the physical demand
+port but do not defer publication: their eligibility depends on retiring
+responses, which can themselves depend on a tag install.
+
 [The controller](cache.rhdl) gives a fresh ordinary demand one attempt
 without allocating a window entry. The lookup register owns its descriptor
 until the load enqueues a reply, the owned store enters resolution, or the

@@ -103,5 +103,51 @@ int main() {
     drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 0;
     eval(); CHECK(drain_out.pready && prefetch_out.pready);
     tick_model(); eval(); CHECK(prefetch_result_out.pvalid && !(prefetch_result_out.pbits.pclean & 1));
+    prefetch_in.pvalid = drain_in.pvalid = 0;
+    lookup(demand_in, 0);
+    publish_in.pvalid = 1; publish_in.pbits.pprefetch = 1;
+    // Authorized lookup waits for publication, then reads the installed tag.
+    publish_in.pbits.ptag = 0x678;
+    demand_in.pbits.pspeculative = 0;
+    eval(); CHECK(!demand_out.pready && publish_out.pready); tick_model();
+    publish_in.pvalid = 0; eval(); CHECK(demand_out.pready && !spec_result_out.pvalid);
+    tick_model(); eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0x678);
+    // Only the speculative scalar offer can read the old tag on a collision.
+    publish_in.pvalid = 1; publish_in.pbits.ptag = 0x789;
+    demand_in.pbits.pspeculative = 1;
+    eval(); CHECK(demand_out.pready && !publish_out.pready);
+    tick_model(); eval();
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0x678);
+    // Demand never drops valid. The held fill gets the next eligible edge.
+    CHECK(!demand_out.pready && publish_out.pready); tick_model();
+    publish_in.pvalid = 0;
+    eval(); CHECK(demand_out.pready && !spec_result_out.pvalid); tick_model(); eval();
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0x789);
+    // No deferral for a disjoint bank, a demand fill, or a demand already
+    // denied its row by a refill.
+    publish_in.pvalid = 1; publish_in.pbits.pset = 1;
+    eval(); CHECK(publish_out.pready && demand_out.pready); tick_model();
+    publish_in.pbits.pset = 0; publish_in.pbits.pprefetch = 0;
+    eval(); CHECK(publish_out.pready && !demand_out.pready); tick_model();
+    publish_in.pbits.pprefetch = 1; fill(0, 0x321);
+    eval(); CHECK(fill_out.pready && publish_out.pready && !demand_out.pready);
+    tick_model(); fill_in.pvalid = 0;
+    // A deferred tag write does not offer its dirty-state port to a store.
+    drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 1;
+    eval(); CHECK(demand_out.pready && !publish_out.pready && !drain_out.pready);
+    tick_model(); probe_in.pvalid = 1; probe_in.pbits = 0;
+    eval(); CHECK(probe_out.pready && !publish_out.pready && !demand_out.pready);
+    tick_model(); probe_in.pvalid = 0;
+    eval(); CHECK(publish_out.pready && !demand_out.pready && !drain_out.pready);
+    tick_model(); drain_in.pvalid = 0;
+    // Set 4 shares set 0's tag bank but is not the same line or set.
+    publish_in.pbits.pset = 4; publish_in.pbits.ptag = 0xabc;
+    eval(); CHECK(demand_out.pready && !publish_out.pready);
+    tick_model(); eval(); CHECK(publish_out.pready && !demand_out.pready);
+    tick_model(); publish_in.pvalid = 0; lookup(demand_in, 16);
+    tick_model(); eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0xabc);
+    // A queued bypass alone doesn't borrow the install turn.
+    demand_in.pvalid = 0; lookup(bypass_in, 0); publish_in.pvalid = 1;
+    eval(); CHECK(publish_out.pready && !bypass_out.pready);
   });
 }
