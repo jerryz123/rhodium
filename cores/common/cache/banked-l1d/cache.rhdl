@@ -42,6 +42,7 @@ bundle L1DLookup(xlen :: XLen, Context :: DataType, beat_bytes :: Pow2Int, addre
    prefetch has no window entry and uses the key for its address instead. */
 bundle L1DReadTag(address_width :: PosInt):
   key: Bits(address_width)
+  discovery: Bool
   prefetch: Bool
   prefetch_write: Bool
 
@@ -466,26 +467,28 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   wire retire_head: Bool
   wire classified: Bool
   def parked = service_requests.classified_count
-  /* A parked ordinary demand may retry outside reserved sets. Replay rechecks
-     read permission for a load or exclusive ownership for a store. */
+  /* A lookup can inspect a disjoint set or an unpinned sibling. Recheck the
+     actual hit way and permissions before returning data or committing a write. */
   fun replayable_demand(request :: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, retained_width)) :~ Bool:
     def address = request.address.zext(width)
     def other_line_load = (request.access === CacheOperation.Load) & (address.align_down(CacheLineBytes) =/= clean_target.address)
-    request.access.is_load_or_store() & (request.locality === RiscvMemoryLocality.Default) & can_probe(address[offset_width..(offset_width + set_width)], other_line_load)
+    def set = address[offset_width..tag_start]
+    request.access.is_load_or_store() & (request.locality === RiscvMemoryLocality.Default) & (can_probe(set, other_line_load) ||| (prefetching_set(set) & !prefetching_line(address.align_down(CacheLineBytes))))
 
   def head_load = service_requests.egress.bits.access === CacheOperation.Load
   def leader_released = !miss_active ||| (miss_replied & head_load)
-  def replay_head = miss_busy & leader_released & parked.any() & !service_requests.head_waiting & replayable_demand(service_requests.egress.bits)
-  // An unclassified ordinary store may probe only at the FIFO head and
-  // outside every reserved set. This grants a lookup, not write permission.
-  def head_store_probe = demand_busy & !miss_active & !parked.any() & service_requests.egress.valid & !service_requests.head_waiting & (service_requests.egress.bits.access === CacheOperation.Store) & replayable_demand(service_requests.egress.bits)
-  // A classified head can wait on a set reserved by background work alone.
-  // Use that idle turn for acquisition; only replay may write or ACK a store.
-  def behind_miss = demand_busy & !miss_prefetch & miss_install & retained_request.access.is_load_or_store()
-  def blocked_prefix = miss_busy & !miss_active & parked.any()
-  def classifying = !replay_head & (behind_miss ||| blocked_prefix ||| head_store_probe)
+  // Completion gets first choice; only a blocked head lends the service port
+  // to the discovery cursor. Neither cursor interprets the other's bank result.
+  def head_request = service_requests.egress.bits
+  def ordinary_head = head_request.access.into(CacheOperation).is_load_or_store() & (head_request.locality === RiscvMemoryLocality.Default)
+  def serial_owner = maintenance_active ||| pending_mutation_valid ||| ((miss_active ||| resolution_slot.egress.valid) & (!retained_request.access.is_load_or_store() ||| (retained_request.locality =/= RiscvMemoryLocality.Default)))
+  def head_reply_room = mux(head_load, next_reply_free, store_acks.ingress.ready)
+  def head_available = !service_requests.head_waiting & mux(ordinary_head, leader_released & replayable_demand(head_request) & head_reply_room, !miss_active & !demand_busy)
+  def select_discovery = service_requests.egress.valid & !head_available & ordinary_head & !serial_owner
+  def discovery_result = read_tag.egress.bits.discovery
   def demand_in_lookup = read_tag.egress.valid & !read_tag.egress.bits.prefetch
-  service_requests.classifying <== classifying
+  service_requests.select_discovery <== select_discovery
+  service_requests.lookup_discovery <== discovery_result
   // Prefetch keys are addresses, not indices into the demand window.
   service_requests.lookup_id <== mux(demand_in_lookup, read_tag.egress.bits.key[0..index_width(DemandEntries)], Bits(index_width(DemandEntries))(0))
   service_requests.lookup_in_flight <== demand_in_lookup
@@ -536,8 +539,10 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def Array(head, management_endpoint) = service_requests.egress |> demux_flow(2, request => request.access.into(CacheOperation).is_cache_management().as_bits())
   head.ready <== retire_head
   def next_request = service_requests.issue_request
-  // Pipeline the next head only if it too belongs to the replayable prefix.
-  def may_issue = !replay_head ||| ((issue_index < parked) & !service_requests.issue_waiting & replayable_demand(next_request))
+  def next_ordinary = next_request.access.into(CacheOperation).is_load_or_store() & (next_request.locality === RiscvMemoryLocality.Default)
+  def next_order_clear = !miss_active ||| (miss_replied & (next_request.access === CacheOperation.Load))
+  def may_complete = !service_requests.issue_waiting & (!issue_index.any() ||| retire_head) & mux(next_ordinary, replayable_demand(next_request) & next_order_clear, !demand_busy & !miss_active)
+  def may_issue = !serial_owner & mux(select_discovery, next_ordinary & !reservation_valid, may_complete)
   def awaiting_background = prefetching_line(next_request.address.zext(width).align_down(CacheLineBytes))
   def ordinary_endpoint = service_requests.issue |> filter_valid(_id => !service_requests.issue_asleep & may_issue & !awaiting_background & !next_request.access.into(CacheOperation).is_cache_management()) |> map_valid(_id => next_request) |> offer_decoupled()
   wire bypass_offer: Bool
@@ -865,18 +870,15 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def backing_engines_ready = !demand_busy
   def arrays_available = retained_array_work_idle & !resolved_needs_refill & !local_mutation
   def resolve_room = resolution_slot.ingress.ready & arrays_available & !snoop_pending
-  def normal_head_turn = backing_engines_ready ||| replay_head
-  def head_read_turn = resolve_room & (normal_head_turn ||| (head_store_probe & !issue_index.any()))
+  def head_read_turn = !select_discovery & resolve_room
   def metadata_pending = misses.metadata_pending.any()
-  def classify_safe = classifying & !snoop_pending & !snoop_reading & !snoop_lookup_start & !writeback_complete & !reservation_valid
-  def classify_turn = classify_safe & !metadata_pending
-  // Only a read-only classification of the unclassified FIFO head may overlap
-  // another set's pending metadata. A following cursor never inherits its grant.
-  def head_set = head.bits.address[offset_width..tag_start]
-  def head_pending = for List (i in 0..mshr_count):
-    misses.metadata_pending[i] & (misses.targets[i].address[offset_width..tag_start] === head_set)
-  def classify_head_load = classify_safe & head.valid & head_load & !parked.any() & !vec(head_pending).any()
-  def classify_issue = classify_turn ||| (classify_head_load & !issue_index.any())
+  /* A changing tag invalidates a discovery snapshot in its own set. Other
+     sets still arbitrate for the actual bank and allocator, not a global turn. */
+  fun discovery_safe(set :: Bits(set_width)) :~ Bool:
+    def changing = for List (i in 0..mshr_count):
+      misses.metadata_pending[i] & (misses.targets[i].address[offset_width..tag_start] === set)
+    !snoop_pending & !snoop_reading & !snoop_lookup_start & !reservation_valid & !vec(changing).any() & !(writeback_complete & (copyback_set === set))
+  def classify_turn = discovery_result & discovery_safe(lookup_set)
   def standard = !read_tag.egress.bits.prefetch & lookup_request.access.into(CacheOperation).is_load_or_store() & (lookup_request.locality === RiscvMemoryLocality.Default)
   /* An installing owner covers another read, or a store if acquiring unique permission. */
   fun covers_line(address :: Bits, store :: Bool) :~ Bool:
@@ -888,7 +890,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // A matching MSHR is already the tag proof. Attach the FIFO waiter without
   // reading tags; it still sleeps until publication and rechecks at replay.
   def next_access = next_request.access.into(CacheOperation)
-  def join_miss = classify_turn & !current_read & ordinary_endpoint.valid & next_access.is_load_or_store() & (
+  def next_set = next_request.address[offset_width..tag_start]
+  def discovery_turn = select_discovery & discovery_safe(next_set)
+  def join_miss = discovery_turn & !demand_in_lookup & ordinary_endpoint.valid & next_access.is_load_or_store() & (
     next_request.locality === RiscvMemoryLocality.Default
   ) & covers_line(next_request.address, next_access.is_store())
   def independent = !reserved_set(lookup_set)
@@ -896,8 +900,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def other_way_load = plain_load & lookup_hit_way.valid & lookup_state.is_valid() & (lookup_hit_way.index =/= clean_target.way)
   def load_set_accessible = independent ||| (cleaning_set(lookup_set) & other_way_load)
   def can_park = covered ||| (load_set_accessible & lookup_hit_way.valid & (!lookup_request.access.is_store() ||| lookup_state.is_unique()))
-  def head_hit = classify_head_load & service_requests.lookup_current & plain_load & load_set_accessible & lookup_hit_way.valid & !covered
-  def classify = (classify_turn ||| head_hit) & standard & lookup_metadata_valid
+  def classify = classify_turn & standard & lookup_metadata_valid
   def lookup_plain_store = !read_tag.egress.bits.prefetch & lookup_request.access.is_store()
   // A classifying store can invalidate an old data read or change a victim's
   // dirty status. Only another proved owned store is independent of both.
@@ -919,15 +922,13 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     prefetch: lookup.prefetch
     access(~format: "enum"): lookup.request.access
 
-  // With an empty prefix, lookup_current names the FIFO head. Recheck its
-  // set and ownership on return. A miss or upgrade stays with classification.
-  def owned_head_store = head_store_probe & service_requests.lookup_current & lookup_plain_store & lookup_hit_way.valid & lookup_state.is_unique()
-  def Array(primary, held) = lookup_observed |> demux_flow(2, _lookup => (classifying & !owned_head_store).as_bits())
+  def Array(primary, held) = lookup_observed |> demux_flow(2, _lookup => discovery_result.as_bits())
   def Array(attached, new_miss) = held |> gate_flow(classify) |> demux_flow(2, _lookup => (!can_park).as_bits())
   attached.ready <== Bool(#true)
   def no_mshr = misses.occupied.as_bits().all()
   service_requests.no_mshr <== no_mshr
-  service_requests.defer_miss <== new_miss.valid & independent & !lookup_hit_way.valid & no_mshr
+  def permitted_hit = lookup_hit_way.valid & mux(lookup_plain_store, lookup_state.is_unique(), lookup_state.is_valid())
+  service_requests.defer_miss <== lookup.valid & independent & !permitted_hit & no_mshr & !covered & standard
   def younger_state = scheduler.service_result.bits.states[lookup_allocation_way].into(CHICacheState)
   def younger_dirty = lookup_valids[lookup_allocation_way] & younger_state.is_dirty()
   def next_miss = new_miss |> gate_flow(independent & !lookup_hit_way.valid) |> map_flow(_lookup => L1DMissAllocation(width, ways)):
@@ -944,20 +945,25 @@ sync_circuit BankedL1DCache(xlen :: XLen,
         prefetch: Bool(#false)
         install: Bool(#true)
   classified <== held.fire() ||| join_miss
+  service_requests.discovered_way.valid <== attached.fire() & !covered & lookup_hit_way.valid
+  service_requests.discovered_way.bits <== lookup_hit_way.index
   def wait_on_line = join_miss ||| covered ||| !can_park
   service_requests.wait_for_acquisition <== wait_on_line
-  def permitted_hit = lookup_hit_way.valid & mux(lookup_plain_store, lookup_state.is_unique(), lookup_state.is_valid())
   // An ordinary hit claims next-cycle capacity; a miss books no reply.
   // Stores retain their existing write/ACK admission at the ordered head.
-  def store_slot_claimed = (replay_head ||| owned_head_store) & resolved_store & store_acks.count.any()
-  def store_wait = (parked.any() ||| owned_head_store) & lookup_plain_store & (!store_acks.ingress.ready ||| store_slot_claimed)
+  def store_slot_claimed = resolved_store & store_acks.count.any()
+  def store_wait = lookup_plain_store & (!store_acks.ingress.ready ||| store_slot_claimed)
   def load_wait = plain_load & permitted_hit & !next_reply_free
-  def replay_hit = replay_head & permitted_hit
-  def resolve_available = resolve_room & (normal_head_turn ||| owned_head_store)
   // An ordinary ordered hit already has its bytes and permission. Return
   // them here instead of occupying the slow transaction's context register.
   def background_set_lookup = prefetching_set(lookup_set)
-  def direct_load = plain_load & permitted_hit & lookup_read_usable & !resolved_valid & !snoop_pending & !maintenance_active & !pending_mutation_valid & (load_set_accessible ||| background_set_lookup) & (!miss_active ||| miss_replied)
+  def background_way_conflicts = for List (i in 0..mshr_count):
+    prefetch_slots[i] & (misses.targets[i].address[offset_width..tag_start] === lookup_set) & (misses.targets[i].way === lookup_hit_way.index)
+  def background_hit = background_set_lookup & permitted_hit & !vec(background_way_conflicts).any()
+  def resolve_available = resolve_room & (independent ||| background_hit)
+  service_requests.defer_set <== primary.valid & standard & background_set_lookup & !background_hit
+  service_requests.defer_upgrade <== held.valid & classify & lookup_plain_store & lookup_hit_way.valid & !lookup_state.is_unique() & independent & !covered
+  def direct_load = plain_load & permitted_hit & lookup_read_usable & !resolved_valid & !snoop_pending & !maintenance_active & !pending_mutation_valid & (load_set_accessible ||| background_hit) & (!miss_active ||| miss_replied)
   def Array(transaction, load_hit) = primary |> demux_flow(2, _request => direct_load.as_bits())
   def returning = load_hit |> gate_flow(service_responses.ingress.ready) |> to_valid() |> trace_valid_event("dcache/replay.hit", ~fields: req):
     address: req.request.address.zext(width)
@@ -965,7 +971,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   replay_reply <== returning.valid
   def replay_result = (
     transaction
-      |> gate_flow(!(cleaning & (lookup_set === clean_set)) & !miss_active & resolve_available & lookup_read_usable & !load_wait & !store_wait & (!demand_busy ||| replay_hit ||| owned_head_store) & (!background_set_lookup ||| (lookup_plain_store & permitted_hit)))
+      |> gate_flow(!miss_active & resolve_available & lookup_read_usable & !load_wait & !store_wait & (!demand_busy ||| (standard & (permitted_hit ||| !no_mshr))))
       |> map_flow(lookup => L1DResolved(way_width)):
         prefetch: lookup.prefetch
         prefetch_write: lookup.prefetch_write
@@ -1113,7 +1119,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Do not look past a result that failed to advance the window this edge.
   // The tag pulse expires regardless, leaving the same cursor to retry.
   def can_issue_next = !current_read ||| consumed
-  def issue_turn = !join_miss & can_issue_next & !capture_first & !management_waiting & (head_read_turn ||| classify_issue) & older_stores_clear & !store_candidate.egress.valid
+  def inspectable = discovery_turn & !reserved_set(next_set)
+  def issue_turn = !join_miss & can_issue_next & !capture_first & !management_waiting & (head_read_turn ||| inspectable) & older_stores_clear & !store_candidate.egress.valid
   def demand_lookup = ordinary_requests |> map_flow(request => L1DLookup(xlen, Context, beat_bytes, retained_width)):
     request: request
     prefetch: Bool(#false)
@@ -1134,8 +1141,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   def candidate_lookup = Array(demand_lookup, hint_lookup) |> arbiter() |> gate_flow(issue_turn)
   def issue_access :: CacheOperation = candidate_lookup.bits.request.access
-  def fits_reply = classifying ||| (issue_access =/= CacheOperation.Load) ||| next_reply_free
-  def service_read = read_command(candidate_lookup.bits.request.address.zext(width), !classifying & !issue_access.is_store())
+  def fits_reply = select_discovery ||| mux(issue_access === CacheOperation.Store, store_acks.ingress.ready, (issue_access =/= CacheOperation.Load) ||| next_reply_free)
+  def service_read = read_command(candidate_lookup.bits.request.address.zext(width), !select_discovery & !issue_access.is_store())
   def service_offer = candidate_lookup.valid & fits_reply
   def probe_line = cache_chi_snoop_address(p, snoop_width, chi.snoops.bits.address).align_down(CacheLineBytes)
   def probes_background = (probe_line === probe_line[0..width].zext(snoop_width)) & prefetching_line(probe_line[0..width])
@@ -1329,6 +1336,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   (candidate_lookup |> gate_flow(scheduler.issue.ready & fits_reply) |> map_flow(command => L1DReadTag(retained_width)):
      key: mux(command.prefetch, command.request.address, service_requests.issue.bits.zext(retained_width))
+     discovery: select_discovery
      prefetch: command.prefetch
      prefetch_write: command.prefetch_write
   ) |> to_valid() |> read_tag.ingress
@@ -1373,7 +1381,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Classifying a resident ordinary load cannot replace the line or change its
   // permissions. Its row need not match the row returning on the demand port.
   def same_line_read = plain_load & (lookup_request.locality === RiscvMemoryLocality.Default) & lookup_metadata_valid & lookup_hit_way.valid & lookup_state.is_valid() & (lookup_address[offset_width..physical_width] === row_address[offset_width..physical_width])
-  def classify_conflict = read_tag.egress.valid & classifying & (lookup_set === row_set) & !same_line_read
+  def classify_conflict = read_tag.egress.valid & discovery_result & (lookup_set === row_set) & !same_line_read
   def certified_conflict = row_known & ((resolved_valid & (retained_set === row_set)) ||| classify_conflict)
   def row_current = row_read.valid & row_clear & !certified_conflict
   def row_hit = (row_current ||| (fresh_load & row_clear)) & row_way.valid & !(cleaning_set(row_set) & (row_way.index === clean_target.way)) & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data

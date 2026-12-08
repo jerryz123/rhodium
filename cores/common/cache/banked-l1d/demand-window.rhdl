@@ -46,11 +46,11 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   interface discover(Decoupled(Descriptor), ~role: producer)
   interface issue(Valid(DemandIndex), ~role: producer)
   interface row_candidate(Valid(DemandIndex), ~role: producer)
-  input (classifying, classified, lookup_in_flight): Bool
+  input (select_discovery, lookup_discovery, classified, lookup_in_flight): Bool
   input lookup_id: DemandIndex
   output lookup_request: Request
   output lookup_current: Bool
-  input (no_mshr, defer_miss): Bool
+  input (no_mshr, defer_miss, defer_set, defer_upgrade): Bool
   output issue_asleep: Bool
   output issue_request: Request
   input probe_set: Bits(set_width)
@@ -65,6 +65,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   interface installed_line(Valid(Bits(address_width - offset_width)), ~role: consumer)
   input installed_way: Bits(way_width)
   input installed_unique: Bool
+  interface discovered_way(Valid(Bits(way_width)), ~role: consumer)
   interface reserve_set(Valid(Bits(set_width)), ~role: consumer)
   interface revoke_set(Valid(Bits(set_width)), ~role: consumer)
   input clear_hints: Bool
@@ -139,10 +140,12 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
     when (enqueue & (rank === survivors)): order[i] <== free_slot
     elsewhen (dequeue & shifted): order[i] <== two
     elsewhen (dequeue ||| shifted): order[i] <== one
-  def first_rank = mux(classifying, prefix, Count(0))
-  def current = (first_rank < occupancy) & (lookup_id === order[first_rank])
+  // A returning command retains its own intent even if a different cursor wins today.
+  def return_rank = mux(lookup_discovery, prefix, Count(0))
+  def first_rank = mux(select_discovery, prefix, Count(0))
+  def current = (return_rank < occupancy) & (lookup_id === order[return_rank])
   lookup_current <== current
-  def cursor = mux(classifying, prefix, Count(0)) + (lookup_in_flight & current).as_bits().zext(Count.width)
+  def cursor = first_rank + (lookup_in_flight & current & (first_rank === return_rank)).as_bits().zext(Count.width)
   classified_count <== prefix
   issue_offset <== cursor
   assert(prefix <= occupancy, "l1d_classified_prefix_within_window")
@@ -164,7 +167,24 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
     sleeper <== lookup_id
   elsewhen (!no_mshr ||| releases[sleeper]):
     sleeping <== Bool(#false)
-  issue_asleep <== sleeping & no_mshr & (sleeper === issue_slot)
+  // A shared hit is conclusive for discovery, but not permission to write.
+  // Only the discovery frontier can be stopped here; completion can still
+  // acquire unique permission when this descriptor reaches the ordered head.
+  reg upgrade_blocked(~init: Bool(#false))
+  reg upgrade_id(DemandIndex)
+  reg upgrade_set(Bits(set_width))
+  /* A changed set invalidates the shared-tag observation; acquiring a different
+     set or finishing an unrelated descriptor does not justify another read. */
+  fun changed_set(set :: Bits(set_width)) :~ Bool:
+    clear_hints ||| (revoke_set.valid & (revoke_set.bits === set)) ||| (reserve_set.valid & (reserve_set.bits === set)) ||| (wake.valid & (wake.bits === set))
+  when defer_upgrade:
+    def set = entries[lookup_id].address[offset_width..(offset_width + set_width)]
+    upgrade_blocked <== !releases[lookup_id] & !changed_set(set)
+    upgrade_id <== lookup_id
+    upgrade_set <== set
+  elsewhen (releases[upgrade_id] ||| changed_set(upgrade_set)):
+    upgrade_blocked <== Bool(#false)
+  issue_asleep <== (sleeping & no_mshr & (sleeper === issue_slot)) ||| (select_discovery & upgrade_blocked & (upgrade_id === issue_slot))
   head_waiting <== waiting[head]
   issue_waiting <== waiting[issue_slot]
   def first :: DemandDescriptor(address_width, Context) = entries[head]
@@ -280,7 +300,12 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
       ways[i] <== installed_way
     elsewhen (installed_line.valid & (installed_line.bits.zext(math.max(set_width, address_width - offset_width))[0..set_width] === set)):
       known[i] <== Bool(#false)
+    elsewhen (discovered_way.valid & (lookup_id === DemandIndex(i))):
+      known[i] <== Bool(#true)
+      ways[i] <== discovered_way.bits
     when (releases[i]): waiting[i] <== Bool(#false)
+    elsewhen (defer_set & (lookup_id === DemandIndex(i))):
+      waiting[i] <== !woke
     elsewhen (classified & (next_class === DemandIndex(i))):
       waiting[i] <== wait_for_acquisition & !woke
     elsewhen woke:

@@ -299,30 +299,23 @@ neither resource. Both use registered capacity. Check the full physical byte add
 before admitting a demand. Window ports and descriptors carry only the width
 required by cacheable data regions; zero-extend for wider tag comparisons.
 
-The window owns the classified-prefix count and indexes the next unclassified
-entry in FIFO order for the same tag lookup used by the head. The prefix stays in the
-request window until retirement. An ordinary request attaches to a covering
-MSHR without a tag read, observes a sufficient hit, or allocates an MSHR.
-A conflicting set, incompatible upgrade, or nonordinary request cannot be
-skipped by the prefix. A replayable
-head takes the service lookup first. If the already-classified head is waiting on a
-reserved set, the classifier can use that turn even when only background work is
-active.
+The service port chooses between **completion** and **discovery**. Prefer
+the ordered head when its predecessor, set and reply capacity permit it.
+A load requests the data bank with its lookup; a store needs permission,
+then a masked write and an ACK. An unrelated busy MSHR does not turn a
+completion lookup into a tag-only probe. Check the returned slot ID against
+the cursor named by the issued command, not the cursor selected this cycle.
+The next head may launch alongside retirement of its predecessor.
 
-A pending MSHR CompAck or completion protects its target set. An
-unclassified ordinary load at the FIFO head may still classify a resident
-hit in a different set. Check the head identity and pending sets again on
-the lookup return; issuing the read grants neither a reply nor a miss slot.
-Miss allocation, waiter attachment, and younger classification keep their
-global metadata interlock. The banked fixture withholds CompAck to test
-both cases with a resident row forced through head replay.
-
-An ordinary store at the unclassified FIFO head can issue a tag-only lookup
-while disjoint demand slots are busy. Only the current head's owned hit can
-skip classification and enter ordered resolution; a miss or missing write
-permission follows the classifier. Recheck the reservation on return, including
-the cleaner's whole set. This exception does not authorize younger stores to
-write, or remove the write-bank and ACK-capacity checks.
+When the head is blocked, the discovery cursor can attach an ordinary
+request to a covering MSHR, allocate a distinct miss, or remember a hit way
+without returning data. The discovered prefix remains in the window until
+retirement. Discovery cannot pass a nonordinary operation or a store
+awaiting an ownership upgrade. A shared-way observation waits for ordered
+service or a change to that set rather than polling tags. Snoop, reservation
+and slot-reuse invalidation apply to discovered ways as to installed ways.
+The integrated fixture holds CompAck and counts physical tag grants for
+resident heads inside and outside the reserved set.
 
 Independently of that prefix, enqueue nominates an ordinary demand if no
 older unfinished entry is in its set or is an ordering barrier. The oldest
@@ -339,9 +332,10 @@ acknowledgement. The eager-writeback fixture pins the head's set and tests
 acquisition before its release, both with and without an intervening LR.
 
 Each dirty miss can start its writeback before the other is granted. A
-set wakeup releases waiting descriptors but grants no permission. Only full
-publication certifies a way for live ordinary requests to that physical line;
-stores require unique permission. Clear that proof on a new reservation or
+set wakeup releases waiting descriptors but grants no permission. Full
+publication certifies the installed way for matching ordinary requests; a
+discovery hit certifies the observed way for that descriptor alone. Stores
+require unique permission in both cases. Clear that proof on a new reservation or
 snoop state change in its set, maintenance, or slot release. A certified
 load requests only its data bank. A certified store skips the tag read but
 still needs the ordered masked-write, dirty-mark and ACK grants. A certified

@@ -18,7 +18,7 @@ int main() {
     // before, at, and beyond the original classification frontier.
     for (unsigned prefix : {0u, 1u, 2u, 3u}) {
       push(1, true); push(2, false); push(3, true); push(4, false);
-      classifying = 1;
+      select_discovery = lookup_discovery = 1;
       for (unsigned i = 0; i < prefix; ++i) {
         classified = 1; tick_model();
       }
@@ -41,5 +41,24 @@ int main() {
       }
       egress_in.pready = 0; eval(); CHECK(!count && !classified_count);
     }
+    push(1, false); push(2, false);
+    classified = 1; tick_model(); classified = 0;
+    select_discovery = 1; lookup_discovery = 1; eval();
+    lookup_id = issue_out.pbits; // The discovery return names the second descriptor.
+    select_discovery = 0; lookup_in_flight = 1; eval();
+    CHECK(lookup_current && issue_request.pcontext == 1 && lookup_request.pcontext == 2);
+    lookup_id = issue_out.pbits; lookup_discovery = 0; select_discovery = 1; eval();
+    CHECK(lookup_current && issue_request.pcontext == 2 && lookup_request.pcontext == 1);
+    lookup_in_flight = 0; lookup_discovery = 1; eval();
+    lookup_id = issue_out.pbits; discovered_way_in.pvalid = 1;
+    discovered_way_in.pbits = 1; classified = 1; tick_model();
+    discovered_way_in.pvalid = classified = 0;
+    egress_in.pready = 1; tick_model(); egress_in.pready = 0;
+    select_discovery = lookup_discovery = 0; eval();
+    CHECK(issue_request.pcontext == 2 && issue_known && lookup_known && lookup_way == 1);
+    revoke_set_in.pvalid = 1; revoke_set_in.pbits = 1; tick_model();
+    CHECK(issue_known);
+    revoke_set_in.pbits = 2; tick_model(); eval();
+    CHECK(!issue_known && !lookup_known);
   });
 }

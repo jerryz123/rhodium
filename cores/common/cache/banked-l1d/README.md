@@ -41,6 +41,9 @@ offered address and do not promise a hit or override the request handshake.
 RV3Wide's eight miss slots share that window. A distinct miss that finds
 all slots occupied waits in the window, not
 in the SRAM lookup path. It rechecks the tags once a slot becomes available.
+An eligible head load requests its data even while an unrelated miss is
+outstanding. A blocked head can lend the service port to a younger request
+for tag-only miss discovery; that probe does not retire the younger request.
 Stores, store-conditionals and AMOs also reserve one of sixteen write-operand
 slots. Loads need no operand slot, so a full write pool alone does not block
 a load. Neither limit changes the one-request-per-cycle demand port.

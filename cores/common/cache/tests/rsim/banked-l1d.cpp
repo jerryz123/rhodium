@@ -984,6 +984,11 @@ void check_head_load_during_compack(const Line &a, const Line &b, bool same_set)
   response(b[0], 1);
 
   // Deny the first-lookup lane so the resident row has to use the FIFO head.
+  const auto tag_count = [] {
+    const auto grants = samples(TagSite, "index");
+    return std::count(grants.begin(), grants.end(), (base / 64) % 4);
+  };
+  const auto tags_before = tag_count();
   pipeline_lookup_in.pbits = {};
   pipeline_lookup_in.pbits.paddress = base + 128;
   pipeline_lookup_in.pbits.paccess = load;
@@ -1000,6 +1005,7 @@ void check_head_load_during_compack(const Line &a, const Line &b, bool same_set)
   const auto after = samples(LookupSite, "address");
   CHECK((std::count(after.begin(), after.end(), base+16) >
          std::count(before.begin(), before.end(), base+16)) == !same_set);
+  CHECK(tag_count() - tags_before == (same_set ? 0 : 1));
   if (!same_set) response(a[1], 2);
   chi_in.prequester_uresponses.pready = 1; tick_model();
   if (same_set) response(a[1], 2);
@@ -1099,9 +1105,14 @@ void check_shared_upgrade_barrier(const Line &a, const Line &b) {
   // The clean acquisition for B does not cover B's store. Even after
   // B installs SharedClean, issue cannot pass the blocked upgrade.
   for (unsigned i = 0; i < 4; ++i) refill_packet(tb, i, 1, b[i]);
+  const auto before_upgrade_wait = samples(TagSite, "index");
   for (unsigned i = 0; i < 16; ++i) {
     eval(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid); tick_model();
   }
+  const auto after_upgrade_wait = samples(TagSite, "index");
+  const auto set = (addr_b / 64) % 4;
+  CHECK(std::count(after_upgrade_wait.begin(), after_upgrade_wait.end(), set) -
+        std::count(before_upgrade_wait.begin(), before_upgrade_wait.end(), set) <= 1);
   for (unsigned i = 0; i < 4; ++i) refill_packet(ta, i, 1, a[i]);
   response(a[0]); response(b[0], 1);
   refill(addr_b, 7, b);
