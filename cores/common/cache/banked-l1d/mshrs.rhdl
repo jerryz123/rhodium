@@ -19,6 +19,7 @@ bundle L1DMissTarget(width :: PosInt, ways :: PosInt):
   address: Bits(width)
   way: Bits(index_width(ways))
   ordered: Bool
+  prefetch: Bool
   install: Bool
 
 /* Describes a physical line and its coherence state at allocation or snoop update. */
@@ -59,6 +60,7 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, retained_wi
   trace_instance("mshr", Bits(12)(i), ~under: "dcache")
   input node_id: Bits(p.node_id_width)
   input allow_early_acquire: Bool
+  input revoke_prefetch: Bool
   input snoop_pending: Bool
   interface snoop_update(Valid(L1DLineState(width)), ~role: consumer)
   interface protected_line(Valid(Bits(width)), ~role: producer)
@@ -80,6 +82,7 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, retained_wi
 
   reg pending(~init: Bool(#false))
   reg replacement(Target)
+  reg prefetch_revoked(~init: Bool(#false))
   reg deferred_opcode(CHIReqOpcode)
   reg victim_state(CHICacheState)
   wire early_ready: Bool
@@ -167,6 +170,7 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, retained_wi
   accepted <== command.fire()
   when accepted:
     replacement <== command.bits.target
+  when (accepted ||| revoke_prefetch): prefetch_revoked <== revoke_prefetch
   when (victim.fire()):
     pending <== !retaining
     deferred_opcode <== victim.bits.opcode
@@ -184,7 +188,7 @@ sync_circuit L1DMissSlot(i :: Nat, count :: PosInt, width :: PosInt, retained_wi
   (
     engine.completion |> map_flow(r => CacheLineRefillResult(Target, width)):
       line_address: replacement.address
-      context: replacement
+      context: replacement.updated(~install: replacement.install & !(prefetch_revoked ||| revoke_prefetch))
       state: r.state
       pass_dirty: r.pass_dirty
   ) |> completion
@@ -314,6 +318,8 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
     slot.node_id <== node_id
     slot.allow_early_acquire <== staged ||| (offer_buffer & free[i])
     slot.snoop_pending <== snoop_pending
+    // A matching accepted snoop can revoke a speculative fill even on publication.
+    slot.revoke_prefetch <== probe.valid & !slot.free & slot.target.prefetch & (probe.bits === slot.target.address)
     snoop_updates[i] |> slot.snoop_update
     protected_victims[i] <== slot.protected_line.valid & (slot.protected_line.bits === probe_address)
     commands[i] |> slot.command

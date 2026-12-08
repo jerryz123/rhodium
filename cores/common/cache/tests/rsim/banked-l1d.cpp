@@ -132,14 +132,14 @@ void check_high_resident_tag(const Line &line) {
 
 void check_last_slot_reserved(const Line &data) {
   // A miss trains the scripted predictor. Hold DAT past its one-shot offer:
-  // probing is legal, but spending the only remaining MSHR is not.
+  // the one remaining MSHR is for demand, so don't spend a tag read either.
   request(0x1c00, load);
   const auto demand = accept_request(0x1c00, 2);
   for (unsigned i = 0; i < 40; ++i) {
     eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
   }
   const auto probes = samples(ProbeSite, "address");
-  CHECK(std::find(probes.begin(), probes.end(), 0x11c0) != probes.end());
+  CHECK(std::find(probes.begin(), probes.end(), 0x11c0) == probes.end());
   for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, data[i]);
   response(data[0]);
 }
@@ -158,8 +158,8 @@ void check_prefetch_probe_filters(const Line &a, const Line &b) {
   request(trigger, load); refill(trigger, 2, a); response(a[0]);
   const auto first_txn = accept_request(first, 2);
   refill_packet(first_txn, 0, 1, a[0]);
-  // Withhold the rest of DAT. B is offered throughout; a snoop differing only
-  // above the resident tag must finish without discarding A or admitting B.
+  // With only two slots, B must wait for A to preserve demand headroom.
+  // A snoop differing only above the resident tag must not discard A.
   invalidate_clean(first | (UINT64_C(1) << 33), 0x73);
   CHECK(cycles(ProbeSite, "address", next).empty()); // Includes first's allocation edge.
   for (unsigned i = 1; i < 4; ++i) refill_packet(first_txn, i, 1, a[i]);

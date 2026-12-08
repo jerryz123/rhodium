@@ -21,10 +21,17 @@ def regions = for List (base in [0, 0x100000000]):
   RiscvHartCHIRegion(RiscvPhysicalMemoryRegion(AddressSet(base, 0x7ffff), test_cache_memory_attributes), test_cache_home)
 def config = RiscvHartCHIConfig(test_cache_flit, 64, regions)
 def integrated = elaborate(BankedL1DCache(XLen.X64, CacheConfig(4, 2), ~chi: config, ~mshr_count: 3, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: MLOPPrefetcher, ~prefetch_line_allowed: allow_test_line))
+sync_circuit FourLines(line_bits :: PosInt):
+  interface port(L1DPrefetch(line_bits), ~role: predictor)
+  reg phase(~init: Bits(5)(0))
+  phase <== phase + Bits(5)(1)
+  port.candidate.valid <== Bool(#true)
+  port.candidate.bits <== Bits(line_bits)(0x1000 div 64) + phase[3..5].zext(line_bits)
+def concurrent = elaborate(BankedL1DCache(XLen.X64, CacheConfig(4, 2), ~chi: config, ~mshr_count: 4, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: FourLines, ~prefetch_line_allowed: fun (_): Bool(#true)))
 fun binding(manifest):
   def offers = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.offer")
   def probes = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.probe")
   def acquisitions = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.acquire")
   "constexpr unsigned OfferSite = " ++ to_string(offers) ++ ";\nconstexpr unsigned ProbeSite = " ++ to_string(probes) ++ ";\nconstexpr unsigned AcquireSite = " ++ to_string(acquisitions) ++ ";\n"
 def target = traced_target(binding, EventInstrumentationConfig(~partial: #true))
-export standalone integrated target
+export standalone integrated concurrent target

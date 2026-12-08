@@ -109,12 +109,12 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
   predicate probes have no effect. Do not derive permission from a nearby
   training address or wire the predictor into the software hint port.
 
-Before requesting the banks, compute whether the background slot will be
-occupied when tags return: a grant this cycle closes the slot; an accepted
-background completion reopens it for a different-bank probe this cycle.
-This gate holds the inspected physical address stable from admission through
-release. Use that register for the active miss; on a simultaneous probe and
-release, completion and snoop matching still see the outgoing address.
+The inspected address belongs only to the tag result. Once allocated,
+the MSHR owns its prefetch bit, address, way and snoop revocation until
+completion. Match demands and snoops against the live slots, not the latest
+probe. Suppress duplicate probes for the same in-flight line (including a
+same-edge allocation); a distinct line can probe independently. Account for
+current MSHR grants and completions when checking the demand reserve before a probe.
 Reuse the first-use tracker even after first use: a matching physical tag
 and valid marked way prove residency unless the set is still filling or its
 metadata can change on this edge (allocation, publication, copyback release,
@@ -135,8 +135,8 @@ store resolving, awaiting commit, or in the committed FIFO vetoes eviction of
 its line. Only a granted allocation invalidates the victim, before any refill
 row can change. Touch PLRU on installation for both background and demand fills;
 issuing a prediction alone does not change recency.
-An unordered `ReadClean` may overlap distinct-set demand misses; at most
-one background acquisition is live. Track at most one unused prediction per set;
+An unordered `ReadClean` may overlap distinct-set demand or prefetch misses.
+Keep at most one unused prediction per set;
 do not overwrite that line's feedback if a miss wins the train port. The
 acquisition never takes a demand descriptor or reply
 credit. A matching demand remains in the ordered window until the slot
@@ -148,6 +148,8 @@ engine still drains DAT and acknowledges normally, and waiters retry.
 and same-line waiters. Its scripted acquisition case withholds every prefetch
 DAT while a same-set resident load and a distinct-set demand miss retire.
 It then checks ordered same-line waiters with and without an intervening snoop.
+`cache-concurrent-prefetch` holds three speculative fills, uses the reserved
+fourth slot for demand, snoops one partial fill and completes the three in reverse order.
 The first-use regression admits two loads before their prefetch, holds the
 reply sink stalled, and checks that one sample unlocks the next same-set
 prefetch for both ordered hits and hits bypassing an older store.

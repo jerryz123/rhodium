@@ -58,6 +58,7 @@ sync_circuit L1DEagerWriteback(cache :: CacheConfig, width :: PosInt, tag_width 
         address: line
         way: way
         ordered: Bool(#false)
+        prefetch: Bool(#false)
         install: Bool(#false)
     victim:
       L1DLineState(width):

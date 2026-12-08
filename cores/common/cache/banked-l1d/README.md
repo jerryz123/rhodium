@@ -68,8 +68,10 @@ RV3Wide always uses the address-only [MLOP predictor](mlop.rhdl). It learns
 signed line offsets from ordinary load and store misses and from the first
 load or store to a hardware-prefetched line. Both streams predict read fills;
 a store still needs ownership before it can modify the line.
-For a readable, idempotent, data-cacheable physical line, the L1D can issue one background
-`ReadClean`. It prefers an invalid way; in a full set it may silently evict a
+For readable, idempotent, data-cacheable physical lines, the L1D can issue
+background `ReadClean` requests to different sets concurrently. Each uses an
+ordinary miss slot and leaves at least one free for demand. Prefetch prefers
+an invalid way; in a full set it may silently evict a
 clean, unreserved victim selected by tree PLRU. An all-dirty set is left alone.
 Installing a prefetch marks its way recently used, just like a demand fill. While its data is outstanding, a hit in
 another way can return and a miss to another set can retire. A different
@@ -77,13 +79,12 @@ miss to the reserved set may still wait. Same-line loads share the fill;
 a snoop before installation can force them to reacquire the line.
 
 MLOP can repeat a suggestion without reading the banks again. The L1D skips
-a probe if the background slot will still be busy when tags return, or if
-it already tracks that line in a valid way and the set is not changing.
-A new probe can launch on the previous fill's completion cycle. A granted
-probe uses tags alone when the set has a vacancy; a full set needs both tag
+a probe if that line is already being prefetched, if no slot beyond the demand
+reserve will be available, or if it tracks the line in a valid way and the set
+is not changing. A granted probe uses tags alone when the set has a vacancy;
+a full set needs both tag
 and state banks. Demand wins conflicts on
-either resource. A background acquisition always leaves at least one miss
-slot available for demand and never initiates a dirty writeback. In a trace,
+either resource. A background acquisition never initiates a dirty writeback. In a trace,
 `dcache/prefetch.offer` counts cycles presenting a candidate,
 `dcache/prefetch.probe` counts accepted tag lookups, and
 `dcache/prefetch.acquire` counts actual background miss-slot allocations;
