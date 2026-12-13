@@ -75,7 +75,8 @@ fixed 39-bit RV64 or 32-bit RV32 PCs. The MMU rejects nonrepresentable instructi
 addresses after translation and before physical fetch, including guest-Bare;
 existing translation faults take priority. The scanner checks `CompactPc.fits`
 before capturing successful PCs. RV64's tagged outcome shares prediction storage
-with fault flags and one positive sequential-boundary bit, including H configurations. Every
+with fault flags, the positive sequential-boundary bit, and, when H is enabled,
+the complete guest-fault provenance. Do not allocate a separate GPA per slot. Every
 entry reconstructs its own fault address under Decode backpressure. Consumers
 request address, fault flags, or prediction separately, without an expanded clone.
 

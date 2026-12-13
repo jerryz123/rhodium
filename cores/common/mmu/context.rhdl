@@ -19,9 +19,11 @@ bundle GuestMemoryReq(T :: DataType):
   memory: T
   translation: RiscvGuestMemoryAccess
 
-/* Carries live committed CSR controls without capturing an instruction or defining invalidation.
-   Guest state is zero when H is disabled; callers own pointer-mask capture and prefetch cancellation. */
+/* Carries live committed translation controls and a same-context-edge hint kill.
+   Demand invalidation is separate. Guest state is zero when H is disabled. */
 bundle RiscvTranslationState(xlen :: XLen):
+  // A registered commit event, aligned with the first cycle of the new context.
+  prefetch_kill: Bool
   privilege: PrivilegeMode
   mstatus: Bits(xlen.width)
   satp: Bits(xlen.width)

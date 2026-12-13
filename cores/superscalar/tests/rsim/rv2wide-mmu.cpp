@@ -270,6 +270,7 @@ void hint(std::uint64_t va, int operation, bool accepted, std::uint64_t pa = 0,
   falling();
   if (cancel_stage == 2)
     invalidate = 1;
+  prefetch_kill = cancel_stage == 3 || cancel_stage == 4; // Registered CSR status write.
   if (cancel_stage == 3)
     mstatus = mstatus ^ (UINT64_C(1) << 18);
   if (cancel_stage == 4)
@@ -282,6 +283,7 @@ void hint(std::uint64_t va, int operation, bool accepted, std::uint64_t pa = 0,
           physical_prefetch_out.pbits.poperation == ((operation)&low_mask(2)));
   tick_model();
   falling();
+  prefetch_kill = 0;
   invalidate = 0;
   for (unsigned repeat_index = 0; repeat_index < (5); ++repeat_index) {
     tick_model();
@@ -433,6 +435,10 @@ int main() {
       invalidate = flush;
       eval();
     }, [] { tick_model(); });
+    check_prefetch_flush_burst(high_ram, true, [](bool kill) {
+      prefetch_kill = kill;
+      eval();
+    }, [] { tick_model(); });
     // This map needs more bits than Sv39x4. Preserve bit 43 in Bare and
     // reject an otherwise identical unmapped address before it can alias.
     constexpr auto wide_line = (UINT64_C(1) << 43) + 0x1080;
@@ -448,7 +454,7 @@ int main() {
     hint(UINT64_C(0x83), 2, 0, 0, 1);
     hint(UINT64_C(0x83), 2, 0, 0, 2);
     hint(UINT64_C(0x83), 2, 0, 0, 3);
-    // Superscalar retains whole-state cancellation even for unrelated MIE.
+    // A committed status write may conservatively cancel a hint even for MIE.
     hint(UINT64_C(0x83), 2, 0, 0, 4);
     privilege = 1;
     mstatus = 0;

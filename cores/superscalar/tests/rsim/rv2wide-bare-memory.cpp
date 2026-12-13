@@ -111,17 +111,19 @@ int main() {
       CHECK(physical_prefetch_out.pvalid == (addr == 0x10025));
     }
 
-    // Identity also keeps whole-state cancellation on the outgoing hint edge.
+    // Identity also consumes the committed context pulse on the outgoing hint edge.
     prefetch_in = {1, {0x10025, 2}};
     tick_model();
     prefetch_in.pvalid = 0;
     eval();
     CHECK(physical_prefetch_out.pvalid);
     mstatus ^= UINT64_C(1) << 3;
+    prefetch_kill = 1;
     eval();
     CHECK(!physical_prefetch_out.pvalid);
     tick_model();
 
+    prefetch_kill = 0;
     privilege = 3;
     check_speculative_atomics(0x15008, 0); // Atomic RAM defers to committed service.
     check_speculative_atomics(0x2000, 5);  // Device PMA raises AccessFault.

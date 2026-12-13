@@ -96,7 +96,9 @@ requests would allow two operations to need the same arithmetic unit at once.
 The divide/sqrt bank admits one request across all enabled precisions. Capture
 its opaque tag and format on the request transfer and select terminal data and
 flags with that saved format until completion transfers. A stalled offer for a
-different format must not replace either field. Do not copy HardFloat's held
+different format must not replace either field. The bank overlays each format's
+HardFloat divisor, remainder, and significand in one register. The issue format
+owns the launch edge; the saved format owns every subsequent update. Do not copy HardFloat's held
 result or add a cycle to its first completion pulse.
 
 `FpExecutionRequest.left` shares integer-source and first-FP-source storage.

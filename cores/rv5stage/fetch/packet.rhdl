@@ -28,25 +28,27 @@ bundle RV5StageFetchRepair(xlen :: XLen):
   entry: Bits(xlen.width)
 
 /* Marks a positive sequential boundary crossing alongside the response's fault flags. */
-bundle RV5StageQueueFault():
+bundle RV5StageQueueFault(hypervisor :: Boolean):
+  if hypervisor:
+    guest: RiscvGuestException()
   boundary: Bool
   page_fault: Bool
   access_fault: Bool
 
 /* Faults never predict, so the prediction and fault details share queue storage. */
-tagged_union RV5StageQueueOutcome(xlen :: XLen):
+tagged_union RV5StageQueueOutcome(xlen :: XLen, hypervisor :: Boolean):
   Success(RV5StagePacketPrediction(xlen))
-  Fault(RV5StageQueueFault())
+  Fault(RV5StageQueueFault(hypervisor))
 
 /* Canonical scanner, queue, and Decode packet. A fault's boundary bit selects
    zero extension instead of sign extension; RV32 needs no boundary encoding. */
 bundle RV5StageFetchPacket(xlen :: XLen, hypervisor :: Boolean):
-  if hypervisor:
+  if hypervisor && xlen == XLen.X32:
     guest: RiscvGuestException()
 
   if xlen == XLen.X64:
     pc: CompactPc(xlen)
-    outcome: RV5StageQueueOutcome(xlen)
+    outcome: RV5StageQueueOutcome(xlen, hypervisor)
 
   if xlen == XLen.X32:
     pc: Bits(xlen.width)
@@ -63,7 +65,7 @@ bundle RV5StageFetchPacket(xlen :: XLen, hypervisor :: Boolean):
     if xlen == XLen.X64
     | block:
         def low :: CompactPc(xlen) = packet.pc
-        def Outcome = RV5StageQueueOutcome(xlen)
+        def Outcome = RV5StageQueueOutcome(xlen, hypervisor)
         def details = packet.outcome.view(Outcome.Fault).payload
         low.fetch_address(packet.outcome.is(Outcome.Fault) & details.boundary)
     | packet.pc
@@ -71,25 +73,34 @@ bundle RV5StageFetchPacket(xlen :: XLen, hypervisor :: Boolean):
   /* Tests packet failure without decoding its cause or the overlapping prediction payload. */
   method faulted(packet) :: Bool:
     if xlen == XLen.X64
-    | packet.outcome.is(RV5StageQueueOutcome(xlen).Fault)
+    | packet.outcome.is(RV5StageQueueOutcome(xlen, hypervisor).Fault)
     | packet.page_fault ||| packet.access_fault
 
   /* Qualifies the page-fault payload by the mutually exclusive outcome tag. */
   method page_faulted(packet) :: Bool:
     if xlen == XLen.X64
-    | packet.outcome.is(RV5StageQueueOutcome(xlen).Fault) & packet.outcome.view(RV5StageQueueOutcome(xlen).Fault).payload.page_fault
+    | packet.outcome.is(RV5StageQueueOutcome(xlen, hypervisor).Fault) & packet.outcome.view(RV5StageQueueOutcome(xlen, hypervisor).Fault).payload.page_fault
     | packet.page_fault
 
   /* Qualifies the access-fault payload by the mutually exclusive outcome tag. */
   method access_faulted(packet) :: Bool:
     if xlen == XLen.X64
-    | packet.outcome.is(RV5StageQueueOutcome(xlen).Fault) & packet.outcome.view(RV5StageQueueOutcome(xlen).Fault).payload.access_fault
+    | packet.outcome.is(RV5StageQueueOutcome(xlen, hypervisor).Fault) & packet.outcome.view(RV5StageQueueOutcome(xlen, hypervisor).Fault).payload.access_fault
     | packet.access_fault
+
+  /* Guest provenance belongs only to a fault, never to the overlapping predictor payload. */
+  method guest_exception(packet) :: RiscvGuestException():
+    cond
+    | hypervisor == #false: literal(RiscvGuestException(), 0)
+    | xlen == XLen.X32: packet.guest
+    | ~else:
+        def fault = packet.outcome.view(RV5StageQueueOutcome(xlen, hypervisor).Fault)
+        mux(packet.faulted(), fault.payload.guest, literal(RiscvGuestException(), 0))
 
   /* Reads the packet hint, with no prediction on a faulting packet. */
   method prediction_value(packet) :: RV5StagePacketPrediction(xlen):
     if xlen == XLen.X64
-    | mux(packet.outcome.is(RV5StageQueueOutcome(xlen).Fault), literal(RV5StagePacketPrediction(xlen), 0), packet.outcome.view(RV5StageQueueOutcome(xlen).Success).payload)
+    | mux(packet.outcome.is(RV5StageQueueOutcome(xlen, hypervisor).Fault), literal(RV5StagePacketPrediction(xlen), 0), packet.outcome.view(RV5StageQueueOutcome(xlen, hypervisor).Success).payload)
     | packet.prediction
 
 namespace RV5StageFetchPacket:
@@ -97,25 +108,15 @@ namespace RV5StageFetchPacket:
   export fun create(xlen :: XLen, hypervisor :: Boolean, address :: Bits(xlen.width), word :: Bits(32), mask :: Bits(2), page_fault :: Bool, access_fault :: Bool, prediction :: RV5StagePacketPrediction(xlen), guest :: RiscvGuestException()) :~ RV5StageFetchPacket(xlen, hypervisor):
     if xlen == XLen.X64
     | block:
-        def Outcome = RV5StageQueueOutcome(xlen)
-        def details = RV5StageQueueFault():
-          boundary: !CompactPc.fits(xlen, address)
-          page_fault: page_fault
-          access_fault: access_fault
-
-        def outcome = mux(page_fault ||| access_fault, Outcome.Fault(details), Outcome.Success(prediction))
-        if hypervisor
-        | RV5StageFetchPacket(xlen, hypervisor):
-            pc: CompactPc.capture(xlen, address)
-            outcome: outcome
-            word: word
-            mask: mask
-            guest: guest
-        | RV5StageFetchPacket(xlen, hypervisor):
-            pc: CompactPc.capture(xlen, address)
-            outcome: outcome
-            word: word
-            mask: mask
+        def Outcome = RV5StageQueueOutcome(xlen, hypervisor)
+        def empty :: RV5StageQueueFault(hypervisor) = literal(RV5StageQueueFault(hypervisor), 0)
+        def common :: RV5StageQueueFault(hypervisor) = empty.updated(~boundary: !CompactPc.fits(xlen, address), ~page_fault: page_fault, ~access_fault: access_fault)
+        def details = if hypervisor | common.updated(~guest: guest) | common
+        RV5StageFetchPacket(xlen, hypervisor):
+          pc: CompactPc.capture(xlen, address)
+          outcome: mux(page_fault ||| access_fault, Outcome.Fault(details), Outcome.Success(prediction))
+          word: word
+          mask: mask
     | if hypervisor
       | RV5StageFetchPacket(xlen, hypervisor):
           guest: guest

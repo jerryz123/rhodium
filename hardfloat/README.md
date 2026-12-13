@@ -161,6 +161,13 @@ flowchart TD
 | `DivSqrtRecF64` | F64 only | operation-specific ready and completion pulses | Multi-cycle A/B/C/E pipeline; integrated three-cycle 54x54+105 multiplier; can overlap work | Higher-throughput standalone binary64 |
 | `DivSqrtRecF64MulAddZ31` | F64 only | Same arithmetic protocol plus multiplier usage/latch/operand/result ports | Same staged recurrence; external multiplier defines the integration timing | A compatible multiplier pipeline is already shared |
 
+By default `DivSqrtRecFN` owns its recurrence registers. With
+`~external_work: #true`, its `DivSqrtWorkspace(format)` port reads the current
+divisor, remainder, and significand and offers their replacement on `write`.
+An owner may overlay these words across mutually exclusive formats. Keep the
+selected workspace unchanged until the last result has been consumed; the
+numeric format, latency, and rounding rules do not change.
+
 “Combinational” means the circuit contains no clocked state; register placement
 and cycle latency belong to its caller. The generic divide/square-root unit
 accepts a request only when `input_ready` is asserted. Normal division starts a

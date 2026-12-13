@@ -146,9 +146,7 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   /* Registered hints never contend with demand translation or allocate a walk.
      A context change discards both staged forms, including the outgoing edge. */
 
-  reg prefetch_previous_state(RiscvTranslationState(XLen.X64), ~init: literal(RiscvTranslationState(XLen.X64), 0))
-  prefetch_previous_state <== state
-  def prefetch_flush = invalidate ||| (prefetch_previous_state.as_bits() =/= state.as_bits())
+  def prefetch_flush = invalidate ||| state.prefetch_kill
   inst virtual_prefetch_pipe(VirtualPrefetchPipe(64, mapped_width, ~hypervisor: hypervisor))
   inst physical_prefetch_pipe(PhysicalPrefetchPipe(64, config.physical_map.cacheable_address_width))
   virtual_prefetch_pipe.flush <== prefetch_flush

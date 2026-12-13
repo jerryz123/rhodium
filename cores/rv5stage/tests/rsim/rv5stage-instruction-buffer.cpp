@@ -189,7 +189,7 @@ void check_guest_provenance(Packets &offered, const Fetched &fetched) {
       const bool implicit = scenario == 1 || scenario == 3;
       const bool access_wins = scenario == 4;
       const std::uint64_t pc = second ? 0x7fe : 0x502;
-      const std::uint64_t gpa = implicit ? 0xabcdf8 : 0x1200;
+      const std::uint64_t gpa = (UINT64_C(1) << 63) | (implicit ? 0xabcdf8 : 0x1200);
       if (second) {
         offer(pc, 0x03130001, 2);
         edge_step();

@@ -26,12 +26,29 @@ namespace ~extend DivSqrtOptions:
     Default
     TwoBitsPerCycle
 
+/* Three live recurrence words; each format retains its own numeric interpretation. */
+bundle DivSqrtWork(sig_width :: PosInt):
+  divisor: Bits(sig_width)
+  remainder: Bits(sig_width + 2)
+  significand: Bits(sig_width + 2)
+
+/* An exclusively owned register bank. No update is issued on a terminal stall. */
+interface DivSqrtWorkspace(format :: FloatFormat):
+  role engine
+  role storage
+  provider engine
+  storage -> engine:
+    current: DivSqrtWork(format.significand_width)
+  engine -> storage:
+    write: Bool
+    value: DivSqrtWork(format.significand_width)
+
 /* Runs one active restoring division or square-root recurrence over raw
    operands, computing a/b or sqrt(a). Accepts only ready/valid requests,
    retains rounding mode, and emits nonbackpressured completion pulses; special
    values take a shorter path and the optional second trial reduces busy cycles. */
 sync_circuit DivSqrtRawFN(format :: FloatFormat,
-                          options :: DivSqrtOptions = DivSqrtOptions.Default):
+                          options :: DivSqrtOptions = DivSqrtOptions.Default, ~external_work: external_work :: Boolean = #false):
   input input_valid: Bool
   output input_ready: Bool
   input square_root: Bool
@@ -62,11 +79,24 @@ sync_circuit DivSqrtRawFN(format :: FloatFormat,
   reg zero_state(Bool)
   reg sign_state(Bool)
   reg exponent_state(SInt(exponent_width + 2))
-  reg divisor_fraction_state(Bits(significand_width))
+  def Work = DivSqrtWork(format.significand_width)
+  wire next_work: Work
+  wire write_work: Bool
+  def work :: DivSqrtWork(significand_width) = if external_work
+  | block:
+      interface workspace(DivSqrtWorkspace(format), ~role: engine)
+      workspace.write <== write_work
+      workspace.value <== next_work
+      workspace.current
+  | block:
+      reg retained(Work)
+      when write_work: retained <== next_work
+      retained
+  def divisor_fraction_state = work.divisor
   reg rounding_mode_state(RoundingMode)
-  reg remainder_state(Bits(remainder_width))
+  def remainder_state = work.remainder
   reg nonzero_remainder_state(Bool)
-  reg significand_state(Bits(remainder_width))
+  def significand_state = work.significand
 
   def division_invalid = (a.is_zero & b.is_zero) ||| (a.is_infinite & b.is_infinite)
   def square_root_invalid = !a.is_nan & !a.is_zero & a.sign
@@ -167,18 +197,9 @@ sync_circuit DivSqrtRawFN(format :: FloatFormat,
   def input_divisor_fraction = b.significand[0..=(significand_width - 2)].zext(significand_width) << 1
   def odd_root_fraction = Bits(significand_width)(1 << (significand_width - 2))
   def even_root_fraction = Bits(significand_width)(1 << (significand_width - 1))
-  when entering:
-    divisor_fraction_state <== mux(
-      square_root,
-      mux(exponent_is_odd, odd_root_fraction, even_root_fraction),
-      input_divisor_fraction
-    )
-  elsewhen (!ready_state & square_root_state):
-    divisor_fraction_state <== mux(
-      process_two_bits,
-      divisor_fraction_state >> 2,
-      divisor_fraction_state >> 1
-    )
+  def initial_divisor = mux(square_root, mux(exponent_is_odd, odd_root_fraction, even_root_fraction), input_divisor_fraction)
+  def shifted_divisor = mux(process_two_bits, divisor_fraction_state >> 2, divisor_fraction_state >> 1)
+  next_work.divisor <== mux(entering, initial_divisor, mux(square_root_state, shifted_divisor, divisor_fraction_state))
 
   def initial_even_remainder = a.significand.zext(significand_width + 3) << 1
   def initial_odd_remainder = (
@@ -296,10 +317,10 @@ sync_circuit DivSqrtRawFN(format :: FloatFormat,
     continued_significand
   )
 
-  when (entering ||| !ready_state):
-    nonzero_remainder_state <== next_nonzero_remainder_two
-    remainder_state <== next_remainder_two
-    significand_state <== next_significand
+  write_work <== entering ||| !ready_state
+  next_work.remainder <== next_remainder_two
+  next_work.significand <== next_significand
+  when write_work: nonzero_remainder_state <== next_nonzero_remainder_two
 
   /* The raw result appends a sticky bit for a nonzero remainder. Completion
      pulses gate this state and the wrapper's combinational rounded result. */
@@ -321,7 +342,7 @@ sync_circuit DivSqrtRawFN(format :: FloatFormat,
 /* Decodes recoded operands for the generic raw recurrence while preserving
    its admission, completion, exception, and saved-rounding-mode signals. */
 sync_circuit DivSqrtRecFNToRaw(format :: FloatFormat,
-                               options :: DivSqrtOptions = DivSqrtOptions.Default):
+                               options :: DivSqrtOptions = DivSqrtOptions.Default, ~external_work: external_work :: Boolean = #false):
   input input_valid: Bool
   output input_ready: Bool
   input square_root: Bool
@@ -335,7 +356,12 @@ sync_circuit DivSqrtRecFNToRaw(format :: FloatFormat,
   output infinite_exception: Bool
   output raw_out: RawFloat(format.exponent_width, (format.significand_width + 2))
 
-  inst operation(DivSqrtRawFN(format, options))
+  inst operation(DivSqrtRawFN(format, options, ~external_work: external_work))
+  if external_work
+  | block:
+      interface workspace(DivSqrtWorkspace(format), ~role: engine)
+      workspace <=> operation.workspace
+  | #void
   operation.input_valid <== input_valid
   input_ready <== operation.input_ready
   operation.square_root <== square_root
@@ -353,7 +379,7 @@ sync_circuit DivSqrtRecFNToRaw(format :: FloatFormat,
    Rounding mode is retained with the request; tininess is supplied to the
    combinational result rounder. Completion pulses cannot be backpressured. */
 sync_circuit DivSqrtRecFN(format :: FloatFormat,
-                          options :: DivSqrtOptions = DivSqrtOptions.Default):
+                          options :: DivSqrtOptions = DivSqrtOptions.Default, ~external_work: external_work :: Boolean = #false):
   input input_valid: Bool
   output input_ready: Bool
   input square_root: Bool
@@ -366,7 +392,12 @@ sync_circuit DivSqrtRecFN(format :: FloatFormat,
   output out: RecFloat(format)
   output exception_flags: ExceptionFlags()
 
-  inst operation(DivSqrtRecFNToRaw(format, options))
+  inst operation(DivSqrtRecFNToRaw(format, options, ~external_work: external_work))
+  if external_work
+  | block:
+      interface workspace(DivSqrtWorkspace(format), ~role: engine)
+      workspace <=> operation.workspace
+  | #void
   operation.input_valid <== input_valid
   input_ready <== operation.input_ready
   operation.square_root <== square_root
@@ -386,5 +417,7 @@ sync_circuit DivSqrtRecFN(format :: FloatFormat,
   exception_flags <== round.exception_flags
 
 export:
+  DivSqrtWork
+  DivSqrtWorkspace
   DivSqrtOptions
   DivSqrtRecFN

@@ -284,6 +284,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_redirect_fault = rejected_fetch(xlen, wb_redirect_pc, wb_csrs.privilege, wb_csrs.satp, guest_state)
   wire wb_reject_target: Bool
   translation_state <== RiscvTranslationState(xlen):
+    prefetch_kill: wb_csrs.prefetch_kill
     guest: guest_state
     pointer_masking: wb_csrs.pointer_masking
     guest_pointer_masking: if profile.hypervisor | wb_csrs.guest_pointer_masking | wb_csrs.pointer_masking

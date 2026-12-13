@@ -50,7 +50,7 @@ sync_circuit FpServiceFixture(~scheduled_writeback: scheduled_writeback :: Boole
         exception_flags: completed.exception_flags
         exception_flags_valid: completed.exception_flags_valid
 
-  inst execution(FpExecutionService(xlen, profile, Owner(), ~scheduled_writeback: scheduled_writeback, ~timing: FpExecutionTiming(3, 4, 2)))
+  inst execution(FpExecutionService(xlen, profile, Owner(), ~half_precision: HalfPrecisionProfile.Zfh, ~scheduled_writeback: scheduled_writeback, ~timing: FpExecutionTiming(3, 4, 2)))
   Array(first |> tagged_request(#false), second |> tagged_request(#true))
     |> rr_arbiter()
     |> execution.request

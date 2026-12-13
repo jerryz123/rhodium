@@ -1505,8 +1505,8 @@ void stimulus() {
       settle();
     }, tick);
 
-    // The grouped state does not broaden cancellation: unrelated status,
-    // Bare PBMTE, and pointer-mask controls preserve both occupied stages.
+    // State inputs alone never synthesize an event. The separate CSR-owner
+    // fixture checks which committed writes and returns produce a kill.
     for (int unrelated = 0; unrelated < 3; ++unrelated) {
       for (int stage = 1; stage <= 2; ++stage) {
         falling();
@@ -1541,8 +1541,8 @@ void stimulus() {
     }
 
     // Flush/reset and each relevant translation-context change cancel either
-    // occupied stage at the edge. Already presented physical hints are not
-    // withdrawn combinationally, so cancellation cannot reopen a demand path.
+    // occupied stage. Only the registered CSR kill suppresses an already
+    // presented physical hint; ordinary demand flush remains edge-only.
     for (int cancellation = 0; cancellation < 7; cancellation++) {
       for (int stage = 1; stage <= 2; stage++) {
         falling();
@@ -1560,6 +1560,7 @@ void stimulus() {
         falling();
         // Leave ingress valid while canceling the first stage: new hints on
         // the cancellation edge must also be discarded.
+        prefetch_kill = cancellation >= 2 && cancellation <= 5;
         switch (cancellation) {
         case 0: {
           instruction_flush = 1;
@@ -1584,11 +1585,12 @@ void stimulus() {
         } break;
         }
         settle();
-        check_prefetch(stage == 2, high_ram + 0x40, UINT64_C(2));
+        check_prefetch(stage == 2 && !prefetch_kill, high_ram + 0x40, UINT64_C(2));
         tick();
         check_prefetch(0);
         falling();
         prefetch_in = {};
+        prefetch_kill = 0;
         instruction_flush = 0;
         invalidate_all = 0;
         reset = 0;

@@ -581,6 +581,7 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
   wb_deferred_completion_write_link.right |> id_registers.writes[1]
 
   translation_state <== RiscvTranslationState(xlen):
+    prefetch_kill: wb_csrs.prefetch_kill
     privilege: wb_csrs.privilege
     mstatus: wb_csrs.mstatus
     satp: wb_csrs.satp

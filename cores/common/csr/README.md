@@ -62,6 +62,10 @@ core's interrupt boundary + next PC ------------> interrupt entry
 - Redirects, translation-flush notifications, pointer-mask changes, permissions,
   and live translation context are outputs. Draining older work, squashing
   younger work, cache/TLB invalidation, and resumption remain core policy.
+- `prefetch_kill` is a registered pulse alongside updated translation state.
+  Trap entry, privilege return, committed root/status writes, and relevant PBMT
+  or pointer-mask changes discard best-effort hints. This pulse does not
+  invalidate TLB entries or cancel demand traffic.
   `trap_event: RiscvTrapDecision` exposes the selected synchronous or interrupt
   cause, value, and destination privilege on the trap-entry edge. Its cause is
   the architectural XLEN-wide image, including the high interrupt bit; it is

@@ -294,6 +294,7 @@ sync_circuit RiscvCsrFile(config :: RiscvCsrConfig, ~physical_address_width: phy
   output cbo_zero_access: CboAccess
   input cbo_operation: CboManagementOperation
   output cbo_permission: CboManagementPermission()
+  output prefetch_kill: Bool
   output translation_flush: Bool
   output pbmte: Bool
   output pointer_masking: PointerMaskControl()
@@ -1000,6 +1001,11 @@ sync_circuit RiscvCsrFile(config :: RiscvCsrConfig, ~physical_address_width: phy
 
   def mret = commit.valid & !trap.valid & (commit.bits.action === RiscvCsrAction.Mret)
   def sret = commit.valid & !trap.valid & (commit.bits.action === RiscvCsrAction.Sret)
+  // Hints can be discarded conservatively; this event is not a demand-TLB fence.
+  def status_write = csr_write & bank_address.is_one_of(csr_bits(CsrId.Mstatus), csr_bits(CsrId.Mstatush), csr_bits(CsrId.Sstatus), csr_bits(CsrId.Vsstatus), csr_bits(CsrId.Hstatus))
+  reg kill_hints(~init: Bool(#false))
+  kill_hints <== trap.valid ||| mret ||| sret ||| root_write ||| status_write ||| pbmte_changed ||| guest_pbmte_changed ||| pointer_masking_changed
+  prefetch_kill <== kill_hints
   def mret_privilege = mstatus_mret_privilege(state.mstatus)
   def sret_privilege = mstatus_sret_privilege(if hypervisor | mux(virtualized, state.vsstatus, state.mstatus) | state.mstatus)
   def supervisor_trap_status = mstatus_on_supervisor_trap(state.mstatus, privilege_state)

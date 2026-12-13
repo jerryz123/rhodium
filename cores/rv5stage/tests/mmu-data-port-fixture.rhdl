@@ -43,6 +43,7 @@ sync_circuit RV5StageMmuDataPortFixture():
   interface physical_prefetch(Valid(CachePrefetchReq(64)), ~role: producer)
   input privilege: PrivilegeMode
   input mstatus: Bits(64)
+  input prefetch_kill: Bool
   input satp: Bits(64)
   input pbmte: Bool
   input pointer_masking: PointerMaskControl()
@@ -99,6 +100,7 @@ sync_circuit RV5StageMmuDataPortFixture():
   mmu.physical_prefetch |> physical_prefetch
   def empty_state :: RiscvTranslationState(xlen) = literal(RiscvTranslationState(xlen), 0)
   mmu.state <== empty_state.updated(
+    ~prefetch_kill: prefetch_kill,
     ~privilege: privilege, ~mstatus: mstatus, ~pbmte: pbmte, ~satp: satp,
     ~pointer_masking: pointer_masking, ~guest_pointer_masking: pointer_masking)
   mmu.invalidate_all <== invalidate_all

@@ -38,11 +38,23 @@ sync_circuit FpDivSqrtBank(xlen :: XLen, profile :: FloatingPointProfile, format
   wire finished: Vec(n, Bool)
   wire terminal_values: Vec(n, Bits(fp_value_width(xlen, profile)))
   wire flags: Vec(n, Bits(5))
+  // Overlay format-local layouts; no conversion or second rounding is involved.
+  def work_width = for values(size = 1) (format in formats): math.max(size, DivSqrtWork(format.significand_width).packed_width())
+  reg work(Bits(work_width))
+  wire updates: Vec(n, Bool)
+  wire successors: Vec(n, Bits(work_width))
+  def current_format = mux(busy, owner_format, selected)
+  when (updates[current_format]): work <== successors[current_format]
   for (format in formats, i in 0..n):
     unless flen >= format.ieee_width
     | error(~who: #'FpDivSqrtLane, "floating-point register width must cover the selected format")
 
-    inst operation(DivSqrtRecFN(format))
+    def Work = DivSqrtWork(format.significand_width)
+    inst operation(DivSqrtRecFN(format, ~external_work: #true))
+    def storage :: Endpoint.of(DivSqrtWorkspace(format)) = operation.workspace
+    storage.current <== work[0..Work.packed_width()].into(Work)
+    successors[i] <== storage.value.as_bits().zext(work_width)
+    updates[i] <== storage.write
     ready[i] <== operation.input_ready
     operation.input_valid <== launch & (selected === Index(i))
     operation.square_root <== request.bits.control.execution.divide_operation === FloatDivideOperation.SquareRoot

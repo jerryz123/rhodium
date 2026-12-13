@@ -1041,8 +1041,9 @@ known/fault status, PBMT, guest provenance, execute-read intent, and probe
 contention, not TLB leaves. Identity resolves immediately; paged translation
 retains its own pending walks and exact failed lookups. Core, adapter, and
 resolvers use shared `RiscvTranslationState` from `cores/common/mmu/context.rhdl`.
-Both resolvers retain whole-state comparisons for prefetch cancellation;
-preserve that policy independently of RV5Stage's selected-control comparison.
+Both resolvers consume the CSR owner's registered `prefetch_kill` in that
+bundle. Do not retain copies of roots or status for hint cancellation; demand
+translation invalidation is a separate event.
 
 The adapter takes one `SuperscalarTranslationSpecialization`, an immutable
 generator parameter implemented beside each resolver. Its `circuit()` builds

@@ -47,6 +47,10 @@ void csr(bool write, std::uint16_t address, std::uint64_t value,
   if (!write)
     CHECK(writeback_out.pbits == expected);
   tick_csr();
+  if (!write || address == 0x340) CHECK(!prefetch_kill);
+  if (write && (address == 0x180 || address == 0x280 || address == 0x680 ||
+                address == 0x100 || address == 0x200 || address == 0x300 || address == 0x600))
+    CHECK(prefetch_kill);
   clear_commit();
 }
 
@@ -63,6 +67,7 @@ void command(std::uint8_t action, std::uint64_t target, bool traps = 0,
   CHECK(redirect_out.pvalid && redirect_out.pbits == target &&
         command_success == !traps);
   tick_csr();
+  CHECK(prefetch_kill);
   clear_commit();
 }
 

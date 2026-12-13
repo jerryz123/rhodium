@@ -27,8 +27,9 @@ inst walker(RiscvTranslationWalker(~svnapot: #true))
 controls: privilege, MSTATUS, SATP, PBMTE, guest translation, and normal/guest
 pointer-mask controls. Both cores publish `translation_state`; their memory
 adapters consume `state`. The layout is fixed; core producers supply zero guest
-state when H is disabled. This payload adds no storage, handshake, or automatic invalidation;
-callers choose when instructions capture controls and which changes cancel hints.
+state when H is disabled. The bundle also carries `prefetch_kill`, registered by the CSR owner on a
+context-changing commit and asserted with the new controls. It discards staged
+hints only; it is neither a handshake nor an architectural TLB invalidation.
 
 Both cores use `RiscvTlbLookupBuilder` to decode their live state once.
 `data_lookup(address, access, mode)` defaults to the ordinary MPRV/MPV data

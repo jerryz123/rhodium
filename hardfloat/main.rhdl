@@ -64,6 +64,8 @@ export:
   MulRecFN
   MulAddRecFN
   MulAddRecFNToRaw
+  DivSqrtWork
+  DivSqrtWorkspace
   DivSqrtOptions
   DivSqrtRecFN
   DivSqrtRecF64MulAddZ31

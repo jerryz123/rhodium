@@ -1218,7 +1218,30 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           reg tracked(~init: Bits(sets)(0).as_vec(Bool))
           reg used(Vec(sets, Bool))
           reg pending(~init: Bits(sets)(0).as_vec(Bool))
-          reg feedback_tags(Vec(sets, Bits(tag_width)))
+          // Only an admitted, ordinary data line can acquire a tracking slot.
+          // Store the varying tag columns of that PMA domain; reconstruct every
+          // fixed bit before comparison, including when the line is no longer resident.
+          def eligible = config.physical_map.regions.filter(~keep: fun (region): region.attributes.cacheable && region.attributes.readable && region.attributes.read_idempotent)
+          def base = if eligible.length() == 0 | 0 | eligible[0].address_set.base
+          def varying = for values(mask = 0) (region in eligible):
+            mask bits.or region.address_set.mask bits.or (base bits.xor region.address_set.base)
+          def positions = (for List (bit in tag_start..physical_width): bit).filter(~keep: fun (bit): (varying bits.and (1 << bit)) != 0)
+          def packed_width = math.max(1, positions.length())
+          /* Keeps only independent physical tag bits after line admission. */
+          fun pack_tag(raw :: Bits(physical_tag_width)) :~ Bits(packed_width):
+            if positions.length() == 0 | Bits(1)(0) | vec(positions.map(fun (bit): raw[bit - tag_start])).as_bits()
+          /* Restores a full physical tag, never projecting an untrusted candidate or snoop. */
+          fun expand_tag(packed :: Bits(packed_width)) :~ Bits(physical_tag_width):
+            def mutable column = 0
+            def lanes = for List (bit in tag_start..physical_width):
+              if (varying bits.and (1 << bit)) != 0
+              | block:
+                  def value = packed[column]
+                  column := column + 1
+                  value
+              | Bits(1)(if (base bits.and (1 << bit)) == 0 | 0 | 1)
+            vec(lanes).as_bits()
+          reg feedback_tags(Vec(sets, Bits(packed_width)))
           reg marked_way(Vec(sets, Bits(way_width)))
           def feedback_free = (!tracked[set] ||| used[set]) & !pending[set]
           def physical = cache_prefetch_physical(width, config.physical_map, inspected_address, CachePrefetchOperation.Read, PageMemoryType.PMA)
@@ -1251,6 +1274,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
                 prefetch: Bool(#true)
                 install: Bool(#true)
 
+          when background_admit:
+            assert(expand_tag(pack_tag(tag)) === tag, "prefetch_feedback_tag_round_trip")
           def allocated = misses.allocate.bits.target
           def allocated_set = allocated.address[offset_width..(offset_width + set_width)]
           def allocated_tag = allocated.address[(offset_width + set_width)..physical_width]
@@ -1258,7 +1283,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           // installed way, and only if this edge cannot change its set.
           def acquiring_set = (misses.allocate.fire() & (allocated_set === probe_set)) ||| (install_line & (install_set === probe_set))
           def invalidating_set = (snoop_invalidates & (snoop_update_set === probe_set)) ||| (writeback_complete & (copyback_set === probe_set))
-          def known_resident = tracked[probe_set] & (feedback_tags[probe_set].zext(physical_tag_width) === candidate.bits[set_width..line_bits]) & valid_lines[probe_set][marked_way[probe_set]]
+          def known_resident = tracked[probe_set] & (expand_tag(feedback_tags[probe_set]) === candidate.bits[set_width..line_bits]) & valid_lines[probe_set][marked_way[probe_set]]
           def skip_resident = known_resident & !acquiring_set & !invalidating_set
           // Don't probe the same speculative fill twice. Independent sets use the spare MSHRs.
           def same_fill = any(for List (i in 0..mshr_count): misses.occupied[i] & misses.targets[i].install & (misses.targets[i].address === address))
@@ -1274,18 +1299,18 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           def dismissed = returned & (!permitted ||| resident ||| !victim_available ||| set_limit)
           port.candidate.ready <== background_admit ||| already_handled ||| dismissed ||| excluded
 
-          def reacquired = tracked[allocated_set] & used[allocated_set] & (feedback_tags[allocated_set].zext(physical_tag_width) === allocated_tag)
+          def reacquired = tracked[allocated_set] & used[allocated_set] & (expand_tag(feedback_tags[allocated_set]) === allocated_tag)
           def train_miss = miss_sample.valid & !reacquired
           def report = priority_encoder_oh(pending)
           port.train.valid <== train_miss ||| report.valid
-          port.train.bits <== mux(train_miss, miss_sample.bits, (feedback_tags[report.index] ++ report.index).zext(line_bits))
+          port.train.bits <== mux(train_miss, miss_sample.bits, (expand_tag(feedback_tags[report.index]) ++ report.index))
           def service_use = core.request.fire() & core.request.bits.access.into(CacheOperation).is_load_or_store()
           def fast_use = pipeline.request.valid & (spec_outcome === CachePipelineOutcome.LoadHit)
           // A store queued before tracking began may first consume the line by upgrading it.
           def queued_store_use = store_hit_write ||| (head_acquisition.fire() & resolved_store & resolved_hit)
           for (s in 0..sets):
             def index = Bits(set_width)(s)
-            def watched_tag = feedback_tags[s].zext(physical_tag_width)
+            def watched_tag = expand_tag(feedback_tags[s])
             def watched = (watched_tag ++ index ++ Bits(offset_width)(0)).zext(width)
             def service_match = service_use & (core.request.bits.address.align_down(CacheLineBytes) === watched)
             def fast_match = fast_use & (pipeline.request.bits.address.align_down(CacheLineBytes) === watched)
@@ -1298,7 +1323,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
             def begin = background_admit & (set === index)
             when begin:
               tracked[s] <== Bool(#true)
-              feedback_tags[s] <== tag[0..tag_width]
+              feedback_tags[s] <== pack_tag(tag)
               marked_way[s] <== victim_way
             elsewhen (replacement ||| revoked ||| abandoned):
               tracked[s] <== Bool(#false)

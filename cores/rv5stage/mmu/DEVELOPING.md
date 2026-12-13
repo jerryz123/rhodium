@@ -209,10 +209,10 @@ invalidate translations or cancel accepted page-table response ownership.
    Use the [shared virtual and physical pipes](../../common/cache/DEVELOPING.md)
    with explicit flush ports so event
    lineage observes cancellation without introducing a separate reset epoch.
-   Keep the selected effective-privilege/SATP/SUM/MXR change detector; grouping
-   CSR controls into `state` must not replace it with whole-bundle equality.
-   The replay fixture checks that unrelated MSTATUS, Bare PBMTE, and pointer-mask
-   changes preserve occupied hint stages while relevant changes still cancel.
+   Consume the CSR owner's registered `state.prefetch_kill` in the first cycle
+   of the new context. It suppresses the outgoing physical hint and clears both
+   stages without invalidating demand TLB entries. Ordinary fetch flush remains
+   edge-only. Test the two occupied stages separately.
 7. Keep host checks to public translation contracts. Test walk, cancellation,
    fault, and invalidation behavior in compiled simulations, then update
    [README.md](README.md) for observable changes.

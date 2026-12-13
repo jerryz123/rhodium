@@ -266,11 +266,11 @@ PMA checks. A surviving hint appears at the physical output after two clock
 edges, with one hint per cycle throughput. Address, operation, and validity all
 cross both boundaries; cache readiness never propagates back into the core.
 
-Instruction-path flush, whole-MMU invalidation, or a change to effective data
-privilege, `satp`, `SUM`, or `MXR` clears both stages at the next clock edge.
-Cancellation does not combinationally gate the physical output: a hint already
-presented to a cache can still be accepted on that edge. Such hints remain
-non-faulting and best-effort, and busy caches may drop them.
+Instruction flush or whole-MMU invalidation clears both stages at the next
+edge; a hint already presented can still transfer on that edge. On a committed
+translation-context change the CSR owner also suppresses the outgoing hint
+in the first cycle of the new context. Discarding a best-effort hint does not
+invalidate a demand translation or cancel an accepted memory request.
 
 Bare translation bypasses the TLB but retains both stages. Under Sv39, only an
 existing TLB entry can produce a physical prefetch; a miss never starts or waits for the

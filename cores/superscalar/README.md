@@ -498,7 +498,7 @@ matching input; the latter remains the retained split owner's access mode throug
 completion. The composed `Superscalar` selects the specialization from its profile
 and connects these automatically.
 The state uses shared `RiscvTranslationState(xlen)` from `cores/common/mmu/context.rhdl`;
-context-change prefetch cancellation remains owned by the selected resolver.
+its registered context-change pulse discards staged hints in either resolver.
 
 ## Supervisor timer
 

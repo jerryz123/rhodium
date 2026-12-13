@@ -102,7 +102,7 @@ sync_circuit RV5StageInstructionBuffer(core_profile :: RV5StageConfig):
   fetched.bits.fault.cause <== if hypervisor
   | priority_mux(~default: ExceptionCause.InstructionPageFault):
       packet.access_faulted(): ExceptionCause.InstructionAccessFault
-      packets.bits.guest.page_fault: ExceptionCause.InstructionGuestPageFault
+      packet.guest_exception().page_fault: ExceptionCause.InstructionGuestPageFault
   | mux(packet.access_faulted(), ExceptionCause.InstructionAccessFault, ExceptionCause.InstructionPageFault)
   fetched.bits.fault.continuation <== continuation & packet_fault
   def fault :: FetchFault(xlen, hypervisor) = fetched.bits.fault
@@ -116,7 +116,7 @@ sync_circuit RV5StageInstructionBuffer(core_profile :: RV5StageConfig):
       // A fault on the upper parcel names that byte, but an implicit PTE fault
       // must retain the PTE GPA rather than replacing its low bits with the PC.
       def fault_pc = fault.address(pc)
-      def details = packets.bits.guest.details
+      def details = packet.guest_exception().details
       fetched.bits.fault.guest <== details.updated(
         ~guest_physical_address: mux(details.access === RiscvGuestFaultAccess.Explicit, details.guest_physical_address.align_down(4) ||| fault_pc[0..2].zext(64), details.guest_physical_address)
       )

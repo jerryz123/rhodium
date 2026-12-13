@@ -132,9 +132,12 @@ current MSHR grants and completions when checking the demand reserve before a pr
 Reuse the first-use tracker even after first use: a matching physical tag
 and valid marked way prove residency unless the set is still filling or its
 metadata can change on this edge (allocation, publication, copyback release,
-or snoop invalidation). The tracker captures the resident-width tag only
-on admitted allocations. Zero-extend it for full-address comparisons and
-reconstruct the deferred training line from that tag and its set.
+or snoop invalidation). The tracker captures only the physical tag bits that vary across readable,
+idempotent, data-cacheable PMA regions. Bits that distinguish two such regions
+are variable even if fixed within each region. Restore fixed bits for every
+comparison and deferred training sample; never project an incoming candidate
+or snoop onto the admitted domain. Keeping the packed tag until reporting
+allows replacement and revocation without dropping pending feedback.
 On a possible metadata change allow a fresh lookup, subject to the
 normal bank arbitration. Do not suppress on the candidate address alone.
 

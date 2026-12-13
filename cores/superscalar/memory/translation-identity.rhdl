@@ -99,9 +99,7 @@ sync_circuit SuperscalarIdentityTranslation(xlen :: XLen, config :: RiscvHartCHI
   /* Best-effort prefetch under the current physical context.
      Context changes cancel hints, never accepted demand or split-response ownership. */
 
-  reg previous(RiscvTranslationState(xlen), ~init: literal(RiscvTranslationState(xlen), 0))
-  previous <== state
-  def flush = invalidate ||| (previous.as_bits() =/= state.as_bits())
+  def flush = invalidate ||| state.prefetch_kill
   inst hints(ValidPipe(CachePrefetchReq(64), 1, ~flushable: #true))
   hints.flush <== flush
   prefetch |> hints.ingress

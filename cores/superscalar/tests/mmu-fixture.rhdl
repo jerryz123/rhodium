@@ -27,6 +27,7 @@ import:
 sync_circuit SuperscalarMmuFixture(~bare: bare :: Boolean = #false, ~hypervisor: hypervisor :: Boolean = #true, ~element_checks: element_checks :: Boolean = #true):
   input privilege: Bits(2)
   input(satp, mstatus): Bits(64)
+  input prefetch_kill: Bool
   input invalidate: Bool
   input pbmte: Bool
   input guest_state: RiscvHypervisorTranslation()
@@ -97,6 +98,7 @@ sync_circuit SuperscalarMmuFixture(~bare: bare :: Boolean = #false, ~hypervisor:
   vector_fast |> mmu.vector_fast
   mmu.split_guest_access <== guest_access
   mmu.state <== RiscvTranslationState(XLen.X64):
+    prefetch_kill: prefetch_kill
     pointer_masking: literal(PointerMaskControl(), 0)
     guest_pointer_masking: literal(PointerMaskControl(), 0)
     guest: guest_state
