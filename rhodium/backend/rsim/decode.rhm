@@ -20,62 +20,78 @@ fun field_offset(type :: HardwareType, name :: String) :: Nat:
 
   found
 
+/* One input's location within a packed constructor, measured from bit zero. */
+class PackedPiece(operand :: Nat, low :: Nat, width :: PosInt)
+
+/* Value bits outside care are always zero. Decode rows store input value first. */
+class KnownBits(care :: Nat, value :: Nat):
+  /* A row is possible if all jointly constrained input bits agree. */
+  method compatible(row :: List.of(Nat)):
+    def [input, input_care, _, _] = row
+    ((input bits.xor value) bits.and input_care bits.and care) == 0
+
+  /* Keep only the proven bits within a projection. */
+  method project(low :: Nat, mask :: Nat):
+    KnownBits((care bits.(>>) low) bits.and mask, (value bits.(>>) low) bits.and mask)
+
+/* Offsets are shared by constant propagation and the residual selector rewrite. */
+fun projection_offset(step :: RsimStep, steps :: MutableList) :: Nat:
+  match step.opcode
+  | "rtl.extract": step.attributes["low"]
+  | "rtl.record_get": field_offset(steps[step.operands[0]].type, step.attributes["field"])
+  | "rtl.vector_get": step.type.packed_width() * step.attributes["index"]
+  | ~else: 0
+
 /* Describe constructor pieces in high-to-low order as operand, low bit, width. */
-fun pieces(step :: RsimStep, steps :: MutableList) :: List:
+fun pieces(step :: RsimStep, steps :: MutableList) :: List.of(PackedPiece):
   def operands = if step.opcode == "rtl.vector_create" | step.operands.reverse() | step.operands
   def mutable offset = step.type.packed_width()
   for List (operand in operands):
     def width = steps[operand].type.packed_width()
     offset := offset - width
-    [operand, offset, width]
+    PackedPiece(operand, offset, width)
 
 /* Transfer only proven bits. Mutable roots and unsupported operations remain
    unknown; this never infers a register's value from reset or observed traffic. */
-fun known_bits(step :: RsimStep, steps :: MutableList, known :: MutableList) :: List:
+fun known_bits(step :: RsimStep, steps :: MutableList, known :: MutableList) :: KnownBits:
   def width = step.type.packed_width()
   def full = bit_mask(width)
   def args = step.operands.map(fun (operand): known[operand])
   match step.opcode
-  | "rtl.constant": [full, step.attributes["value"] bits.and full]
+  | "rtl.constant": KnownBits(full, step.attributes["value"] bits.and full)
   | "rtl.record_create" || "rtl.vector_create" || "rtl.concat":
       def mutable care = 0
       def mutable value = 0
       for (part in pieces(step, steps)):
-        care := care bits.or (known[part[0]][0] bits.(<<) part[1])
-        value := value bits.or (known[part[0]][1] bits.(<<) part[1])
+        care := care bits.or (known[part.operand].care bits.(<<) part.low)
+        value := value bits.or (known[part.operand].value bits.(<<) part.low)
 
-      [care, value]
+      KnownBits(care, value)
   | "rtl.cast" || "rtl.trunc" || "rtl.extract" || "rtl.record_get" || "rtl.vector_get":
-      def offset = match step.opcode
-      | "rtl.extract": step.attributes["low"]
-      | "rtl.record_get": field_offset(steps[step.operands[0]].type, step.attributes["field"])
-      | "rtl.vector_get": width * step.attributes["index"]
-      | ~else: 0
-
-      [(args[0][0] bits.(>>) offset) bits.and full, (args[0][1] bits.(>>) offset) bits.and full]
+      args[0].project(projection_offset(step, steps), full)
   | "rtl.zext" || "rtl.sext":
       def old_width = steps[step.operands[0]].type.packed_width()
       def extension = full bits.xor bit_mask(old_width)
       def sign = 2 ** (old_width - 1)
       if step.opcode == "rtl.zext"
-      | [args[0][0] bits.or extension, args[0][1]]
-      | if (args[0][0] bits.and sign) == 0
+      | KnownBits(args[0].care bits.or extension, args[0].value)
+      | if (args[0].care bits.and sign) == 0
         | args[0]
-        | [args[0][0] bits.or extension, args[0][1] bits.or (if (args[0][1] bits.and sign) == 0 | 0 | extension)]
-  | "rtl.not": [args[0][0], args[0][0] bits.xor args[0][1]]
+        | KnownBits(args[0].care bits.or extension, args[0].value bits.or (if (args[0].value bits.and sign) == 0 | 0 | extension))
+  | "rtl.not": KnownBits(args[0].care, args[0].care bits.xor args[0].value)
   | "rtl.and" || "rtl.or" || "rtl.xor":
       def a = args[0]
       def b = args[1]
-      def both = a[0] bits.and b[0]
+      def both = a.care bits.and b.care
       match step.opcode
       | "rtl.and":
-          def zero = (a[0] bits.xor a[1]) bits.or (b[0] bits.xor b[1])
-          [zero bits.or both, a[1] bits.and b[1]]
+          def zero = (a.care bits.xor a.value) bits.or (b.care bits.xor b.value)
+          KnownBits(zero bits.or both, a.value bits.and b.value)
       | "rtl.or":
-          def one = a[1] bits.or b[1]
-          [one bits.or both, one]
-      | ~else: [both, (a[1] bits.xor b[1]) bits.and both]
-  | ~else: [0, 0]
+          def one = a.value bits.or b.value
+          KnownBits(one bits.or both, one)
+      | ~else: KnownBits(both, (a.value bits.xor b.value) bits.and both)
+  | ~else: KnownBits(0, 0)
 
 /* Retain the selected canonical bits densely, low bit first, on the host. */
 fun compress_bits(value :: Nat, positions :: List) :: Nat:
@@ -111,18 +127,13 @@ fun specialize_decodes(schedule :: RsimSchedule) :: RsimSchedule:
     | step.opcode in ["rtl.record_create", "rtl.vector_create", "rtl.concat"]:
         def parts = MutableList[]
         for (part in pieces(step, steps)):
-          def begin = if low > part[1] | low | part[1]
-          def end = if low + width < part[1] + part[2] | low + width | part[1] + part[2]
-          when begin < end | parts.add(slice(part[0], begin - part[1], end - begin, occurrence))
+          def begin = if low > part.low | low | part.low
+          def end = if low + width < part.low + part.width | low + width | part.low + part.width
+          when begin < end | parts.add(slice(part.operand, begin - part.low, end - begin, occurrence))
 
         if parts.length() == 1 | parts[0] | add(RsimStep("rtl.concat", Bits(width), parts.snapshot(), {}, occurrence))
     | step.opcode in ["rtl.cast", "rtl.trunc", "rtl.extract", "rtl.record_get", "rtl.vector_get"]:
-        def offset = match step.opcode
-        | "rtl.extract": step.attributes["low"]
-        | "rtl.record_get": field_offset(steps[step.operands[0]].type, step.attributes["field"])
-        | "rtl.vector_get": step.type.packed_width() * step.attributes["index"]
-        | ~else: 0
-
+        def offset = projection_offset(step, steps)
         slice(step.operands[0], low + offset, width, occurrence)
     | ~else:
         def scalar = if scalar_width(step.type) != #false | index | add(RsimStep("rtl.cast", Bits(step.type.packed_width()), [index], {}, occurrence))
@@ -138,10 +149,10 @@ fun specialize_decodes(schedule :: RsimSchedule) :: RsimSchedule:
         def selector = step.operands[0]
         def full = bit_mask(steps[selector].type.packed_width())
         def fact = known[selector]
-        def rows = step.attributes["cases"].filter(~keep: fun (row): ((row[0] bits.xor fact[1]) bits.and row[1] bits.and fact[0]) == 0)
+        def rows = step.attributes["cases"].filter(~keep: fun (row): fact.compatible(row))
         def default = step.attributes["default_value"] bits.and step.attributes["default_care"]
         def mutable relevant = 0
-        for (row in rows): relevant := relevant bits.or (row[1] bits.and (full bits.xor fact[0]))
+        for (row in rows): relevant := relevant bits.or (row[1] bits.and (full bits.xor fact.care))
         def constant = cond
         | rows.length() == 0: default
         | relevant == 0: rows[0][2] bits.and rows[0][3]
