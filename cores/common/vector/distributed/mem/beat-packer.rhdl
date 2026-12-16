@@ -15,23 +15,23 @@ import:
 sync_circuit VectorBeatPacker(vlen :: VectorLength, ~store: store :: Boolean):
   def dlen = vector_dlen(vlen)
   def bytes = dlen div 8
-  def Mask = Bits(bytes)
+  def ByteMaskBits = Bits(bytes)
   input elementwise: Bool
   input eew: Bits(2)
   input displacement: Bits(index_width(bytes))
   interface source(Decoupled(PreparedRow(vlen)), ~role: consumer)
   interface beat(Decoupled(PreparedBeat(vlen)), ~role: producer)
-  reg carry_mask(~init: Mask(0))
+  reg carry_mask(~init: ByteMaskBits(0))
   reg tail_pending(~init: Bool(#false))
   def r = source.bits
   // Rotate once: high lanes belong to this beat, low lanes to the next.
   def enabled = ((r.enabled ++ r.enabled) << displacement)[bytes..2 * bytes]
-  def high_lanes = !Mask(0) << displacement
+  def high_lanes = !ByteMaskBits(0) << displacement
   def current_mask = carry_mask ||| (enabled & high_lanes)
   def spill = enabled & !high_lanes
   // Only vstart, not a predicate hole, can put the first row wholly in the
   // spill. Range bits are still in register coordinates here.
-  def fits = !Mask(0) >> displacement
+  def fits = !ByteMaskBits(0) >> displacement
   def current = (r.span & fits).any()
   def tail = tail_pending ||| (!current & r.last)
   def split_last = r.last & (r.span & !fits).any() & !tail
@@ -44,7 +44,7 @@ sync_circuit VectorBeatPacker(vlen :: VectorLength, ~store: store :: Boolean):
   def lane = offset[0..index_width(bytes)]
   def width = Bits(index_width(bytes)+1)(1) << eew
   def following = lane.zext(index_width(bytes)+1) + width
-  def element_mask = (!Mask(0) >> (Bits(index_width(bytes)+1)(bytes) - width))
+  def element_mask = (!ByteMaskBits(0) >> (Bits(index_width(bytes)+1)(bytes) - width))
   def remaining = r.enabled >> following
   def last_element = !(r.span >> following).any()
   source.ready <== mux(elementwise, beat.ready & last_element, !emit ||| (beat.ready & !split_last))
@@ -76,7 +76,7 @@ sync_circuit VectorBeatPacker(vlen :: VectorLength, ~store: store :: Boolean):
   when (beat.fire() & !elementwise & split_last): tail_pending <== Bool(#true)
   elsewhen (source.fire()): tail_pending <== Bool(#false)
   when (source.fire()):
-    carry_mask <== mux(r.last, Mask(0), spill)
+    carry_mask <== mux(r.last, ByteMaskBits(0), spill)
 
   // All spill bytes come from one source row. A contiguous beat can select
   // that saved row and the live row together. Tails and elements use only

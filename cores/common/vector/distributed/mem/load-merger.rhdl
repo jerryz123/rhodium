@@ -16,7 +16,7 @@ import:
 sync_circuit VectorLoadMerger(vlen :: VectorLength, Owner :: DataType):
   def dlen = vector_dlen(vlen)
   def bytes = dlen div 8
-  def Mask = Bits(bytes)
+  def ByteMaskBits = Bits(bytes)
   def Write = VectorRegisterWrite(dlen, vlen)
   input elementwise: Bool
   input displacement: Bits(index_width(bytes))
@@ -24,7 +24,7 @@ sync_circuit VectorLoadMerger(vlen :: VectorLength, Owner :: DataType):
   interface beat(Decoupled(ReturnedRow(vlen, Owner)), ~role: consumer)
   interface result(Decoupled(Write), ~role: producer)
   reg carry_data(Bits(dlen))
-  reg carry_mask(~init: Mask(0))
+  reg carry_mask(~init: ByteMaskBits(0))
   reg carry_row(RowAddress)
   reg flush(~init: Bool(#false))
   def ctx = beat.bits.credit
@@ -35,7 +35,7 @@ sync_circuit VectorLoadMerger(vlen :: VectorLength, Owner :: DataType):
   def rotation = mux(elementwise, ctx.memory_lane - ctx.offset[0..index_width(bytes)], displacement)
   def rotated = ((data ++ data) >> (rotation ++ Bits(3)(0)))[0..dlen]
   def rotated_mask = ((enabled ++ enabled) >> rotation)[0..bytes]
-  def low_lanes = !Mask(0) >> displacement
+  def low_lanes = !ByteMaskBits(0) >> displacement
   def prefix = rotated_mask & low_lanes
   def suffix = rotated_mask & !low_lanes
   def previous = suffix.any()
@@ -48,23 +48,41 @@ sync_circuit VectorLoadMerger(vlen :: VectorLength, Owner :: DataType):
   def row_mask = mux(previous, suffix ||| carry_mask, prefix)
   def assembled = masked_merge(carry_data, rotated, expand_mask(rotated_mask, 8))
   def assembled_mask = rotated_mask ||| carry_mask
-  def write_mask = mux(elementwise, assembled_mask, mux(aligned, enabled, mux(flush, carry_mask, row_mask)))
+  /* A pending tail owns the port until accepted. Elementwise assembly
+     and aligned beats bypass the contiguous split-row merge. */
+  def write_mask = priority_mux(~default: row_mask):
+    elementwise: assembled_mask
+    aligned: enabled
+    flush: carry_mask
+
+  def write_row = priority_mux(~default: ctx.row):
+    elementwise: ctx.row
+    flush: carry_row
+    previous: ctx.row - RowAddress(1)
+
+  def write_data = priority_mux(~default: rotated):
+    elementwise: assembled
+    aligned: data
+    flush: carry_data
+    previous: joined
+
   result.valid <== flush ||| (beat.valid & emit_row)
   result.bits <== VectorRegisterWrite(dlen, vlen):
-    address: mux(elementwise, ctx.row, mux(flush, carry_row, mux(previous, ctx.row - RowAddress(1), ctx.row)))
-    data: mux(elementwise, assembled, mux(aligned, data, mux(flush, carry_data, mux(previous, joined, rotated))))
+    address: write_row
+    data: write_data
     mask: expand_mask(write_mask, 8)
+
   beat.ready <== !flush & (!emit_row ||| result.ready)
   def keep = mux(elementwise, ctx.continues, ctx.continues ||| previous)
-  def appended = mux(keep, mux(elementwise, rotated_mask, prefix), Mask(0))
+  def appended = mux(keep, mux(elementwise, rotated_mask, prefix), ByteMaskBits(0))
   when (beat.fire()):
     carry_data <== mux(elementwise, assembled, rotated)
     carry_row <== ctx.row
-    carry_mask <== appended ||| mux(elementwise & keep, carry_mask, Mask(0))
+    carry_mask <== appended ||| mux(elementwise & keep, carry_mask, ByteMaskBits(0))
     flush <== !elementwise & previous & complete_prefix
   elsewhen (flush & result.fire()):
     flush <== Bool(#false)
-    carry_mask <== Mask(0)
+    carry_mask <== ByteMaskBits(0)
 
 
   /* Carry ancestry follows enabled bytes in destination-lane order. A split
@@ -74,11 +92,15 @@ sync_circuit VectorLoadMerger(vlen :: VectorLength, Owner :: DataType):
 
   def count = popcount(carry_mask)
   def replace = (beat.fire() & (!elementwise ||| !keep)) ||| (flush & result.fire())
-  def held = mux(flush, carry_mask, mux(elementwise, carry_mask & !rotated_mask, mux(!aligned & previous, carry_mask, Mask(0))))
+  def held = priority_mux(~default: ByteMaskBits(0)):
+    flush: carry_mask
+    elementwise: carry_mask & !rotated_mask
+    !aligned & previous: carry_mask
+
   def live = mux(elementwise ||| aligned, rotated_mask, mux(previous, suffix, prefix))
   // Compact the selected lanes into the window's occupied-byte coordinates.
   def required :: Bits(bytes) = held & field_lanes
-  def mutable selected :: Bits(bytes) = Mask(0)
+  def mutable selected :: Bits(bytes) = ByteMaskBits(0)
   for (i in 0..bytes):
     def lane = bytes - 1 - i
     selected := mux(carry_mask[lane].into(Bool), (selected << 1) ||| required[lane].zext(bytes), selected)
