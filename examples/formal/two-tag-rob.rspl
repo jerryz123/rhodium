@@ -14,7 +14,7 @@ spec for rtl.TwoTagROB:
   transactions ordered_retirement(samples, w)
 
   // Private induction hints, not statements that a consumer may assume about this RTL.
-  refinement:
+  refinement as ev:
     child order: ArbiterQueue
     // Read the order queue's proved list of words; its internal registers are not part of this proof.
     let words = order.q
@@ -42,15 +42,13 @@ spec for rtl.TwoTagROB:
     input (reset, issue_a, issue_b): Bool
     input ready from retire.ready: Bool
     output (grant_a, grant_b): Bool
-    event retiring from retired.present
-    event retired_tag from retired.data
     check grants = reset || (!(grant_a && grant_b) && (!grant_a || issue_a) && (!grant_b || issue_b))
-    cover retire_a0 = retiring && !retired_tag && !gen_a
-    cover retire_a1 = retiring && !retired_tag && gen_a
-    cover retire_b0 = retiring && retired_tag && !gen_b
-    cover retire_b1 = retiring && retired_tag && gen_b
+    cover retire_a0 = ev.retired.present && !ev.retired.data && !gen_a
+    cover retire_a1 = ev.retired.present && !ev.retired.data && gen_a
+    cover retire_b0 = ev.retired.present && ev.retired.data && !gen_b
+    cover retire_b1 = ev.retired.present && ev.retired.data && gen_b
     // Look for A at the head with only B finished: even a ready consumer cannot retire B first.
-    cover younger_only = two && !front(tags) && !done_a && done_b && ready && !retiring
+    cover younger_only = two && !front(tags) && !done_a && done_b && ready && !ev.retired.present
 
   state history: Seq(Bool, 2) initially [] as cleared
   state finished_a: Bool initially #false

@@ -174,27 +174,40 @@
   (define (typed v sort)
     (if (host-equal? sort '("bool"))
         (begin (unless ((bitvector 1) v) (error 'exchange "expected one physical bit")) (bveq v (bv 1 1))) v))
-  (define outputs (for/hash ([(k sort) output-types]) (values k (typed (hash-ref pins k) sort))))
+  (define public-outputs (for/hash ([(k sort) output-types]) (values k (typed (hash-ref pins k) sort))))
+  ;; Qualify proof-only observations by the checked occurrence. Child inputs
+  ;; are actual parent drivers; child outputs are the very same open nets
+  ;; constrained by that occurrence's independently certified contract.
+  (define connected
+    (for/hash ([(k s) sites])
+      (define il (first (monitor-site-layout s)))
+      (define raw (unpack-pins il (for/hash ([p (hash-keys il)])
+                                    (values p (hash-ref (transition_step_outputs rtl) (format "@~a.~a" k p))))))
+      (values k (for/hash ([(p sort) (second (signature-of (monitor-site-definition s)))])
+                  (values p (typed (hash-ref raw p) sort))))))
+  (define outputs
+    (for*/fold ([all public-outputs]) ([k (hash-keys sites)] [side (list (hash-ref connected k) (hash-ref opened k))]
+                                       [(pin v) side])
+      (define path (format "@~a.~a" k pin))
+      (when (hash-has-key? all path) (error 'exchange "ambiguous witness: ~a" path))
+      (hash-set all path v)))
   #| Resolve only the private register hints declared by this implementation's own spec. |#
   (define (regs state)
     (for*/hash ([model (list relation checks)] [(k sort) (hash-ref model "inputs")]
                 #:when (string-prefix? k "local."))
       (define name (substring k 6))
       (values name (typed (hash-ref state (string-append root "." name)) sort))))
+  (define abstract (symbolic-spec-state monitor))
   (define-values (env init) (if environment (environment inputs outputs) (values #f #f)))
   (define required-edges (make-hash))
   (define unconditional #t)
   (define-values (domain prior later initial)
     (for/fold ([dom #t] [prior (hash)] [later (hash)] [initial (hash)]) ([(k s) sites])
-      (define il (first (monitor-site-layout s)))
-      (define raw (unpack-pins il (for/hash ([p (hash-keys il)])
-                                    (values p (hash-ref (transition_step_outputs rtl) (format "@~a.~a" k p))))))
-      (define ci (for/hash ([(p sort) (second (signature-of (monitor-site-definition s)))])
-                   (values p (typed (hash-ref raw p) sort))))
+      (define ci (hash-ref connected k))
+      (define-values (legal a pre b post c) ((monitor-site-advance s) ci (hash-ref opened k) inputs outputs))
       (when (hash-has-key? requirements k)
         (define-values (e initial) ((hash-ref requirements k) ci (hash-ref opened k)))
         (hash-set! required-edges k (cons e initial)))
-      (define-values (legal a pre b post c) ((monitor-site-advance s) ci (hash-ref opened k) inputs outputs))
       ;; An independently sealed, premise-free sibling already holds for arbitrary
       ;; inputs, including feedback from a currently unadmitted consumer.
       (unless (hash-has-key? requirements k) (set! unconditional (&& unconditional legal)))
@@ -210,23 +223,29 @@
   (define req-old (required (and env (edge-state env)) (lambda (p) (edge-state (car p)))))
   (define req-next (required (and env (edge-next env)) (lambda (p) (edge-next (car p)))))
   (define req-init (required init cdr))
-  (define pre (hint-edge relation prior before #:required req-old))
-  (define post (hint-edge relation later after #:required req-next))
+  (define step (spec-edge-at monitor abstract batch))
+  (define pre (hint-edge relation prior before #:required req-old #:abstract abstract))
+  (define post (hint-edge relation later after #:required req-next #:abstract (edge-next step)))
   ;; These queries deliberately exclude 'domain': no child may use its own
   ;; current-edge guarantee (or another unresolved guarantee) to justify its premise.
   (unless (hash-empty? required-edges)
-    (define abstract (symbolic-spec-state monitor))
     (define legal (&& unconditional (spec-state-legal? abstract) (spec-state-legal? req-old) (spec-state-legal? prior)))
     (define goals (for/list ([(site p) required-edges]) (cons site (monitor-allowed? (car p)))))
     (define reset (hash-ref inputs "reset"))
     (check-phase 'child-premise-reset (&& reset legal) goals)
     (check-phase 'child-premise-step (&& (! reset) legal (monitor-allowed? env)
                                          (projection-related? pre #t abstract)) goals))
-  (define side (hint-edge checks prior before inputs outputs batch #:required req-old))
+  (define side (hint-edge checks prior before inputs outputs batch #:required req-old #:abstract abstract))
   (check-monitor-edge! check-phase monitor batch (hash-ref inputs "reset") domain pre post
-    (hint-edge relation initial after #:required req-init)
-    (list (cons 'sampler ok) (cons 'rtl-domain (transition_step_validity rtl)))
-    #:side side #:require-edge env #:require-initial init))
+    (hint-edge relation initial after #:required req-init #:abstract (spec-initial-state monitor))
+    (cons (cons 'sampler ok)
+          (for/list ([o (transition_step_obligations rtl)])
+            (cons (hash-ref o "label" "rtl-domain") (hash-ref o "condition"))))
+    #:side side #:require-edge env #:require-initial init #:old abstract #:step step
+    #:abstract-fields (for/list ([k (hash-keys abstract)]
+                                 #:when (ormap (lambda (h) (hash-has-key? (hash-ref h "inputs") (string-append "abstract." k)))
+                                               (list relation checks))) k)
+    #:reset-projection (hint-edge relation later after #:required req-next #:abstract (spec-initial-state monitor))))
 
 #| Histories are occurrence-qualified; duplicate names at a sealed cut are invalid. |#
 (define (join-history a b)

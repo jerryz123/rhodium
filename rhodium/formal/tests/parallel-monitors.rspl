@@ -33,13 +33,35 @@ fun clocked_mark(wrong_state, wrong_care):
 
 export clocked_mark
 
+fun implicit_mark(toggle, renamed = #false):
+  fun contract(reset, mark, marked):
+    if !renamed
+    | mark_monitor(reset, mark, marked, toggle)
+    | monitor:
+        state prior: Bool initially #false
+        guarantee "marked" = reset || same(marked, prior)
+        next prior = !reset && (prior || mark)
+  spec for rtl.StickyMark:
+    state seen: Bool initially #false
+    observe marked = seen when !reset
+    next seen = !reset && (seen || mark)
+    monitor contract(reset, mark, marked)
+    rtl_refinement:
+      register seen: Bool
+      relate seen = seen
+      pin rst from reset
+      care marked = !rst
+  StickyMark
+
+export implicit_mark
+
 spec for rtl.ToggleMark:
   monitor mark_monitor(reset, mark, marked, #true)
   refinement:
     local (seen): Bool
     relate seen = seen
 
-fun pair_events(input, output):
+fun mark_events(input, output):
   events:
     event reset when sample_pin(input, reset, Bool)
     event mark_a when sample_pin(input, mark_a, Bool)
@@ -49,7 +71,7 @@ fun pair_events(input, output):
 
 spec for rtl.ParallelMarks:
   monitor:
-    sample pair_events as ev
+    sample mark_events as ev
     publish []
     let reset = ev.reset.present
     let mark_a = ev.mark_a.present

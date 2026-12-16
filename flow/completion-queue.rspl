@@ -58,7 +58,7 @@ spec for rtl.CompletionQueue:
     child completed: Queue
     def size = Bits(bits.length(depth))
     local (outstanding): size
-    required (unpaid): size
+    let unpaid = requirement.unpaid
     // The inequality rules out modular wrap in the accounting equality.
     invariant accounted = (unpaid <= outstanding) && (outstanding === (unpaid + seq_count(completed.q)))
     invariant bounded = outstanding <= depth

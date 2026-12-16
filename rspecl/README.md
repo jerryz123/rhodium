@@ -408,7 +408,15 @@ Proof hints say **how to check** the contract; they cannot grant it:
 
 - A leaf's `rtl_refinement:` relates physical registers to cycle state and
   identifies which physical outputs or events to check. Its `refinement:`
-  can relate monitor history to cycle state.
+  can relate monitor history to cycle state. For a clocked leaf whose entire
+  cycle and monitor histories have the same names and types, omit that second
+  block to propose the identity relation. The runner still proves reset and
+  preservation. Different histories require an explicit projection.
+- A private `refinement:` can bind a directly owned RTL `mem` or `sync_mem` with
+  `local memory storage`. Its value is a `Vec` whose depth and element
+  layout come from the elaborated memory. The binding is resolved when
+  checking the implementation, not by a consumer of its public seal.
+  Index the bound storage as `storage[i]`.
 - A parent's `refinement:` names direct RTL occurrences with `child`, reads
   their public history directly, and proposes a `relate` expression. For example,
   `relate saved_a = rob.saved_a when has_a && rob.done_a` takes its types from
@@ -419,10 +427,21 @@ Proof hints say **how to check** the contract; they cannot grant it:
   steps, as in [QueuePair](../examples/formal/queue-pair.rspl). Use `forward`
   when the obligation is that a wrapper preserves a child's event batch.
   A parent adding its own history can use `forward_events rob` to check the
-  forwarded child observations. For an edge check or cover, `event taking
-  from retired.present` reads that property from the parent's monitor;
-  `event tag from retired.data` infers the payload sort. Neither is a state
-  relation or an assumption.
+  forwarded child observations. In an edge check or cover, read a primary
+  sampler's declared events directly: `req.present` is the handshake and
+  `req.data` has the public payload sort. For events supplied by helpers or
+  combined monitors, use `refinement as ev:` and read `ev.retired.present`
+  or `ev.retired.data`. Both forms read the public monitor's existing event
+  fields, not raw RTL pins. They cannot be used as state relations. Private
+  implementation signals still require explicit witnesses.
+  In a parent's edge checks and covers, a named child also exposes its actual
+  RTL interface. For example, a parent can read
+  `transaction_slots.allocated.fire()` and `transaction_slots.allocated.bits.slot`.
+  The elaborated occurrence supplies the directions, record layout, and widths.
+  Reading a pin adds no guarantee about its value and does not add it to the
+  parent's public events. Pins cannot appear in `relate` or `invariant`; those
+  clauses describe state. A name shared by a pin and a public history is
+  ambiguous; use an explicit `history h from child.field: T` for the history.
   For a repeated child, `children (sites): ChildSpec` declares one checked
   occurrence per name. `history h from (site).q: T` reads public cell `q`
   on the selected occurrence; inside a loop use `(site, field)` when the
@@ -442,8 +461,10 @@ Proof hints say **how to check** the contract; they cannot grant it:
   own registers, private requirement history, and declared public child histories.
   Input-only `requires` and exact forwarding retain their original restrictions.
   In the [CHI scheduler](../examples/formal/chi-ram-scheduler.rspl),
-  `required ru from read_completions.unpaid: rc` names the read occurrence's
-  **contract requirement history**, not an RTL register. Reset and the old
+  `requirement.read_due` reads the scheduler's own premise history and
+  `read_completions.requirement.unpaid` reads the read queue's premise history.
+  Both take their types from the corresponding monitor. Neither is a register
+  or an unconditional guarantee. Reset and the old
   relation must establish each child premise before using that child's guarantees.
   The resulting parent seal still requires its declared external exchange.
 - A record-valued interface member can be sampled as one packed word.

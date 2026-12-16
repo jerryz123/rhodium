@@ -42,9 +42,6 @@ spec for rtl.ShiftQueue:
   // If both transfers happen, remove the old head and append the arriving word after the survivors.
   next q = mux(reset, cleared, seq_update(q, ~pop: pop, ~push: push, ~item: ingress.bits))
 
-  refinement:
-    relate q = q
-
   rtl_refinement:
     register occupied: Bits(depth)
     register payload: Bits(depth * ingress.bits.type.width)

@@ -286,8 +286,9 @@ Call `(derive-transaction cycle-proof top RegisteredLaneSelector)` from [rspecl/
 Pass the spec constructor, not a field map. The checker proves that reset
 establishes the relation and that each legal edge preserves it. On a capture,
 `selected` must show the previous word, not that edge's winner. The same form
-derives [ShiftQueue](../../examples/formal/shift-queue.rspl) ordering with `relate q = q`;
-the projected sequence determines capacity, and its element width must match the endpoint.
+derives [ShiftQueue](../../examples/formal/shift-queue.rspl) ordering with an
+inferred identity projection: both histories consist of the same typed
+sequence `q`. Its capacity and element width must match.
 
 Projection expressions, optional care conditions and auxiliary invariants may
 use lexical helpers over cycle state, but not current pins. Invariants are
@@ -429,8 +430,8 @@ cannot supply it: two traces can retire the same words but differ while stalled.
 
 The recorder declares `requires stable_offer(offers, w)` on its input pins.
 Its public receipt remembers only `pending`. Inside the recorder's
-`refinement:`, `required (last): Bits(2)` reads the input monitor's own
-history. The checker proves that the RTL's saved word equals `last` while
+`refinement:`, `requirement.last` reads the input monitor's own
+history. The checker proves that the RTL's saved word equals `requirement.last` while
 tracking a stall; that word is not part of the receipt history available to a
 parent. A thin wrapper can forward the same receipt, but must retain the
 stable-offer requirement on its **own** input pins. Its spec declares

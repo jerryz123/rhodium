@@ -17,18 +17,23 @@ import:
   "shift-queue-fixture.rhdl" as pairs
   "queue-pair.rspl" as views
   lib("examples/formal/queue-pair-series.rspl").QueuePairSeries
+  lib("examples/formal/arbiter-queue.rhdl") as buffered
+  lib("rspecl/contracts/arbitration.rspl").arbitration_contract
   "../fifo-view.rhm".sample_fifo_events
   lib("rspecl/rtl-boundary.rhm").step_events
   lib("rspecl/contracts/broadcast.rspl").reset_epoch
   "../../../examples/formal/two-tag-rob.rspl" as rob_specs
   "../../../examples/formal/logged-two-tag-rob.rhdl" as logged_rtl
   lib("rspecl/rtl-boundary.rhm").transaction_parts
+  lib("rspecl/rtl-boundary.rhm").refinement_parts
+  lib("examples/formal/shift-queue.rspl").ShiftQueue
   lib("rspecl/rtl-boundary.rhm").event_projection_model
   "../spec.rhm".Observed
   "../port-types.rhm".sampled_type
   lib("rhodium/core/types.rhm") as hw
   lib("rhodium/frontend/foundation.rhm") as rtl_types
   lib("flow/offer-register.rhdl") as offers
+  lib("flow/shift-queue.rhdl") as queues
   lib("rhodium/frontend/tests/as-bits-fixture.rhdl") as vectors
 
 spec for rtl.RoutedPair:
@@ -346,8 +351,7 @@ def factory_view:
       publish [accepted]
       guarantee "transfer" = egress.valid when accepted.present
     refinement:
-      event delivery from accepted.present
-      cover seen = delivery
+      cover delivery = accepted.present
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~proof_plan: #true)
 def factory_requirement = factory_view[3]
 def factory_public = factory_view[1]
@@ -373,13 +377,26 @@ def typed_events:
       guarantee "zero" = item.data === Bits(2)(0) when occurred(item)
       guarantee "together" = flag[0].present === item.present
       guarantee "false" = !flag[0].data when occurred(flag[0])
+    refinement:
+      check takes_zero = !occurred(item) || (item.data === Bits(2)(0))
+      cover low_flag = occurred(flag[0]) && !flag[0].data
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
 def values(_, typed_monitor, _, _) = transaction_parts(typed_events)
 fun typed_sample(valid, word, flag):
   step_spec(event_projection_model(typed_events), {}, {"egress.valid": valid, "egress.bits": word, "reset": flag})
 def absent_edge = typed_sample(#false, 3, #true)
 def zero_edge = typed_sample(#true, 0, #false)
+def expected_refinement_edge:
+  def item_seen = input_ref("event.item.present", Bool)
+  def item_bits = input_ref("event.item.data", Bits(2))
+  def flag_seen = input_ref("event.flag[0].present", Bool)
+  def flag_bit = input_ref("event.flag[0].data", Bool)
+  spec_snapshot(make_spec({"event.item.present": Bool, "event.item.data": Bits(2),
+                           "event.flag[0].present": Bool, "event.flag[0].data": Bool}, {}, {},
+                          {"takes_zero": Observed(!item_seen || (item_bits === Bits(2)(0)))},
+                          {"low_flag": Observed(flag_seen && !flag_bit)}, {}))
 check:
+  typed_events.hints[3] ~is expected_refinement_edge
   absent_edge.events ~is {}
   zero_edge.events ~is {"item": 0, "flag[0]": #false}
   absent_edge.outputs ~is {"item.present": #false, "item.data": 0, "flag[0].present": #false, "flag[0].data": #false}
@@ -394,6 +411,31 @@ check:
       publish []
       guarantee "typo" = ev.missing.present
   ~throws "unknown sampled event: missing"
+
+check:
+  block:
+    spec for rtl.ParamProbe:
+      monitor:
+        sample one_event as ev
+        publish []
+        guarantee "seen" = ev.item.present
+      refinement as events_seen:
+        check no_hidden_payload = events_seen.item.data
+    ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
+  ~throws "unknown public monitor event property: item.data"
+
+// A public event is available on an edge, not as an assumption on old state.
+check:
+  block:
+    spec for rtl.ParamProbe:
+      monitor:
+        sample one_event as ev
+        publish []
+        guarantee "seen" = ev.item.present
+      refinement as ev:
+        invariant cannot_assume_edge = ev.item.present
+    ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
+  ~throws "undeclared or mistyped spec reference: event.item.present"
 
 // Publication is numeric (including lanes 10 and 11), not hash or lexical order.
 fun lane_view(n, selected):
@@ -654,6 +696,148 @@ check:
     def values(_, model, _, _) = transaction_parts(view)
     step_spec(model, {}, {}).outputs
   ~is {"unused": #true, "allowed": #true}
+
+check:
+  block:
+    spec for rtl.ParamProbe:
+      monitor:
+        sample one_event
+        publish []
+        state saved: Bool initially #false
+        guarantee "ok" = #true
+      refinement:
+        relate saved = history.bad
+    ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
+  ~throws "unknown public monitor state: bad"
+
+// Default only the history cells actually read. An explicit mapping keeps its value and care.
+fun history_projection(read_lanes):
+  spec for rtl.ParamProbe:
+    monitor:
+      sample one_event
+      publish []
+      state flags[2]: Bool initially #false
+      guarantee "ok" = #true
+    refinement:
+      for (i in 0..read_lanes):
+        invariant ("seen-" ++ to_string(i)) = history.flags[i]
+      relate flags[0] = #false when history.flags[0]
+  ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true).hints[2]
+def lane_relation = history_projection(2)
+fun projected_flags(first, second):
+  step_spec(lane_relation, {}, {"abstract.flags[0]": first, "abstract.flags[1]": second}).outputs
+check:
+  projected_flags(#true, #true) ~is {"flags[0]": #false, "flags[1]": #true}
+  projected_flags(#false, #false) ~is {"flags[1]": #false}
+  history_projection(1) ~throws "relate every monitor state field"
+check:
+  block:
+    spec for rtl.ParamProbe:
+      monitor:
+        sample one_event
+        publish []
+        state saved: Bool initially #false
+        state tracked: Bool initially #false
+        guarantee "ok" = #true
+      refinement:
+        local (saved): Bool
+        invariant matches = saved === history.tracked
+    ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
+  ~throws "relate every monitor state field"
+check:
+  block:
+    spec for pairs.QueuePair:
+      events:
+        event offered = data when offer
+      monitor:
+        publish [offered]
+        state q: Seq(data.type, depth) initially []
+        guarantee "ok" = #true
+      refinement:
+        child a: ShiftQueue
+        invariant child_empty = empty(a.q)
+    refinement_parts(QueuePair(pair_top, ~transaction_view: #true), pair_top, #false)
+  ~throws "relate every monitor state field"
+
+// Physical reads belong to an edge; a child's registers and ambiguous public names are not pin bindings.
+fun pin_scope_probe(mode, child_spec = ShiftQueue):
+  spec for pairs.QueuePair:
+    events:
+      event offered = data when offer
+    monitor:
+      publish [offered]
+      state seen: Bool initially #false
+      guarantee "ok" = #true
+    refinement:
+      child a: child_spec
+      relate seen = if mode == "relation" | a.ingress.valid | #false
+      invariant state_only = if mode == "invariant" | a.ingress.ready | #true
+      def result:
+        match mode
+        | "internal": a.occupied
+        | "premise": requirement.missing
+        | "child-premise": a.requirement.missing
+        | "typo": a.ingress.typo
+        | ~else: a.ingress.valid
+      check probe = result
+  refinement_parts(QueuePair(pair_top, ~transaction_view: #true), pair_top, #false)
+check:
+  pin_scope_probe("premise") ~throws "unknown requirement history: required.missing"
+  pin_scope_probe("child-premise") ~throws "unknown requirement history: required.a.missing"
+  pin_scope_probe("relation") ~throws "undeclared or mistyped spec reference: output.@a.ingress.valid"
+check:
+  pin_scope_probe("invariant") ~throws "undeclared or mistyped spec reference: output.@a.ingress.ready"
+check:
+  pin_scope_probe("internal") ~throws "unknown or mistyped child monitor state: occupied"
+check:
+  pin_scope_probe("typo") ~throws "unknown child pin: a.ingress.typo"
+check:
+  block:
+    spec for queues.ShiftQueue:
+      events:
+        event item = egress.bits when egress.valid
+      monitor:
+        publish [item]
+        state ingress: Bool initially #false
+        guarantee "ok" = #true
+    pin_scope_probe("edge", ShiftQueue)
+  ~throws "ambiguous child history and pin: a.ingress"
+
+// An indexed endpoint keeps the actual child's specialized width even with an implementation-independent cut.
+fun child_lane_inputs(width, lanes):
+  spec for buffered.ArbiterQueue:
+    events:
+      event taken = egress.bits when egress.fire()
+    monitor:
+      publish [taken]
+      guarantee "ok" = #true
+    refinement:
+      child arbiter_stage: arbitration_contract
+      let last_lane = arbiter_stage.ingress[lanes - 1]
+      cover nonzero = last_lane.fire() && (last_lane.bits =/= 0)
+  def top = elaborate(buffered.ArbiterQueue(width, ~lanes: lanes)).top
+  refinement_parts(ArbiterQueue(top, ~transaction_view: #true), top, #false)[3]["inputs"]
+for ([width, lanes] in [[1, 1], [8, 3]]):
+  def prefix = "output.@arbiter_stage.ingress[" ++ to_string(lanes - 1) ++ "]."
+  def expected = {(prefix ++ "valid"): Bool, (prefix ++ "ready"): Bool, (prefix ++ "bits"): Bits(width)}
+  check:
+    child_lane_inputs(width, lanes) ~is spec_snapshot(make_spec(expected, {}, {}, {}, {}, {}))["inputs"]
+
+// The public monitor is available without inspecting storage; checking the candidate must bind its real memory.
+check:
+  block:
+    spec for rtl.ParamProbe:
+      monitor:
+        sample one_event
+        publish []
+        state saved: Bool initially #false
+        guarantee "ok" = #true
+      refinement:
+        local memory missing
+        relate saved = missing[0] === 0
+    def top = elaborate(rtl.ParamProbe(0)).top
+    refinement_parts(ParamProbe(top, ~transaction_view: #true), top, #false)
+  ~throws "no such local RTL memory: missing"
 
 // A private relation captures ordinary helpers and bindings at the refinement block's lexical site.
 check:

@@ -17,7 +17,7 @@
 #| Open the parent only. An arbitrary physical output at each occurrence is one shared
    net for all its RTL sinks. Return per-site pin pairs, not any child implementation state. |#
 (define (open-monitor-sites top layout bool sites check! #:combinational [comb (hash)] #:parent-premises [premises (hash)]
-                            #:check-links [check-links void])
+                            #:check-links [check-links void] #:edge-reads [reads (hash)])
   #| Reject a same-shaped substitute before interpreting the recorded port layout. |#
   (define (layout-at name definition)
     (define actor (hash-ref comb name #f))
@@ -27,8 +27,13 @@
                   [else #f])
       (error 'transaction-cut "transaction evidence does not match the RTL occurrence: ~a" name))
     (if actor (combinational-site-layout actor) (monitor-site-layout site)))
+  ;; An extra observed output is an arbitrary open net, not a stronger child guarantee.
   (define graph (wrapper_wiring top layout
-                  (for/hash ([(k s) sites]) (values k (monitor-site-visible s))) layout-at bool
+                  (for/hash ([(k s) sites])
+                    (define prefix (format "output.@~a." k))
+                    (values k (append (monitor-site-visible s)
+                                      (for/list ([p (in-hash-keys reads)] #:when (string-prefix? p prefix))
+                                        (string->immutable-string (substring p (string-length prefix))))))) layout-at bool
                   (for/hash ([(k actor) comb]) (values k (combinational-site-model actor)))
                   (for/hash ([(k s) sites] #:when (same-schema? (leaf_protocol (monitor-site-definition s)) "combinational"))
                     (values k #t))))
@@ -122,14 +127,14 @@
       (equal? x y)))
 
 #| Bind hints to RTL, public child history, or the supplied occurrence-qualified requirement histories. |#
-(define (hint-edge snapshot history regs [inputs #f] [outputs #f] [batch #f] #:required [env #f])
+(define (hint-edge snapshot history regs [inputs #f] [outputs #f] [batch #f] #:required [env #f] #:abstract [abstract #f])
   (define args
     (for/hash ([key (hash-keys (hash-ref snapshot "inputs"))])
       (values key
         (if (hash-has-key? history key) (hash-ref history key)
             (match (regexp-match #px"^([^.]+)[.](.+)$" key)
               [(list _ prefix name)
-               (define source (match prefix ["local" regs] ["required" env] ["input" inputs] ["output" outputs] ["event" batch]))
+               (define source (match prefix ["local" regs] ["abstract" abstract] ["required" env] ["input" inputs] ["output" outputs] ["event" batch]))
                (unless (and source (hash-has-key? source name))
                  (error 'refinement "unknown or unavailable hint source: ~a" key))
                (hash-ref source name)])))))
@@ -151,7 +156,7 @@
                                    #:parent-premises [premises (hash)] #:check-links [check-links void])
   (define-values (inputs outputs locals pin-pairs allowed)
     (open-monitor-sites top layout bool sites check! #:combinational comb #:parent-premises premises
-                        #:check-links check-links))
+                        #:check-links check-links #:edge-reads (hash-ref checks "inputs")))
   #| Child histories must be disjoint; neither declaration order nor equal field names can alias them. |#
   (define (join a b)
     (for/fold ([h a]) ([(k v) b])
@@ -172,7 +177,13 @@
   (define-values (batch sampler-ok) (sample inputs outputs))
   (define pre (hint-edge relation before local-old))
   (define post (hint-edge relation after local-next))
-  (define side (hint-edge checks before local-old inputs outputs batch))
+  ;; Only private edge obligations get this namespace. The public sampler above still sees the parent pins.
+  (define edge-outputs
+    (for*/fold ([all outputs]) ([(site pair) pin-pairs] [direction pair] [(pin net) direction])
+      (define path (format "@~a.~a" site pin))
+      (when (hash-has-key? all path) (error 'refinement "ambiguous child pin: ~a" path))
+      (hash-set all path net)))
+  (define side (hint-edge checks before local-old inputs edge-outputs batch))
   (check-monitor-edge! check! monitor batch reset domain pre post
                        (hint-edge relation child-initial local-next)
                        (list (cons 'sampler sampler-ok)) #:pre-ok ok #:post-ok next-ok #:side side))
@@ -181,9 +192,9 @@
    old relation and input verdict; the post-edge relation is a conclusion in both phases. |#
 (define (check-monitor-edge! check! monitor batch reset domain pre post initial-projection obligations
                              #:pre-ok [ok #t] #:post-ok [next-ok #t] #:side [side #f]
-                             #:require-edge [env #f] #:require-initial [env-initial #f])
-  (define old (symbolic-spec-state monitor))
-  (define step (spec-edge-at monitor old batch))
+                             #:require-edge [env #f] #:require-initial [env-initial #f]
+                             #:old [old (symbolic-spec-state monitor)] #:step [step (spec-edge-at monitor old batch)]
+                             #:reset-projection [reset-projection post] #:abstract-fields [fields '()])
   (define admitted (if env (monitor-allowed? env) #t))
   (define legal (&& domain (spec-state-legal? old) (if env (spec-state-legal? (edge-state env)) #t)))
   (define base (&& reset legal))
@@ -196,11 +207,14 @@
             (list (cons 'successor (related? post next-ok (edge-next step))))))
   (define initial (spec-initial-state monitor))
   (check! 'reset base
-    (append (if env
+    (append (for/list ([k fields])
+              (cons (string-append "reset-history:" k)
+                    (equivalent-value? (hash-ref (edge-next step) k) (hash-ref initial k))))
+            (if env
                 (list (cons 'reset-admitted admitted)
                       (cons 'history-reset (for/fold ([ok #t]) ([(k v) env-initial])
                                              (&& ok (equivalent-value? v (hash-ref (edge-next env) k)))))) '())
-            (list (cons 'initial (related? post next-ok initial))
+            (list (cons 'initial (related? reset-projection next-ok initial))
                   (cons 'declared-initial (related? initial-projection #t initial))) goals))
   (check! 'step active goals)
   (when side (for ([(k v) (edge-events side)]) (check! k (&& active (holds v)) '())))

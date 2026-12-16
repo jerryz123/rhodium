@@ -54,6 +54,9 @@ Parameter references read retained scalars or explicitly exposed configuration
 fields. The boundary adapter resolves dotted paths in the detached field tree;
 ordinary scalars enter model construction, not host objects or solver reads.
 An unused type descriptor or function never enters the model.
+Refinement checks and covers read `event.<name>.present` or `event.<name>.data`
+in edge IR. Register these inputs on property access using the public monitor's
+projection, never a diagnostic sampler, private witness, or state-only relation.
 [The RTL boundary adapter](../../rspecl/rtl-boundary.rhm) projects each
 interface direction record into logical member names. Cycle expressions read only
 inputs; outputs are prediction targets. An `events` block instead binds scalar
@@ -256,7 +259,7 @@ An admitted first edge is the induction hypothesis; every second edge must
 pass, including reset and the handshake that ends a stall. Keep off-care
 output values arbitrary. Allocate independent old states for the required
 input monitor and the public receipt, and step both on the same physical
-sample. Bind `required` hints to the input monitor's old, successor, or
+sample. Bind `requirement.field` reads to the input monitor's old, successor, or
 declared initial state for the corresponding relation check. Reset must be
 admitted without assuming the relation, restore the input monitor's own
 initial state, and establish the relation. An admitted active edge must

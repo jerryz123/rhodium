@@ -40,8 +40,5 @@ spec for rtl.OfferQueue:
     let latest = offer.slot
     relate pending = latest
     relate committed = fifo.q
-    event installing from install.present
-    event replacement from install.data
-    event admitting from ready.present
     // Ask for a reachable edge with different old and new words, so a mix-up between them would be observable.
-    cover distinct_replacement = installing && admitting && !empty(latest) && (replacement =/= front(latest))
+    cover distinct_replacement = install.present && ready.present && !empty(latest) && (install.data =/= front(latest))

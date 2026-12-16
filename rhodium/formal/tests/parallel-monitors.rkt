@@ -11,6 +11,11 @@
   (define children (hash "a" leaf "b" toggle))
   (define view (ParallelMarks mark_pair #:transaction_view #t))
   (define result (prove-transaction mark_pair view children))
+  (test-case "identity is only a candidate: a toggle does not refine sticky state"
+    (define correct (implicit_mark #f))
+    (check-true (transaction-for? (prove-design mark_leaf correct) mark_leaf (correct mark_leaf #:transaction_view #t)))
+    (check-exn #rx"different cycle and monitor histories" (lambda () (prove-design mark_leaf (implicit_mark #f #t))))
+    (check-exn #rx"cycle-view-step/successor not proved" (lambda () (prove-design mark_leaf (implicit_mark #t)))))
   (test-case "direct child fields lower to the same relation and checks as typed history aliases"
     (define inferred (inferred_pair view))
     (check-equal? (cddr (refinement_parts inferred mark_pair #f))

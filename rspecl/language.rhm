@@ -522,7 +522,7 @@ expr.macro 'monitor_view: $line; ...':
      $(if bind_ports | bind_ports(body) | body)'
 
 /* Lower implementation-state hints and separate pin-dependent obligations to ordinary spec IR. */
-expr.macro 'refined_view($view, $parent, $defer): $line; ...':
+expr.macro 'refined_view($view, $parent, $defer, $history_ns, $requirement_ns, ($reader, ...), ($ns, ...)): $line; ...':
   def values(_, _, _, record, emit, declarations) = model_body()
   def sources = MutableMap{}
   def pins = MutableMap{}
@@ -532,7 +532,11 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
   def covers = MutableMap{}
   def cuts = MutableMap{}
   def reads = Syntax.make_temp_id("public_history_reads")
+  def scope = Syntax.make_temp_id("public_event_reads")
   def resolve = Syntax.make_temp_id("bind_child")
+  def child_scope = Syntax.make_temp_id("child_scope")
+  def owner = Syntax.make_temp_id("refinement_owner")
+  def mutable needs_owner = #false
   def mutable forwarded = []
   def mutable static_sites = []
   def mutable family_sites = #false
@@ -543,6 +547,23 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
   /* Read named histories and local registers at the checked cut, not from a child's RTL. */
   fun projected(line :: Syntax):
     match line
+    | 'if $condition ... | $yes; ... | $no; ...':
+        let [a, ...] = [yes, ...].map(projected)
+        let [b, ...] = [no, ...].map(projected)
+        'if $condition ... | $a; ... | $b; ...'
+    | 'local memory $(id :: Identifier)':
+        needs_owner := #true
+        'def $id:
+           def bind = fun (key, sort):
+             $(add_source('key', 'sort'))
+             ir.input_ref(key, sort)
+           boundary.local_memory($owner, $(field_name(id)), bind)'
+    | 'local ($(id :: Identifier)): $t ...':
+        projected('local $id($(field_name(id))): $t ...')
+    | 'local $(id :: Identifier) from $path ...: $t ...':
+        projected('local $id($(field_name('$path ...'))): $t ...')
+    | 'relate $(id :: Identifier) = $rhs ...': projected('relate ($(field_name(id))) = $rhs ...')
+    | 'invariant $(id :: Identifier) = $rhs ...': projected('invariant ($(field_name(id))) = $rhs ...')
     | 'history $(id :: Identifier) from $(site :: Identifier) . $(field :: Identifier)[$i ...]: $t ...':
         projected('history $id from $site[boundary.indexed_key($(field_name(field)), ($i ...))]: $t ...')
     | 'relate $(field :: Identifier)[$i ...] = $rhs ...':
@@ -575,6 +596,8 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
   for (clause in [line, ...]):
     match clause
     | 'for ($(args :: Group), ...): $items; ...': emit(elaboration_loop(clause, projected))
+    | 'if $condition ... | $yes; ... | $no; ...': emit(projected(clause))
+    | 'local memory $(id :: Identifier)': emit(projected(clause))
     | 'children ($keys ...): $s ...':
         family_sites := #true
         def site = Syntax.make_temp_id("site")
@@ -583,7 +606,7 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
         def site = field_name(child)
         // Even a detached parent's child may have a default width; infer from the actual occurrence instead.
         def binding = record(cuts, site, '$resolve($site, boundary.child_transaction(#false, $site, ($spec ...), ~defer: #true))', clause)
-        emit('def $child :: boundary.ChildHistory = boundary.child_history($site, $binding, $reads)')
+        emit('def $child :: boundary.RefinementChild = $child_scope($site, $binding, $reads, $(scope).sorts)')
         static_sites := static_sites ++ [site]
     | 'forward_events $(child :: Identifier)':
         def site = field_name(child)
@@ -607,13 +630,6 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
         def key = "local." ++ field_name('$path ...')
         def sort = record(sources, key, '($t ...)', clause)
         emit('def $id = ir.input_ref($key, $sort)')
-    | 'required ($(n :: Identifier), ...): $t ...':
-        for (id in [n, ...]): source(id, '($t ...)', "required", sources, clause)
-    | 'required $(n :: Identifier) from $(child :: Identifier) . $(field :: Identifier): $t ...':
-        unless cuts.has_key(field_name(child)) | syntax_meta.error("required history must name a declared child", child)
-        def k = "required." ++ field_name(child) ++ "." ++ field_name(field)
-        def t = record(sources, k, '($t ...)', clause)
-        emit('def $n = ir.input_ref($k, $t)')
     | 'input ($(n :: Identifier), ...): $t ...':
         for (id in [n, ...]): source(id, '($t ...)', "input", pins, clause)
     | 'input $(n :: Identifier) from $path ...: $t ...':
@@ -625,11 +641,6 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
     | 'output $(n :: Identifier) from $path ...: $t ...':
         def k = "output." ++ field_name('$path ...')
         def t = record(pins, k, '($t ...)', clause)
-        emit('def $n = ir.input_ref($k, $t)')
-    | 'event $(n :: Identifier) from $(e :: Identifier) . $(p :: Identifier)':
-        def field = field_name(e) ++ "." ++ field_name(p)
-        def k = "event." ++ field
-        def t = record(pins, k, 'public_view.monitor.inputs[$field]', clause)
         emit('def $n = ir.input_ref($k, $t)')
     | 'relate $(n :: Identifier) = $rhs ...':
         record(relations, field_name(n), observation('$rhs ...'), clause)
@@ -646,22 +657,48 @@ expr.macro 'refined_view($view, $parent, $defer): $line; ...':
   let [site, ...] = static_sites
   let [forward_site, ...] = forwarded
   let [decl, ...] = declarations()
-  def build = 'block:
+  def body = 'block:
                  def $reads = MutableMap{}
+                 def own_history = boundary.monitor_history(public_view, $reads)
+                 def $history_ns :: boundary.MonitorHistory = own_history
+                 def $requirement_ns :: boundary.MonitorHistory = boundary.requirement_history(public_view, $reads)
                  $decl
                  ...
                  def state_inputs = $(reads) . snapshot() ++ $(all_sources(sources))
-                 def rel = ir.make_spec(state_inputs, {}, {}, $(all_relations(relations)), $(all_invariants(invariants)), {})
-                 def edge = ir.make_spec(state_inputs ++ $(map_expr(pins)), {}, {}, $(map_expr(checks)), $(map_expr(covers)), {})
+                 def projections = boundary.history_relations(own_history, $(all_relations(relations)))
+                 def rel = ir.make_spec(state_inputs, {}, {}, projections, $(all_invariants(invariants)), {})
+                 def goals = $(map_expr(checks))
+                 def reachable = $(map_expr(covers))
+                 def edge = ir.make_spec(state_inputs ++ $(map_expr(pins)) ++ $(scope).sorts.snapshot(), {}, {}, goals, reachable, {})
                  def bindings = $(all_cuts(cuts))
                  boundary.attach_refinement(public_view, $(if family_sites | 'PairList[& bindings.keys().sort()]' | 'PairList[$site, ...]'), bindings, rel, edge, PairList[$forward_site, ...])'
-  if static_sites.length() > 0
+  def scoped:
+    match [[ns, ...], [reader, ...]]
+    | [[namespace], _]:
+        'block:
+           def $namespace :: boundary.EventNamespace = $scope
+           $body'
+    | [_, [primary]]:
+        'with_event_names($scope, $primary, $history_ns): $body'
+    | ~else: body
+  def build = 'block:
+                 def $scope = boundary.RefinementEventScope(public_view)
+                 $scoped'
+  if static_sites.length() > 0 || needs_owner
   | 'block:
       def public_view = $view
-      boundary.deferred_refinement(public_view, fun ($resolve): ($build).hints)'
+      boundary.deferred_refinement(public_view, fun ($resolve, $child_scope, $owner): ($build).hints)'
   | 'block:
       def public_view = $view
       $build'
+
+/* A clocked leaf may omit the projection only for matching whole histories. This
+   constructs a candidate relation; the usual reset and step proofs still check it. */
+fun identity_projection(cycle :: ir.LeafModel, view :: boundary.TransactionView):
+  unless cycle.state == view.monitor.state
+  | error("different cycle and monitor histories require an explicit refinement")
+  def fields = for Map ((k, t) in cycle.state): values(k, ir.Observed(ir.state_ref(k, t)))
+  ir.cycle_state_projection(cycle, fields, {})
 
 /* Compile a private abstraction at the cycle declaration's lexical site, not in the public monitor. */
 expr.macro 'cycle_relation($cycle): $line; ...':
@@ -896,6 +933,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   def mutable detached_default = #false
   def mutable transaction = #false
   def mutable refinement = #false
+  def mutable refinement_namespace = []
   def mutable forward_args = #false
   def mutable adjacent_source = #false
   def mutable premise_source = #false
@@ -966,6 +1004,9 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   for (original in guarded_updates(clauses)):
     def clause:
       match original
+      | 'refinement as $(ns :: Identifier): $entry; ...':
+          refinement_namespace := [ns]
+          'refinement: $entry; ...'
       | 'events: $entry; ...': 'events $(Syntax.make_temp_id("primary_events")): $entry; ...'
       | 'event $(id :: Identifier) when $g ...': 'event $id = #true when $g ...'
       | 'event $(id :: Identifier)[$i ...] when $g ...': 'event $id[$i ...] = #true when $g ...'
@@ -1115,32 +1156,37 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
   | syntax_meta.error("requires needs a local monitor refinement or exact forwarding", name)
   when suppliers.length() > 0 && (!transaction || rtl_hint)
   | syntax_meta.error("supply requires a parent transaction refinement", name)
-  when rtl_hint && !(transaction && has_cycle && (projection || !sync.unwrap()))
-  | syntax_meta.error("expected a cycle spec and transaction view; clocked RTL also needs a transaction projection", name)
+  def identity_leaf = rtl_hint && sync.unwrap() && !refinement
+  when rtl_hint && !(transaction && has_cycle && (projection || identity_leaf || !sync.unwrap()))
+  | syntax_meta.error("expected a cycle spec and transaction view with a cycle projection", name)
+  def has_projection = identity_leaf || projection
   when bound_events && !transaction
   | syntax_meta.error("a named event reader needs a transaction view", name)
-  when projection && !transaction && !event_source | syntax_meta.error("cycle refinement requires a transaction view", name)
+  when has_projection && !transaction && !event_source | syntax_meta.error("cycle refinement requires a transaction view", name)
   when specialized
   | transaction := 'check_event_domains($transaction, $(bound_events) . sampler, bound.ports)'
-  when refinement && !forward_args && !adjacent_source && !projection
+  when requirement | transaction := 'boundary.bind_requirement($transaction, $requirement, #false)'
+  when refinement && !forward_args && !adjacent_source && !has_projection
   | block:
       unless transaction | syntax_meta.error("refinement requires a transaction view", name)
       let [entry, ...] = refinement
       // Binding public ports must not capture the original parent's child occurrences.
       // Resolve private cuts on the RTL that is actually submitted for refinement.
-      transaction := 'refined_view($transaction, #false, $(if dimension || specialized | '#true' | '#false')): $entry; ...'
+      let [reader, ...] = if primary_reader | [primary_reader] | []
+      let [ns, ...] = refinement_namespace
+      transaction := 'refined_view($transaction, #false, $(if dimension || specialized | '#true' | '#false'), $(Syntax.make_id("history", name)), $(Syntax.make_id("requirement", name)), ($reader, ...), ($ns, ...)): $entry; ...'
   let [skip, ...] = ignored
   def args:
     cond
     | specialized:
-        if projection
+        if has_projection
         | '(top, ~event_view: view_only :: Boolean = #false, ~transaction_view: tx_only :: Boolean = #false, ~cycle_derivation: derive :: Boolean = #false, ~proof_plan: plan :: Boolean = #false)'
         | '(top, ~event_view: view_only :: Boolean = #false, ~transaction_view: tx_only :: Boolean = #false, ~proof_plan: plan :: Boolean = #false)'
-    | projection && event_source: '(top, ~event_view: view_only :: Boolean = #false, ~cycle_derivation: derive :: Boolean = #false)'
+    | has_projection && event_source: '(top, ~event_view: view_only :: Boolean = #false, ~cycle_derivation: derive :: Boolean = #false)'
     | event_source: '(top, ~event_view: view_only :: Boolean = #false)'
     | ~else: '(top)'
   def tx_args:
-    if projection
+    if has_projection
     | '(top = #false, ~transaction_view: tx_only :: Boolean = #false, ~cycle_derivation: derive :: Boolean = #false, ~proof_plan: plan :: Boolean = #false)'
     | '(top = #false, ~transaction_view: tx_only :: Boolean = #false, ~proof_plan: plan :: Boolean = #false)'
   def need = requirement || '#false'
@@ -1158,14 +1204,19 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ..
         'PairList["forward", $contract, $site, $spec, $need]'
     | adjacent_source: 'PairList["adjacent", view, $adjacent_source]'
     | ~else: 'PairList["parent", view, $(all_children(child_specs)), $need, $(map_expr(suppliers)), $domain]'
+  def project:
+    cond
+    | identity_leaf: 'identity_projection(checked, view)'
+    | projection: '$projection(checked)'
+    | ~else: 'Map{}'
   def leaf_plan:
     if rtl_hint
-    | 'PairList["leaf", top.name, checked, view, $(if projection | '$projection(checked)' | 'Map{}'), $rtl_hint(checked)]'
+    | 'PairList["leaf", top.name, checked, view, $project, $rtl_hint(checked)]'
     | 'error("cycle spec has no RTL refinement")'
   def cycle_plan = if forward_args || requirement || child_specs.length() > 0 || child_family | parent_plan | leaf_plan
   /* Return the same public view for consumers. Only a proof request also builds the private relation. */
   fun result_expr(normal :: Syntax):
-    if projection | 'if derive | values(view, $projection(checked)) | $normal' | normal
+    if has_projection | 'if derive | values(view, $project) | $normal' | normal
   def build = 'ir.make_spec(bound.ports.inputs, state_schema, initial_state, cycle_outputs,
                             (if base | ir.merge_cycle_events(base.events, cycle_events) | cycle_events),
                             cycle_updates, ~assumptions: input_assumptions)'

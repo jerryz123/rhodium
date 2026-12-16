@@ -73,11 +73,9 @@ spec for rtl.StallConsumer:
   refinement:
     local (tracking): Bool
     local (saved): Bits(w)
-    required (pending): Bool
     // This word belongs to the input assumption. The receipt itself remembers only whether a stall is pending.
-    required (last): Bits(w)
-    invariant same_stall = mux(tracking, pending, !pending)
-    invariant first_word = !tracking || (saved === last)
+    invariant same_stall = tracking === requirement.pending
+    invariant first_word = !tracking || (saved === requirement.last)
     relate pending = tracking
 
 spec for rtl.StallConsumerWrapper:

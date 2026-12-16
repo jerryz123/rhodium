@@ -26,12 +26,10 @@ spec for rtl.StallConsumer:
   refinement:
     local (tracking): Bool
     local (saved): Bits(2)
-    required (pending): Bool
-    required (last): Bits(2)
-    invariant same_stall = mux(tracking, pending, !pending)
-    invariant first_word = !tracking || (saved === last)
+    invariant same_stall = tracking === requirement.pending
+    invariant first_word = !tracking || (saved === requirement.last)
     // True after reset; false on the first stall carrying any nonzero word.
-    invariant stalled_zero = !tracking || (last === Bits(2)(0))
+    invariant stalled_zero = !tracking || (requirement.last === 0)
     relate pending = tracking
 
 fun parent_reads_private():

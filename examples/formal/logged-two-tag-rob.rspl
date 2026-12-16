@@ -66,16 +66,16 @@ spec for rtl.LoggedTwoTagROB:
     include recorder_events(reset, retire, retire_result, has_commit, last_tag, last_payload)
   transactions combine_transactions(ordered_retirement(samples, w), last_record(recorder, w))
 
-  refinement:
+  refinement as ev:
     child rob: TwoTagROB
     // Check that the public retirement events match the child's. The separate record check still has to prove what was saved.
     forward_events rob
-    local (occupied): Bool
+    local has_record from occupied: Bool
     local (tag): Bits(1)
     local (payload): Bits(w)
-    relate occupied = occupied
-    relate tag = tag === 1 when occupied
-    relate data = payload when occupied
+    relate occupied = has_record
+    relate tag = tag === 1 when has_record
+    relate data = payload when has_record
 
     // Use the child's abstract pre-edge history, never its RTL register banks.
     let has_a = contains(rob.order, #false)
@@ -87,12 +87,10 @@ spec for rtl.LoggedTwoTagROB:
     relate done_b = rob.done_b when has_b
     relate saved_a = rob.saved_a when has_a && rob.done_a
     relate saved_b = rob.saved_b when has_b && rob.done_b
-    event taking from retired.present
-    event who from retired.data
-    cover capture_a = taking && !who
-    cover capture_b = taking && who
+    cover capture_a = ev.retired.present && !ev.retired.data
+    cover capture_b = ev.retired.present && ev.retired.data
     input ready from retire.ready: Bool
     output offered from retire.valid: Bool
     // Look for stalls both before the first recorded retirement and after it, when there is a record to preserve.
-    cover first_stall = offered && !ready && !occupied
-    cover holding_stall = offered && !ready && occupied
+    cover first_stall = offered && !ready && !has_record
+    cover holding_stall = offered && !ready && has_record

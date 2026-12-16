@@ -13,7 +13,7 @@ export:
     rename: Expr as SpecExpr
     rename: Model as LeafModel
   rename: same_type as spec_type_equal
-  SpecBool SpecBits SpecRecord SpecVec SpecSeq record_layout record_view record_field
+  SpecBool SpecBits SpecRecord SpecVec SpecSeq record_layout record_view record_field vector_from_cells
   literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec merge_cycle_events include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
@@ -226,6 +226,16 @@ fun packed_member(value :: Expr, sort :: SpecBool || SpecBits, offset :: Nat):
   if sort is_a SpecBool
   | bits_equal(bits_slice(value, offset, 1), literal(SpecBits(1), 1))
   | Expr("bits-slice", sort, [value], offset)
+
+/* Pack scalar cells into a typed vector, with physical address zero in the low lane. */
+fun vector_from_cells(layout :: SpecVec, cells :: List.of(Expr)):
+  unless cells.length() == layout.length && (for all (c in cells): same_layout(c.type, layout.element_type))
+  | error("vector cells must match their declared length and element layout")
+  def packed = for List (c in cells):
+    if c.type is_a SpecBool | choose_if(c, literal(SpecBits(1), 1), literal(SpecBits(1), 0)) | c
+  def mutable word = packed[0]
+  for (high in packed.drop(1)): word := bits_concat(high, word)
+  Expr(word.op, layout, word.args, word.datum)
 
 /* Lower dynamic reads to ordinary muxes; partial reads additionally carry a demand-time obligation. */
 fun vector_read(vec :: Expr, layout :: SpecVec, addr :: Nat || Expr, fallback :: maybe(Expr)):

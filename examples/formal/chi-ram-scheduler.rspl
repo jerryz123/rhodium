@@ -77,16 +77,14 @@ spec for rtl.CHIRamOperationScheduler:
   refinement:
     child read_completions: CompletionQueue
     child write_completions: CompletionQueue
-    required (read_due): rc
-    required (write_due): wc
-    required ru from read_completions.unpaid: rc
-    required wu from write_completions.unpaid: wc
+    let ru = read_completions.requirement.unpaid
+    let wu = write_completions.requirement.unpaid
     let nr = read_completions.reserved
     let nw = write_completions.reserved
     // The public reservation counts both unpaid operations and arrived-but-unretired records.
     // The inequalities exclude wraparound in the finite-width accounting identities.
-    invariant read_debt = ru === read_due
-    invariant write_debt = wu === write_due
+    invariant read_debt = ru === requirement.read_due
+    invariant write_debt = wu === requirement.write_due
     invariant read_bound = nr <= rd
     invariant write_bound = nw <= wd
     invariant read_accounted = (ru <= nr) && (nr === (ru + seq_count(read_completions.responses)))
@@ -184,8 +182,8 @@ spec for rtl.CHIRamScheduledBackend:
     child scheduler: CHIRamOperationScheduler
     child feedback: CHIRamReturnPath
     let pipe = feedback.flight
-    required ru from scheduler.read_due: rc
-    required wu from scheduler.write_due: wc
+    let ru = scheduler.requirement.read_due
+    let wu = scheduler.requirement.write_due
     def read_pipe = lane_flight(pipe, #false)
     def write_pipe = lane_flight(pipe, #true)
     invariant read_credit = ru === mux(empty(read_pipe), rc(0), 1)
