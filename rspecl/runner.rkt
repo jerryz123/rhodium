@@ -108,10 +108,11 @@
            (define child (child_definition definition site))
            (prove-forwarded-transaction definition contract site (child-seal site child child-spec)
                                         (child-spec child #:transaction_view #t) #:requires requirement)]
-          [(list "parent" view bindings requirement suppliers domain)
+          [(list* "parent" view bindings requirement suppliers domain resolvers)
            (check-sites (hash-keys bindings))
            (prove-transaction definition view
              (for/hash ([(site binding) bindings])
                (match-define (list child child-spec) binding)
-               (values site (child-seal site child child-spec))) #:requires requirement #:suppliers suppliers #:under domain)]))))
+               (values site (child-seal site child child-spec))) #:requires requirement #:suppliers suppliers #:under domain
+               #:resolve (match resolvers ['() #f] [(list r) r]))]))))
   (visit top specification supplied source implementations))

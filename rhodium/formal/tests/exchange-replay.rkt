@@ -6,7 +6,7 @@
          (only-in "../refinement.rkt" pack-pins unpack-pins) "stall-replay.rhm")
 (provide exchange rtl-stepper rtl-trace verdicts)
 (define (exchange declaration top)
-  (match-define (list "parent" _ _ (list "exchange" requirement) _ _) (declaration top #:proof_plan #t))
+  (match-define (list* "parent" _ _ (list "exchange" requirement) _) (declaration top #:proof_plan #t))
   requirement)
 
 ;; Execute the actual flattened RTL on concrete pins. Preserve assertion failures as replay observations.

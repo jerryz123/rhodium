@@ -1451,3 +1451,20 @@ check:
       transactions tx
     LoggedTwoTagROB(logged_top, ~transaction_view: #true)
   ~throws "missing output observation"
+
+// A private endpoint can resolve a choice, but never becomes part of the public sampler.
+def witness_plan:
+  spec for pairs.QueuePair:
+    monitor:
+      choice passed: Bool
+      guarantee "transfer" = !passed || passed
+    refinement:
+      child a: ShiftQueue
+      child b: ShiftQueue
+      witness middle from a.egress
+      resolve passed = middle.fire()
+  QueuePair(pair_top, ~proof_plan: #true)
+check:
+  witness_plan[1].sampler.inputs.keys() ~is []
+  witness_plan[6]["inputs"].keys().sort() ~is ["@a.egress.ready", "@a.egress.valid"]
+  witness_plan[6]["outputs"].keys() ~is ["choice:passed"]

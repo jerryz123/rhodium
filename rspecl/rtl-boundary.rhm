@@ -17,10 +17,11 @@ import:
 export declared_ports interface_prefixes Endpoint sampling_endpoint sampler_from_signature SampledPorts
 export rv_transfers ready_valid_events bind_event_source event_reader read_physical
 export indexed_key
+export monitor_choice
 export capture_events attach_monitor event_value RefinementEventScope SharedObservations
 export:
   only_space annot: EventNamespace
-export step_events transaction_view check_transaction_ports transaction_parts event_projection_model
+export step_events event_successors transaction_view check_transaction_ports transaction_parts event_projection_model
 export attach_refinement refinement_parts child_transaction child_definition checked_leaf_hints
 export deferred_refinement monitor_history history_relations group_member local_memory
 export bind_requirement requirement_history shared_history
@@ -178,8 +179,21 @@ fun split_group(g :: iface.InterfaceGroup):
   names.length() == 2 && names[0].find(fun (key): key in names[1])
 
 /* Split directional records using their real group bindings, not a physical-port naming convention. */
-fun declared_ports(top :: Module, family :: CircuitIdentity, synchronous :: Boolean):
-  sampled_boundary(top, synchronous, checked_circuit_parameters(top, family))
+fun declared_ports(top :: Module, family :: CircuitIdentity, synchronous :: Boolean, witnesses :: Map = {}):
+  def b = sampled_boundary(top, synchronous, checked_circuit_parameters(top, family))
+  def extra = MutableMap{}
+  def groups = MutableMap{}
+  for ((alias, path) in witnesses):
+    let [site, name] = path
+    def c = sampled_boundary(child_definition(top, site), synchronous, {})
+    def g = c.endpoints[name]
+    for (m in [c.ports.inputs, c.ports.outputs]):
+      for ((k, t) in m):
+        when k.starts_with(name ++ ".") | extra["@" ++ site ++ "." ++ k] := t
+    when b.endpoints.has_key(alias) | error("witness shadows a boundary endpoint: " ++ alias)
+    groups[alias] := Group(g.top, "@" ++ site ++ "." ++ name,
+                           (fun (_): error("a child witness can only be sampled in events")), g.input_member)
+  b with (ports = SampledPorts(b.ports.inputs, b.ports.outputs ++ extra.snapshot()), endpoints = b.endpoints ++ groups.snapshot())
 
 /* Describe the complete directional physical sample for a clocked RTL induction. */
 fun clocked_pin_schema(top :: Module):
@@ -391,7 +405,8 @@ fun event_bindings(sampler :: LeafModel, schema :: Map):
     def d = source ++ ".data"
     when schema.has_key(p) | selected[p] := Presence(source)
     when schema.has_key(d) | selected[d] := Payload(source)
-  unless selected.length() == schema.length() | error("unknown monitor event property")
+  unless selected.length() == schema.keys().filter(~keep: fun (k): !k.starts_with("choice:")).length()
+  | error("unknown monitor event property")
   selected.snapshot()
 
 /* Compile a total, dense monitor input record from sparse sampler events. Absent data is padding,
@@ -708,7 +723,7 @@ fun combine_transactions(left :: TransactionView, right :: TransactionView):
 
 /* Run the concrete monitor directly on a sparse rspecsim trace. Membership, not the
    truth of a payload, tells whether its event occurred on this edge. */
-fun step_events(view :: TransactionView, old :: Map, events :: Map):
+fun step_events(view :: TransactionView, old :: Map, events :: Map, ~choices: choices :: Map = {}):
   for ((key, value) in events):
     unless view.sampler.events.has_key(key) | error("unknown event in sample: " ++ key)
     literal(view.sampler.events[key].value.type, value)
@@ -718,7 +733,23 @@ fun step_events(view :: TransactionView, old :: Map, events :: Map):
     | Payload(name):
         def t = view.monitor.inputs[key]
         values(key, events.get(name, if t is_a SpecBool | #false | (if t is_a SpecBits | 0 | [])))
-  step_spec(view.monitor, old, fields)
+  unless choices.keys().sort() == view.monitor.inputs.keys().filter(~keep: fun (k): k.starts_with("choice:")).sort()
+  | error("expected exactly the declared monitor choices")
+  step_spec(view.monitor, old, fields ++ choices)
+
+/* Advance a set of possible rspecsim histories on one public sample. Never merge lanes
+   independently: only identical complete histories share an entry in the successor set. */
+fun event_successors(view :: TransactionView, histories :: Set, events :: Map):
+  def mutable alternatives = [{}]
+  for (k in view.monitor.inputs.keys()):
+    when k.starts_with("choice:")
+    | alternatives := alternatives.map(fun (a): a ++ {k: #true}) ++ alternatives.map(fun (a): a ++ {k: #false})
+  def next = MutableSet{}
+  for (old in histories):
+    for (a in alternatives):
+      def e = defined_alternative(fun (): step_events(view, old, events, ~choices: a))
+      when e && e.outputs["allowed"] | next.add(e.next_state)
+  next.snapshot()
 
 /* Expose the compiled pins-to-monitor projection to the proof engine and IR differential tests. */
 fun event_projection_model(view :: TransactionView): view.projection
@@ -768,6 +799,12 @@ class EventScope(sampler :: LeafModel, inputs :: Map, outputs :: Map, selective 
         when data | this.project(source, #false)
         sorts[key] := if data | sampler.events[source].value.type | SpecBool()
     input_ref(key, sorts[key])
+
+/* An abstract step may choose either Boolean value. It is not a sampled event or RTL pin. */
+fun monitor_choice(scope :: EventScope, key :: String):
+  when scope.sorts.has_key(key) | error("duplicate monitor choice: " ++ key)
+  scope.sorts[key] := SpecBool()
+  input_ref(key, SpecBool())
 
 /* Read only fields of the public monitor's existing event projection. Refinements
    cannot extend the public batch or obtain a value from a private sampler. */

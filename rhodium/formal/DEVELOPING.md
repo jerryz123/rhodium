@@ -54,9 +54,15 @@ Parameter references read retained scalars or explicitly exposed configuration
 fields. The boundary adapter resolves dotted paths in the detached field tree;
 ordinary scalars enter model construction, not host objects or solver reads.
 An unused type descriptor or function never enters the model.
+Keep nondeterministic monitor choices separate from event properties. The
+implementation proof resolves every choice with a total, checked sampler on
+the actual cut. A child cut instead creates fresh choices per step; never
+store the resolver in a seal.
 Refinement checks and covers read `event.<name>.present` or `event.<name>.data`
 in edge IR. Register these inputs on property access using the public monitor's
 projection, never a diagnostic sampler, private witness, or state-only relation.
+The concrete replay discards an alternative for a false
+verdict or an undefined operation, not for a malformed schema.
 [The RTL boundary adapter](../../rspecl/rtl-boundary.rhm) projects each
 interface direction record into logical member names. Cycle expressions read only
 inputs; outputs are prediction targets. An `events` block instead binds scalar
@@ -547,8 +553,14 @@ by unconstrained output pins and the actual RTL input drivers. Apply its
 public monitor there. The FIFO relation alone opens the register or RAM bank;
 it proves that the write pointer follows the live prefix from the read pointer.
 
-For a conditional parent with conditional children, allocate an independent
-requirement history for each occurrence. First prove all child verdicts on
+For a conditional parent with conditional children, keep occurrences independent.
+Resolve `child.requirement.field` against the premise schema of that occurrence.
+Within an occurrence, keep public and premise histories separate unless
+`monitor exchange:` requests sharing. Before sharing, require identical
+sampling, schemas and initial values, then prove successor agreement from
+one arbitrary common pre-state on every jointly legal edge. This lemma
+permits sharing the **old state** during admission, never the current verdict.
+First prove all child premises on
 open pins, using only the parent's admitted exchange and the old inductive
 relation on active edges. A sibling seal that is unconditional at these pins
 may supply facts (for example, one-edge metadata retention). Never include

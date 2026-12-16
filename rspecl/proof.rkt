@@ -17,8 +17,46 @@
 
 ;; Run-local evidence, constructed only at the end of the induction. Identity includes the
 ;; exact contract, not merely a family name or an equivalent-looking physical interface.
-(struct seal (top layout view sampler monitor ins outs premises requirement))
+(struct seal (top layout view sampler monitor ins outs premises requirement shared?))
 (struct input-requirement (monitor sampler ins outs))
+
+;; An opaque cursor names the seal as well as its monitor and requester histories.
+;; Structural equality lets a client find a fixed point without reading those histories.
+(struct pin-cursor (owner state requirement) #:methods gen:equal+hash
+  [(define (equal-proc a b recur)
+     (and (same? (pin-cursor-owner a) (pin-cursor-owner b))
+          (recur (pin-cursor-state a) (pin-cursor-state b))
+          (recur (pin-cursor-requirement a) (pin-cursor-requirement b))))
+   (define (hash-proc a recur) (recur (cons (pin-cursor-state a) (pin-cursor-requirement a))))
+   (define (hash2-proc a recur) (recur (cons (pin-cursor-requirement a) (pin-cursor-state a))))])
+(provide transaction-pin-machine)
+
+#| Open a sealed trace at reset for this exact implementation and view. Return the premise
+   separately from all possible transitions; a client must establish it before relying on any
+   verdict. No private RTL pin or resolution program is available through this interface. |#
+(define (transaction-pin-machine evidence top view)
+  (check-view evidence view #:at-cut? #t)
+  (unless (and (same? top (seal-top evidence)) (hash-empty? (seal-premises evidence)))
+    (error 'transaction-pin-machine "expected this occurrence and no undischarged current-input premises"))
+  (define model (seal-monitor evidence))
+  (define req (seal-requirement evidence))
+  (define choices
+    (for/fold ([rows (list (hash))]) ([k (hash-keys (choice-sorts model))])
+      (for*/list ([r rows] [v '(#t #f)]) (hash-set r k v))))
+  (define separate? (and req (not (seal-shared? evidence))))
+  (values (pin-cursor evidence (spec-initial-state model) (and separate? (spec-initial-state (input-requirement-monitor req))))
+          (lambda (cursor i o)
+            (unless (and (pin-cursor? cursor) (same? evidence (pin-cursor-owner cursor)))
+              (error 'transaction-pin-machine "history belongs to a different seal"))
+            (define env (and req (spec-edge-at (input-requirement-monitor req)
+                                               (if separate? (pin-cursor-requirement cursor) (pin-cursor-state cursor))
+                                               (sample-required req i o))))
+            (define batch (sample (seal-sampler evidence) (seal-ins evidence) (seal-outs evidence) i o))
+            (values (or (not req) (monitor-allowed? env))
+                    (for/list ([row choices])
+                      (define edge (spec-edge-at model (pin-cursor-state cursor)
+                                      (for/fold ([b batch]) ([(k v) row]) (hash-set b k v))))
+                      (cons (monitor-allowed? edge) (pin-cursor evidence (edge-next edge) (and separate? (edge-next env)))))))))
 
 #| Event-only use cannot discharge a current-input predicate or a history requirement. |#
 (define (unrestricted? s) (and (zero? (hash-count (seal-premises s))) (not (seal-requirement s))))
@@ -69,8 +107,14 @@
 
 #| Internal use requires either an unconditional seal or an already discharged occurrence. |#
 (define (advance-monitor evidence old batch)
-  (define e (spec-edge-at (seal-monitor evidence) old batch))
+  (define model (seal-monitor evidence))
+  (define choices (fresh-fields (choice-sorts model)))
+  (define e (spec-edge-at model old (for/fold ([args batch]) ([(k v) choices]) (hash-set args k v))))
   (values (monitor-allowed? e) (edge-next e)))
+
+#| Choices belong to the transition relation, never to the physical interface. |#
+(define (choice-sorts model)
+  (for/hash ([(k t) (hash-ref model "inputs")] #:when (string-prefix? k "choice:")) (values k t)))
 
 #| Bind the proved implementation at the actual parent occurrence before sampling its pins. |#
 (define (transaction-cut top site evidence view)
@@ -123,15 +167,19 @@
 
 #| Only these issuers supply the proof procedure. Always seal exactly the monitor and dense
    public sampler used in the successful proof, irrespective of where its evidence came from. |#
-(define (certify-view top view prove! #:requirement [req #f])
+(define (certify-view top view prove! #:requirement [req #f] #:resolved? [resolved? #f])
   (define-values (_ model ins outs) (transaction_parts view))
   (define monitor (spec_snapshot model))
   (define sampler (spec_snapshot (event_projection_model view)))
   (unless (zero? (hash-count (hash-ref monitor "assumptions"))) (error 'refinement "conditional monitor"))
   (check-batch-total! sampler)
+  (when (shared_history view) (check-shared-history! req monitor sampler))
   (define layout (leaf_layout top (interface_prefixes top)))
+  (when (ormap (lambda (key) (string-prefix? key "@")) (append ins outs))
+    (error 'transaction "public transaction samplers may not depend on private witnesses"))
+  (unless (or resolved? (hash-empty? (choice-sorts monitor))) (error 'transaction "abstract choices require a checked resolution"))
   (define premises (prove! model monitor layout ins outs (lambda (i o) (values (sample sampler ins outs i o) #t))))
-  (seal top layout view sampler monitor ins outs premises req))
+  (seal top layout view sampler monitor ins outs premises req (and req (shared_history view))))
 
 #| Derive a monitor from certified cycle behavior without opening RTL or dropping input premises. |#
 (define derive-transaction
@@ -245,10 +293,14 @@
   (define exchange? (match declaration [(list "exchange" _) #t] [_ #f]))
   (define view (if exchange? (second declaration) declaration))
   (define-values (_ model ins outs) (transaction_parts view))
+  (when (ormap (lambda (key) (string-prefix? key "@")) (append ins outs))
+    (error 'transaction "an environment requirement may not depend on a private witness"))
   (unless (or exchange? (null? outs)) (error 'transaction "expected an input-only history requirement"))
   (when (and exchange? (null? outs)) (error 'transaction "expected an exchange with an output pin"))
   (define sampler (spec_snapshot (event_projection_model view)))
   (define monitor (spec_snapshot model))
+  (unless (hash-empty? (choice-sorts monitor))
+    (error 'transaction "environment requirements cannot choose a history"))
   (unless (zero? (hash-count (hash-ref monitor "assumptions"))) (error 'transaction "conditional input monitor"))
   (check-batch-total! sampler)
   (input-requirement monitor sampler ins outs))
@@ -257,11 +309,33 @@
 (define (sample-required req inputs [outputs (hash)])
   (sample (input-requirement-sampler req) (input-requirement-ins req) (input-requirement-outs req) inputs outputs))
 
-#| Step fresh environment state on actual consumer pins and supply its own declared reset state. |#
-(define ((input-history-at req) inputs [outputs (hash)])
+#| Sharing is an induction lemma about the two executable views, not authority granted by a
+   frontend flag. On a legal trace the independently judged edges must advance identically. |#
+(define (check-shared-history! req monitor sampler)
+  (unless req (error 'exchange "shared history requires its exchange premise"))
+  (define premise (input-requirement-monitor req))
+  (unless (and (same-schema? sampler (input-requirement-sampler req))
+               (for/and ([k '("inputs" "state" "initial")])
+                 (same-schema? (hash-ref monitor k) (hash-ref premise k))))
+    (error 'exchange "shared history requires identical sampling, state and initial values"))
+  (define old (symbolic-spec-state monitor))
+  (define batch (fresh-fields (hash-ref monitor "inputs")))
+  (define a (spec-edge-at premise old batch))
+  (define g (spec-edge-at monitor old batch))
+  (check-refinement-phase! 'shared-history (&& (monitor-allowed? a) (monitor-allowed? g))
+    (for/list ([(k v) (edge-next a)]) (cons k (equivalent-value? v (hash-ref (edge-next g) k))))))
+
+#| Sample the premise on open pins. Only a checked exchange may reuse the public pre-state;
+   it never reads the public verdict or successor to decide admission. |#
+(define ((input-history-at req shared? [site #f]) inputs outputs prior)
   (define monitor (input-requirement-monitor req))
   (define batch (sample-required req inputs outputs))
-  (values (spec-edge-at monitor (symbolic-spec-state monitor) batch) (spec-initial-state monitor)))
+  (define old
+    (cond [(not shared?) (symbolic-spec-state monitor)]
+          [site (for/hash ([k (hash-keys (hash-ref monitor "state"))])
+                  (values k (hash-ref prior (string-append "history." site "." k))))]
+          [else prior]))
+  (values (spec-edge-at monitor old batch) (spec-initial-state monitor)))
 
 #| Match proof identities first. The returned checker proves equal batches on open pins,
    before either verdict is available. Identical monitors then have identical trace histories. |#
@@ -285,7 +359,8 @@
 #| Bind each sealed child monitor at its exact RTL occurrence and prove the parent projection
    by induction over independent child histories and the actual wiring. |#
 (define (prove-transaction top view children #:child-site [implementation-site #f] #:combinational [drivers (hash)]
-                           #:under [parent-spec #f] #:requires [required-view #f] #:suppliers [links (hash)])
+                           #:under [parent-spec #f] #:requires [required-view #f] #:suppliers [links (hash)]
+                           #:resolve [resolver #f])
   (define premises (declared-premises top parent-spec))
   (match-define (list sites cuts relation checks forwarded) (refinement_parts view top implementation-site))
   (define single? (= 1 (length sites)))
@@ -304,7 +379,7 @@
   ;; an identical sibling monitor. The exchange checker must discharge it on open pins.
   (define obligations
     (for/hash ([(site child) evidence] #:when (and req (seal? child) (seal-requirement child)))
-      (values (or implementation-site site) (input-history-at (seal-requirement child)))))
+      (values (or implementation-site site) (input-history-at (seal-requirement child) (seal-shared? child) site))))
   (define bindings
     (for/hash ([site sites])
       (values (or implementation-site site)
@@ -313,12 +388,29 @@
                            (or (hash-has-key? links site) (hash-has-key? obligations (or implementation-site site)))))))
   (certify-view top view
     (lambda (_model monitor layout _ins _outs sample-parent)
+      (define sorts (choice-sorts monitor))
+      (unless (same-schema? (sort (hash-keys sorts) string<?)
+                            (if resolver (sort (hash-keys (hash-ref resolver "outputs")) string<?) '()))
+        (error 'transaction "resolve every abstract choice exactly once"))
+      (when resolver (check-batch-total! resolver))
+      #| Choose a concrete abstract transition only while proving the implementation.
+         The seal retains neither the resolution program nor any of its private pins. |#
+      (define (sample-proof i o)
+        (define-values (batch ok) (sample-parent i o))
+        (if resolver
+            (let ([edge (spec-edge-at resolver (hash)
+                          (for/hash ([k (hash-keys (hash-ref resolver "inputs"))])
+                            (values k (hash-ref i k (lambda () (hash-ref o k))))))])
+              (values (for/fold ([args batch]) ([(k obs) (edge-outputs edge)])
+                        (unless (boolean? (observation-value obs)) (error 'transaction "expected a Boolean choice"))
+                        (hash-set args k (observation-value obs))) (&& ok (edge-defined edge))))
+            (values batch ok)))
       (if (or req (and (null? sites) (zero? (hash-count drivers)) (not parent-spec)
                        (equal? (leaf_protocol top) "single-clock-reset")))
-          (check-rtl-exchange! top layout (clocked_pin_schema top) monitor sample-parent relation checks
-                               (and req (input-history-at req)) bindings clocked_pin_schema #:discharge obligations)
-          (check-monitor-refinement! check-refinement-phase! top layout Bool bindings monitor sample-parent relation checks
+          (check-rtl-exchange! top layout (clocked_pin_schema top) monitor sample-proof relation checks
+                               (and req (input-history-at req (shared_history view))) bindings clocked_pin_schema #:discharge obligations)
+          (check-monitor-refinement! check-refinement-phase! top layout Bool bindings monitor sample-proof relation checks
                                 #:combinational (combinational-sites drivers) #:parent-premises premises
                                 #:check-links check-links))
       premises)
-    #:requirement req))
+    #:requirement req #:resolved? (and resolver #t)))

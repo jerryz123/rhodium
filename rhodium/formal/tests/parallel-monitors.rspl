@@ -53,7 +53,44 @@ fun implicit_mark(toggle, renamed = #false):
       care marked = !rst
   StickyMark
 
-export implicit_mark
+def shared_mark:
+  spec for rtl.StickyMark:
+    monitor exchange:
+      state seen: Bool initially #false
+      when (!reset):
+        assume "once" = !seen || !mark
+        guarantee "read" = marked === seen
+      next seen = !reset && (seen || mark)
+    refinement:
+      local saved from seen: Bool
+      invariant remembered = saved === history.seen
+  StickyMark
+
+fun altered_premise(top, wrong_start):
+  def req = shared_mark(top, ~proof_plan: #true)[3][1]
+  def model = req.monitor
+  def altered:
+    if wrong_start
+    | model with (initial = {"seen": #true})
+    | model with (updates = {"seen": Bool(#false)})
+  req with (monitor = altered)
+export implicit_mark shared_mark altered_premise
+
+// Implementation resolves the choice from mark. A client only knows that the
+// bit may become set and that once set it stays set until reset.
+fun optional_mark(invert):
+  spec for rtl.StickyMark:
+    monitor:
+      state seen: Bool initially #false
+      choice set_now: Bool
+      guarantee "read" = marked === seen when !reset
+      next seen = !reset && (seen || set_now)
+    refinement:
+      local saved from seen: Bool
+      relate seen = saved
+      resolve set_now = if invert | !mark | mark
+  StickyMark
+export optional_mark
 
 spec for rtl.ToggleMark:
   monitor mark_monitor(reset, mark, marked, #true)

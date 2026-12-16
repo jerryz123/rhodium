@@ -4,6 +4,7 @@
 
 import:
   rhombus/meta.annot
+  lib("racket/base.rkt").#{call-with-escape-continuation} as escape_step
   "../../support/expression-operators.rhm".packed_slice_bounds
   rhombus.bits as bits
   rhombus.bits.(<<) as <<
@@ -18,6 +19,7 @@ export:
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec merge_cycle_events include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
   cycle_state_projection input_premise_snapshot
+  defined_alternative
 
 /* Each spec type constructs checked literals of its own finite domain. */
 interface SpecType:
@@ -510,6 +512,15 @@ fun spec_snapshot(model :: Model):
    "assumptions": input_premise_snapshot(model),
    "updates": for Map ((name, expr) in model.updates): values(name, snapshot_expr(expr))}
 
+/* Ordinary execution diagnoses a partial operation; relational replay discards only that alternative. */
+Parameter.def undefined_step = fun (message): error(message)
+
+/* Schema errors are still errors; only an undefined finite-domain operation has no successor. */
+fun defined_alternative(run :: Function.of_arity(0)):
+  escape_step(fun (stop):
+                parameterize {undefined_step: (fun (_): stop(#false))}:
+                  run())
+
 /* Interpret guards lazily, so an inactive partial operation is not executed. */
 fun evaluate(expr :: Expr, state :: Map, inputs :: Map):
   /* Evaluate one operand against this same pre-edge sample. */
@@ -519,7 +530,7 @@ fun evaluate(expr :: Expr, state :: Map, inputs :: Map):
   | "state": state[expr.datum]
   | "literal": expr.datum
   | "guarded":
-      unless arg(0) | error("undefined event sample: " ++ expr.datum)
+      unless arg(0) | undefined_step()("undefined event sample: " ++ expr.datum)
       arg(1)
   | "if":
       if arg(0) | arg(1) | arg(2)
@@ -536,11 +547,11 @@ fun evaluate(expr :: Expr, state :: Map, inputs :: Map):
   | "sequence-concat": arg(0) ++ arg(1)
   | "front" || "tail":
       def seq = arg(0)
-      when seq.length() == 0 | error("cannot read or remove from an empty sequence")
+      when seq.length() == 0 | undefined_step()("cannot read or remove from an empty sequence")
       if expr.op == "front" | seq[0] | seq.drop(1)
   | "append":
       def seq = arg(0)
-      when seq.length() == expr.type.capacity | error("cannot append to a full sequence")
+      when seq.length() == expr.type.capacity | undefined_step()("cannot append to a full sequence")
       seq ++ [arg(1)]
 
 /* Advance one leaf against an exact sample of its state and physical inputs. */

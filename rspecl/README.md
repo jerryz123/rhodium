@@ -466,7 +466,44 @@ Proof hints say **how to check** the contract; they cannot grant it:
   Both take their types from the corresponding monitor. Neither is a register
   or an unconditional guarantee. Reset and the old
   relation must establish each child premise before using that child's guarantees.
+  An unconditional sibling is available immediately on its actual pins. Once
+  a conditional sibling's entire premise is independently proved, its verdict
+  is available to discharge another sibling. Mutually supporting premises
+  without an independent starting point do not qualify.
   The resulting parent seal still requires its declared external exchange.
+- Use `monitor exchange:` when a premise and a guarantee track **the same
+  history**.
+  Write the `state` and `next` clauses once. Use `assume "name" = ...` for
+  caller obligations and `guarantee "name" = ...` for hardware obligations.
+  Both read the old state and actual pins. The checker verifies that the
+  histories start together and advance together on every jointly legal edge.
+  The parent must still prove admission without using that child's current
+  guarantees. Use separate monitors if the histories differ.
+- For bidirectional interfaces whose incoming and outgoing records use the same
+  member name, `directional (port_in, port_out) from port` exposes each
+  directional record separately. For example, `port_in.dat.request` carries an
+  incoming write; `port_out.dat.response` carries an outgoing read response.
+- Use `choice sample_read: Bool` inside a monitor when the pins do not
+  determine the order of overlapping transactions. A pin trace is legal if
+  **one coherent history** satisfies the monitor on every edge. The choice is
+  neither an RTL pin nor an event a parent can supply. In `refinement:`,
+  `witness issued from memory_operations.issue` binds the actual child
+  endpoint and `resolve sample_read = issued.valid && !issued.bits.write`
+  proves the implementation takes an allowed transition. Each choice must be
+  resolved; an environment premise cannot make choices. In a transaction refinement,
+  write `invariant issued_read = storage.pending === !empty(history.due)` directly.
+  Reading `history.due` carries the enclosing monitor’s pre-edge prediction through
+  the relation unless an explicit `relate due = ...` supplies a different mapping.
+  The invariant must still hold at reset and be preserved on each step.
+  Only the cells actually read through `history` get this default: a child’s
+  field or a same-named register does not map an otherwise unmapped monitor field.
+- At a child cut, proof ranges over **all** admitted choices, fresh at each
+  occurrence and edge. For a trace client, `transaction-pin-machine` takes
+  the seal, its exact RTL definition and public view. It returns an initial
+  cursor and a step on directional pin maps. Prove the returned requester
+  premise independently, then check the client conclusion for every allowed
+  successor. In concrete rspecsim replay, `event_successors` advances a set
+  of whole histories; an empty set rejects the trace.
 - A record-valued interface member can be sampled as one packed word.
   Use `payload_type(endpoint)` for the sort of its `bits` pin in either
   direction. It inspects the declaration; it does not read a DUT output.

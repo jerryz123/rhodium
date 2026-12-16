@@ -77,6 +77,30 @@
                                      (current-continuation-marks) (car goal) sample)))
     (unless (unsat? answer) (error 'refinement "~a/~a not proved: ~a" name (car goal) answer))))
 
+#| Admit a conditional sibling only after independently proving its entire premise.
+   Each round uses the same pins and old histories. Cyclic support cannot start a round. |#
+(define (admit-exchanges! phase domain remaining verdicts)
+  (unless (null? remaining)
+    (check-phase phase domain '())
+    ;; Check independent premises against the small domain first. In particular,
+    ;; one queue's payload history need not enter its sibling's credit query.
+    (define-values (proved pending)
+      (partition (lambda (g) (unsat? (solve (assert (&& domain (! (cdr g))))))) remaining))
+    (cond [(null? pending) (void)]
+          [(null? proved) (check-phase phase domain pending)]
+          [else (admit-exchanges! phase
+                  (for/fold ([d domain]) ([g proved]) (&& d (hash-ref verdicts (car g))))
+                  pending verdicts)])))
+
+(module+ test
+  (require rackunit)
+  (define-symbolic first-ok second-ok boolean?)
+  (define goals (list (cons 'second second-ok) (cons 'first first-ok)))
+  (define verdicts (hash 'first second-ok 'second first-ok))
+  (check-exn #rx"cycle/second not proved" (lambda () (admit-exchanges! 'cycle #t goals verdicts)))
+  (check-not-exn (lambda () (admit-exchanges! 'ordered first-ok goals verdicts)))
+  (check-not-exn (lambda () (admit-exchanges! 'ordered first-ok (reverse goals) verdicts))))
+
 #| Compare observation names and care, and compare values exactly when cared about. |#
 (define (view-agrees? actual expected)
   (unless (host-equal? (sort (hash-keys actual) string<?) (sort (hash-keys expected) string<?))
@@ -198,19 +222,21 @@
       (define name (substring k 6))
       (values name (typed (hash-ref state (string-append root "." name)) sort))))
   (define abstract (symbolic-spec-state monitor))
-  (define-values (env init) (if environment (environment inputs outputs) (values #f #f)))
+  (define-values (env init) (if environment (environment inputs outputs abstract) (values #f #f)))
   (define required-edges (make-hash))
+  (define conditional-verdicts (make-hash))
   (define unconditional #t)
   (define-values (domain prior later initial)
     (for/fold ([dom #t] [prior (hash)] [later (hash)] [initial (hash)]) ([(k s) sites])
       (define ci (hash-ref connected k))
       (define-values (legal a pre b post c) ((monitor-site-advance s) ci (hash-ref opened k) inputs outputs))
       (when (hash-has-key? requirements k)
-        (define-values (e initial) ((hash-ref requirements k) ci (hash-ref opened k)))
+        (define-values (e initial) ((hash-ref requirements k) ci (hash-ref opened k) a))
         (hash-set! required-edges k (cons e initial)))
       ;; An independently sealed, premise-free sibling already holds for arbitrary
       ;; inputs, including feedback from a currently unadmitted consumer.
-      (unless (hash-has-key? requirements k) (set! unconditional (&& unconditional legal)))
+      (if (hash-has-key? requirements k) (hash-set! conditional-verdicts k legal)
+          (set! unconditional (&& unconditional legal)))
       (unless (and (host-equal? pre #t) (host-equal? post #t)) (error 'exchange "expected a sealed public history"))
       (values (&& dom legal) (join-history prior a) (join-history later b) (join-history initial c))))
   (define-values (batch ok) (sample inputs outputs))
@@ -232,9 +258,9 @@
     (define legal (&& unconditional (spec-state-legal? abstract) (spec-state-legal? req-old) (spec-state-legal? prior)))
     (define goals (for/list ([(site p) required-edges]) (cons site (monitor-allowed? (car p)))))
     (define reset (hash-ref inputs "reset"))
-    (check-phase 'child-premise-reset (&& reset legal) goals)
-    (check-phase 'child-premise-step (&& (! reset) legal (monitor-allowed? env)
-                                         (projection-related? pre #t abstract)) goals))
+    (admit-exchanges! 'child-premise-reset (&& reset legal) goals conditional-verdicts)
+    (admit-exchanges! 'child-premise-step (&& (! reset) legal (monitor-allowed? env)
+                                              (projection-related? pre #t abstract)) goals conditional-verdicts))
   (define side (hint-edge checks prior before inputs outputs batch #:required req-old #:abstract abstract))
   (check-monitor-edge! check-phase monitor batch (hash-ref inputs "reset") domain pre post
     (hint-edge relation initial after #:required req-init #:abstract (spec-initial-state monitor))

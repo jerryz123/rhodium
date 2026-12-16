@@ -3,6 +3,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require "aggregate-test.rhm"
+         (submod "../refinement.rkt" test)
          (submod "example-specializations.rkt" test)
          (submod "arbiter-refinement.rkt" test)
          (submod "atomic-fork.rkt" test)
