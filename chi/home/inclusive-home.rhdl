@@ -261,6 +261,20 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
       slot: local_slots[resident]
 
 
+  /* Decode the same DAT ownership rule on either side of the ingress queue.
+     Direct DBIDs select a slot. Snoop IDs also identify the responding resident. */
+  fun requester_data_owner(flit :: CHIDatFlit(p)) :~ SnoopOwner():
+    def txn = flit.txn_id
+    def snoop = flit.opcode.is_one_of(CHIDatOpcode.SnpRespData, CHIDatOpcode.SnpRespDataPtl)
+    def owner = decode_snoop_owner(flit.src_id, txn)
+    def direct = txn < Bits(12)(slots)
+    def slot = mux(direct, txn[0..slot_width], Bits(slot_width)(0))
+    SnoopOwner():
+      valid: mux(snoop, owner.valid, direct)
+      resident: owner.resident
+      slot: mux(snoop, owner.slot, slot)
+
+
   /* Demand-slot state
      A slot retains its set, selected line, and protocol progress until directory commit. */
 
@@ -335,22 +349,13 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
   def incoming_request = admitted_requests.bits
   def incoming_set = cache_set(incoming_request.address)
-  def incoming_requester_data_txn = requester.request_data.bits.txn_id
-  def incoming_requester_data_is_snoop = requester.request_data.bits.opcode.is_one_of(CHIDatOpcode.SnpRespData, CHIDatOpcode.SnpRespDataPtl)
-  def incoming_requester_data_snoop_owner :: SnoopOwner() = decode_snoop_owner(requester.request_data.bits.src_id, incoming_requester_data_txn)
-  def incoming_requester_data_direct_slot_valid = incoming_requester_data_txn < Bits(12)(slots)
-  def incoming_requester_data_direct_slot = mux(incoming_requester_data_direct_slot_valid, incoming_requester_data_txn[0..slot_width], Bits(slot_width)(0))
-  def incoming_requester_data_slot_valid = mux(incoming_requester_data_is_snoop, incoming_requester_data_snoop_owner.valid, incoming_requester_data_direct_slot_valid)
-  def incoming_requester_data_slot = mux(
-    incoming_requester_data_is_snoop,
-    incoming_requester_data_snoop_owner.slot,
-    incoming_requester_data_direct_slot
-  )
+  def incoming_owner = requester_data_owner(requester.request_data.bits)
+  def incoming_requester_data_slot = incoming_owner.slot
   def incoming_requester_data_phase_valid = phases[incoming_requester_data_slot].is_one_of(CHIInclusiveHNFPhase.ReceiveRequesterData, CHIInclusiveHNFPhase.SendSnoop, CHIInclusiveHNFPhase.AwaitSnoop)
-  def incoming_requester_data_eligible = incoming_requester_data_slot_valid & (occupied[incoming_requester_data_slot]) & incoming_requester_data_phase_valid
+  def incoming_requester_data_eligible = incoming_owner.valid & (occupied[incoming_requester_data_slot]) & incoming_requester_data_phase_valid
   requester.request_data |> gate_flow(home_active & incoming_requester_data_eligible) |> requester_data_buffer.ingress
   when (home_active & requester.request_data.valid):
-    assert(incoming_requester_data_slot_valid, "chi_inclusive_hnf_requester_data_slot_in_range")
+    assert(incoming_owner.valid, "chi_inclusive_hnf_requester_data_slot_in_range")
     assert(occupied[incoming_requester_data_slot], "chi_inclusive_hnf_requester_data_slot_occupied")
     assert(incoming_requester_data_phase_valid, "chi_inclusive_hnf_requester_data_phase")
 
@@ -385,14 +390,9 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   /* Buffered ingress decoding
      Resolve each channel to its owning demand slot before selecting a single ingress event. */
 
-  def requester_data_txn = requester_data.bits.txn_id
-  def requester_data_is_snoop = requester_data.bits.opcode.is_one_of(CHIDatOpcode.SnpRespData, CHIDatOpcode.SnpRespDataPtl)
-  def requester_data_snoop_owner :: SnoopOwner() = decode_snoop_owner(requester_data.bits.src_id, requester_data_txn)
-  def requester_data_snoop_target = requester_data_snoop_owner.resident
-  def requester_data_direct_slot_valid = requester_data_txn < Bits(12)(slots)
-  def requester_data_direct_slot = mux(requester_data_direct_slot_valid, requester_data_txn[0..slot_width], Bits(slot_width)(0))
-  def requester_data_slot_valid = mux(requester_data_is_snoop, requester_data_snoop_owner.valid, requester_data_direct_slot_valid)
-  def requester_data_slot = mux(requester_data_is_snoop, requester_data_snoop_owner.slot, requester_data_direct_slot)
+  def data_owner = requester_data_owner(requester_data.bits)
+  def requester_data_snoop_target = data_owner.resident
+  def requester_data_slot = data_owner.slot
   def requester_response_flit = requester_response.bits
   def incoming_comp_ack = requester_response_flit.opcode === CHIRspOpcode.CompAck
   def requester_response_owner :: SnoopOwner() = decode_snoop_owner(requester_response_flit.src_id, requester_response_flit.txn_id)
@@ -516,7 +516,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def selected_set = selected_sets[work_slot]
   def selected_way = selected_ways[work_slot]
   def selected_line = line_buffers[work_slot]
-  def victim_address = victim_addresses[work_slot]
   def snoop_victim = snoop_victims[work_slot]
   def received_requester_ids = received_requester_data_ids[work_slot]
   def received_snoop_ids = received_snoop_data_ids[work_slot][requester_data_snoop_target]
