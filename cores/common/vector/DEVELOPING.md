@@ -214,6 +214,10 @@ store barrier. Every nonempty store sets the barrier when its owner is allocated
 Use the live-owner scan to clear the barrier after memory drains, not to drive
 the scalar ordering signal: reclamation and physical drain can occur separately.
 
+Both admission paths use [outcome.rhdl](outcome.rhdl) to select and register
+early and precise retirement events with their fault payload. Each admission
+path owns its own certification state.
+
 Inside `distributed/`, `frontend/` owns precise checks and admission,
 `backend/` owns the scheduler, scoreboard, register-file grants and sequencers,
 `mem/` owns physical requests and response alignment, and `exu/` owns arithmetic.

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
-  lib("riscv/rtl/trap.rhdl").ExceptionCause
+  "../../outcome.rhdl".publish_vector_outcome
   "../../bundles.rhdl" open
   "../../precheck.rhdl" open
   lib("cores/common/mmu/vector.rhdl") open
@@ -90,32 +90,10 @@ sync_circuit DistributedVectorAdmission(xlen :: XLen, vlen :: VectorLength, slot
 
   def empty_memory = inject_interface(Valid(Bits(xlen.width)), ~valid: ingress.fire() & head.control.memory & !head.precertified & footprint.empty, ~bits: head.pc)
   def checked_memory = checked |> filter_valid(safe => safe) |> map_valid(_safe => head.pc)
-  def early_outcome = Array(empty_memory, checked_memory) |> valid_arbiter() |> map_valid(pc => VectorCommit(xlen, slots)):
-    tag: Bits(index_width(slots))(0)
-    pc: pc
-    disposition: VectorDisposition.Authorized
-    slow: Bool(#false)
-    data: Bits(xlen.width)(0)
-    cause: dont_care(ExceptionCause)
-    fault_address: Bits(xlen.width)(0)
-
-  /* Keeps precise fault provenance attached to its registered architectural outcome. */
-  bundle Retirement():
-    value: VectorCommit(xlen, slots)
-    fault: Fault
-
-  def early = early_outcome |> map_valid(value => Retirement()):
-    value: value
-    fault: literal(Fault, 0)
-
-  def final_outcome = precise |> filter_valid(_event => !execution_certified)
-  def final_retirement = final_outcome |> map_valid(value => Retirement()):
-    value: value
-    fault: precise_fault
-
-  def retirement = Array(early, final_retirement) |> valid_arbiter() |> valid_pipe(1)
-  retirement |> map_valid(event => event.value) |> outcome
-  outcome_fault <== retirement.bits.fault
+  def values(early, authorized) = publish_vector_outcome(
+    xlen, slots, Fault, empty_memory, checked_memory, precise, precise_fault,
+    execution_certified, outcome, outcome_fault
+  )
 
 
   /* Admission holds and certification status have different release events.
@@ -129,8 +107,8 @@ sync_circuit DistributedVectorAdmission(xlen :: XLen, vlen :: VectorLength, slot
     waiting_retirement <== Bool(#false)
 
   when memory_accepted:
-    uncertified_memory <== !request.bits.precertified & !early_outcome.valid
-  elsewhen (early_outcome.valid ||| (final_outcome.valid & (final_outcome.bits.disposition === VectorDisposition.Authorized)) ||| outcome.valid):
+    uncertified_memory <== !request.bits.precertified & !early
+  elsewhen (early ||| authorized ||| outcome.valid):
     uncertified_memory <== Bool(#false)
 
 

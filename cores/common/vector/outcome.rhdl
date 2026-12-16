@@ -1,0 +1,48 @@
+#lang rhodium
+/* Publishes registered architectural outcomes shared by both vector admission engines. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("riscv/rtl/trap.rhdl").ExceptionCause
+  lib("riscv/isa/xlen.rhm") open
+  lib("rhodium/std/bits.rhdl") open
+  lib("flow/main.rhdl") open
+  "bundles.rhdl" open
+
+/* Publish early or precise outcomes on one registered edge, retaining the
+   fault payload. Return the two indications that release certification. */
+fun publish_vector_outcome(xlen :: XLen, slots :: Pow2Int, Fault :: DataType,
+                           empty_memory :: Endpoint, checked_memory :: Endpoint,
+                           precise :: Endpoint, precise_fault :: Hardware.of(Fault),
+                           execution_certified :: Bool, outcome :: Endpoint,
+                           outcome_fault :: Hardware.of(Fault)):
+  def early_outcome = Array(empty_memory, checked_memory) |> valid_arbiter() |> map_valid(pc => VectorCommit(xlen, slots)):
+    tag: Bits(index_width(slots))(0)
+    pc: pc
+    disposition: VectorDisposition.Authorized
+    slow: Bool(#false)
+    data: Bits(xlen.width)(0)
+    cause: dont_care(ExceptionCause)
+    fault_address: Bits(xlen.width)(0)
+
+  /* Keeps precise fault provenance attached to its registered architectural outcome. */
+  bundle Retirement():
+    value: VectorCommit(xlen, slots)
+    fault: Fault
+
+  def early = early_outcome |> map_valid(value => Retirement()):
+    value: value
+    fault: literal(Fault, 0)
+
+  def final_outcome = precise |> filter_valid(_event => !execution_certified)
+  def final_retirement = final_outcome |> map_valid(value => Retirement()):
+    value: value
+    fault: precise_fault
+
+  def retirement = Array(early, final_retirement) |> valid_arbiter() |> valid_pipe(1)
+  retirement |> map_valid(event => event.value) |> outcome
+  outcome_fault <== retirement.bits.fault
+  def authorized = final_outcome.valid & (final_outcome.bits.disposition === VectorDisposition.Authorized)
+  values(early_outcome.valid, authorized)
+
+export publish_vector_outcome
