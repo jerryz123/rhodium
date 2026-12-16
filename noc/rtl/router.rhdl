@@ -191,16 +191,11 @@ fun monitor_router_family_ingress(
            String.append("simple_router_family_ingress_valid_route_",
                          to_string(input_index)))
 
-/* Queues complete packets per origin with no flow/pipe bypass, then decodes and matches certified
-   targets. Actual transfers update allocator priority; payload switching and independent target
-   availability remain separate. */
-sync_circuit SimpleRouter(T :: DataType, config :: SimpleRouterConfig):
-  def Beat = RoutedBeat(T, config.route_decoder.route_width)
-  interface ingress[config.input_count](Decoupled(Beat), ~role: consumer)
-  interface target[config.target_count](SimpleRouterTarget(Beat), ~role: router)
-  monitor_router_ingress(ingress, config.route_decoder)
-
-
+/* Both router specializations queue, arbitrate, and advance on the same
+   events. Only the family decoder needs the additional site key. */
+fun build_router(Beat :: DataType, config :: SimpleRouterConfig || SimpleRouterFamilyConfig,
+                 ingress :: Array.later_of(Endpoint), target :: Array.later_of(Endpoint),
+                 lookup :: Function.of_arity(2)):
   /* Registered ingress queues and route decoding.
      One queue per origin has neither flow nor pipe bypass. */
 
@@ -211,39 +206,17 @@ sync_circuit SimpleRouter(T :: DataType, config :: SimpleRouterConfig):
   def route_decisions = vec(
     for List (input_index in 0..config.input_count):
       def input_buffer = input_buffers[input_index]
-      config.route_decoder.lookup(
-        input_buffer.bits.route_key,
-        Bits(config.route_decoder.origin_width)(input_index)
-      )
+      lookup(input_buffer.bits.route_key, Bits(config.route_decoder.origin_width)(input_index))
   )
 
 
-  /* Candidate and escape-fallback requests.
-     Decode validity gates both sets; downstream availability stays separate. */
+  /* Gate candidate and escape masks by valid queue and decode offers. */
+  fun request_row(index :: Nat, mask :: Mask(config.route_decoder.mask_width)):
+    def eligible = input_buffers[index].valid & route_decisions[index].valid
+    vec(for List (lane in 0..config.target_count): eligible & mask[lane])
 
-  def requests = vec(
-    for List (input_index in 0..config.input_count):
-      def input_buffer = input_buffers[input_index]
-      def candidates :: Mask(config.route_decoder.mask_width) = route_decisions[input_index].target_mask
-      def row = vec(
-        for List (target_index in 0..config.target_count):
-          def candidate = candidates[target_index]
-          input_buffer.valid & route_decisions[input_index].valid & candidate
-      )
-
-      row
-  )
-
-  def fallback_requests = vec(
-    for List (input_index in 0..config.input_count):
-      def input_buffer = input_buffers[input_index]
-      def fallbacks :: Mask(config.route_decoder.mask_width) = route_decisions[input_index].fallback_mask
-      vec(
-        for List (target_index in 0..config.target_count):
-          def fallback = fallbacks[target_index]
-          input_buffer.valid & route_decisions[input_index].valid & fallback
-      )
-  )
+  def requests = vec(for List (i in 0..config.input_count): request_row(i, route_decisions[i].target_mask))
+  def fallback_requests = vec(for List (i in 0..config.input_count): request_row(i, route_decisions[i].fallback_mask))
 
 
   /* Allocation and traversal.
@@ -257,6 +230,16 @@ sync_circuit SimpleRouter(T :: DataType, config :: SimpleRouterConfig):
   for (target_index in 0..config.target_count): traversal[target_index] <=> target[target_index].egress
   allocator.accepts <== vec(for List (target_index in 0..config.target_count): target[target_index].egress.fire())
 
+/* Queues complete packets per origin with no flow/pipe bypass, then decodes and matches certified
+   targets. Actual transfers update allocator priority; payload switching and independent target
+   availability remain separate. */
+sync_circuit SimpleRouter(T :: DataType, config :: SimpleRouterConfig):
+  def Beat = RoutedBeat(T, config.route_decoder.route_width)
+  interface ingress[config.input_count](Decoupled(Beat), ~role: consumer)
+  interface target[config.target_count](SimpleRouterTarget(Beat), ~role: router)
+  monitor_router_ingress(ingress, config.route_decoder)
+  build_router(Beat, config, ingress, target, fun (key, origin): config.route_decoder.lookup(key, origin))
+
 /* Realizes the same registered per-origin queues and switching in a uniform shape. A statically
    bound site key selects only prevalidated rows; the owner wires links, endpoints, and padding. */
 sync_circuit SimpleRouterFamily(T :: DataType,
@@ -266,59 +249,4 @@ sync_circuit SimpleRouterFamily(T :: DataType,
   interface ingress[config.input_count](Decoupled(Beat), ~role: consumer)
   interface target[config.target_count](SimpleRouterTarget(Beat), ~role: router)
   monitor_router_family_ingress(ingress, config.route_decoder, site_key)
-
-
-  /* Registered ingress queues and site-selected route decoding.
-     The uniform family shape does not change per-origin queue timing. */
-
-  def input_buffers :: Array.later_of(Endpoint) = ingress |> parallel_handles(
-    for Array (_ in 0..config.input_count): Beat |> queue(2)
-  )
-
-  def route_decisions = vec(
-    for List (input_index in 0..config.input_count):
-      def input_buffer = input_buffers[input_index]
-      config.route_decoder.lookup(
-        site_key,
-        input_buffer.bits.route_key,
-        Bits(config.route_decoder.origin_width)(input_index)
-      )
-  )
-
-
-  /* Candidate and escape-fallback requests for this site. */
-
-  def requests = vec(
-    for List (input_index in 0..config.input_count):
-      def input_buffer = input_buffers[input_index]
-      def candidates :: Mask(config.route_decoder.mask_width) = route_decisions[input_index].target_mask
-      def row = vec(
-        for List (target_index in 0..config.target_count):
-          def candidate = candidates[target_index]
-          input_buffer.valid & route_decisions[input_index].valid & candidate
-      )
-
-      row
-  )
-
-  def fallback_requests = vec(
-    for List (input_index in 0..config.input_count):
-      def input_buffer = input_buffers[input_index]
-      def fallbacks :: Mask(config.route_decoder.mask_width) = route_decisions[input_index].fallback_mask
-      vec(
-        for List (target_index in 0..config.target_count):
-          def fallback = fallbacks[target_index]
-          input_buffer.valid & route_decisions[input_index].valid & fallback
-      )
-  )
-
-
-  /* Allocation and traversal retain independent target availability. */
-
-  inst allocator(RouterAllocator(config.input_count, config.target_count))
-  allocator.requests <== requests
-  allocator.fallback_requests <== fallback_requests
-  allocator.target_available <== vec(for List (target_index in 0..config.target_count): target[target_index].available)
-  def traversal = input_buffers |> grant_crossbar(config.target_count, ~grants: allocator.grants)
-  for (target_index in 0..config.target_count): traversal[target_index] <=> target[target_index].egress
-  allocator.accepts <== vec(for List (target_index in 0..config.target_count): target[target_index].egress.fire())
+  build_router(Beat, config, ingress, target, fun (key, origin): config.route_decoder.lookup(site_key, key, origin))
