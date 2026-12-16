@@ -38,8 +38,13 @@ bundle TlbEpochContext():
   vs_pbmte: Bool
   g_pbmte: Bool
 
-/* Host/guest mapping. The VPN covers VA[40:12] for Sv39x4;
-   the independent guest PPN covers GPA[55:12], including G-Bare translations. */
+/* The integrated bank needs either a 29-bit Sv39x4 input PPN or the part of
+   a G-Bare PPN that does not already reside in the final physical PPN. */
+fun guest_page_bits(ppn_width :: Int.in(1, 44), integrated :: Boolean) :: PosInt:
+  if integrated | math.max(29, 44 - ppn_width) | 44
+
+/* Host/guest mapping. Root-tagged callers retain an independent guest PPN;
+   integrated callers pack only the mode-specific supplement to the final PPN. */
 bundle RiscvTlbEntry(ppn_width :: Int.in(1, 44) = 44, root_epoch :: Boolean = #false):
   valid: Bool
   virtualized: Bool
@@ -47,10 +52,17 @@ bundle RiscvTlbEntry(ppn_width :: Int.in(1, 44) = 44, root_epoch :: Boolean = #f
   vpn: Bits(29)
   ppn: Bits(ppn_width)
   outside_map: Bool
-  guest_ppn: Bits(44)
+  guest_ppn: Bits(guest_page_bits(ppn_width, root_epoch))
   context: (if root_epoch | TlbEpochContext() | RiscvGuestTranslationContext())
   vs_leaf: Sv39Pte()
   g_leaf: Sv39Pte()
+
+  /* Expand on each lookup port with its matched G mode, not the other port's.
+     Integrated G-Bare walker fills are identity mappings even outside the PMA map. */
+  method guest_page(entry, paged :: Bool) :: Bits(44):
+    if root_epoch
+    | mux(paged, entry.guest_ppn[0..29].zext(44), (entry.guest_ppn ++ entry.ppn)[0..44])
+    | entry.guest_ppn
 
   /* Standalone match includes the same full-address eligibility as the associative bank. */
   method matches(entry, request :: RiscvTlbLookup()) :: Bool:
@@ -164,7 +176,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: polic
   def g_fault = g_enabled & !sv39_permission_valid(g_leaf, lookup.access, Bool(#true), Bool(#false), Bool(#false), lookup.context.hs_mxr, lookup.execute_read)
   def bare = !vs_enabled & !g_enabled
   def translated = sv39_physical_address(lookup.virtual_address, selected.ppn.zext(44), selected.page_size)
-  def guest_address = (if host_root_epoch | translated | mux(lookup.virtualized, selected.guest_ppn ++ lookup.virtual_address[0..12], translated)).zext(64)
+  def guest_address = (if host_root_epoch | translated | mux(lookup.virtualized, selected.into(Entry).guest_page(g_enabled) ++ lookup.virtual_address[0..12], translated)).zext(64)
   def details = RiscvGuestFault():
     guest_virtual_address: lookup.virtualized
     guest_physical_address: mux(vs_fault, Bits(64)(0), guest_address)
@@ -228,7 +240,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: polic
   def probe_g_demand_fault = probe_g & !sv39_permission_valid(probe_g_leaf, probe.access, Bool(#true), Bool(#false), Bool(#false), probe.context.hs_mxr, probe.execute_read)
   probe_demand_fault <== probe_hit & (probe_vs_demand_fault ||| probe_g_demand_fault ||| probe_outside)
   def probe_physical = mux(probe_bare, probe.virtual_address[0..56], probe_translated)
-  def probe_guest_address = (if host_root_epoch | probe_physical | mux(probe.virtualized, probe_entry.guest_ppn ++ probe.virtual_address[0..12], probe_physical)).zext(64)
+  def probe_guest_address = (if host_root_epoch | probe_physical | mux(probe.virtualized, probe_entry.into(Entry).guest_page(probe_g) ++ probe.virtual_address[0..12], probe_physical)).zext(64)
   def probe_fault_details = RiscvGuestFault():
     guest_virtual_address: probe.virtualized
     guest_physical_address: mux(probe_vs_demand_fault, Bits(64)(0), probe_guest_address)
@@ -276,6 +288,10 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: polic
   | Bool(#true)
   | !fill.bits.request.virtualized ||| mux(fill.bits.request.context.g_mode === RiscvGMode.Sv39x4, sv39x4_address_valid(fill_gpa), riscv_bare_address_fits(fill_gpa))
   def context = fill.bits.request.context
+  def guest_ppn = fill_gpa[12..56]
+  def stored_guest = if guest_root_epoch
+  | mux(context.g_mode === RiscvGMode.Sv39x4, guest_ppn, guest_ppn >> ppn_width)[0..guest_page_bits(ppn_width, #true)]
+  | guest_ppn
   def fill_context = if guest_root_epoch
   | TlbEpochContext():
       vs_mode: context.vs_mode
@@ -300,7 +316,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: polic
       vpn: fill.bits.request.virtual_address[12..41]
       ppn: ppn
       outside_map: base_outside
-      guest_ppn: fill_gpa[12..56]
+      guest_ppn: stored_guest
       context: fill_context
       vs_leaf: fill.bits.result.vs_leaf
       g_leaf: fill.bits.result.g_leaf
@@ -314,6 +330,10 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: polic
     | #void
 
     when (address_valid(fill.bits.request) & guest_address_valid):
+      if guest_root_epoch
+      | when (fill.bits.request.virtualized & (context.g_mode === RiscvGMode.Bare)):
+          assert((guest_ppn === base_ppn) & (fill.bits.result.page_size === Sv39PageSize.Page4KiB), "integrated_g_bare_fill_identity")
+      | #void
       entries <== entries.updated(fill_index, next_entry)
       replacement <== mux(fill_matches.any(), replacement, wrap_increment(replacement, entry_count))
 

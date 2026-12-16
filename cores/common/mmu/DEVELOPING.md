@@ -98,15 +98,18 @@ Preserve these invariants when extending the components:
   41-bit GPA for G-only Sv39x4. Host superpages mask VPN bits by page size;
   composed guest entries match individual 4 KiB pages. A malformed address
   must miss even if all retained bits match. Keep the full request for the walker.
-- In both entry formats, bound only the final physical PPN using all mapped
-  regions, not just cacheable RAM. Never derive the guest PPN from it. Before
-  storing GPA bits 55:12 on a successful guest fill, check the full GPA against
-  the G-stage mode (41 bits for Sv39x4, 56 for Bare). Failed walks retain their
-  original full-width GPA for fault reporting; they do not allocate.
+- Bound the final physical PPN using all mapped regions, not just cacheable
+  RAM. Before packing a successful guest fill, check the full GPA (41 bits
+  for Sv39x4, 56 for G-Bare). GuestEpoch stores an independent 29-bit guest
+  PPN for Sv39x4. For G-Bare, the walker's final mapping is identity: share
+  its low PPN bits with the final PPN and save the high bits even for a PA
+  outside the map. Demand and probe each unpack with their own matched mode.
+  The standalone root-tagged bank accepts independent guest and final PPNs.
+  Failed walks retain their original full-width GPA and do not allocate.
   Record overflow from the normalized page base at fill; the initiating
   access's superpage offset must not poison other offsets. Recheck the actual
   offset on demand and probe; preserve permission-fault priority. Exercise
-  these paths with `riscv-host-tlb` and `riscv-root-tagged-tlb`; use
+  these paths with `riscv-host-tlb`, `riscv-root-tagged-tlb`, and `riscv-guest-epoch-tlb`; use
   `rv2wide-mmu` for translated device accesses, root-write invalidation with an
   outstanding PTE, and host/guest hits within one epoch. Use `rv2wide-mmu-host-fault`
   for the host-only integration.

@@ -95,6 +95,7 @@ riscv-svpbmt	cores-components	cores/common/mmu/tests/rsim/emit-riscv-svpbmt.rhm	
 riscv-svnapot	cores-components	cores/common/mmu/tests/rsim/emit-riscv-svnapot.rhm	program	cores/common/mmu/tests/rsim/riscv-svnapot.cpp
 riscv-host-tlb	cores-components	cores/common/mmu/tests/rsim/emit-host-tlb.rhm	program	cores/common/mmu/tests/rsim/host-tlb.cpp
 riscv-root-tagged-tlb	cores-components	cores/common/mmu/tests/rsim/emit-host-tlb.rhm	root_tagged	cores/common/mmu/tests/rsim/root-tagged-tlb.cpp
+riscv-guest-epoch-tlb	cores-components	cores/common/mmu/tests/rsim/emit-host-tlb.rhm	guest_epoch	cores/common/mmu/tests/rsim/guest-epoch-tlb.cpp
 riscv-vector-window	cores-components	cores/common/mmu/tests/rsim/emit-vector-window.rhm	program	cores/common/mmu/tests/rsim/vector-window.cpp
 riscv-nested-walker	cores-components	cores/common/mmu/tests/rsim/emit-riscv-nested-walker.rhm	program	cores/common/mmu/tests/rsim/riscv-nested-walker.cpp
 riscv-guest-translation	cores-components	cores/common/mmu/tests/rsim/emit-riscv-guest-translation.rhm	program	cores/common/mmu/tests/rsim/riscv-guest-translation.cpp
