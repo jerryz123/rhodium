@@ -331,8 +331,13 @@ retirement. Discovery cannot pass a nonordinary operation or a store
 awaiting an ownership upgrade. A shared-way observation waits for ordered
 service or a change to that set rather than polling tags. Snoop, reservation
 and slot-reuse invalidation apply to discovered ways as to installed ways.
-The integrated fixture holds CompAck and counts physical tag grants for
-resident heads inside and outside the reserved set.
+Keep set reservation for replacement and mutation separate from load-hit
+eligibility. Launch the synchronous load read without waiting for a physical
+way. On return, check the selected set and way against active installations
+and the eager cleaner. A dirty victim can still have a valid snoop tag until
+copyback releases it. A nonallocating read does not pin a way. The integrated
+fixture withholds the copyback grant and CompAck to check sibling hits,
+victim exclusion and ordered responses.
 
 Independently of that prefix, enqueue nominates an ordinary demand if no
 older unfinished entry is in its set or is an ordering barrier. The oldest
@@ -387,8 +392,9 @@ discarded fill or a hit parked behind an unrelated miss creates no such edge.
 Once the ordered miss has delivered its own response, a disjoint ordinary
 load at the head can replay without waiting for the remaining refill rows.
 Stores still wait for release of the ordered transaction context. Replay
-the classified prefix only in unreserved sets. Recheck the hit
-at lookup; a store needs unique permission. At resolution, installation has priority over
+the classified prefix only when the target way is available. A failed
+sibling lookup waits for set release before trying to allocate. Recheck
+the hit at lookup; a store needs unique permission. At resolution, installation has priority over
 the replacement update, and refill writes and gather/copyback reads have
 priority over the store's masked write. The write and ACK are one transfer.
 If no response credit remains for the hit, leave the lookup replayable rather

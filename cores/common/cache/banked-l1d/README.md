@@ -20,6 +20,9 @@ their banks and ordering constraints permit. A speculative conflict replays;
 an accepted, authorized request is never sent back to the caller. Dirty victim reads and refill writes
 use the row banks directly. A held outgoing CHI data beat does not reserve
 the SRAM bank, but its victim stays protected until copyback finishes.
+An ordinary load can hit a different way of a set being refilled or
+written back. The outgoing victim remains visible to snoops but cannot
+supply a demand hit. Only one replacement at a time can own a set.
 Misses to distinct sets can request dirty copybacks independently. The first
 granted victim can drain even if the older miss is still waiting for its grant.
 Their writeback engines share one victim reader and one outgoing CHI data port;

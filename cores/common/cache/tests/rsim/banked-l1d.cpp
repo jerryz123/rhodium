@@ -806,6 +806,40 @@ void check_hit_after_forwarded_leader(const Line &a, const Line &b) {
   until([] { return core_out.pdrained; });
 }
 
+void check_same_set_replay(const Line &a, const Line &b) {
+  constexpr unsigned sibling = base+256, missing = base+512;
+  request(sibling, load); refill(sibling, 2, b); response(b[0]);
+  request(base, load, {}, 0xffff, true, 1);
+  const auto owner = accept_request(base, 2);
+  refill_packet(owner, 0, 1, a[0]);
+  response(a[0], 1);
+
+  // Force a resident load into the window with an unrelated pending snoop.
+  // Once the snoop clears, the service lookup must finish before the fill.
+  auto &snp = chi_in.psnoops;
+  snp.pbits = {}; snp.pbits.paddress = (base+64) >> 3; snp.pbits.popcode = 9;
+  snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x55; snp.pvalid = 1;
+  until([] { return chi_out.psnoops.pready; }); tick_model(); snp.pvalid = 0;
+  request(sibling+16, load, {}, 0xffff, true, 2);
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  CHECK(chi_out.prequester_uresponses.pbits.ptxn_uid == 0x55);
+  tick_model();
+  response(b[1], 2);
+  CHECK(cycles(ReplaySite, "address", sibling+16).size() == 1);
+
+  // A different tag with no hit may try once, not poll or allocate a
+  // second way while the first replacement is still in progress.
+  const auto before = cycles(TagSite, "index", 0).size();
+  request(missing, load, {}, 0xffff, true, 3);
+  for (unsigned i = 0; i < 12; ++i) {
+    eval(); CHECK(!chi_out.prequests.pvalid && !core_out.presponse.pvalid);
+    tick_model();
+  }
+  CHECK(cycles(TagSite, "index", 0).size() == before+1);
+  for (unsigned i = 1; i < 4; ++i) refill_packet(owner, i, 1, a[i]);
+  refill(missing, 2, b); response(b[0], 3);
+}
+
 void check_full_forward_responses(const Line &a, const Line &b) {
   request(base, load, {}, 0xffff, true, 1);
   const auto ta = accept_request(base, 2);
@@ -999,16 +1033,14 @@ void check_head_load_during_compack(const Line &a, const Line &b, bool same_set)
   for (unsigned i = 0; i < 12; ++i) {
     eval(); CHECK(chi_out.prequester_uresponses.pvalid);
     CHECK(chi_out.prequester_uresponses.pbits.popcode == 2);
-    if (same_set) CHECK(!core_out.presponse.pvalid);
     tick_model();
   }
   const auto after = samples(LookupSite, "address");
-  CHECK((std::count(after.begin(), after.end(), base+16) >
-         std::count(before.begin(), before.end(), base+16)) == !same_set);
-  CHECK(tag_count() - tags_before == (same_set ? 0 : 1));
-  if (!same_set) response(a[1], 2);
+  CHECK(std::count(after.begin(), after.end(), base+16) ==
+        std::count(before.begin(), before.end(), base+16) + 1);
+  CHECK(tag_count() - tags_before == 1);
+  response(a[1], 2);
   chi_in.prequester_uresponses.pready = 1; tick_model();
-  if (same_set) response(a[1], 2);
   until([] { return core_out.pdrained; });
   CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid);
 }
@@ -1178,6 +1210,41 @@ void drain_copyback(unsigned dbid, const Line &line, bool valid, unsigned first 
     if (valid) CHECK(d.pbits.pdata == line[i]);
     chi_in.prequest_udata.pready = 1; tick_model(); chi_in.prequest_udata.pready = 0;
   }
+}
+
+void check_way_under_miss(const Line &a, const Line &b) {
+  constexpr unsigned victim = base, sibling = base+256, target = base+512;
+  request(victim, store, a[0]); refill(victim, 7, a); response({});
+  request(sibling, load); refill(sibling, 2, b); response(b[0]);
+  request(target, store, a[0], 0xffff, true, 1);
+  const auto wb = accept_request(victim, 0x1b);
+
+  // The old victim tag is still valid for snoops until copyback releases
+  // it. Only the sibling may hit through the speculative pipeline.
+  hit(sibling+16, load, b[1]);
+  for (auto address : {victim, target}) {
+    auto &probe = pipeline_lookup_in;
+    probe.pbits.paddress = address; probe.pvalid = 1;
+    tick_model(); probe.pvalid = 0;
+    pipeline_in.prequest = probe; pipeline_in.prequest.pvalid = 1;
+    eval(); CHECK(pipeline_out.presponse.pvalid);
+    CHECK(pipeline_out.presponse.pbits.poutcome == (address == victim ? 3 : 0));
+    tick_model(); pipeline_in.prequest.pvalid = 0;
+  }
+  // A whole-row load can pass the older disjoint store before the grant.
+  request(sibling+32, load, {}, 0xffff, true, 2);
+  response(b[2], 2);
+  CHECK(cycles(RowHitSite, "address", sibling+32).size() == 1);
+  request(target+48, load, {}, 0xffff, true, 3);
+  grant_copyback(wb, 0x51);
+  const auto read = accept_request(target, 7);
+  drain_copyback(0x51, a, true);
+  CHECK(!core_out.presponse.pvalid && cycles(RowHitSite, "address", target+48).empty());
+  for (unsigned i = 0; i < 4; ++i) refill_packet(read, i, 2, a[i]);
+  response({}, 1); response(a[3], 3);
+  until([] { return core_out.pdrained; });
+  hit(target+16, load, a[1]);
+  hit(sibling+16, load, b[1]);
 }
 
 void replace_dirty_sibling(unsigned demand, unsigned dirty, const Line &fill, const Line &victim) {
@@ -1781,6 +1848,8 @@ int main() {
   quiesce_prefetch = 1;
   return run_wide_l1d([](const Line& a, const Line& b) {
     reset = 1; tick_model(); reset = 0;
+    check_way_under_miss(a, b);
+    reset = 1; tick_model(); reset = 0;
     check_nonallocating_loads(a, b);
     for (auto conflict : {StoreConflict::None, StoreConflict::Queued, StoreConflict::Retained}) {
       reset = 1; tick_model(); reset = 0;
@@ -1858,6 +1927,8 @@ int main() {
     check_publication_with_disjoint_store_miss(a, b);
     reset = 1; tick_model(); reset = 0;
     check_hit_after_forwarded_leader(a, b);
+    reset = 1; tick_model(); reset = 0;
+    check_same_set_replay(a, b);
     reset = 1; tick_model(); reset = 0;
     check_full_forward_responses(a, b);
     reset = 1; tick_model(); reset = 0;
