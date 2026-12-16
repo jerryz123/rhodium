@@ -151,7 +151,10 @@ when ordered I/O and local management are neither offered nor outstanding:
 The cache's drain status accounts for an eligible tag return independently
 of its same-cycle grant, so it cannot depend on I/O acceptance. Allocate only
 with no competing set owner and at least two free MSHRs. Prefer an invalid way,
-then walk PLRU among clean ways excluding the LR reservation. A race with a
+then walk PLRU among clean ways excluding the LR reservation and the selected
+queued load's line. A returning tagged read already excluded a same-bank
+prefetch probe at grant; a returning tagless read reserves its certified set.
+Neither protection extends the lifetime of a miss slot. A race with a
 store resolving, awaiting commit, or in the committed FIFO vetoes eviction of
 its line. Only a granted allocation invalidates the victim, before any refill
 row can change. Touch PLRU on installation for both background and demand fills;

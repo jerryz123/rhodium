@@ -1283,10 +1283,14 @@ sync_circuit BankedL1DCache(xlen :: XLen,
             valid_lines[set][w] & (probe_tags[w].zext(physical_tag_width) === tag)
           def resident = vec(matches).any()
           def vacant = priority_encoder_oh((!valid_lines[set].as_bits()).as_vec(Bool))
+          // Protect the selected load even before it wins a bank. A returning
+          // read already excluded this probe at tag grant, or owns its certified set.
+          def selected_line = service_requests.bypass_load.address.align_down(CacheLineBytes).zext(width)
           def eligible_ways = for List (w in 0..ways):
             def victim_address = (probe_tags[w] ++ set ++ Bits(offset_width)(0)).zext(width)
             def reserved = reservation_valid & (reservation_address.zext(width).align_down(CacheLineBytes) === victim_address)
-            scheduler.prefetch_result.bits.clean[w].into(Bool) & !reserved
+            def selected = row_candidate.valid & (selected_line === victim_address)
+            scheduler.prefetch_result.bits.clean[w].into(Bool) & !(reserved ||| selected)
           def clean = vec(eligible_ways)
           def victim_way = mux(vacant.valid, vacant.index, plru_victim(ways, replacement_state[set], ~eligible: clean.as_bits()))
           def victim_line = probe_tags[victim_way] ++ set

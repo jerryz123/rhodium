@@ -93,7 +93,9 @@ For readable, idempotent, data-cacheable physical lines, the L1D can issue
 background `ReadClean` requests to different sets concurrently. Each uses an
 ordinary miss slot and leaves at least one free for demand. Prefetch prefers
 an invalid way; in a full set it may silently evict a
-clean, unreserved victim selected by tree PLRU. An all-dirty set is left alone.
+clean, unreserved victim selected by tree PLRU. A queued load selected for
+service keeps its line out of that choice through its array read. If no
+eligible way remains, the L1D skips the prefetch.
 Installing a prefetch marks its way recently used, just like a demand fill. While its data is outstanding, a hit in
 another way can return and a miss to another set can retire. A different
 miss to the reserved set may still wait. Same-line loads share the fill;

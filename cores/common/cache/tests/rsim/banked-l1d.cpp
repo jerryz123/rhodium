@@ -344,6 +344,8 @@ void check_reserved_victim(const Line &a, const Line &b) {
   hit(reserved, load, Row{{b[0].words[0], b[0].words[1], a[0].words[2], a[0].words[3]}});
 }
 
+enum class LoadVictimRace { Selected, NoVictim, Returning };
+
 void check_captured_rows_survive_eviction(const Line &a, const Line &b) {
   constexpr unsigned source = 0x10c0, reserved = 0x12c0, older = 0x1c00, replacement = 0x11c0;
   quiesce_prefetch = 1;
@@ -375,6 +377,98 @@ void check_captured_rows_survive_eviction(const Line &a, const Line &b) {
   for (unsigned i = 0; i < 4; ++i) response(a[i], 2+i);
   // A later request, unlike the saved replies, really does miss.
   request(source, load); refill(source, 2, a); response(a[0]);
+}
+
+void check_queued_load_victim(const Line &a, const Line &b, LoadVictimRace race) {
+  constexpr unsigned source = 0x10c0, sibling = 0x12c0, trigger = 0x1c00, predicted = 0x11c0;
+  constexpr unsigned dst = 0x1040;
+  const bool returning = race == LoadVictimRace::Returning;
+  const bool pinned = race == LoadVictimRace::NoVictim;
+  quiesce_prefetch = pinned;
+  if (returning) {
+    request(dst, store, b[0]); refill(dst, 7, b); response({});
+  }
+  request(source, load); refill(source, 2, a); response(a[0]);
+  if (race == LoadVictimRace::NoVictim) {
+    request(sibling, lr, {}, 0xff, false); refill(sibling, 7, b);
+    response(Row{{b[0].words[0], b[0].words[1], 0, 0}});
+  } else {
+    request(sibling, load); refill(sibling, 2, b); response(b[0]);
+  }
+  request(trigger, load);
+  refill(trigger, 2, b);
+  response(b[0]);
+  if (returning) {
+    // Hold older disjoint stores at the head with ACKs backpressured.
+    // Time the admission retry to return on the prediction's tag grant.
+    for (unsigned i = 0; i < 5; ++i) request(dst, store, b[0], 0xffff, true, 0x10+i);
+    pipeline_lookup_in.pbits.paddress = trigger;
+    pipeline_lookup_in.pbits.paccess = load;
+    pipeline_lookup_in.pvalid = 1;
+    until([] { return !samples(BeforeCandidateSite, "line").empty(); });
+    tick_model();
+  } else if (pinned) {
+    // Hold an ordered LR behind the full slow-reply FIFO. Unlike captured
+    // hits, this leaves the younger source row dependent on its cache way.
+    for (unsigned i = 0; i < 5; ++i)
+      request(sibling, lr, {}, 0xff, false, 0x20+i);
+  } else {
+    request(trigger, load, {}, 0xffff, true, 1);
+    request(trigger+16, load, {}, 0xffff, true, 2);
+  }
+  request(source+32, load, {}, 0xffff, true, 3);
+  if (pinned) {
+    for (unsigned i = 0; i < 3; ++i)
+      response(Row{{b[0].words[0], b[0].words[1], 0, 0}}, 0x20+i);
+    for (unsigned i = 0; i < 8; ++i) tick_model();
+    quiesce_prefetch = 0;
+  }
+  if (returning) pipeline_lookup_in.pvalid = 0;
+  if (race == LoadVictimRace::NoVictim) {
+    until([&] { return !cycles(ProbeSite, "address", predicted).empty(); });
+    for (unsigned i = 0; i < 8; ++i) {
+      eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
+    }
+    CHECK(cycles(AcquireSite, "address", predicted).empty());
+  } else {
+    refill(predicted, 2, b);
+  }
+  if (returning) {
+    const auto probes = cycles(ProbeSite, "address", predicted);
+    const auto hits = cycles(RowHitSite, "address", source+32);
+    const auto grants = cycles(AcquireSite, "address", predicted);
+    CHECK(!probes.empty() && hits.size() == 1 && grants.size() == 1);
+    CHECK(probes.front() == hits.front() && hits.front() < grants.front());
+    unsigned acks = 0;
+    bool received_load = false;
+    core_in.presponse.pready = 1;
+    while (acks < 5 || !received_load) {
+      until([] { return core_out.presponse.pvalid; });
+      const auto &r = core_out.presponse.pbits;
+      CHECK(!r.paccess_ufault);
+      if (r.pcontext == 3) {
+        CHECK(!received_load && r.pdata == a[2]); received_load = true;
+      } else {
+        CHECK(acks < 5 && r.pcontext == 0x10+acks); ++acks;
+      }
+      tick_model();
+    }
+    core_in.presponse.pready = 0;
+  } else {
+    if (pinned) {
+      for (unsigned i = 3; i < 5; ++i)
+        response(Row{{b[0].words[0], b[0].words[1], 0, 0}}, 0x20+i);
+    } else {
+      response(b[0], 1); response(b[1], 2);
+    }
+    until([] {
+      CHECK(!chi_out.prequests.pvalid); // The stalled source must not need a second ReadClean.
+      return core_out.presponse.pvalid;
+    });
+    response(a[2], 3);
+  }
+  hit(source+48, load, a[3]);
+  hit(race == LoadVictimRace::NoVictim ? sibling : predicted, load, b[0]);
 }
 
 void check_background_acquisition(const Line &a, const Line &b, PrefetchUse use) {
@@ -2028,6 +2122,10 @@ int main() {
     check_captured_rows_survive_eviction(a, b);
     reset = 1; tick_model(); reset = 0;
     quiesce_prefetch = 0;
+    for (auto race : {LoadVictimRace::Selected, LoadVictimRace::NoVictim, LoadVictimRace::Returning}) {
+      check_queued_load_victim(a, b, race);
+      reset = 1; tick_model(); reset = 0;
+    }
     for (auto race : {VictimRace::None, VictimRace::Commit, VictimRace::Drain}) {
       check_clean_victim(a, b, race);
       reset = 1; tick_model(); reset = 0;
