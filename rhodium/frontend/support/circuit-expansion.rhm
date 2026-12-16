@@ -1,0 +1,221 @@
+#lang rhombus/and_meta
+/* Expands ordinary and synchronous generators with the same parameter and member surfaces. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  rhombus/meta open
+  "declared-boundary.rhm".declare_boundary
+  "fields.rhm".HardwareFields
+  "fields.rhm".CircuitMemberFields
+  "fields.rhm".ValueSurfaceFields
+  "generator-parameters.rhm".GeneratorParameter
+  "generator-parameters.rhm".substitute_generator_parameters
+
+export expand_circuit
+
+/* Bind generator arguments once and expose statically recoverable ports.
+   The caller supplies the specialization builder and any body finalization. */
+defn.macro 'expand_circuit $builder $sync ($finish, ...) $(name :: Identifier)($(argument :: GeneratorParameter), ...) ($setup, ...): $body; ...':
+  def circuit_name = name.to_source_string()
+  def implementation_name = Syntax.make_id(circuit_name ++ (if sync.unwrap() | "_sync_circuit" | "_circuit"), name)
+  def parameter_names = [argument.binding.to_source_string(), ...]
+  // A keyword control must not erase surfaces determined by required payload
+  // parameters. Forward keyword syntax untouched; do not guess its defaults.
+  def mutable positional_bindings = []
+  def mutable keyword_names = []
+  def mutable positional_then_keywords = #true
+  for (parameter in [argument, ...]):
+    match parameter
+    | '$(keyword :: Keyword): $(binding :: Identifier) $tail ...':
+        keyword_names := keyword_names ++ [binding.to_source_string()]
+    | '$(binding :: Identifier)':
+        positional_bindings := positional_bindings ++ [binding]
+        when keyword_names.length() != 0
+        | positional_then_keywords := #false
+    | '$(binding :: Identifier) :: $annotation':
+        positional_bindings := positional_bindings ++ [binding]
+        when keyword_names.length() != 0
+        | positional_then_keywords := #false
+    | ~else: positional_then_keywords := #false
+
+  def mutable body_local_names = []
+  for (item in [body, ...]):
+    match item
+    | 'def $(local_name :: Identifier) $tail ...':
+        body_local_names := body_local_names ++ [local_name.to_source_string()]
+    | 'fun $(local_name :: Identifier) $tail ...':
+        body_local_names := body_local_names ++ [local_name.to_source_string()]
+    | ~else: #void
+
+  /* Recognizes type syntax available outside the circuit body, excluding body-local definitions. */
+  fun static_type_available(port_type :: Syntax):
+    match port_type
+    | '$(type_name :: Identifier)':
+        !body_local_names.find(fun (local_name): local_name == type_name.to_source_string())
+    | '$constructor($type_argument, ...)':
+        def mutable available = static_type_available(constructor)
+        for (item in [type_argument, ...]):
+          unless static_type_available(item)
+          | available := #false
+
+        available
+    | ~else: #false
+
+  def mutable member_entries = []
+  def mutable fallback_member_entries = []
+  def mutable positional_member_entries = []
+  /* Detects dependence on a selected parameter-name set, separating keyword-independent member surfaces. */
+  fun type_depends_on_parameter(member_type :: Syntax, names :: List.of(String) = parameter_names):
+    match member_type
+    | '$(type_name :: Identifier)':
+        names.find(fun (parameter_name): parameter_name == type_name.to_source_string()) != #false
+    | '$constructor($type_argument, ...)':
+        def mutable depends = type_depends_on_parameter(constructor, names)
+        for (item in [type_argument, ...]):
+          when type_depends_on_parameter(item, names)
+          | depends := #true
+
+        depends
+    | ~else: #true
+
+  /* Records available data-port surfaces and their keyword-independent and parameter-independent fallbacks. */
+  fun retain_data_member(member_name :: Syntax, member_type :: Syntax):
+    when static_type_available(member_type)
+    | def entry = '$member_name: HardwareFields.from_type($member_type)'
+      member_entries := member_entries ++ [entry]
+      unless type_depends_on_parameter(member_type, keyword_names)
+      | positional_member_entries := positional_member_entries ++ [entry]
+
+      unless type_depends_on_parameter(member_type)
+      | fallback_member_entries := fallback_member_entries ++ [entry]
+
+  /* Records scalar/array interface surfaces and the subsets safe for positional and fallback dispatch. */
+  fun retain_interface_member(member_name :: Syntax,
+                              member_type :: Syntax,
+                              array :: Boolean):
+    when static_type_available(member_type)
+    | def entries = (
+        if array
+        | ['$member_name: Array.later_of(ValueSurfaceFields($member_type))']
+        | ['$member_name: ValueSurfaceFields($member_type)']
+      )
+
+      member_entries := member_entries ++ entries
+      unless type_depends_on_parameter(member_type, keyword_names)
+      | positional_member_entries := positional_member_entries ++ entries
+
+      unless type_depends_on_parameter(member_type)
+      | fallback_member_entries := fallback_member_entries ++ entries
+
+  for (item in [body, ...]):
+    match item
+    | 'input $(port_name :: Identifier): $port_type':
+        retain_data_member(port_name, port_type)
+    | 'input ($(port_name :: Identifier), ...): $port_type':
+        for (bound_name in [port_name, ...]):
+          retain_data_member(bound_name, port_type)
+    | 'output $(port_name :: Identifier): $port_type':
+        retain_data_member(port_name, port_type)
+    | 'output ($(port_name :: Identifier), ...): $port_type':
+        for (bound_name in [port_name, ...]):
+          retain_data_member(bound_name, port_type)
+    | 'interface $(member_name :: Identifier)($member_type, ~role: $role)':
+        retain_interface_member(member_name, member_type, #false)
+    | 'interface $(member_name :: Identifier)[$length]($member_type, ~role: $role)':
+        retain_interface_member(member_name, member_type, #true)
+    | ~else: #void
+
+  let [member_entry, ...] = member_entries
+  let [fallback_member_entry, ...] = fallback_member_entries
+  let [parameter_binding, ...] = [argument.binding, ...]
+  /* Substitutes call-site generator syntax into selected member annotations without discarding their surface wrapper. */
+  fun substitute_parameters(form :: Syntax):
+    match form
+    | 'HardwareFields.from_type($type)':
+        def substituted_type = substitute_parameters(type)
+        'HardwareFields.from_type($substituted_type)'
+    | 'ValueSurfaceFields($type)':
+        def substituted_type = substitute_parameters(type)
+        'ValueSurfaceFields($substituted_type)'
+    | 'Array.later_of(ValueSurfaceFields($type))':
+        def substituted_type = substitute_parameters(type)
+        'Array.later_of(ValueSurfaceFields($substituted_type))'
+    | ~else:
+        substitute_generator_parameters(form, [parameter_binding, ...])
+
+  /* Substitute only entries whose dependencies are available at the call site. */
+  fun substitute_entries(entries :: List.of(Syntax)):
+    for List (entry in entries):
+      match entry
+      | '$(member_name :: Identifier): $annotation':
+          def substituted_annotation = substitute_parameters(annotation)
+          '$member_name: $substituted_annotation'
+      | ~else: syntax_meta.error("invalid circuit member surface", entry)
+
+  let [substituted_member_entry, ...] = substitute_entries(member_entries)
+  let [positional_binding, ...] = positional_bindings
+  let [positional_member_entry, ...] = substitute_entries(positional_member_entries)
+
+  let [implementation_argument, ...]:
+    for List (parameter in [argument, ...]):
+      match parameter
+      | '$(keyword :: Keyword): $(binding :: Identifier) $tail ...':
+          '$keyword: $binding'
+      | ~else: parameter.binding
+
+  def required_positional = positional_bindings.length() == parameter_names.length()
+  def build = '$builder(circuit_identity, $circuit_name, [$argument.binding, ...], implementation)'
+  def values(setup_lines, result):
+    match '($setup, ...)'
+    | '()': values([], build)
+    | '($binding, $signature, $verify)': values(['def $binding = $signature'], '$verify($binding, $build)')
+  let [setup_line, ...] = setup_lines
+  def definition = '«
+     declare_boundary $name(circuit_identity, $sync) ($parameter_binding, ...): $body; ...
+     /* Delegates module specialization with normalized arguments and the authored body. */
+     fun $implementation_name($argument, ...):
+       $setup_line
+       ...
+       /* Run the body and its finalizers inside the specialization context. */
+       fun implementation():
+         $body
+         ...
+         $finish
+         ...
+       $result
+   »'
+  if [argument, ...].length() == 0
+  | '«
+       $definition
+       /* Calls the circuit implementation while advertising the available declared-member surface. */
+       fun $name() :~ CircuitMemberFields($member_entry, ...):
+         $implementation_name()
+     »'
+  | if required_positional
+    | '«
+       $definition
+       expr.macro
+       | '$name($('$')$parameter_binding, ...)':
+           '(block:
+              def $parameter_binding = $('$')$parameter_binding
+              ...
+              $implementation_name($parameter_binding, ...)) :: CircuitMemberFields($substituted_member_entry, ...)'
+       | '$name': '$implementation_name'
+      »'
+    | if positional_then_keywords && positional_bindings.length() != 0
+      | '«
+         $definition
+         expr.macro
+         | '$name($('$')$positional_binding, ..., $('$')option, $('...'))':
+             '(block:
+                def $positional_binding = $('$')$positional_binding
+                ...
+                $implementation_name($positional_binding, ..., $('$')option, $('...'))) :: CircuitMemberFields($positional_member_entry, ...)'
+         | '$name': '$implementation_name'
+        »'
+      | '«
+         $definition
+         /* Calls the circuit implementation while advertising the available declared-member surface. */
+         fun $name($argument, ...) :~ CircuitMemberFields($fallback_member_entry, ...):
+           $implementation_name($implementation_argument, ...)
+        »'

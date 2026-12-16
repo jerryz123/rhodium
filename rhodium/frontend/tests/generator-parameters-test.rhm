@@ -48,5 +48,6 @@ check:
     "ParameterSink_5"
   ]
 
+  verify_design(compile_program(elaborate(fixture.StaticKeywordSurface()), rtl_target).report.design) ~is #void
   verify_design(opaque_design) ~is #void
   elaborate(fixture.InvalidKeywordHardwareParameter()) ~throws "must be a host value, not live hardware"

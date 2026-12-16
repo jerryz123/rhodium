@@ -26,6 +26,31 @@ circuit OpaqueHostParameters():
   inst object_first(ParameterSink(~parameter: config))
   inst object_second(ParameterSink(~parameter: config))
 
+use_static
+
+bundle GeneratorPayload():
+  word: Bits(8)
+  method low(payload) :: Bits(4):
+    payload.word[0..4]
+
+circuit ConfiguredPass(T :: DataType, ~alternate: alternate :: Boolean = #false):
+  input (source, other): T
+  output result: T
+  result <== (if alternate | other | source)
+
+circuit StaticKeywordSurface():
+  input source: GeneratorPayload()
+  input other: GeneratorPayload()
+  output result: Bits(4)
+  inst defaulted(ConfiguredPass(GeneratorPayload()))
+  inst configured(ConfiguredPass(GeneratorPayload(), ~alternate: #true))
+  defaulted.source <== source
+  defaulted.other <== other
+  configured.source <== source
+  configured.other <== other
+  result <== defaulted.result.low() ^ configured.result.low()
+
 export:
+  StaticKeywordSurface
   InvalidKeywordHardwareParameter
   OpaqueHostParameters
