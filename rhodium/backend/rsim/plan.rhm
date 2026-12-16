@@ -235,13 +235,15 @@ fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
       | assertion_sites.add([index, op])
 
       when op.opcode == "rtl.sync_memory"
-      | check_type(op.attribute("element_type"), path, op)
+      | def memory = sync_memory_view(op)
+        check_type(memory.element_type, path, op)
         memory_slots[[index, op.id]] := memories.length()
-        memories.add(RsimMemory(path, op.attribute("name"), op.attribute("depth"), op.attribute("element_type")))
-        sync_sites.add([index, op])
-        when op.attribute("has_read") || op.attribute("has_read_write")
-        | read_slots[[index, op.results[0].id]] := read_sites.length()
-          read_sites.add([index, op])
+        memories.add(RsimMemory(path, memory.name, memory.depth, memory.element_type))
+        sync_sites.add([index, op, memory])
+        def data = memory.read_port?.data || memory.read_write_port?.read_data
+        when data
+        | read_slots[[index, data.id]] := read_sites.length()
+          read_sites.add([index, memory])
 
       when op.opcode == "rtl.instance"
       | def child = op.attribute("module")
@@ -428,28 +430,27 @@ fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
     writes.add(RsimWrite(memory_slots[[index, op.attribute("memory").id]],
                          schedule(index, op.operands[0]), schedule(index, op.operands[1]), schedule(index, op.operands[3])))
 
-  // Decode the verified fixed port layout locally; no source graph expansion or
-  // synthetic registers are needed to model the stored synchronous read result.
+  // Preserve separate read and write schedules even for shared ports.
   for (site in sync_sites):
     def index = site[0]
-    def op = site[1]
-    def shared = op.attribute("has_read_write")
-    when op.attribute("has_write") || shared
-    | def offset = (if op.attribute("has_read") | 2 | 0)
-      def granularity = op.attribute("mask_granularity", #false)
-      writes.add(RsimWrite(memory_slots[[index, op.id]],
-                           schedule(index, op.places[offset].driver),
-                           schedule(index, op.places[if shared | 3 | offset + 1].driver),
-                           schedule(index, op.places[if shared | 1 | offset + 2].driver),
-                           shared && schedule(index, op.places[2].driver),
-                           granularity && schedule(index, op.places[if shared | 4 | offset + 3].driver),
-                           granularity))
+    def memory :: SyncMemory = site[2]
+    def shared = memory.read_write_port
+    def port = shared || memory.write_port
+    when port
+    | def data = (if shared | shared.write_data | port.data)
+      def mask = (if shared | shared.write_mask | port.mask)
+      writes.add(RsimWrite(memory_slots[[index, memory.operation.id]],
+                           schedule(index, port.address.driver), schedule(index, data.driver),
+                           schedule(index, port.enable.driver), shared && schedule(index, shared.write.driver),
+                           mask && schedule(index, mask.driver), memory.mask_granularity))
 
   def reads = for List (site in read_sites):
     def index = site[0]
-    def op = site[1]
-    RsimRead(memory_slots[[index, op.id]], schedule(index, op.places[0].driver),
-             schedule(index, op.places[1].driver), op.attribute("has_read_write") && schedule(index, op.places[2].driver))
+    def memory :: SyncMemory = site[1]
+    def shared = memory.read_write_port
+    def port = shared || memory.read_port
+    RsimRead(memory_slots[[index, memory.operation.id]], schedule(index, port.address.driver),
+             schedule(index, port.enable.driver), shared && schedule(index, shared.write.driver))
 
   def assertions = for List (site in assertion_sites):
     def index = site[0]

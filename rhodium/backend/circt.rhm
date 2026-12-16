@@ -1001,39 +1001,38 @@ fun emit_memory_write(operation :: Operation):
                 " {latency = 1 : i64} : ", circt_memory_type(memory))
 
 /* Computes the flat packed storage and optional granule-mask widths for a synchronous memory. */
-fun sync_memory_type(operation :: Operation):
-  def width = operation.attribute("element_type").packed_width()
+fun sync_memory_type(memory :: SyncMemory):
+  def width = memory.element_type.packed_width()
   unless width is_a PosInt
   | error(~who: #'emit_circt,
           "synchronous memory element type must have a packed width")
 
-  def mask_granularity = operation.attribute("mask_granularity", #false)
+  def mask_granularity = memory.mask_granularity
   def mask_width:
     if !mask_granularity
     | #false
     | width / mask_granularity
 
-  String.append("!seq.firmem<", to_string(operation.attribute("depth")),
+  String.append("!seq.firmem<", to_string(memory.depth),
                 " x ", to_string(width),
                 if mask_width | ", mask " ++ to_string(mask_width) | "",
                 ">")
 
 /* Emits fixed-latency firmem ports, packing aggregate data and preserving undefined read results. */
 fun emit_sync_memory(operation :: Operation):
+  def memory = sync_memory_view(operation)
   def clock_ref = "%__rhodium_sync_memory_clock_" ++ to_string(operation.id)
-  def memory_ref = "%" ++ operation.attribute("name")
-  def memory_type = sync_memory_type(operation)
-  def element_type = operation.attribute("element_type")
+  def memory_ref = "%" ++ memory.name
+  def memory_type = sync_memory_type(memory)
+  def element_type = memory.element_type
   def packed_type = "i" ++ to_string(element_type.packed_width())
   def flat_element = scalar_data_type(element_type)
-  def mask_granularity = operation.attribute("mask_granularity", #false)
+  def mask_granularity = memory.mask_granularity
   def mask_width:
     if !mask_granularity
     | #false
     | element_type.packed_width() / mask_granularity
 
-  def mutable place_index = 0
-  def mutable result_index = 0
   def mutable port_operations = []
   /* CIRCT 1.155 drops a single whole-word mask when creating memory helpers.
      Fold that mask into the write enable explicitly. On shared ports, leave
@@ -1052,10 +1051,10 @@ fun emit_sync_memory(operation :: Operation):
         | masked
     | original
 
-  when operation.attribute("has_read")
-  | def address = operation.places[place_index]
-    def enable = operation.places[place_index + 1]
-    def result = operation.results[result_index]
+  for (port in memory.read_ports):
+    def address = port.address
+    def enable = port.enable
+    def result = port.data
     def port_result_ref:
       if flat_element
       | value_ref(result)
@@ -1074,16 +1073,11 @@ fun emit_sync_memory(operation :: Operation):
                       circt_type(element_type))
       ]
 
-    place_index := place_index + 2
-    result_index := result_index + 1
-
-  when operation.attribute("has_write")
-  | def address = operation.places[place_index]
-    def data = operation.places[place_index + 1]
-    def enable = operation.places[place_index + 2]
-    def mask:
-      if mask_width | operation.places[place_index + 3] | #false
-
+  for (port in memory.write_ports):
+    def address = port.address
+    def data = port.data
+    def enable = port.enable
+    def mask = port.mask
     def enable_ref = port_enable(enable, mask, #false)
     def port_data_ref:
       if flat_element
@@ -1107,17 +1101,13 @@ fun emit_sync_memory(operation :: Operation):
                     if mask_width | ", i" ++ to_string(mask_width) | "")
     ]
 
-    place_index := place_index + 3 + (if mask_width | 1 | 0)
-
-  when operation.attribute("has_read_write")
-  | def address = operation.places[place_index]
-    def enable = operation.places[place_index + 1]
-    def write = operation.places[place_index + 2]
-    def write_data = operation.places[place_index + 3]
-    def write_mask:
-      if mask_width | operation.places[place_index + 4] | #false
-
-    def read_data = operation.results[result_index]
+  for (port in memory.read_write_ports):
+    def address = port.address
+    def enable = port.enable
+    def write = port.write
+    def write_data = port.write_data
+    def write_mask = port.write_mask
+    def read_data = port.read_data
     def enable_ref = port_enable(enable, write_mask, write)
     def port_write_data_ref:
       if flat_element
@@ -1157,7 +1147,7 @@ fun emit_sync_memory(operation :: Operation):
       ]
 
   String.append("    ", clock_ref, " = seq.to_clock ",
-                value_ref(operation.operands[0]), "\n",
+                value_ref(memory.clock), "\n",
                 "    ", memory_ref,
                 " = seq.firmem 1, 1, undefined, undefined : ", memory_type,
                 if port_operations.length() == 0

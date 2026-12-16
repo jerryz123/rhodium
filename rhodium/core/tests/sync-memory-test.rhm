@@ -28,7 +28,16 @@ block:
   builder.drive(storage.write_port.enable, write_enable)
   builder.drive(read_data, storage.read_port.data)
   builder.finish(module_def)
+  def op = storage.operation
+  def copied = Operation(op.id, op.opcode, module_def, op.operands, op.results, op.places, op.attributes)
+  def recovered = sync_memory_view(copied)
+  def incomplete = Operation(op.id, op.opcode, module_def, op.operands, op.results, op.places.drop(1), op.attributes)
   check:
+    recovered.operation === copied ~is #true
+    recovered.read_port.data === op.results[0] ~is #true
+    recovered.write_port.address === op.places[2] ~is #true
+    recovered.write_port.enable === op.places[4] ~is #true
+    sync_memory_view(incomplete) ~throws "port shape is malformed"
     storage.operation.opcode ~is "rtl.sync_memory"
     storage.operation.places.length() ~is 5
     storage.operation.results.length() ~is 1

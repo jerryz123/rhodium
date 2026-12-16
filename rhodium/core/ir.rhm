@@ -21,6 +21,7 @@ export:
   SyncMemoryWritePort
   SyncMemoryReadWritePort
   SyncMemory
+  sync_memory_view
   memory_address_width
   Port
   Register
@@ -662,6 +663,36 @@ class.together:
         all_operations.append(module_def.operations)
 
       all_operations.snapshot()
+
+/* Decode a fixed port layout on any concrete operation, including copied IR.
+   Check shape before indexing. The verifier owns element, mask and clock typing. */
+fun sync_memory_view(op :: Operation) :: SyncMemory:
+  unless op.opcode == "rtl.sync_memory"
+  | error(~who: #'sync_memory_view, "expected rtl.sync_memory")
+
+  def read = op.attribute("has_read")
+  def write = op.attribute("has_write")
+  def shared = op.attribute("has_read_write")
+  def granularity = op.attribute("mask_granularity", #false)
+  def offset = if read | 2 | 0
+  def mask_count = if granularity | 1 | 0
+  def places = op.places
+  def expected = offset + (if write | 3 | 0) + (if shared | 4 | 0) + mask_count
+  unless (read || write || shared) && !(shared && (read || write))
+         && (!granularity || write || shared) && op.operands.length() == 1
+         && places.length() == expected && op.results.length() == (if read || shared | 1 | 0)
+  | error(~who: #'sync_memory_view, op.location.describe() ++ ": synchronous memory port shape is malformed")
+
+  def mask = granularity && places[expected - 1]
+  def reads = if read | [SyncMemoryReadPort(places[0], places[1], op.results[0])] | []
+  def writes = if write
+  | [SyncMemoryWritePort(places[offset], places[offset + 1], places[offset + 2], mask)]
+  | []
+  def shared_ports = if shared
+  | [SyncMemoryReadWritePort(places[0], places[1], places[2], places[3], op.results[0], mask)]
+  | []
+  SyncMemory(op, op.attribute("name"), op.attribute("depth"), op.attribute("element_type"),
+             op.operands[0], reads, writes, shared_ports, granularity)
 
 /*
  * Keeps address typing deterministic for arbitrary positive depths. Dynamic

@@ -1969,106 +1969,89 @@ class Builder(design :: Design):
 
     def mutable places = []
     def mutable results = []
-    def read_port:
-      if has_read
-      | block:
-          def address = Place(design.fresh_id(),
-                              name ++ ".read.address",
-                              address_type,
-                              module_def,
-                              operation_id)
-          def enable = Place(design.fresh_id(),
-                             name ++ ".read.enable",
-                             Bits(1),
+    when has_read
+    | def address = Place(design.fresh_id(),
+                          name ++ ".read.address",
+                          address_type,
+                          module_def,
+                          operation_id)
+      def enable = Place(design.fresh_id(),
+                         name ++ ".read.enable",
+                         Bits(1),
+                         module_def,
+                         operation_id)
+      def data = Value(design.fresh_id(),
+                       name ++ ".read.data",
+                       element_type,
+                       module_def,
+                       operation_id)
+      places := places ++ [address, enable]
+      results := results ++ [data]
+
+    when has_write
+    | def address = Place(design.fresh_id(),
+                          name ++ ".write.address",
+                          address_type,
+                          module_def,
+                          operation_id)
+      def data = Place(design.fresh_id(),
+                       name ++ ".write.data",
+                       element_type,
+                       module_def,
+                       operation_id)
+      def enable = Place(design.fresh_id(),
+                         name ++ ".write.enable",
+                         Bits(1),
+                         module_def,
+                         operation_id)
+      def mask:
+        if mask_type
+        | Place(design.fresh_id(),
+                name ++ ".write.mask",
+                mask_type,
+                module_def,
+                operation_id)
+        | #false
+
+      places := places ++ [address, data, enable] ++ (if mask | [mask] | [])
+
+    when has_read_write
+    | def address = Place(design.fresh_id(),
+                          name ++ ".read_write.address",
+                          address_type,
+                          module_def,
+                          operation_id)
+      def enable = Place(design.fresh_id(),
+                         name ++ ".read_write.enable",
+                         Bits(1),
+                         module_def,
+                         operation_id)
+      def write = Place(design.fresh_id(),
+                        name ++ ".read_write.write",
+                        Bits(1),
+                        module_def,
+                        operation_id)
+      def write_data = Place(design.fresh_id(),
+                             name ++ ".read_write.write_data",
+                             element_type,
                              module_def,
                              operation_id)
-          def data = Value(design.fresh_id(),
-                           name ++ ".read.data",
-                           element_type,
-                           module_def,
-                           operation_id)
-          places := places ++ [address, enable]
-          results := results ++ [data]
-          SyncMemoryReadPort(address, enable, data)
-      | #false
-
-    def write_port:
-      if has_write
-      | block:
-          def address = Place(design.fresh_id(),
-                              name ++ ".write.address",
-                              address_type,
-                              module_def,
-                              operation_id)
-          def data = Place(design.fresh_id(),
-                           name ++ ".write.data",
-                           element_type,
-                           module_def,
-                           operation_id)
-          def enable = Place(design.fresh_id(),
-                             name ++ ".write.enable",
-                             Bits(1),
-                             module_def,
-                             operation_id)
-          def mask:
-            if mask_type
-            | Place(design.fresh_id(),
-                    name ++ ".write.mask",
-                    mask_type,
-                    module_def,
-                    operation_id)
-            | #false
-
-          places := places ++ [address, data, enable] ++ (if mask | [mask] | [])
-          SyncMemoryWritePort(address, data, enable, mask)
-      | #false
-
-    def read_write_port:
-      if has_read_write
-      | block:
-          def address = Place(design.fresh_id(),
-                              name ++ ".read_write.address",
-                              address_type,
-                              module_def,
-                              operation_id)
-          def enable = Place(design.fresh_id(),
-                             name ++ ".read_write.enable",
-                             Bits(1),
-                             module_def,
-                             operation_id)
-          def write = Place(design.fresh_id(),
-                            name ++ ".read_write.write",
-                            Bits(1),
+      def read_data = Value(design.fresh_id(),
+                            name ++ ".read_write.read_data",
+                            element_type,
                             module_def,
                             operation_id)
-          def write_data = Place(design.fresh_id(),
-                                 name ++ ".read_write.write_data",
-                                 element_type,
-                                 module_def,
-                                 operation_id)
-          def read_data = Value(design.fresh_id(),
-                                name ++ ".read_write.read_data",
-                                element_type,
-                                module_def,
-                                operation_id)
-          def write_mask:
-            if mask_type
-            | Place(design.fresh_id(),
-                    name ++ ".read_write.write_mask",
-                    mask_type,
-                    module_def,
-                    operation_id)
-            | #false
+      def write_mask:
+        if mask_type
+        | Place(design.fresh_id(),
+                name ++ ".read_write.write_mask",
+                mask_type,
+                module_def,
+                operation_id)
+        | #false
 
-          places := places ++ [address, enable, write, write_data] ++ (if write_mask | [write_mask] | [])
-          results := results ++ [read_data]
-          SyncMemoryReadWritePort(address,
-                                  enable,
-                                  write,
-                                  write_data,
-                                  read_data,
-                                  write_mask)
-      | #false
+      places := places ++ [address, enable, write, write_data] ++ (if write_mask | [write_mask] | [])
+      results := results ++ [read_data]
 
     def operation = Operation(operation_id,
                               "rtl.sync_memory",
@@ -2090,15 +2073,7 @@ class Builder(design :: Design):
     for (place in places): module_def.add_place(place)
     for (result in results): module_def.add_value(result)
     module_def.add_operation(operation)
-    SyncMemory(operation,
-               name,
-               depth,
-               element_type,
-               clock,
-               if read_port | [read_port] | [],
-               if write_port | [write_port] | [],
-               if read_write_port | [read_write_port] | [],
-               mask_granularity)
+    sync_memory_view(operation)
 
   /* Creates current-state data and a next-state target, optionally with a synchronous reset and same-type reset value supplied together. */
   method register(module_def :: Module,

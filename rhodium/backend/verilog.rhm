@@ -397,9 +397,10 @@ fun sv_dpi_call(operation :: Operation, name :: String, refs :: Map, temporaries
    unspecified; emitting x preserves that freedom without promising a hold.
    Expand masks in packed bit order so granules may cross record/vector fields. */
 fun sv_sync_memory(operation :: Operation, name :: String, refs :: Map, places :: Map, types :: SvTypes):
-  def element_type :: DataType = operation.attribute("element_type")
-  def granularity = operation.attribute("mask_granularity", #false)
-  def lines = MutableList["  always_ff @(posedge " ++ refs[operation.operands[0]] ++ ") begin"]
+  def memory = sync_memory_view(operation)
+  def element_type = memory.element_type
+  def granularity = memory.mask_granularity
+  def lines = MutableList["  always_ff @(posedge " ++ refs[memory.clock] ++ ") begin"]
   /* Merge every enabled granule in one assignment. A whole typed word avoids
      treating the outer dimension of a packed vector as a flat bit index. */
   fun write(address :: String, data :: String, enable :: String, mask :: maybe(String)):
@@ -421,20 +422,18 @@ fun sv_sync_memory(operation :: Operation, name :: String, refs :: Map, places :
   fun read(address :: String, enable :: String, result :: String):
     lines.add("    if (" ++ enable ++ ") " ++ result ++ " <= " ++ name ++ "[" ++ address ++ "]; else " ++ result ++ " <= 'x;")
 
-  def ports = operation.places.map(fun (place): places[place])
-  def mutable index = 0
-  when operation.attribute("has_read")
-  | block:
-      read(ports[0], ports[1], refs[operation.results[0]])
-      index := 2
+  for (port in memory.read_ports):
+    read(places[port.address], places[port.enable], refs[port.data])
 
-  when operation.attribute("has_write")
-  | write(ports[index], ports[index + 1], ports[index + 2], if granularity | ports[index + 3] | #false)
+  for (port in memory.write_ports):
+    write(places[port.address], places[port.data], places[port.enable], port.mask && places[port.mask])
 
-  when operation.attribute("has_read_write")
-  | block:
-      read(ports[0], ports[1] ++ " && !" ++ ports[2], refs[operation.results[0]])
-      write(ports[0], ports[3], ports[1] ++ " && " ++ ports[2], if granularity | ports[4] | #false)
+  for (port in memory.read_write_ports):
+    def enable = places[port.enable]
+    def mode = places[port.write]
+    read(places[port.address], enable ++ " && !" ++ mode, refs[port.read_data])
+    write(places[port.address], places[port.write_data], enable ++ " && " ++ mode,
+          port.write_mask && places[port.write_mask])
 
   lines.add("  end")
   String.join(lines.snapshot(), "\n")

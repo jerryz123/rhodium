@@ -91,6 +91,219 @@ fun check_schema(operation :: Operation):
 
   schema
 
+/* Checks packed input/output widths, care masks, and disjoint decode cases. */
+fun verify_decode(operation :: Operation):
+  def selector = operation.operands[0]
+  def result = operation.results[0]
+  def input_width = selector.type.packed_width()
+  def output_width = result.type.packed_width()
+  unless data_type(selector.type) && input_width is_a PosInt
+  | fail_operation(operation, "decode selector must have a packable DataType")
+
+  unless data_type(result.type) && output_width is_a PosInt
+  | fail_operation(operation, "decode result must have a packable DataType")
+
+  def cases = operation.attribute("cases", #false)
+  unless cases is_a List
+  | fail_operation(operation, "decode cases must be a List")
+
+  for (case in cases, index in 0..cases.length()):
+    unless case is_a List && case.length() == 4
+    | fail_operation(operation,
+                     "decode case " ++ to_string(index) ++ " is malformed")
+
+    unless case[0] is_a Nat && case[1] is_a Nat && packed_pattern_well_formed(case[0], case[1], input_width)
+    | fail_operation(operation,
+                     "decode case " ++ to_string(index) ++ " input is malformed")
+
+    unless case[2] is_a Nat && case[3] is_a Nat && packed_pattern_well_formed(case[2], case[3], output_width)
+    | fail_operation(operation,
+                     "decode case " ++ to_string(index) ++ " output is malformed")
+
+  for (left_index in 0..cases.length()):
+    for (right_index in (left_index + 1)..cases.length()):
+      def left = cases[left_index]
+      def right = cases[right_index]
+      when packed_patterns_overlap(left, right)
+      | fail_operation(operation,
+                       String.append("decode cases ", to_string(left_index),
+                                     " and ", to_string(right_index), " overlap"))
+
+  def default_value = operation.attribute("default_value", #false)
+  def default_care = operation.attribute("default_care", #false)
+  unless default_value is_a Nat && default_care is_a Nat && packed_pattern_well_formed(default_value,
+                                                                                       default_care,
+                                                                                       output_width)
+  | fail_operation(operation, "decode default is malformed")
+
+/* Checks clock, geometry, and the typed ports of a synchronous memory. */
+fun verify_sync_memory(operation :: Operation):
+  def depth = operation.attribute("depth", #false)
+  def element_type = operation.attribute("element_type", #false)
+  def has_read = operation.attribute("has_read", #false)
+  def has_write = operation.attribute("has_write", #false)
+  def has_read_write = operation.attribute("has_read_write", #false)
+  def mask_granularity = operation.attribute("mask_granularity", #false)
+  unless depth is_a PosInt
+  | fail_operation(operation, "synchronous memory depth must be positive")
+
+  unless data_type(element_type) && type_well_formed(element_type)
+  | fail_operation(operation, "synchronous memory element type must be a DataType")
+
+  unless has_read is_a Boolean && has_write is_a Boolean && has_read_write is_a Boolean && (has_read || has_write || has_read_write)
+  | fail_operation(operation,
+                   "synchronous memory requires a read, write, or read-write port")
+
+  when has_read_write && (has_read || has_write)
+  | fail_operation(operation,
+                   "a read-write port cannot be combined with separate read or write ports yet")
+
+  when mask_granularity
+  | unless mask_granularity is_a PosInt
+    | fail_operation(operation,
+                     "synchronous memory mask granularity must be positive")
+
+    unless has_write || has_read_write
+    | fail_operation(operation,
+                     "synchronous memory masking requires a write-capable port")
+
+    def element_width = element_type.packed_width()
+    unless element_width is_a PosInt
+    | fail_operation(operation,
+                     "masked synchronous memory element type must have a packed width")
+
+    unless element_width mod mask_granularity == 0
+    | fail_operation(operation,
+                     "synchronous memory mask granularity must divide the packed element width")
+
+  def memory = sync_memory_view(operation)
+  unless clock_type(memory.clock.type)
+  | fail_operation(operation, "synchronous memory clock must be Clock")
+
+  def address_width = memory_address_width(depth)
+  /* All port kinds use the same unsigned address and scalar enable. */
+  fun check_controls(port :: SyncMemoryReadPort || SyncMemoryWritePort || SyncMemoryReadWritePort, kind :: String):
+    unless bits_type(port.address.type) && port.address.type.width == address_width
+    | fail_operation(operation, "synchronous memory " ++ kind ++ " address has the wrong width")
+
+    unless scalar_data_type(port.enable.type) && scalar_width(port.enable.type) == 1
+    | fail_operation(operation, "synchronous memory " ++ kind ++ " enable must be one bit")
+
+  /* Mask lanes partition the canonical packed element. */
+  fun check_mask(mask :: maybe(Place), kind :: String):
+    when mask
+    | unless bits_type(mask.type) && mask.type.width == element_type.packed_width() / mask_granularity
+      | fail_operation(operation, "synchronous memory " ++ kind ++ " mask has the wrong Bits width")
+
+  for (port in memory.read_ports):
+    check_controls(port, "read")
+    unless type_equal(port.data.type, element_type)
+    | fail_operation(operation, "synchronous memory read data has the wrong type")
+
+  for (port in memory.write_ports):
+    check_controls(port, "write")
+    unless type_equal(port.data.type, element_type)
+    | fail_operation(operation, "synchronous memory write data has the wrong type")
+
+    check_mask(port.mask, "write")
+
+  for (port in memory.read_write_ports):
+    check_controls(port, "read-write")
+    unless scalar_data_type(port.write.type) && scalar_width(port.write.type) == 1
+    | fail_operation(operation, "synchronous memory read-write selector must be one bit")
+
+    unless type_equal(port.write_data.type, element_type)
+    | fail_operation(operation, "synchronous memory read-write input data has the wrong type")
+
+    unless type_equal(port.read_data.type, element_type)
+    | fail_operation(operation, "synchronous memory read-write output data has the wrong type")
+
+    check_mask(port.write_mask, "read-write")
+
+/* Checks the destination clock and each link in the synchronizer chain. */
+fun verify_sync_level(module_def :: Module, operation :: Operation):
+  unless operation.operands.length() >= 4
+  | fail_operation(operation,
+                   "sync-level crossing requires a source, destination clock, and at least two stages")
+
+  def source = operation.operands[0]
+  def destination_clock = operation.operands[1]
+  def stages = operation.operands.drop(2)
+  unless bits_type(source.type) && source.type.width == 1
+  | fail_operation(operation, "sync-level crossing source must be Bits(1)")
+
+  unless clock_type(destination_clock.type)
+  | fail_operation(operation, "sync-level crossing destination must be Clock")
+
+  unless operation.attribute("promise", #false) == "stable_level"
+  | fail_operation(operation, "sync-level crossing must carry the stable-level promise")
+
+  def mutable prior = source
+  def seen_stages = MutableSet.by(===){}
+  for (stage in stages,
+       index in 0..stages.length()):
+    when stage in seen_stages
+    | fail_operation(operation, "sync-level crossing stages must be distinct")
+
+    seen_stages.add(stage)
+    def stage_operation = module_def.find_operation(stage.defining_op_id)
+    unless stage_operation && stage_operation.opcode == "rtl.register" && stage_operation.results[0] === stage
+    | fail_operation(operation, "sync-level crossing stages must be resetless registers")
+
+    unless bits_type(stage.type) && stage.type.width == 1
+    | fail_operation(operation, "sync-level crossing stages must be Bits(1)")
+
+    unless same_wire_value(stage_operation.operands[0], destination_clock)
+    | fail_operation(operation, "sync-level crossing stages must use the destination clock")
+
+    unless stage_operation.places[0].driver === prior
+    | fail_operation(operation, "sync-level crossing stages must form a direct register chain")
+
+    when index + 1 < stages.length()
+    | def next_stage_operation = module_def.find_operation(
+        stages[index + 1].defining_op_id
+      )
+      /* Flags synchronizer-stage consumers other than crossing metadata and the drive into the next register stage. */
+      fun unexpected_user(user_id :: Nat):
+        def user = module_def.find_operation(user_id)
+        !(user === operation || (user && user.opcode == "rtl.drive" && user.places[0] === next_stage_operation.places[0]))
+
+      def functional_users = stage.users().filter(~keep: unexpected_user)
+      when functional_users.length() != 0
+      | fail_operation(operation,
+                       "sync-level crossing intermediate stages must not have functional fanout")
+
+    unless module_def.sync_crossing_use_count(stage) == 1
+    | fail_operation(operation, "a register stage may belong to exactly one sync-level crossing")
+
+    prior := stage
+
+/* Checks child ownership and the ordered physical port bindings. */
+fun verify_instance(module_def :: Module, operation :: Operation):
+  def child = operation.attribute("module", #false)
+  unless child is_a Module && child.finished
+  | fail_operation(operation, "instance target is not a finished module")
+
+  def child_owned = child.design === module_def.design && module_def.design.owns_module(child)
+  unless child_owned
+  | fail_operation(operation, "instance target belongs to a different design")
+
+  unless operation.places.length() == child.inputs.length()
+  | fail_operation(operation, "instance input count does not match its module")
+
+  unless operation.results.length() == child.outputs.length()
+  | fail_operation(operation, "instance output count does not match its module")
+
+  for (place in operation.places,
+       port in child.inputs):
+    unless type_equal(place.type, port.type)
+    | fail_operation(operation, "instance input type does not match its port")
+
+  for (value in operation.results,
+       port in child.outputs):
+    unless type_equal(value.type, port.type)
+    | fail_operation(operation, "instance output type does not match its port")
+
 /* Checks the schema's opcode-specific type, attribute, resource, hierarchy, and CDC-chain invariants. */
 fun check_operation_types(module_def :: Module,
                           operation :: Operation,
@@ -116,49 +329,7 @@ fun check_operation_types(module_def :: Module,
   | "bits_dont_care":
       unless bits_type(operation.results[0].type)
       | fail_operation(operation, "don't-care result must have a valid Bits type")
-  | "data_decode":
-      def selector = operation.operands[0]
-      def result = operation.results[0]
-      def input_width = selector.type.packed_width()
-      def output_width = result.type.packed_width()
-      unless data_type(selector.type) && input_width is_a PosInt
-      | fail_operation(operation, "decode selector must have a packable DataType")
-
-      unless data_type(result.type) && output_width is_a PosInt
-      | fail_operation(operation, "decode result must have a packable DataType")
-
-      def cases = operation.attribute("cases", #false)
-      unless cases is_a List
-      | fail_operation(operation, "decode cases must be a List")
-
-      for (case in cases, index in 0..cases.length()):
-        unless case is_a List && case.length() == 4
-        | fail_operation(operation,
-                         "decode case " ++ to_string(index) ++ " is malformed")
-
-        unless case[0] is_a Nat && case[1] is_a Nat && packed_pattern_well_formed(case[0], case[1], input_width)
-        | fail_operation(operation,
-                         "decode case " ++ to_string(index) ++ " input is malformed")
-
-        unless case[2] is_a Nat && case[3] is_a Nat && packed_pattern_well_formed(case[2], case[3], output_width)
-        | fail_operation(operation,
-                         "decode case " ++ to_string(index) ++ " output is malformed")
-
-      for (left_index in 0..cases.length()):
-        for (right_index in (left_index + 1)..cases.length()):
-          def left = cases[left_index]
-          def right = cases[right_index]
-          when packed_patterns_overlap(left, right)
-          | fail_operation(operation,
-                           String.append("decode cases ", to_string(left_index),
-                                         " and ", to_string(right_index), " overlap"))
-
-      def default_value = operation.attribute("default_value", #false)
-      def default_care = operation.attribute("default_care", #false)
-      unless default_value is_a Nat && default_care is_a Nat && packed_pattern_well_formed(default_value,
-                                                                                           default_care,
-                                                                                           output_width)
-      | fail_operation(operation, "decode default is malformed")
+  | "data_decode": verify_decode(operation)
   | "bitwise_same_type_unary":
       def operand = operation.operands[0]
       def result = operation.results[0]
@@ -547,127 +718,7 @@ fun check_operation_types(module_def :: Module,
 
       unless module_def.memory_write_clock_consistent(memory)
       | fail_operation(operation, "memory write ports must use the same clock")
-  | "sync_memory":
-      def depth = operation.attribute("depth", #false)
-      def element_type = operation.attribute("element_type", #false)
-      def has_read = operation.attribute("has_read", #false)
-      def has_write = operation.attribute("has_write", #false)
-      def has_read_write = operation.attribute("has_read_write", #false)
-      def mask_granularity = operation.attribute("mask_granularity", #false)
-      unless depth is_a PosInt
-      | fail_operation(operation, "synchronous memory depth must be positive")
-
-      unless data_type(element_type) && type_well_formed(element_type)
-      | fail_operation(operation, "synchronous memory element type must be a DataType")
-
-      unless has_read is_a Boolean && has_write is_a Boolean && has_read_write is_a Boolean && (has_read || has_write || has_read_write)
-      | fail_operation(operation,
-                       "synchronous memory requires a read, write, or read-write port")
-
-      when has_read_write && (has_read || has_write)
-      | fail_operation(operation,
-                       "a read-write port cannot be combined with separate read or write ports yet")
-
-      when mask_granularity
-      | unless mask_granularity is_a PosInt
-        | fail_operation(operation,
-                         "synchronous memory mask granularity must be positive")
-
-        unless has_write || has_read_write
-        | fail_operation(operation,
-                         "synchronous memory masking requires a write-capable port")
-
-        def element_width = element_type.packed_width()
-        unless element_width is_a PosInt
-        | fail_operation(operation,
-                         "masked synchronous memory element type must have a packed width")
-
-        unless element_width mod mask_granularity == 0
-        | fail_operation(operation,
-                         "synchronous memory mask granularity must divide the packed element width")
-
-      unless clock_type(operation.operands[0].type)
-      | fail_operation(operation, "synchronous memory clock must be Clock")
-
-      def has_mask = mask_granularity != #false
-      def expected_places = (if has_read | 2 | 0) + (if has_write | 3 + (if has_mask | 1 | 0) | 0) + (if has_read_write | 4 + (if has_mask | 1 | 0) | 0)
-      def expected_results = (if has_read | 1 | 0) + (if has_read_write | 1 | 0)
-      unless operation.places.length() == expected_places && operation.results.length() == expected_results
-      | fail_operation(operation, "synchronous memory port shape is malformed")
-
-      def address_width = memory_address_width(depth)
-      def mutable place_index = 0
-      def mutable result_index = 0
-      when has_read
-      | def address = operation.places[place_index]
-        def enable = operation.places[place_index + 1]
-        def data = operation.results[result_index]
-        unless bits_type(address.type) && address.type.width == address_width
-        | fail_operation(operation, "synchronous memory read address has the wrong width")
-
-        unless scalar_data_type(enable.type) && scalar_width(enable.type) == 1
-        | fail_operation(operation, "synchronous memory read enable must be one bit")
-
-        unless type_equal(data.type, element_type)
-        | fail_operation(operation, "synchronous memory read data has the wrong type")
-
-        place_index := place_index + 2
-        result_index := result_index + 1
-
-      when has_write
-      | def address = operation.places[place_index]
-        def data = operation.places[place_index + 1]
-        def enable = operation.places[place_index + 2]
-        unless bits_type(address.type) && address.type.width == address_width
-        | fail_operation(operation, "synchronous memory write address has the wrong width")
-
-        unless type_equal(data.type, element_type)
-        | fail_operation(operation, "synchronous memory write data has the wrong type")
-
-        unless scalar_data_type(enable.type) && scalar_width(enable.type) == 1
-        | fail_operation(operation, "synchronous memory write enable must be one bit")
-
-        when has_mask
-        | def mask = operation.places[place_index + 3]
-          def expected_mask_width = element_type.packed_width() / mask_granularity
-          unless bits_type(mask.type) && mask.type.width == expected_mask_width
-          | fail_operation(operation,
-                           "synchronous memory write mask has the wrong Bits width")
-
-        place_index := place_index + 3 + (if has_mask | 1 | 0)
-
-      when has_read_write
-      | def address = operation.places[place_index]
-        def enable = operation.places[place_index + 1]
-        def write = operation.places[place_index + 2]
-        def write_data = operation.places[place_index + 3]
-        def read_data = operation.results[result_index]
-        unless bits_type(address.type) && address.type.width == address_width
-        | fail_operation(operation,
-                         "synchronous memory read-write address has the wrong width")
-
-        unless scalar_data_type(enable.type) && scalar_width(enable.type) == 1
-        | fail_operation(operation,
-                         "synchronous memory read-write enable must be one bit")
-
-        unless scalar_data_type(write.type) && scalar_width(write.type) == 1
-        | fail_operation(operation,
-                         "synchronous memory read-write selector must be one bit")
-
-        unless type_equal(write_data.type, element_type)
-        | fail_operation(operation,
-                         "synchronous memory read-write input data has the wrong type")
-
-        unless type_equal(read_data.type, element_type)
-        | fail_operation(operation,
-                         "synchronous memory read-write output data has the wrong type")
-
-        when has_mask
-        | def write_mask = operation.places[place_index + 4]
-          def expected_mask_width = element_type.packed_width() / mask_granularity
-          unless bits_type(write_mask.type) && write_mask.type.width == expected_mask_width
-          | fail_operation(operation,
-                           "synchronous memory read-write mask has the wrong Bits width")
+  | "sync_memory": verify_sync_memory(operation)
   | "clocked_assert":
       def condition = operation.operands[0]
       def clock = operation.operands[1]
@@ -747,62 +798,7 @@ fun check_operation_types(module_def :: Module,
 
         unless data_type(reset_value.type) && type_equal(current.type, reset_value.type)
         | fail_operation(operation, "register reset value has the wrong hardware type")
-  | "sync_level_crossing":
-      unless operation.operands.length() >= 4
-      | fail_operation(operation,
-                       "sync-level crossing requires a source, destination clock, and at least two stages")
-
-      def source = operation.operands[0]
-      def destination_clock = operation.operands[1]
-      def stages = operation.operands.drop(2)
-      unless bits_type(source.type) && source.type.width == 1
-      | fail_operation(operation, "sync-level crossing source must be Bits(1)")
-
-      unless clock_type(destination_clock.type)
-      | fail_operation(operation, "sync-level crossing destination must be Clock")
-
-      unless operation.attribute("promise", #false) == "stable_level"
-      | fail_operation(operation, "sync-level crossing must carry the stable-level promise")
-
-      def mutable prior = source
-      def seen_stages = MutableSet.by(===){}
-      for (stage in stages,
-           index in 0..stages.length()):
-        when stage in seen_stages
-        | fail_operation(operation, "sync-level crossing stages must be distinct")
-
-        seen_stages.add(stage)
-        def stage_operation = module_def.find_operation(stage.defining_op_id)
-        unless stage_operation && stage_operation.opcode == "rtl.register" && stage_operation.results[0] === stage
-        | fail_operation(operation, "sync-level crossing stages must be resetless registers")
-
-        unless bits_type(stage.type) && stage.type.width == 1
-        | fail_operation(operation, "sync-level crossing stages must be Bits(1)")
-
-        unless same_wire_value(stage_operation.operands[0], destination_clock)
-        | fail_operation(operation, "sync-level crossing stages must use the destination clock")
-
-        unless stage_operation.places[0].driver === prior
-        | fail_operation(operation, "sync-level crossing stages must form a direct register chain")
-
-        when index + 1 < stages.length()
-        | def next_stage_operation = module_def.find_operation(
-            stages[index + 1].defining_op_id
-          )
-          /* Flags synchronizer-stage consumers other than crossing metadata and the drive into the next register stage. */
-          fun unexpected_user(user_id :: Nat):
-            def user = module_def.find_operation(user_id)
-            !(user === operation || (user && user.opcode == "rtl.drive" && user.places[0] === next_stage_operation.places[0]))
-
-          def functional_users = stage.users().filter(~keep: unexpected_user)
-          when functional_users.length() != 0
-          | fail_operation(operation,
-                           "sync-level crossing intermediate stages must not have functional fanout")
-
-        unless module_def.sync_crossing_use_count(stage) == 1
-        | fail_operation(operation, "a register stage may belong to exactly one sync-level crossing")
-
-        prior := stage
+  | "sync_level_crossing": verify_sync_level(module_def, operation)
   | "type_equal_drive":
       def value = operation.operands[0]
       def place = operation.places[0]
@@ -811,30 +807,7 @@ fun check_operation_types(module_def :: Module,
 
       unless place.driver && place.driver.id == value.id
       | fail_operation(operation, "drive operation disagrees with the place driver")
-  | "instance":
-      def child = operation.attribute("module", #false)
-      unless child is_a Module && child.finished
-      | fail_operation(operation, "instance target is not a finished module")
-
-      def child_owned = child.design === module_def.design && module_def.design.owns_module(child)
-      unless child_owned
-      | fail_operation(operation, "instance target belongs to a different design")
-
-      unless operation.places.length() == child.inputs.length()
-      | fail_operation(operation, "instance input count does not match its module")
-
-      unless operation.results.length() == child.outputs.length()
-      | fail_operation(operation, "instance output count does not match its module")
-
-      for (place in operation.places,
-           port in child.inputs):
-        unless type_equal(place.type, port.type)
-        | fail_operation(operation, "instance input type does not match its port")
-
-      for (value in operation.results,
-           port in child.outputs):
-        unless type_equal(value.type, port.type)
-        | fail_operation(operation, "instance output type does not match its port")
+  | "instance": verify_instance(module_def, operation)
   | ~else:
       #void
 

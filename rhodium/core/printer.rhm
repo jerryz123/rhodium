@@ -167,63 +167,35 @@ fun print_operation(operation :: Operation):
                     operation.operands[2].ref(), " enable ",
                     operation.operands[3].ref())
   | "sync_memory":
-      def has_read = operation.attribute("has_read")
-      def has_write = operation.attribute("has_write")
-      def has_read_write = operation.attribute("has_read_write")
-      def mask_granularity = operation.attribute("mask_granularity", #false)
+      def memory = sync_memory_view(operation)
+      def read = memory.read_port
+      def write = memory.write_port
+      def shared = memory.read_write_port
+      def mask_granularity = memory.mask_granularity
       def has_mask = mask_granularity != #false
-      def mutable place_index = 0
-      def mutable result_index = 0
-      def read_text:
-        if has_read
-        | block:
-            def text = String.append(" read(address ",
-                                     operation.places[place_index].ref(),
-                                     ", enable ",
-                                     operation.places[place_index + 1].ref(),
-                                     ") -> ", operation.results[result_index].ref())
-            place_index := place_index + 2
-            result_index := result_index + 1
-            text
-        | ""
+      def read_text = if read
+      | String.append(" read(address ", read.address.ref(), ", enable ", read.enable.ref(),
+                      ") -> ", read.data.ref())
+      | ""
+      def write_text = if write
+      | String.append(" write(address ", write.address.ref(), ", data ", write.data.ref(),
+                      ", enable ", write.enable.ref(), if write.mask | ", mask " ++ write.mask.ref() | "", ")")
+      | ""
+      def read_write_text = if shared
+      | String.append(" read_write(address ", shared.address.ref(), ", enable ", shared.enable.ref(),
+                      ", write ", shared.write.ref(), ", write_data ", shared.write_data.ref(),
+                      if shared.write_mask | ", write_mask " ++ shared.write_mask.ref() | "",
+                      ") -> ", shared.read_data.ref())
+      | ""
 
-      def write_text:
-        if has_write
-        | block:
-            def text = String.append(" write(address ",
-                                     operation.places[place_index].ref(),
-                                     ", data ", operation.places[place_index + 1].ref(),
-                                     ", enable ", operation.places[place_index + 2].ref(),
-                                     if has_mask
-                                     | ", mask " ++ operation.places[place_index + 3].ref()
-                                     | "",
-                                     ")")
-
-            place_index := place_index + 3 + (if has_mask | 1 | 0)
-            text
-        | ""
-
-      def read_write_text:
-        if has_read_write
-        | String.append(" read_write(address ",
-                        operation.places[place_index].ref(),
-                        ", enable ", operation.places[place_index + 1].ref(),
-                        ", write ", operation.places[place_index + 2].ref(),
-                        ", write_data ", operation.places[place_index + 3].ref(),
-                        if has_mask
-                        | ", write_mask " ++ operation.places[place_index + 4].ref()
-                        | "",
-                        ") -> ", operation.results[result_index].ref())
-        | ""
-
-      String.append("    rtl.sync_memory @", operation.attribute("name"),
-                    " depth ", to_string(operation.attribute("depth")),
+      String.append("    rtl.sync_memory @", memory.name,
+                    " depth ", to_string(memory.depth),
                     if has_mask
                     | " mask_granularity " ++ to_string(mask_granularity)
                     | "",
-                    " clock ", operation.operands[0].ref(),
+                    " clock ", memory.clock.ref(),
                     read_text, write_text, read_write_text, " : ",
-                    operation.attribute("element_type").describe())
+                    memory.element_type.describe())
   | "assert":
       String.append("    verif.assert ", operation.operands[0].ref(),
                     " clock ", operation.operands[1].ref(),

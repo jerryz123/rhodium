@@ -202,7 +202,9 @@ A `SyncMemory` is a distinct circuit-shaped primitive, not an indexed
 `Memory`. It records one clock and creates its typed input places and output
 values together. The current Builder admits 1R, 1W, 1R1W, and 1RW shapes; port
 collections retain their physical kinds without yet exposing general
-multi-port construction. Its detailed timing, masking, and undefined-behavior
+multi-port construction. `sync_memory_view(op)` recovers the same named ports
+from an existing `rtl.sync_memory` operation, including after an IR copy.
+Its detailed timing, masking, and undefined-behavior
 contract is in the [synchronous-memory reference](#synchronous-memories).
 
 ## Type reference
