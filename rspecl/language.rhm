@@ -11,6 +11,7 @@ import:
   lib("rhodium/formal/port-types.rhm").check_output_types
   lib("rhodium/formal/port-types.rhm").SampledPorts
   "rtl-boundary.rhm" as boundary
+  "traces.rhm" as traces
 
 export:
   all_from(rhombus):
@@ -19,7 +20,10 @@ export:
         rename: . as .
   all_from(lib("rhodium/formal/spec-dsl.rhm")):
     except operand
-  spec use_cycle
+  spec theorem use_cycle
+  rename: traces.fields as fields
+  rename: traces.trace_row as trace_row
+  rename: traces.trace_case as trace_case
   Record
   sample_pin
   rename: ir.record_view as record_view
@@ -139,6 +143,18 @@ expr.macro 'history_projection($(id :: Identifier), ...): $line; ...':
 meta:
   import lib("racket/base.rkt").#{syntax-local-context} as expansion_context
 
+  /* Pick the existing trace builder by proof boundary, independent of the exported name. */
+  fun trace_form(clauses :: List):
+    /* Non-trace clauses belong to the contract or the parent refinement. */
+    fun is_trace(clause :: Syntax):
+      match clause
+      | 'traces $rest ...': #true
+      | ~else: #false
+    match clauses.find(is_trace)
+    | 'traces $params from $source ...: $body; ...': 'declared_sealed_trace'
+    | #false: #false
+    | ~else: 'declared_trace'
+
 /* A module declaration publishes its constructor. An interactive declaration has no module exports. */
 decl.macro 'spec for $prefix ... . $(name :: Identifier): $line; ...':
   def build = 'define_spec $prefix ... . $name: $line; ...'
@@ -150,9 +166,78 @@ decl.macro 'spec for $prefix ... . $(name :: Identifier): $line; ...':
 defn.macro 'spec for $prefix ... . $(name :: Identifier): $line; ...':
   'define_spec $prefix ... . $name: $line; ...'
 
+/* Publish a trace theorem under its own name without rebinding the subject's contract. */
+decl.macro 'theorem $(name :: Identifier) $binding ...: $line; ...':
+  def build = 'define_theorem $name $binding ...: $line; ...'
+  if expansion_context() == #'module
+  | '«$build; export $name»'
+  | build
+
+/* A local theorem can close over ordinary Rhombus helpers and parameters. */
+defn.macro 'theorem $(name :: Identifier) $binding ...: $line; ...':
+  'define_theorem $name $binding ...: $line; ...'
+
+/* A seal-only theorem takes its lexical RTL boundary and public view from the same contract.
+   A parent theorem instead needs the parent's RTL boundary to check its real outputs. */
+defn.macro 'define_theorem $name $binding ...: $line; ...':
+  match '$binding ...'
+  | 'from $source ...':
+      match [line, ...]
+      | ['traces $params: $body; ...']:
+          '$source ... . contract_boundary declared_sealed_trace $name:
+             traces $params from $source ...: $body; ...'
+      | ~else: syntax_meta.error("expected traces (name: sort, ...): after theorem from", name)
+  | 'for $subject ...':
+      def builder = trace_form([line, ...])
+      unless builder | syntax_meta.error("expected a traces clause for this theorem", name)
+      '$subject ... . describe_boundary $builder $name: $line; ...'
+  | ~else: syntax_meta.error("expected from a contract or for an RTL declaration", name)
+
 /* Both contexts obtain the constructor name and lexical boundary from the RTL declaration. */
 defn.macro 'define_spec $prefix ... . $(name :: Identifier): $line; ...':
-  '$prefix ... . $(name) . describe_boundary declared_spec $name: $line; ...'
+  def trace = trace_form([line, ...])
+  if trace
+  | '$prefix ... . $(name) . describe_boundary $trace $name: $line; ...'
+  | '«
+       $prefix ... . $(name) . describe_boundary declared_spec $name: $line; ...
+       namespace $name:
+         export:
+           rename: $prefix ... . $(name) . describe_boundary as contract_boundary
+     »'
+
+/* A trace theorem is not a transaction seal. Only its declared child is abstracted;
+   the lexical symbols describe universally quantified inputs to the trace cases. */
+defn.macro 'declared_trace $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ...) ($arr, ...) ($out, ...):
+              refinement:
+                child $(site :: Identifier): $source ...
+              traces ($(sym :: Identifier): $sort ..., ...):
+                $body; ...':
+  'trace_builder $name($family, $sync) ($cfg, ...) ($(site.to_source_string()), $source ...) ($sym: $sort ..., ...): $body; ...'
+
+/* A direct trace consumes the public seal of the subject itself, not an RTL occurrence. */
+defn.macro 'declared_sealed_trace $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ...) ($arr, ...) ($out, ...):
+              traces ($(sym :: Identifier): $sort ..., ...) from $source ...:
+                $body; ...':
+  'trace_builder $name($family, $sync) ($cfg, ...) (#false, $source ...) ($sym: $sort ..., ...): $body; ...'
+
+/* Both theorem forms specialize the same symbolic cases against the declared pin layout. */
+defn.macro 'trace_builder $name($family, $sync) ($cfg, ...) ($site, $source ...) ($(sym :: Identifier): $sort ..., ...): $body; ...':
+  let [key, ...] = [cfg.to_source_string(), ...]
+  let [symbol, ...] = [sym.to_source_string(), ...]
+  'fun $name(top, ~proof_plan: plan :: Boolean = #false):
+     unless plan | error("a trace theorem is checked with prove-design")
+     def bound = boundary.declared_ports(top, $family, $sync)
+     bind_parameter $cfg(bound, $key)
+     ...
+     def $sym = ir.input_ref($symbol, ($sort ...))
+     ...
+     def site_name = $site
+     def subject = if site_name | boundary.child_definition(top, site_name) | top
+     def cases = block:
+       $body
+       ...
+     PairList["traces", site_name, subject, ($source ...),
+              traces.compile_traces(top, subject, site_name, Map{$symbol: $(sym) . type, ...}, cases)]'
 
 meta:
   /* Only external declaration names are strings; expression identifiers remain lexical syntax. */

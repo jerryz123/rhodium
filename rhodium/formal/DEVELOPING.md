@@ -46,6 +46,10 @@ The profile handles `spec for` in two Rhombus contexts: a module declaration
 exports the generated constructor, while a local definition only binds it.
 Both expand through the same constructor builder; ordinary helpers retain
 Rhombus export rules.
+An RTL-bound contract also forwards its declaration's boundary in its namespace.
+`theorem name from Contract` uses that binding to specialize the trace and
+the contract's value to select the public view. Neither is a substitute for
+the exact specialization's proved seal.
 For `spec for rtl.Name`, both circuit forms use the declaration's namespace to supply
 scalar input and output, interface, indexed interface, and non-private parameter names at expansion time. RSPECL
 introduces lexical bindings in the spec's scope; model construction checks
@@ -57,7 +61,10 @@ An unused type descriptor or function never enters the model.
 Keep nondeterministic monitor choices separate from event properties. The
 implementation proof resolves every choice with a total, checked sampler on
 the actual cut. A child cut instead creates fresh choices per step; never
-store the resolver in a seal.
+store the resolver in a seal. The [trace checker](../../rspecl/trace-proof.rkt)
+discharges the requester premise and checks every admitted continuation on
+public pins. Exercise safety and feasibility separately in the
+[delivery trace regression](tests/broadcast-receipt.rkt).
 Refinement checks and covers read `event.<name>.present` or `event.<name>.data`
 in edge IR. Register these inputs on property access using the public monitor's
 projection, never a diagnostic sampler, private witness, or state-only relation.

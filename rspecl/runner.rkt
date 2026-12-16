@@ -2,7 +2,7 @@
 #| Proves specialized RSPECL leaves against RTL and composes their seals at direct child occurrences. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/match "proof.rkt" "rtl-boundary.rhm"
+(require racket/match "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt"
          (only-in "../rhodium/formal/refinement.rkt" prove-leaf)
          (only-in "../rhodium/formal/transaction-induction.rkt" projection-related?)
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot)
@@ -82,18 +82,31 @@
                  (for/hash ([(path impl) choices] #:when (and (equal? (car path) site) (pair? (cdr path))))
                    (values (cdr path) impl)))
           (hash-ref children site)))
+    #| A theorem or projection consumes one seal for its source. Only omission authorizes
+       recursive certification; the consumer checks supplied evidence without a retry. |#
+    (define (source-seal subject source-spec)
+      (unless (eq? children automatic-children) (check-sites '()))
+      (if (eq? from automatic-children)
+          (visit subject source-spec automatic-children automatic-children choices)
+          from))
     ;; A different set of descendant choices must not hit another occurrence's cached result.
     (hash-ref! (hash-ref! proved definition make-hash) (list spec choices)
       (lambda ()
         (define plan (spec definition #:proof_plan #t))
-        (unless (or (eq? from automatic-children) (and (equal? (car plan) "project") (eq? children automatic-children)))
-          (error 'prove-design "#:from requires a projected monitor and cannot be combined with #:children"))
+        (define direct-trace? (match plan [(list "traces" #f _ _ _) #t] [_ #f]))
+        (unless (or (eq? from automatic-children)
+                    (and (or direct-trace? (equal? (car plan) "project")) (eq? children automatic-children)))
+          (error 'prove-design "#:from requires a projected monitor or sealed trace and cannot be combined with #:children"))
         (match plan
+          [(list "traces" #f subject source-spec cases)
+           (prove-traces definition #f subject (source-seal subject source-spec)
+                         (source-spec subject #:transaction_view #t) cases)]
+          [(list "traces" site child child-spec cases)
+           (check-sites (list site))
+           (prove-traces definition site child (child-seal site child child-spec)
+                         (child-spec child #:transaction_view #t) cases)]
           [(list "project" base target history)
-           (unless (eq? children automatic-children) (check-sites '()))
-           (project-transaction definition (if (eq? from automatic-children)
-                                               (visit definition base automatic-children automatic-children choices) from)
-                                target history)]
+           (project-transaction definition (source-seal definition base) target history)]
           [(list "leaf" root cycle view projection hints)
            (check-sites '())
            (derive-transaction (prove-rtl-cycle definition root cycle view hints) definition view projection)]

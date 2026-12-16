@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "both-only-receipt.rhdl" "composition-checks.rkt" "stall-replay.rhm"
-         "weak-broadcast.rspl"
+         "weak-broadcast.rspl" "delivery-trace.rspl"
          (only-in "../../../examples/formal/broadcast-receipt.rspl" BroadcastReceipt)
          (only-in "../../../examples/formal/broadcast.rspl" Broadcast)
          (only-in "../../../examples/formal/queued-fork.rspl" QueuedFork)
@@ -22,6 +22,32 @@
   (define direct-seal (child-seal direct Broadcast))
   (define queued-seal (child-seal queued QueuedFork))
   (define (view top) (BroadcastReceipt top #:transaction_view #t))
+  (test-case "trace safety and terminal feasibility are independent obligations"
+    (define seals (hash "fanout" (child-seal single_direct Broadcast)))
+    (define subject (child_definition single_direct "fanout"))
+    (define seal (hash-ref seals "fanout"))
+    (define sealed-only (without-child-proofs (terminal_delivery) subject))
+    (prove-design subject (terminal_delivery))
+    (check-exn #rx"attempted to reprove a child" (lambda () (prove-design subject sealed-only)))
+    (prove-design subject sealed-only #:from seal)
+    (check-exn #rx"trace theorem failed: terminal predicate"
+               (lambda () (prove-design subject (terminal_delivery #:bad_claim #t) #:from seal)))
+    (check-exn #rx"terminal witness is not feasible"
+               (lambda () (prove-design subject (terminal_delivery #:bad_witness #t) #:from seal)))
+    (check-exn #rx"certified evidence|expected this occurrence"
+               (lambda () (prove-design subject (terminal_delivery) #:from queued-seal)))
+    ;; Same declared Broadcast contract, different specialization of the RTL.
+    (check-exn #rx"certified evidence|expected this occurrence"
+               (lambda () (prove-design subject sealed-only #:from direct-seal)))
+    (prove-design single_direct (delivery_trace) #:children seals)
+    (check-exn #rx"trace theorem failed: receipt"
+               (lambda () (prove-design single_direct (delivery_trace #:duplicate #t) #:children seals)))
+    (check-exn #rx"terminal witness is not feasible"
+               (lambda () (prove-design single_direct (delivery_trace #:wrong_word #t) #:children seals)))
+    (check-exn #rx"depends on a witnessed symbol"
+               (lambda () (prove-design single_direct (delivery_trace #:circular #t) #:children seals)))
+    (check-exn #rx"certified evidence|expected this occurrence"
+               (lambda () (prove-design single_direct (delivery_trace) #:children (hash "fanout" queued-seal)))))
   (test-case "a shared contract specifies behavior; it cannot discover or prove its implementation"
     (check-exn #rx"shared child contract requires supplied evidence" (lambda () (prove-design direct BroadcastReceipt))))
   (for ([top (list direct queued)] [seal (list direct-seal queued-seal)] [wrong (list queued-seal direct-seal)])

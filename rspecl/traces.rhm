@@ -1,0 +1,78 @@
+#lang rhombus
+/* Lower symbolic trace cases over a sealed interface or parent/child boundary to checked spec IR. */
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("rhodium/formal/spec.rhm") as ir
+  lib("rhodium/formal/port-types.rhm").sampled_type
+  lib("rhodium/frontend/layers/bool.rhm").Bool
+  lib("rhodium/core/types.rhm").clock_type
+  lib("rhodium/core/ir.rhm").Module
+  lib("rhodium/core/ir.rhm").Port
+
+export fields trace_row trace_case compile_traces
+
+/* Use RTL member names, without duplicating their widths or bit offsets in a scenario. */
+fun fields(~& members :: Map):
+  for Map ((k, value) in members): values(to_string(k), value)
+
+/* Drive public inputs and propose outputs of the subject whose seal constrains the trace. */
+class trace_row(inputs :: Map, offers :: Map)
+
+/* Check a terminal predicate on the seal, or the next outputs of a real RTL parent. */
+class trace_case(~start: start :: trace_row, ~idle_between: idle :: trace_row,
+                 ~steps: prefix :: List.of(trace_row), ~terminal: terminal :: trace_row,
+                 ~expect: predicate :: ir.SpecExpr || Boolean || matching(#void) = #void,
+                 ~expect_next: expected :: Map = {}, ~feasible_with: witness :: Map)
+
+/* Check the shape before filling omitted fields with physical zero in declaration order. */
+fun pin_value(sort :: ir.SpecBool || ir.SpecBits, value :: Map || ir.SpecExpr || Boolean || Nat):
+  cond
+  | value is_a Map:
+      unless sort is_a ir.SpecRecord | error("trace fields require an RTL record")
+      for (k in value.keys()):
+        unless sort.fields.has_key(k) | error("unknown trace record field: " ++ k)
+      def members = for Map ((k, member) in sort.fields):
+        def t = member[1]
+        values(Keyword.from_string(k), pin_value(t, value.get(k, if t is_a ir.SpecBool | #false | 0)))
+      sort(~& members)
+  | value is_a ir.SpecExpr:
+      unless ir.spec_type_equal(sort, value.type) | error("trace expression does not match its pin width or sort")
+      value
+  | ~else: ir.literal(sort, value)
+
+/* Validate every case as ordinary stateless spec IR before sending it to the solver. */
+fun compile_traces(top :: Module, subject :: Module, site :: maybe(String), symbols :: Map, cases :: List.of(trace_case)):
+  unless cases.length() > 0 | error("expected at least one trace case")
+  for (sort in symbols.values()):
+    unless sort is_a ir.SpecBool || sort is_a ir.SpecBits | error("trace parameters must be Boolean or packed")
+  /* Retain packed record layouts but omit the implicit edge clock. */
+  fun ports(ps :: List.of(Port)):
+    for Map (p in ps.filter(~keep: fun (port :: Port): !clock_type(port.type))):
+      values(p.name, sampled_type(p.type, Bool))
+  def inputs = ports(top.inputs)
+  def offers = ports(subject.outputs)
+  def outputs = ports(top.outputs)
+  /* A row drives every physical input; an expectation constrains only the named outputs. */
+  fun observations(layout :: Map, values_by_name :: Map, prefix :: String, total :: Boolean):
+    for (k in values_by_name.keys()):
+      unless layout.has_key(k) | error("unknown trace pin or symbol: " ++ k)
+    for Map (k in (if total | layout | values_by_name).keys()):
+      def t = layout[k]
+      values(prefix ++ k, ir.Observed(pin_value(t, values_by_name.get(k, if t is_a ir.SpecBool | #false | 0))))
+  /* Every symbolic reference must belong to the lexical trace parameter schema. */
+  fun snapshot(outs :: Map): ir.spec_snapshot(ir.make_spec(symbols, {}, {}, outs, {}, {}))
+  /* Prefix the independent child offers only after validating them on the actual child. */
+  fun sample(r :: trace_row):
+    snapshot(observations(inputs, r.inputs, "", #true) ++ observations(offers, r.offers, (if site | "@" ++ site ++ "." | ""), #true))
+  for PairList (c in cases):
+    def conclusion:
+      cond
+      | site:
+          unless c.predicate === #void && c.expected.length() > 0 | error("a parent trace requires expect_next")
+          observations(outputs, c.expected, "", #false)
+      | ~else:
+          unless !(c.predicate === #void) && c.expected.length() == 0 | error("a sealed trace requires a terminal predicate")
+          Map{"terminal": ir.Observed(pin_value(ir.SpecBool(), c.predicate))}
+    PairList[sample(c.start), sample(c.idle), for PairList (r in c.prefix): sample(r),
+             sample(c.terminal), snapshot(conclusion),
+             snapshot(observations(symbols, c.witness, "", #false))]

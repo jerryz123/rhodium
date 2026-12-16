@@ -1,0 +1,39 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+import lib("examples/formal/broadcast-receipt.rhdl") as rtl
+import lib("examples/formal/broadcast.rspl").Broadcast as FanoutContract
+
+// The one-lane child must be able to deliver exactly the admitted word; after
+// that transfer, the idle parent must not pulse again. The bad variants attack
+// safety and non-vacuity separately, using the very same child evidence.
+fun delivery_trace(~duplicate: duplicate = #false, ~wrong_word: wrong = #false, ~circular: circular = #false):
+  theorem receipt_pulse for rtl.BroadcastReceipt:
+    refinement:
+      child fanout: FanoutContract
+    traces (sent: Bits(width), received: Bits(width)):
+      def idle = trace_row(fields(), fields())
+      def offer = fun (word): fields(~valid: #true, ~bits: word)
+      def accept = fields(~ready: #true)
+      def enter = trace_row(fields(~ingress_in: offer(sent)), fields(~ingress_out: accept))
+      def leave = trace_row(fields(~egress_0_in: accept), fields(~egress_0_out: offer(received)))
+      def answer = if circular | received + 1 | (if wrong | sent + 1 | sent)
+      [trace_case(~start: trace_row(fields(~reset: #true), fields()), ~idle_between: idle,
+                  ~steps: [enter], ~terminal: leave, ~expect_next: fields(~receipt: duplicate),
+                  ~feasible_with: fields(~received: answer))]
+  receipt_pulse
+export delivery_trace
+
+// The same sealed one-bit interface, without a recorder. Corrupt either
+// the universally checked conclusion or the independently supplied witness.
+fun terminal_delivery(~bad_claim: bad_claim = #false, ~bad_witness: bad_witness = #false):
+  theorem delivered_word from FanoutContract:
+    traces (sent: Bits(1), received: Bits(1)):
+      def offer = fun (v): fields(~valid: #true, ~bits: v)
+      def accept = fields(~ready: #true)
+      [trace_case(~start: trace_row(fields(~reset: #true), fields()), ~idle_between: trace_row(fields(), fields()),
+                  ~steps: [trace_row(fields(~ingress_in: offer(sent)), fields(~ingress_out: accept))],
+                  ~terminal: trace_row(fields(~egress_0_in: accept), fields(~egress_0_out: offer(received))),
+                  ~expect: (if bad_claim | received =/= sent | received === sent),
+                  ~feasible_with: fields(~received: (if bad_witness | sent + 1 | sent)))]
+  delivered_word
+export terminal_delivery

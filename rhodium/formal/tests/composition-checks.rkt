@@ -5,13 +5,15 @@
 (require (only-in racket/base [equal? host-equal?]) racket/match "../spec-engine.rkt")
 (provide event matches? same-event discharge require-feasible without-child-proofs)
 
-;; Keep the real parent plan and public child views. Any recursive proof request is a test failure.
+;; Keep the real plan and public views but make the referenced proof recipes unavailable.
 (define (without-child-proofs spec top)
   (define ((public-only child-spec) child #:transaction_view [public? #f] #:proof_plan [plan? #f])
     (unless (and public? (not plan?)) (error 'without-child-proofs "attempted to reprove a child"))
     (child-spec child #:transaction_view #t))
   (define plan
     (match (spec top #:proof_plan #t)
+      [(list "traces" #f subject source cases)
+       (list "traces" #f subject (public-only source) cases)]
       [(list "parent" view bindings req links domain)
        (list "parent" view
              (for/hash ([(site binding) bindings])

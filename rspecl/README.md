@@ -95,7 +95,7 @@ bindings. Read a structured parameter with the same field names as in RTL,
 for example `config.size_bytes` or `config.flit.data_width`. Fields exposed by `CircuitParameterFields`
 are specialization constants, not pins: a Boolean stays a Boolean and a
 width can be passed directly to `Bits`. A misspelled or unexposed field is
-an error when the spec binds; host config methods are not available.
+an error when the spec or theorem binds; host config methods are not available.
 Use ordinary Rhombus functions to build expressions; the solver does
 not invoke those functions on each hardware edge.
 
@@ -504,6 +504,37 @@ Proof hints say **how to check** the contract; they cannot grant it:
   premise independently, then check the client conclusion for every allowed
   successor. In concrete rspecsim replay, `event_successors` advances a set
   of whole histories; an empty set rejects the trace.
+- Declare a named trace theorem alongside the contract it uses. A top-level
+  `theorem` exports its own name; a theorem inside a function stays local.
+  The [delivery trace regression](../rhodium/formal/tests/delivery-trace.rspl) checks a terminal handshake and a parent output. The direct form has this shape:
+
+  ```rhombus
+  theorem delivered_word from Broadcast:
+    traces (...):
+      // Build the symbolic transactions, then return a list of cases.
+      [trace_case(~start: reset_edge, ~idle_between: idle_edge, ~steps: transfers,
+                  ~terminal: response_edge, ~expect: returned === expected,
+                  ~feasible_with: fields(~returned: expected))]
+  ```
+
+  `from Broadcast` selects the public contract and the RTL declaration bound by
+  its `spec for`; the trace can use specialization parameters such as `width`
+  without importing the RTL again. `(prove-design top delivered_word)` first
+  proves `Broadcast` for that specialization, then checks the theorem using its seal.
+  If you already have that seal, `(prove-design top delivered_word #:from seal)`
+  reuses it. A mismatched seal is rejected without attempting a new proof. The theorem checks the
+  terminal edge without stepping RTL. Each `trace_row` supplies public inputs and candidate outputs; nested
+  `fields` use the elaborated RTL layout, with omitted pins driven to zero.
+  The start edge must reset the subject. Any number of idle edges can precede
+  each prefix or terminal edge. The predicate must hold for **every** allowed
+  terminal response. The witness separately proves at least one such response for **every** input,
+  without forcing the response used for safety.
+  When testing an actual parent register or output, use `theorem name for rtl.Parent:` with `refinement: child`,
+  `traces (name: sort, ...):`, and an occurrence-to-seal map instead. In that
+  form `~expect_next: fields(...)` observes the parent's outputs on the next idle edge.
+  Success in either form is evidence for these cases, not an unrestricted transaction seal or a
+  progress guarantee. This checker requires data-independent prefix alternatives
+  and a finite idle closure (up to 1024 distinct worlds per gap); otherwise it fails.
 - A record-valued interface member can be sampled as one packed word.
   Use `payload_type(endpoint)` for the sort of its `bits` pin in either
   direction. It inspects the declaration; it does not read a DUT output.
