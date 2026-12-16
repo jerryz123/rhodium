@@ -26,6 +26,18 @@ unsigned element_checks, first_scatter_grant;
 bool masked_store, masked_load, displaced_store, sparse_store, hold_requests, watch_writes;
 unsigned first_store;
 std::vector<unsigned> vrf_rows;
+unsigned admissions;
+std::uint64_t admitted_pc, admitted_instruction;
+extern "C" void observe_descriptor(std::uint64_t resetting, std::uint64_t valid,
+                                   std::uint64_t ready, std::uint64_t here,
+                                   std::uint64_t instruction, std::uint64_t masked) {
+  if (resetting || !valid) return;
+  CHECK(masked == !(instruction & (1u << 25)));
+  if (!ready) return;
+  ++admissions;
+  admitted_pc = here;
+  admitted_instruction = instruction;
+}
 extern "C" void observe_vrf_write(std::uint64_t resetting, std::uint64_t valid, std::uint64_t row) {
   if (!resetting && watch_writes && valid) vrf_rows.push_back(row);
 }
@@ -323,10 +335,7 @@ void faultable_pair() {
   }
   CHECK(pair && proofs && exact==1 && trapped);
 }
-// Observe the scalar store-commit or slow-load handshake, not just retirement:
-// replaying a scalar after an early side effect would otherwise look correct.
-void check_memory_prefix(unsigned v, unsigned s, bool vector_store, bool scalar_store,
-                         unsigned older_disposition = 0) {
+void setup_vector_group() {
   dut.inputs = {};
   reset = 1; eval(); tick_model(); reset = 0;
   memory_in.pdrained = memory_in.prequest.pready = pipeline_in.pcommit_uready = 1;
@@ -346,6 +355,41 @@ void check_memory_prefix(unsigned v, unsigned s, bool vector_store, bool scalar_
     setup_pc += 4;
   }
 
+  admissions = 0;
+}
+
+// Cross a PC region boundary with the vector in each possible lane. A scalar
+// memory service can force a younger vector to replay, so use NOPs here.
+void check_descriptor_owner(unsigned lane, bool masked) {
+  setup_vector_group();
+  constexpr std::uint64_t base = 0x8ffc;
+  const unsigned add = 0x00220657u | (unsigned(!masked) << 25); // vadd.vv v12,v2,v4
+  offer(0x13, base);
+  instructions_in.pbits.pcount = 3;
+  for (unsigned i = 0; i < 3; ++i) {
+    auto& entry = instructions_in.pbits.pentries[i];
+    entry.ppc = base + 4*i;
+    entry.psequential_upc = entry.ppc + 4;
+    entry.pinstruction = entry.praw_uinstruction = i == lane ? add : 0x13u;
+  }
+  bool triple = false;
+  for (unsigned t = 0; t < 24; ++t) {
+    eval();
+    const bool take = instructions_in.pvalid && instructions_out.pready;
+    triple |= memory_stage_0_out.pvalid && memory_stage_0_out.pbits.ppc == base &&
+              memory_stage_1_out.pvalid && memory_stage_2_out.pvalid;
+    tick_model();
+    if (take) instructions_in.pvalid = 0;
+  }
+  CHECK(triple && admissions == 1);
+  CHECK(admitted_pc == base + 4*lane && admitted_instruction == add);
+}
+
+// Observe the scalar store-commit or slow-load handshake, not just retirement:
+// replaying a scalar after an early side effect would otherwise look correct.
+void check_memory_prefix(unsigned v, unsigned s, bool vector_store, bool scalar_store,
+                         unsigned older_disposition = 0) {
+  setup_vector_group();
   constexpr std::uint64_t base = 0x8040;
   const unsigned count = 1 + std::max(v, s);
   offer(0x13, base);
@@ -397,6 +441,12 @@ void check_memory_prefix(unsigned v, unsigned s, bool vector_store, bool scalar_
     if (take) instructions_in.pvalid = 0;
   }
   CHECK(saw_group);
+  if (older_disposition) CHECK(admissions == 0);
+  if (admissions) {
+    CHECK(admissions == 1 && admitted_pc == base + 4*v);
+    CHECK(admitted_instruction == (vector_store ? 0x02000427u : 0x02000607u));
+  }
+  if (vector_retired) CHECK(admissions == 1);
   const bool allowed = !older_disposition && !conflict;
   CHECK(commits == unsigned(allowed && scalar_store));
   CHECK(slow_requests == unsigned(allowed && !scalar_store));
@@ -698,10 +748,13 @@ int main() {
       CHECK(requests==acknowledgements && scatter_bytes.empty() && ordered.empty() && retire_cycle>last_reply && data==0x34);
     }
     faultable_pair();
-    for (unsigned v = 0; v < 3; ++v) for (unsigned s = 0; s < 3; ++s) {
-      if (v == s) continue;
-      for (bool vs : {false, true}) for (bool ss : {false, true})
-        check_memory_prefix(v, s, vs, ss);
+    for (unsigned v = 0; v < 3; ++v) {
+      for (bool masked : {false, true}) check_descriptor_owner(v, masked);
+      for (unsigned s = 0; s < 3; ++s) {
+        if (v == s) continue;
+        for (bool vs : {false, true}) for (bool ss : {false, true})
+          check_memory_prefix(v, s, vs, ss);
+      }
     }
     for (unsigned stop : {1u, 2u}) { // Older fault or replay vetoes both younger lanes.
       check_memory_prefix(1, 2, false, false, stop);

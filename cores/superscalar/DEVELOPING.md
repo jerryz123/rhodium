@@ -235,13 +235,15 @@ this prefix invariant. RR admits only same-region or next-region groups; backwar
 and more distant regions remain separate issues. The relative bit advances with
 the shared prefix through EX/MEM/WB, not with a potentially killed younger lane.
 
-MEM and WB each retain one vector execution descriptor for the group. The
-ordinary lane pipes carry only the vector classification needed for hazards,
-retirement, and dispatch. A continuing vector owns the descriptor; its lane
-tag advances with the same surviving transfer as the scalar token. A younger
-fetch fault can bypass normal pairing but cannot claim the payload. Each stage
-also forwards one successful vset result independently: a vset and a vector
-can pair, so their state snapshots are not interchangeable.
+MEM and WB each retain one `SuperscalarVectorPayload` for the group. Its lane
+tag advances with the surviving scalar token. Use that stage's tagged lane
+for the PC and instruction, including the vm bit: MEM needs the encoding for
+distributed memory routing, and WB supplies a complete descriptor to the
+independently buffered backend. Never use the merged retirement group as the
+source of this identity. A younger fetch fault can bypass normal pairing but
+cannot claim the payload. Each stage forwards one successful vset result
+independently: a vset and a vector can pair, so their state snapshots are
+not interchangeable.
 
 Delayed-memory context carries PC/raw encoding, destination identity, return bank,
 byte offset, and load formatting through memory. Four scalar credits bound

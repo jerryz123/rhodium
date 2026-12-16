@@ -18,6 +18,10 @@ fun fixture(xlen):
 def program = fixture(XLen.X64)
 def rv32 = fixture(XLen.X32)
 def target = rtl_pipeline_target(rsim_target, [port_observer_pass([
+  ["SuperscalarVectorPipeline", "observe_descriptor", [
+    ["request_in", "valid"], ["request_out", "ready"], ["request_in", "bits", "pc"],
+    ["request_in", "bits", "instruction"], ["request_in", "bits", "masked"]
+  ]],
   ["VectorRowExecute", "observe_vrf_write", [["write_out", "valid"], ["write_out", "bits", "address"]]]
 ])])
 export program rv32 target

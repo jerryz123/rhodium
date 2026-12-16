@@ -296,6 +296,13 @@ int main() {
     const auto config = third(0xc0007057 | 4u << 15 | 6u << 7); drain();
     CHECK(lanes.at(config) == 2 && gprs[6] == 4);
     const auto move = third(vi(23, 0, 11, 3, 1)); drain(); CHECK(lanes.at(move) == 2);
+    // A middle-lane branch kills the vector owner. Its write must not reach v1.
+    const auto before_skip = triples;
+    const auto skipped = send({0x13, 0x00000863, vi(23, 0, 5, 3, 1)}); drain();
+    CHECK(triples == before_skip + 1);
+    CHECK(lanes.at(skipped + 4) == 1 && !lanes.contains(skipped + 8));
+    CHECK(redirect_pc == skipped + 4 && redirect_target == skipped + 20);
+    pc = redirect_target;
     const auto read = third(vi(16, 1, 0, 2, 9)); drain(); CHECK(lanes.at(read) == 2 && gprs[9] == 11);
     // Retained vector memory may normalize retirement, but must preserve both older scalars.
     words[0x100] = 0x04030201;

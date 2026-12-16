@@ -16,35 +16,30 @@ import:
   "pairing.rhdl" open
   "bundles.rhdl" open
 
-/* EX storage: operands and vector controls belong to each lane. The FP request
-   and upper PC bits are retained once by the issue group, outside these pipes. */
-
-/* Keeps the vector execution snapshot without duplicating its scalar instruction PC. */
-bundle SuperscalarLaneVector(xlen :: XLen):
+/* One continuing vector owns the MEM/WB snapshot. Its lane retains the identity
+   until the vector backend accepts an independent descriptor. */
+bundle SuperscalarVectorPayload(xlen :: XLen):
   precertified: Bool
   certificate: VectorFastCertificate(xlen)
-  instruction: Bits(32)
   state: RiscvVectorState(xlen)
   control: VectorControl()
   scalar: Bits(xlen.width)
-  floating_scalar: Bits(xlen.width)
-  stride: Bits(xlen.width)
-  masked: Bool
+  stride_or_fpr: Bits(xlen.width)
   rounding_mode: RoundingMode
   pointer_masking: PointerMaskControl()
 
-  /* Forms the EX descriptor with the reconstructed PC and the selected stride or raw FPR word. */
-  method with_pc(vector, pc :: Bits(xlen.width)) :: VectorDescriptor(xlen):
+  /* Restore the owning lane's PC and encoding, including the architectural vm bit. */
+  method descriptor(vector, pc :: Bits(xlen.width), instruction :: Bits(32)) :: VectorDescriptor(xlen):
     VectorDescriptor(xlen):
       pc: pc
       precertified: vector.precertified
       certificate: vector.certificate
-      instruction: vector.instruction
+      instruction: instruction
       state: vector.state
       control: vector.control
       scalar: vector.scalar
-      stride_or_fpr: mux(vector.control.memory, vector.stride, vector.floating_scalar)
-      masked: vector.masked
+      stride_or_fpr: vector.stride_or_fpr
+      masked: !instruction[25].into(Bool)
       rounding_mode: vector.rounding_mode
       pointer_masking: vector.pointer_masking
 
@@ -56,11 +51,13 @@ bundle SuperscalarExecute(xlen :: XLen, hypervisor :: Boolean):
   rd: Bits(5)
   illegal: Bool
   virtual_instruction: Bool
-  vector: SuperscalarLaneVector(xlen)
+  vector_fpr: Bits(xlen.width)
+  vector_rounding: RoundingMode
+  vector_masking: PointerMaskControl()
 
   /* The vector scalar operand and the integer rs1 operand come from the same read port. */
   method with_rs1(token, word :: Bits(xlen.width)) :: SuperscalarExecute(xlen, hypervisor):
-    token.updated(~operands: token.operands.updated(~rs1: word), ~vector: token.vector.updated(~scalar: word))
+    token.updated(~operands: token.operands.updated(~rs1: word))
 
 
 /* At the reserved last slot, data has one owner per edge. Completion metadata
@@ -147,6 +144,6 @@ sync_circuit SuperscalarResultPipe(xlen :: XLen, ~hypervisor: hypervisor :: Bool
 
 export:
   SuperscalarExecute
-  SuperscalarLaneVector
+  SuperscalarVectorPayload
   SuperscalarExecutePipe
   SuperscalarResultPipe

@@ -820,19 +820,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       rd: rr_rd[lane]
       illegal: !rr_decoded[lane].valid ||| fetched.compressed_illegal ||| rr_fp_illegal[lane] ||| rr_vector_illegal[lane] ||| (rr_cbo_illegal[lane] & !rr_virtual_instruction[lane]) ||| rr_guest_illegal[lane]
       virtual_instruction: rr_decoded[lane].valid & rr_virtual_instruction[lane]
-      vector:
-        SuperscalarLaneVector(xlen):
-          precertified: Bool(#false)
-          certificate: dont_care(VectorFastCertificate(xlen))
-          instruction: rr_instructions[lane].instruction
-          state: dont_care(RiscvVectorState(xlen))
-          control: rr_instructions[lane].control.vector
-          scalar: rr_operands[lane].rs1
-          floating_scalar: fp.read_values[0][0..xlen.width]
-          stride: rr_operands[lane].rs2
-          masked: !fetched.instruction[25].into(Bool)
-          rounding_mode: wb_csrs.frm.into(RoundingMode)
-          pointer_masking: wb_csrs.pointer_masking
+      vector_fpr: fp.read_values[0][0..xlen.width]
+      vector_rounding: wb_csrs.frm.into(RoundingMode)
+      vector_masking: wb_csrs.pointer_masking
     ) |> ex_ingress
 
 
@@ -842,11 +832,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def ex_valid :: Vec(issue_width, Bool) = vec(for List (stage in ex_pipe): stage.egress.valid)
   def ex_tokens :: Vec(issue_width, SuperscalarExecute(xlen, hypervisor)) = vec(for List (lane in 0..issue_width): ex_pipe[lane].egress.bits)
-  wire ex_descriptors: Vec(issue_width, VectorDescriptor(xlen))
+  wire ex_vector_payloads: Vec(issue_width, SuperscalarVectorPayload(xlen))
   wire ex_config_states: Vec(issue_width, RiscvVectorState(xlen))
-  reg mem_descriptor(VectorDescriptor(xlen))
+  reg mem_vector_payload(SuperscalarVectorPayload(xlen))
   reg mem_descriptor_lane(Bits(2))
-  reg wb_descriptor(VectorDescriptor(xlen))
+  reg wb_vector_payload(SuperscalarVectorPayload(xlen))
   reg wb_descriptor_lane(Bits(2))
 
 
@@ -947,7 +937,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     // Only the proposed range is meaningful before MEM supplies a certificate.
     def ex_vector_geometry = vector_fast_footprint_geometry(xlen, profile.vector_length, ex.control.vector, ex.fetched.instruction, ex_vector_state, ex.operands.rs2, ~indexed: distributed_rows)
     def ex_vector_start = vector_fast_start(xlen, ex.operands.rs1, ex_vector_geometry, ex_mask)
-    def ex_adjacent_page = vector_contiguous_crossing(ex.control.vector, ex.vector.masked, ex_mask)
+    def ex_adjacent_page = vector_contiguous_crossing(ex.control.vector, !ex.fetched.instruction[25].into(Bool), ex_mask)
     def ex_vector_footprint = vector_fast_range(xlen, ex_vector_start, ex_vector_geometry, ex.control.vector.store, ~adjacent: ex_adjacent_page)
     def ex_data_guest:
       if profile.hypervisor
@@ -1006,10 +996,16 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       ex.control.fp.valid: ex_fp_request.right[0..xlen.width]
       ex.operands.rewrite.store_data: ex_alu_older.result
 
-    ex_descriptors[lane] <== ex.vector.with_pc(ex_pc).updated(
-      ~scalar: mux(ex.operands.rewrite.vector_scalar, ex_alu_older.result, ex.vector.scalar),
-      ~state: ex_vector_state, ~certificate: ex.vector.certificate.updated(~range: ex_vector_footprint.range)
-    )
+    def ex_unproven :: VectorFastCertificate(xlen) = dont_care(VectorFastCertificate(xlen))
+    ex_vector_payloads[lane] <== SuperscalarVectorPayload(xlen):
+      precertified: Bool(#false)
+      certificate: ex_unproven.updated(~range: ex_vector_footprint.range)
+      state: ex_vector_state
+      control: ex.control.vector
+      scalar: mux(ex.operands.rewrite.vector_scalar, ex_alu_older.result, ex.operands.rs1)
+      stride_or_fpr: mux(ex.control.vector.memory, ex.operands.rs2, ex.vector_fpr)
+      rounding_mode: ex.vector_rounding
+      pointer_masking: ex.vector_masking
 
     (ex_input |> filter_valid(_operation => !rr_squash) |> map_valid(_operation => SuperscalarResult(xlen, hypervisor)):
       fetched: ex.fetched.with_fault(Bool, ex_fetch_fault.valid)
@@ -1079,7 +1075,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   when (any(ex_vector_claims)):
     mem_descriptor_lane <== superscalar_service_lane(ex_vector_claims)
-    mem_descriptor <== ex_descriptors[service_index(superscalar_service_lane(ex_vector_claims))]
+    mem_vector_payload <== ex_vector_payloads[service_index(superscalar_service_lane(ex_vector_claims))]
 
   /* Scheduled FP and multiply launches.
      Selects one admitted lane for each shared unit and carries its owner
@@ -1185,7 +1181,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   // This read-only lookup must not depend on WB service readiness through squash.
   // The normal MEM/WB transfer filter discards certificates of killed instructions.
   vector_fast.request.valid <== mem_valid[service_index(mem_vector_lane)] & mem_vector.vector.memory & mem_vector.vector_fast_eligible & (mem_vector.resolution.disposition === SuperscalarDisposition.Continue)
-  vector_fast.request.bits <== mem_descriptor.certificate.range
+  vector_fast.request.bits <== mem_vector_payload.certificate.range
   when (vector_fast.request.valid):
     assert(mem_descriptor_lane === mem_vector_lane, "superscalar_mem_vector_descriptor_owner")
   inst mem_load(LoadGen(xlen, xlen.width / 8))
@@ -1326,7 +1322,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   // Only a surviving MEM owner crosses this edge. A CSR change that could
   // reinterpret its address squashes it; the MMU suppresses proofs on invalidation.
-  def mem_masking_current = mem_descriptor.pointer_masking.as_bits() === wb_csrs.pointer_masking.as_bits()
+  def mem_masking_current = mem_vector_payload.pointer_masking.as_bits() === wb_csrs.pointer_masking.as_bits()
   def mem_certified = (mem_descriptor_lane === mem_vector_lane) & vector_fast.response.valid & mem_masking_current
   def mem_vector_handoff = any(mem_vector_claims)
   def wb_needs_last = if vector_enabled
@@ -1338,14 +1334,16 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   when mem_vector_handoff:
     assert(mem_descriptor_lane === superscalar_service_lane(mem_vector_claims), "superscalar_mem_vector_handoff")
     wb_descriptor_lane <== mem_descriptor_lane
-    wb_descriptor <== mem_descriptor.updated(~precertified: mem_certified & !vector_fast.needs_last, ~certificate: vector_fast.response.bits)
+    wb_vector_payload <== mem_vector_payload.updated(~precertified: mem_certified & !vector_fast.needs_last, ~certificate: vector_fast.response.bits)
 
+  def mem_pcs = vec(for List (stage in mem_pipe): stage.pc)
   /* MEM classifies the descriptor assuming a valid physical proof. Capture
      the shape bit with its owner; it cannot authorize anything by itself. */
   def wb_direct_if_certified = if distributed_rows
   | block:
       reg direct(Bool)
-      def proven = mem_descriptor.updated(~precertified: Bool(#true))
+      def owner = service_index(mem_descriptor_lane)
+      def proven = mem_vector_payload.descriptor(mem_pcs[owner], mem_tokens[owner].fetched.instruction).updated(~precertified: Bool(#true))
       when mem_vector_handoff:
         direct <== memory_route(xlen, profile.vector_length, proven, Bool(#true)) === MemoryRoute.Direct
 
@@ -1366,7 +1364,6 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def mem_correct = any(mem_mismatches) & !any(mem_vetoes)
   mem_branch_redirect <== mem_correct & !wb_squash
   def mem_branch :: SuperscalarResult(xlen, hypervisor) = priority_mux((for List (lane in 0..issue_width - 1): [mem_mismatches[lane], mem_resolved[lane]]), ~default: mem_resolved[issue_width - 1])
-  def mem_pcs = vec(for List (stage in mem_pipe): stage.pc)
   def mem_branch_pc = priority_mux((for List (lane in 0..issue_width - 1): [mem_mismatches[lane], mem_pcs[lane]]), ~default: mem_pcs[issue_width - 1])
   def mem_prediction_pc = mux(mem_branch.fetched.prediction.valid, mem_branch.fetched.prediction.target.expanded(), mem_branch.fetched.sequential_pc.apply(mem_branch_pc))
   def mem_actual_pc = priority_mux((for List (lane in 0..issue_width - 1): [mem_mismatches[lane], mem_next_pcs[lane]]), ~default: mem_next_pcs[issue_width - 1])
@@ -1530,6 +1527,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_vector_offer = wb_dispatch[service_index(wb_vector_lane)] & (if vector_enabled | wb_vector.vector.operation | Bool(#false))
   wb_vector_before_lookup <== wb_vector_offer & wb_vector.vector.memory & (wb_vector.vector.store ||| mem_memory.memory.access.store_fault_class())
   def wb_vector_pc = wb_live_pcs[service_index(wb_vector_lane)]
+  def wb_vector_index = service_index(wb_descriptor_lane)
+  def wb_descriptor = wb_vector_payload.descriptor(wb_live_pcs[wb_vector_index], wb_live_group[wb_vector_index].fetched.instruction)
   vector_fast.candidate <== wb_descriptor.certificate
   vector_fast.finish <== wb_vector_offer & wb_needs_last
   def wb_finished = wb_needs_last & vector_fast.last_page.valid
