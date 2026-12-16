@@ -24,7 +24,7 @@ alias 'all':
 export:
   StableCircuitParam
   CircuitIdentity
-  checked_circuit_parameters
+  checked_circuit_parameters CircuitParameterFields
   HardwareEntity
   DeferredHardwareValue
   StaticHardwareValue
@@ -231,10 +231,10 @@ class CircuitIdentity(name :: String, parameter_slots :: Map = Map{})
 /* Retains only detached contract values on the finished module, not arbitrary host arguments. */
 class CircuitBoundary(family :: CircuitIdentity, parameters :: Map):
   implements ModuleMetadataPayload
-  /* A family token and scalar constants do not reference the copied hardware graph. */
+  /* A family token and a tree of scalar constants do not reference the copied hardware graph. */
   override method remap_ir(remap :: Function.of_arity(1)): this
 
-/* Return this specialization's scalar arguments only after checking its declaration identity. */
+/* Return this specialization's detached parameters only after checking its declaration identity. */
 fun checked_circuit_parameters(top :: Module, family :: CircuitIdentity):
   def boundary = top.finished && top.metadata_for("rhodium.circuit.family").find(
     fun (entry :: CircuitBoundary): entry.family === family)
@@ -242,11 +242,27 @@ fun checked_circuit_parameters(top :: Module, family :: CircuitIdentity):
   | error("expected a completed specialization of " ++ family.name)
   boundary.parameters
 
+/* Structured configs explicitly expose a tree of scalar fields, not the host config or RTL graph. */
+interface CircuitParameterFields:
+  abstract property circuit_parameter_fields
+
+/* Copy only named groups and integer or Boolean leaves into the completed specialization. */
+fun snapshot_parameter_fields(path :: String, fields :: Map):
+  for Map ((name :: String, value) in fields):
+    def field_path = path ++ "." ++ name
+    values(name, cond
+                 | value is_a (Int || Boolean): value
+                 | value is_a Map: snapshot_parameter_fields(field_path, value)
+                 | ~else: error("expected an integer, Boolean, or configuration group at " ++ field_path))
+
 /* Arguments have already been normalized by ordinary host call semantics, including defaults. */
 fun circuit_boundary(family :: CircuitIdentity, arguments :: List):
   def params = for Map ((key, slot) in family.parameter_slots):
-    keep_when arguments[slot] is_a (Int || Boolean)
-    values(key, arguments[slot])
+    def arg = arguments[slot]
+    keep_when arg is_a (Int || Boolean || CircuitParameterFields)
+    values(key, if arg is_a CircuitParameterFields
+                | snapshot_parameter_fields(key, arg.circuit_parameter_fields)
+                | arg)
   CircuitBoundary(family, params)
 
 /* A layer-owned immutable description of grouped circuit members.

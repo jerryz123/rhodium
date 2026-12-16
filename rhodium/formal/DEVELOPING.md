@@ -50,8 +50,10 @@ For `spec for rtl.Name`, both circuit forms use the declaration's namespace to s
 scalar input and output, interface, indexed interface, and non-private parameter names at expansion time. RSPECL
 introduces lexical bindings in the spec's scope; model construction checks
 the actual top's family identity before reading its ports or configuration.
-Parameter references read only the retained integer or Boolean values, so
-an unused type descriptor or function never enters the model.
+Parameter references read retained scalars or explicitly exposed configuration
+fields. The boundary adapter resolves dotted paths in the detached field tree;
+ordinary scalars enter model construction, not host objects or solver reads.
+An unused type descriptor or function never enters the model.
 [The RTL boundary adapter](../../rspecl/rtl-boundary.rhm) projects each
 interface direction record into logical member names. Cycle expressions read only
 inputs; outputs are prediction targets. An `events` block instead binds scalar

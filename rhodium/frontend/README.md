@@ -114,8 +114,12 @@ constructor arguments under their local binding names. For example,
 omitted, or as the supplied value. These are constants, not ports.
 An underscore-prefixed binding is private: `~fault: _fault :: Boolean = #false`
 keeps the caller’s keyword but excludes the control from the spec. Body
-locals and non-scalar host values are not captured. Lookup never searches
-children. For a spec that uses this, see
+locals and arbitrary host objects are not captured. A configuration implementing
+`CircuitParameterFields` can expose selected fields through
+`circuit_parameter_fields`. Return a map with string keys, nested maps for
+groups, and integer or Boolean leaves. For example, `{"flit": {"data_width": flit.data_width}}`
+lets a spec read `config.flit.data_width` without retaining the host object.
+Lookup never searches children. For a spec that uses circuit parameters, see
 [the ArbiterQueue contract](../formal/README.md#specify-a-parent-without-copying-its-implementation).
 
 Library extensions can separate a known physical interface from construction

@@ -97,8 +97,10 @@ module escapes.
 
 Keep the cache key separate from the boundary visible to a spec. Both circuit
 macros describe non-private argument positions once on the family identity.
-On a cache miss the kernel retains only their resolved integer and Boolean
-values in module metadata. Private and non-scalar arguments still participate
+On a cache miss the kernel retains resolved integers, Booleans, and a recursively
+checked copy of the field tree explicitly exported by a `CircuitParameterFields`
+parameter. Keep group names intact; only integer and Boolean leaves are allowed.
+It does not retain the config object in boundary metadata. Private and non-scalar arguments still participate
 in specialization exactly as before; do not drop them from the cache key.
 
 When changing generator binding syntax, update parameter normalization in

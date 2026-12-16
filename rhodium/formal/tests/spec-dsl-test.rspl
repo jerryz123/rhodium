@@ -874,7 +874,37 @@ check:
     spec for rtl.ParamProbe:
       observe bad = extra
     ParamProbe(elaborate(rtl.ParamProbe(0)).top)
-  ~throws "not an integer or Boolean RTL parameter: extra"
+  ~throws "RTL parameter has no exported scalar or configuration fields: extra"
+
+// Only the projected field tree crosses the elaboration boundary, not the object or its methods.
+class ProbeConfig(word_width, enabled, hidden = #true):
+  implements rtl_types.CircuitParameterFields
+  override property circuit_parameter_fields: {"bus": {"width": word_width}, "enabled": enabled}
+  method hidden_value(): hidden
+
+fun config_sample(cfg, read):
+  spec for rtl.ParamProbe:
+    def bus = extra.bus
+    observe bad = read(extra)
+    event word = Bits(bus.width)(1) when extra.enabled
+  def model = ParamProbe(elaborate(rtl.ParamProbe(0, ~extra: cfg)).top)
+  values(model.events["word"].value.type.width, step_spec(model, {}, {}))
+def small_config = ProbeConfig(2, #false)
+def values(small_width, small_sample) = config_sample(small_config, fun (c): c.enabled)
+def values(wide_width, wide_sample) = config_sample(ProbeConfig(9, #true), fun (c): c.enabled)
+check:
+  [small_width, small_sample.outputs, small_sample.events] ~is [2, {"bad": #false}, {}]
+  [wide_width, wide_sample.outputs, wide_sample.events] ~is [9, {"bad": #true}, {"word": 1}]
+check:
+  config_sample(small_config, fun (c): c.bus.wdith) ~throws "unknown RTL configuration field: extra.bus.wdith"
+check:
+  config_sample(small_config, fun (c): c.hidden) ~throws "unknown RTL configuration field: extra.hidden"
+check:
+  config_sample(small_config, fun (c): c.hidden_value()) ~throws "unknown RTL configuration field: extra.hidden_value"
+check:
+  config_sample(small_config, fun (c): c.bus.fields) ~throws "unknown RTL configuration field: extra.bus.fields"
+check:
+  config_sample(ProbeConfig((fun (): 9), #true), fun (c): c.enabled) ~throws "expected an integer, Boolean, or configuration group at extra.bus.width"
 
 spec for sync.Echo:
   observe echo = payload when !reset

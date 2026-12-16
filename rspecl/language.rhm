@@ -833,7 +833,7 @@ defn.macro 'bind_sampled_scalar $id($read, $key)':
 expr.macro 'sample_pin($reader, $path ..., $sort ...)':
   '$reader($(iterated_path('$path ...')), ($sort ...))'
 
-/* Honor ordinary Rhombus dot providers and project sampled endpoints and record fields by name. */
+/* Preserve ordinary Rhombus dot providers and project detached configs, endpoints, and records by name. */
 expr.macro '$left record_dot $(field :: Identifier) $tail ...':
   ~order: member_access
   ~op_stx: self
@@ -852,6 +852,8 @@ expr.macro '$left record_dot $(field :: Identifier) $tail ...':
       | values('block:
                   def receiver = $left
                   cond
+                  | receiver is_a boundary.ConfigFields:
+                      boundary.config_field(receiver, $(field.to_source_string()))
                   | receiver is_a boundary.SignatureEndpoint && $(field.unwrap() != #'fire):
                       boundary.group_member(receiver, $(field.to_source_string()))
                   | $field_access && receiver is_a ir.SpecExpr && !($(field.unwrap() == #'lookup) && receiver.type is_a ir.SpecVec):

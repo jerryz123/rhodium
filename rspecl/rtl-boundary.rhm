@@ -28,16 +28,28 @@ export:
 export combine_transactions shared_contract shared_expectation check_shared_contract
 export projection_target
 export clocked_pin_schema
+export config_field
 export:
-  only_space annot: Boundary TransactionView
+  only_space annot: Boundary TransactionView ConfigFields
   rename: ScalarPins as rv_pins
+
+/* A read-only group in a detached parameter snapshot; keep its path for binding diagnostics. */
+class ConfigFields(path :: String, fields :: Map)
+
+/* Select an explicitly exported member, preserving nested groups and native scalar values. */
+fun config_field(group :: ConfigFields, name :: String):
+  def path = group.path ++ "." ++ name
+  unless group.fields.has_key(name) | error("unknown RTL configuration field: " ++ path)
+  def value = group.fields[name]
+  if value is_a Map | ConfigFields(path, value) | value
 
 /* Flat logical field schemas and lexical views, with no RTL drivers or implementation state. */
 class Boundary(ports :: SampledPorts, endpoints :: Map, arrays :: Map, parameters :: Map, top :: Module):
-  /* A non-scalar argument is not part of the model and is only diagnosed if referenced. */
+  /* Bind a scalar or an exported configuration group; unused opaque parameters need no model value. */
   method parameter(name :: String):
-    unless parameters.has_key(name) | error("not an integer or Boolean RTL parameter: " ++ name)
-    parameters[name]
+    unless parameters.has_key(name) | error("RTL parameter has no exported scalar or configuration fields: " ++ name)
+    def value = parameters[name]
+    if value is_a Map | ConfigFields(name, value) | value
 
   /* Bind a custom event sampler to this occurrence, using only the physical pins it reads. */
   method pin_events(build :: Function.of_arity(1)):

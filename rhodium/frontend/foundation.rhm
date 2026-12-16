@@ -10,6 +10,7 @@ import:
   "support/bits-type.rhm".Bits
   "support/circuit-expansion.rhm".expand_circuit
   "kernel.rhm".StableCircuitParam
+  "kernel.rhm".CircuitParameterFields
   "kernel.rhm".CircuitIdentity
   "kernel.rhm".CircuitDefinition
   "kernel.rhm".CircuitDeclaration
@@ -45,6 +46,7 @@ annot.macro 'Reset':
 
 export:
   StableCircuitParam
+  CircuitParameterFields
   CircuitIdentity
   CircuitDefinition
   CircuitDeclaration

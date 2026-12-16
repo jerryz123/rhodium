@@ -91,7 +91,12 @@ exports it automatically. Helpers and locally declared specs follow ordinary
 Rhombus scope; export helpers explicitly to share them. Call `Name(top)` on
 the matching elaborated specialization to get its cycle model. Port names,
 interface members and supported integer and Boolean parameters are lexical
-bindings. Use ordinary Rhombus functions to build expressions; the solver does
+bindings. Read a structured parameter with the same field names as in RTL,
+for example `config.size_bytes` or `config.flit.data_width`. Fields exposed by `CircuitParameterFields`
+are specialization constants, not pins: a Boolean stays a Boolean and a
+width can be passed directly to `Bits`. A misspelled or unexposed field is
+an error when the spec binds; host config methods are not available.
+Use ordinary Rhombus functions to build expressions; the solver does
 not invoke those functions on each hardware edge.
 
 For an interface array, a Rhombus `for (i in 0..n):` can generate
