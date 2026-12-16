@@ -132,11 +132,14 @@ Failed and nonallocating fills need no line-data port. Existing protocol writes
 lookup alternate under contention. A directory commit may leave the data
 port free for installation. A lookup *result* for another set can coincide
 with the install, so apply both sets' PLRU and slot-local metadata updates.
-Requester DAT
-and each selected shared RSP, SNP, or subordinate REQ/DAT output retain their
-owner while stalled; do not let another slot or incoming channel change a
-payload before handshake. A successful final read-data transfer publishes a possible
-cached copy in its local entry before entering the commit phase.
+
+Requester DAT arbitrates round-robin across complete, slot-buffered responses.
+Retain the slot from the first offer through stalls and non-final transfers.
+Advance priority only when the last requested DataID transfers, as determined
+by the remaining mask, not a fixed beat count. A successful final transfer
+publishes a possible cached copy in the local entry before the commit phase.
+Shared RSP, SNP and subordinate REQ/DAT outputs also retain their owner while
+stalled; no competing slot or incoming channel may change a stalled payload.
 Reads with `ExpCompAck` reserve a `CHIHomeCompAckTable` slot at admission and
 carry its DBID on every response DAT beat. Final DAT publishes the acknowledgement
 slot. The demand slot retires after its directory commit; the granted set remains reserved until `CompAck`
@@ -213,8 +216,8 @@ stability. REQ/completion capture stalled offers, while DAT also captures a
 transferred non-final beat and releases only on the final transfer. The Home's
 blocked-work scheduler reads the subordinate DAT selector's registered-only
 `retained` output, never its candidate-dependent `selected` output. Keep the
-autonomous scheduler and per-beat requester DAT locks separate: their lifetimes
-are not the subordinate packet lifetime.
+autonomous scheduler, requester DAT and subordinate DAT selections independent:
+each releases on its own channel's progress.
 Both requester output channels read the selected retained owner; Flow infers
 network transit. `home/transaction[slot]` is the only Home-owned checkpoint in
 this slice, with one residency lane per slot. Do not add hit/miss at admission:

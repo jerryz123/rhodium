@@ -86,16 +86,30 @@ void check_interleaved_full_home() {
       return_fill_packet(id, 0x40 * (slot + 1) + id, 0, slots[slot]);
     }
   for (unsigned i = 0; i < 5; ++i) home_tick();
-  unsigned next[2]{};
-  for (unsigned beat = 0; beat < 8; ++beat) {
+  // Both fills are complete. Stall the middle and last beats of the first
+  // response; neither a stall nor an earlier handshake may switch owners.
+  const auto& dat = port_out.prequester.presponse_udata;
+  for (unsigned id = 0; id < 4; ++id) {
     eval();
-    CHECK(port_out.prequester.presponse_udata.pvalid);
-    const auto txn = port_out.prequester.presponse_udata.pbits.ptxn_uid;
-    CHECK(txn == 50 || txn == 51);
-    const unsigned slot = txn - 50, id = next[slot]++;
-    CHECK(id < 4);
-    accept_routed_packet(txn, id, 0x40 * (slot + 1) + id);
+    CHECK(dat.pvalid);
+    if (id == 1 || id == 3) {
+      const auto held = dat.pbits;
+      for (unsigned cycle = 0; cycle < 3; ++cycle) {
+        home_tick();
+        CHECK(dat.pvalid && same_data(dat.pbits, held));
+      }
+    }
+    accept_routed_packet(50, id, 0x40 + id);
   }
+  accept_ready_line(51, 0x80);
+
+  // A lower-half read releases on DataID 1, not the end of the cache line.
+  send_request(LINE0, READ_NO_SNP, 5, HTIF_ID, false, false, 2, 52);
+  send_request(LINE1, READ_NO_SNP, 6, HTIF_ID, false, false, 3, 53);
+  accept_routed_packet(52, 0, 0x40);
+  CHECK(dat.pvalid);
+  accept_routed_packet(52, 1, 0x41);
+  accept_ready_line(53, 0x80);
 }
 
 void check_fill_on_request_edge() {

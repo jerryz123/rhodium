@@ -324,8 +324,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   reg backing_request_next_priority(~init: Bits(slot_width)(0))
   reg backing_request_locked(~init: Bool(#false))
   reg backing_request_owner(Bits(slot_width))
-  reg response_data_locked(~init: Bool(#false))
-  reg response_data_owner(Bits(slot_width))
+  inst response_data_selection(RetainedSelection(slots))
   reg response_data_next_priority(~init: Bits(slot_width)(0))
 
 
@@ -471,17 +470,13 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def lookup_choice :: CircularPriorityChoice(slots, slot_width) = circular_priority_onehot(lookup_issue_slots, lookup_next_priority)
   def lookup_issue_slot = lookup_choice.index
   def response_data_slots = vec(
-    for List (index in 0..slots): home_active & occupied[index] & (phases[index] === CHIInclusiveHNFPhase.SendCachedData)
+    for List (index in 0..slots): occupied[index] & (phases[index] === CHIInclusiveHNFPhase.SendCachedData)
   )
 
-  def locked_response_data_slots = vec(
-    for List (index in 0..slots): response_data_slots[index] & (response_data_owner === Bits(slot_width)(index))
-  )
+  def response_data_choice :: CircularPriorityChoice(slots, slot_width) = circular_priority_onehot(response_data_slots, response_data_next_priority)
+  response_data_selection.candidate <== response_data_choice.grant
+  def response_data_slot = response_data_selection.selected.index
 
-  def selectable_response_data_slots = mux(response_data_locked, locked_response_data_slots, response_data_slots)
-  def response_data_choice :: CircularPriorityChoice(slots, slot_width) = circular_priority_onehot(selectable_response_data_slots, response_data_next_priority)
-  def response_data_available = response_data_choice.valid
-  def response_data_slot = response_data_choice.index
   def locked_advance_slots = vec(
     for List (index in 0..slots): autonomous_slots[index] & (advance_owner === Bits(slot_width)(index))
   )
@@ -812,7 +807,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
 
   /* Requester DAT output
-     The response-data selector advances independently of autonomous slot work. */
+     The slot already holds the whole response. Rotate only after its last requested DataID transfers. */
 
   def response_request = requests[response_data_slot]
   def response_entry = directory_entries[response_data_slot]
@@ -833,7 +828,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def selected_response_data_id = priority_encoder(response_remaining_ids)
   def final_response_data = response_remaining_ids === one_hot(selected_response_data_id).into(Mask(4))
   def response_line_packet = chi_transfer_beat(selected_response_data_id, p)[0..packet_index_width]
-  requester.response_data.valid <== response_data_available
+  requester.response_data.valid <== home_active & response_data_selection.selected.valid
   def cached_response = chi_inclusive_cached_data(
     p,
     home_id,
@@ -845,7 +840,13 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   )
   requester.response_data.bits <== cached_response.updated(~resp_err: response_completion_error)
   def cached_data_fire = requester.response_data.fire()
-  comp_acks.publish.valid <== cached_data_fire & final_response_data & response_request.exp_comp_ack
+  def response_complete = cached_data_fire & final_response_data
+  response_data_selection.capture <== requester.response_data.valid & !response_complete
+  response_data_selection.release <== response_complete
+  when response_complete:
+    response_data_next_priority <== wrap_increment(response_data_slot, slots)
+
+  comp_acks.publish.valid <== response_complete & response_request.exp_comp_ack
   comp_acks.publish.bits <== response_comp_ack_slot
 
 
@@ -918,16 +919,6 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
   when (work_from_advance & (!slot_shared_output_valid ||| slot_shared_output_fire)):
     advance_next_priority <== wrap_increment(work_slot, slots)
-
-  def response_data_stalled = requester.response_data.valid & !requester.response_data.ready
-  when response_data_stalled:
-    response_data_locked <== Bool(#true)
-    response_data_owner <== response_data_slot
-  elsewhen (response_data_locked & cached_data_fire):
-    response_data_locked <== Bool(#false)
-
-  when cached_data_fire:
-    response_data_next_priority <== wrap_increment(response_data_slot, slots)
 
 
   /* Directory and line-SRAM requests
@@ -1045,7 +1036,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def shared_control = requester_response_fire & (requester_response_flit.resp_err === CHIRespErr.OK) & (requester_response_flit.resp.into(CHICoherentResponse()).state === CHIResponseState.SharedClean)
   def shared_data = snoop_data_fire & final_snoop_data & (completion_error === CHIRespErr.OK) & (requester_data.bits.resp_err === CHIRespErr.OK) & (requester_data.bits.resp.into(CHICoherentResponse()).state === CHIResponseState.SharedClean)
   def directory_line_valid = directory_entries[work_slot].valid & (!maintenance ||| maintenance_hits[work_slot])
-  def grant_copy = cached_data_fire & final_response_data & (response_state =/= CHIResponseState.Invalid)
+  def grant_copy = response_complete & (response_state =/= CHIResponseState.Invalid)
   def grant_write_permission = grant_copy & (response_state === CHIResponseState.Unique)
 
 
@@ -1336,7 +1327,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   describe_interface_retained_bank(
     for List (index in 0..slots): request_fire & (allocation_slot === Bits(slot_width)(index)),
     for List (index in 0..slots):
-      (cached_data_fire & final_response_data & (response_data_slot === Bits(slot_width)(index))) ||| (work_valid & (work_slot === Bits(slot_width)(index)) & (finish_copyback ||| (requester_output_response_fire & send_requester_completion))),
+      (response_complete & (response_data_slot === Bits(slot_width)(index))) ||| (work_valid & (work_slot === Bits(slot_width)(index)) & (finish_copyback ||| (requester_output_response_fire & send_requester_completion))),
     for List (index in 0..slots): occupied[index] & (phases[index] =/= CHIInclusiveHNFPhase.AwaitDirectoryCommit),
     ~grants: [
       for List (index in 0..slots): requester.responses.valid & (advance_slot === Bits(slot_width)(index)),

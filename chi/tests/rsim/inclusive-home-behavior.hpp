@@ -49,8 +49,6 @@ CHIRspFlit stalled_response{};
 int victim_request_wait_cycles{};
 bool second_victim_request_seen{};
 CHIReqFlit active_request{};
-int line0_packets{};
-int line1_packets{};
 int INVALID_CASE = 0;
 constexpr std::uint8_t READ_NO_SNP = UINT64_C(4);
 constexpr std::uint8_t READ_ONCE = UINT64_C(3);
@@ -269,6 +267,16 @@ void accept_routed_packet(std::uint16_t transaction, std::uint8_t packet_id,
     response_data_ready_in.pready = UINT64_C(1);
     home_tick();
     response_data_ready_in = {};
+  }
+}
+
+// Both responses are ready. Require consecutive beats, including at handoff.
+void accept_ready_line(std::uint16_t transaction, std::uint8_t base,
+                       std::uint8_t target = HTIF_ID) {
+  for (unsigned id = 0; id < 4; ++id) {
+    eval();
+    CHECK(port_out.prequester.presponse_udata.pvalid);
+    accept_routed_packet(transaction, id, base + id, target);
   }
 }
 
@@ -908,12 +916,10 @@ void run_case() {
                        UINT64_C(16) + ((packet)&low_mask(8)), 0,
                        first_memory_txn);
 
-  for (int packet = 0; packet < 4; packet++) {
-    accept_routed_packet(UINT64_C(544), ((packet)&low_mask(2)),
-                         UINT64_C(32) + ((packet)&low_mask(8)));
-    accept_routed_packet(UINT64_C(272), ((packet)&low_mask(2)),
-                         UINT64_C(16) + ((packet)&low_mask(8)));
-  }
+  // The second miss completed first and owns the output despite the first
+  // miss becoming ready while the initial beat was stalled.
+  accept_ready_line(544, 32);
+  accept_ready_line(272, 16);
   reset = UINT64_C(1);
   home_tick();
   reset = UINT64_C(0);
@@ -935,37 +941,8 @@ void run_case() {
     home_tick();
   send_request(LINE1, UINT64_C(7), UINT64_C(6), INSTRUCTION_ID, 0, 0,
                UINT64_C(2050), UINT64_C(2082));
-  line0_packets = 0;
-  line1_packets = 0;
-  for (int beat = 0; beat < 8; beat++) {
-    while (!port_out.prequester.presponse_udata.pvalid)
-      home_tick();
-    if (port_out.prequester.presponse_udata.pbits.ptgt_uid == DATA_ID) {
-      CHECK(port_out.prequester.presponse_udata.pbits.ptxn_uid ==
-                UINT64_C(2065) &&
-            port_out.prequester.presponse_udata.pbits.pdata_uid ==
-                ((line0_packets)&low_mask(2)) &&
-            port_out.prequester.presponse_udata.pbits.pdata ==
-                wide(((UINT64_C(145)) + ((line0_packets)&low_mask(8))) &
-                     low_mask(128)));
-      line0_packets++;
-    } else {
-      CHECK(port_out.prequester.presponse_udata.pbits.ptgt_uid ==
-                INSTRUCTION_ID &&
-            port_out.prequester.presponse_udata.pbits.ptxn_uid ==
-                UINT64_C(2082) &&
-            port_out.prequester.presponse_udata.pbits.pdata_uid ==
-                ((line1_packets)&low_mask(2)) &&
-            port_out.prequester.presponse_udata.pbits.pdata ==
-                wide(((UINT64_C(161)) + ((line1_packets)&low_mask(8))) &
-                     low_mask(128)));
-      line1_packets++;
-    }
-    response_data_ready_in.pready = UINT64_C(1);
-    home_tick();
-    response_data_ready_in = {};
-  }
-  CHECK(line0_packets == 4 && line1_packets == 4);
+  accept_ready_line(2065, 145, DATA_ID);
+  accept_ready_line(2082, 161, INSTRUCTION_ID);
   send_request(LINE0, READ_ONCE);
   while (!port_out.prequester.psnoops.pvalid &&
          !port_out.prequester.presponse_udata.pvalid)
