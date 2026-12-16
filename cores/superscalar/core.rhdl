@@ -219,7 +219,6 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     inst stage(SuperscalarResultPipe(xlen, ~hypervisor: hypervisor, ~completion_slot: lane == return_port))
     stage
 
-  def ex_older = ex_pipe[0]
   def mem_older = mem_pipe[0]
   def wb_older = wb_pipe[0]
 
@@ -1862,8 +1861,15 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   // Select the command candidate before consulting its fault result. This
   // keeps side-effect-free CSR validation independent of authorization.
   def wb_service_stop = for List (lane in 0..issue_width): wb_valid[lane] & (wb_service_tokens[lane].resolution.disposition =/= SuperscalarDisposition.Continue)
-  def wb_service_selected = priority_mux((for List (lane in 0..issue_width - 1): [wb_service_stop[lane], wb_service_tokens[lane]]), ~default: wb_service_tokens[issue_width - 1])
-  def wb_service_selected_pc = priority_mux((for List (lane in 0..issue_width - 1): [wb_service_stop[lane], wb_group_pcs[lane]]), ~default: wb_group_pcs[issue_width - 1])
+  /* Pick the oldest stop with its own PC. With no earlier stop the final
+     lane supplies both defaults. Keep candidate and resolved stops separate. */
+  fun oldest_stop(stops :: List.of(Bool), commands :: Vec(issue_width, SuperscalarRetirementCommand(xlen, hypervisor))):
+    def last = issue_width - 1
+    def command = priority_mux((for List (lane in 0..last): [stops[lane], commands[lane]]), ~default: commands[last])
+    def pc = priority_mux((for List (lane in 0..last): [stops[lane], wb_group_pcs[lane]]), ~default: wb_group_pcs[last])
+    values(command, pc)
+
+  def values(wb_service_selected, wb_service_selected_pc) = oldest_stop(wb_service_stop, wb_service_tokens)
   def wb_system_lane = superscalar_service_lane(for List (lane in 0..issue_width): wb_valid[lane] & wb_group[lane].system.uses_command())
   def wb_system_token :: SuperscalarRetirementCommand(xlen, hypervisor) = wb_group[service_index(wb_system_lane)]
   def wb_system_token_pc = wb_group_pcs[service_index(wb_system_lane)]
@@ -1885,9 +1891,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_stop = for List (lane in 0..issue_width):
     wb_retirement_unblocked & wb_valid[lane] & (wb_tokens[lane].resolution.disposition =/= SuperscalarDisposition.Continue) & !(wb_retained_capture & (wb_retained_lane <= Bits(2)(lane)))
 
-  def wb_selected :: SuperscalarRetirementCommand(xlen, hypervisor) = priority_mux((for List (lane in 0..issue_width - 1): [wb_stop[lane], wb_tokens[lane]]), ~default: wb_tokens[issue_width - 1])
+  def values(wb_selected :: SuperscalarRetirementCommand(xlen, hypervisor), wb_selected_pc) = oldest_stop(wb_stop, wb_tokens)
   def wb_stop_valid = any(wb_stop)
-  def wb_selected_pc = priority_mux((for List (lane in 0..issue_width - 1): [wb_stop[lane], wb_group_pcs[lane]]), ~default: wb_group_pcs[issue_width - 1])
   wb_drained <== wb_prior_drained & !wb_accepted & !wb_divide_accepted & !wb_retained_pending & !wb_retained_capture & !wb_fp_variable_accepted & !wb_fp_fixed_authorized & !wb_vector_accepted
   def wb_explicit_fault = wb_stop_valid & (wb_selected.resolution.disposition === SuperscalarDisposition.Fault)
   def wb_vector_config = wb_system_control.action === RiscvCsrAction.VectorConfig
@@ -1918,8 +1923,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   wb_fault_retention.egress.ready <== wb_drained & !wb_defer_fault
   def wb_fault_command = wb_drained & !wb_defer_fault & (wb_explicit_fault ||| wb_fault_pending)
   def wb_configuration_before_fault = wb_valid[service_index(wb_system_lane)] & wb_vector_config & !any(for List (lane in 0..issue_width): (Bits(2)(lane) <= wb_system_lane) & wb_service_stop[lane])
-  def wb_command :: SuperscalarRetirementCommand(xlen, hypervisor) = mux(any(wb_service_stop) & !wb_configuration_before_fault, wb_service_selected, wb_system_token)
-  def wb_command_pc = mux(any(wb_service_stop) & !wb_configuration_before_fault, wb_service_selected_pc, wb_system_token_pc)
+  def select_service_stop = any(wb_service_stop) & !wb_configuration_before_fault
+  def wb_command :: SuperscalarRetirementCommand(xlen, hypervisor) = mux(select_service_stop, wb_service_selected, wb_system_token)
+  def wb_command_pc = mux(select_service_stop, wb_service_selected_pc, wb_system_token_pc)
   def wb_boundary_instruction = mux(wb_fault_pending, wb_held_trap.instruction, wb_command.boundary_instruction(wb_command_pc))
   def wb_command_exception = wb_fault_pending ||| (wb_command.resolution.disposition === SuperscalarDisposition.Fault)
   wb_csrs.commit.valid <== wb_fault_command ||| wb_system
@@ -1954,7 +1960,6 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   wb_csrs.interrupt_boundary.valid <== wb_interrupt_boundary
   wb_csrs.interrupt_boundary.bits <== mux(interrupt_from_idle, wb_resume_pc, rr_operand_pcs[0])
   def wb_replay = (wb_stop_valid & (wb_selected.resolution.disposition === SuperscalarDisposition.Replay)) ||| wb_vector_scalar_replay
-  def wb_replay_owner = mux(wb_vector_scalar_replay, wb_vector_replay_owner.retirement(), wb_selected)
   def wb_replay_owner_pc = mux(wb_vector_scalar_replay, wb_vector_replay_owner_pc, wb_selected_pc)
   reg wb_local_wake(~init: Bool(#false))
   wb_local_wake <== wb_sleeping & wb_csrs.wfi_wake & !wb_csrs.interrupt_request & !interrupt_busy
