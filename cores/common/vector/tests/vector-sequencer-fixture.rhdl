@@ -124,7 +124,7 @@ sync_circuit VectorSequencerFixture(xlen :: XLen, vlen :: VectorLength, vector_e
     fault_address: Bits(xlen.width)(0)
     last: pipeline.egress.bits.last
     compress_state: pipeline.egress.bits.compress_state
-    packed_layout: dont_care(VectorPackedLayout(xlen, vlen))
+    packed_cursor: dont_care(VectorPackedCursor(xlen, vlen))
 
   sequencer.feedback.valid <== operand_fetch.feedback.valid
   sequencer.feedback.bits <== operand_fetch.feedback.bits

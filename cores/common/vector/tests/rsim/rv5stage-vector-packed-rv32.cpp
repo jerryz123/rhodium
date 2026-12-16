@@ -328,6 +328,9 @@ void stimulus() {
     run_case(1, 3, 0, 4, 1, 1, 1, 1); // masked segments, retry, and reordered responses
     run_case(1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0); // empty store
     hold_write_port = false;
+    // Split a field across beats, then retry with masked holes or an EMUL=4 stride.
+    run_case(0, 1, 1, 3, 1, 1, 1, 1);
+    run_case(0, 3, 2, 2, 1, 0, 1, 1, 0, 2);
     run_case(0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 128); // same-edge writes/releases across ring wrap
     run_case(0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 128);
     for (int size = 0; size <= 2; size++)

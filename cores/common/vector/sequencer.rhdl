@@ -527,7 +527,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
     when (retry & !cancel.valid):
       issue_address <== authorized_address
       when packed_mode:
-        issue_cursor <== feedback.bits.packed_layout.before
+        issue_cursor <== feedback.bits.packed_cursor
   elsewhen occupied:
     when packed_mode:
       packed_phase <== mux(launch, VectorPreparePhase.Map, preparation.next_phase)

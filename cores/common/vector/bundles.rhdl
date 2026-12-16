@@ -485,7 +485,7 @@ hardware_enum VectorDisposition:
 /* Returns an exclusive architectural position, not an active-lane count, and a replay
    checkpoint. Authorization is not result drain; accepted effects must never be retried. */
 bundle VectorFeedback(xlen :: XLen, vlen :: VectorLength, Context :: DataType):
-  packed_layout: VectorPackedLayout(xlen, vlen)
+  packed_cursor: VectorPackedCursor(xlen, vlen)
   context: Context
   sequence: Bits(vector_sequence_width(vlen))
   first: Bits(index_width(vlen + 1))

@@ -24,8 +24,17 @@ bundle VectorPackedCursor(xlen :: XLen, vlen :: VectorLength):
   byte: Bits(vector_byte_offset_width(xlen))
   leading: Bits(vector_byte_offset_width(xlen))
 
+/* Anchors the first element's field-zero row, even if a transfer starts mid-segment.
+   The field stride is in registers. Whole-register and mask transfers have nf zero. */
+bundle VectorPackedGeometry(xlen :: XLen, vlen :: VectorLength):
+  base: Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth))
+  group_shift: Bits(2)
+  nf: Bits(3)
+  eew: Bits(2)
+
 /* Maps transport bytes to VRF rows/elements with before/after replay checkpoints. */
 bundle VectorPackedLayout(xlen :: XLen, vlen :: VectorLength):
+  geometry: VectorPackedGeometry(xlen, vlen)
   before: VectorPackedCursor(xlen, vlen)
   after: VectorPackedCursor(xlen, vlen)
   rows: Vec(vector_transport_bytes(xlen), Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth)))
@@ -42,13 +51,19 @@ bundle VectorPackedLayout(xlen :: XLen, vlen :: VectorLength):
     ).as_bits().all()
     mask.all() & aligned
 
-/* Retains one transport's sequence, byte enables, direction, and layout. */
+/* Carries one transport's expanded byte mapping to reservation. */
 bundle VectorPackedEntry(xlen :: XLen, vlen :: VectorLength):
   sequence: Bits(vector_sequence_width(vlen))
   layout: VectorPackedLayout(xlen, vlen)
   mask: Bits(vector_transport_bytes(xlen))
   store: Bool
-  segmented: Bool
+
+/* Only the pre-issue position is needed for retry, not the speculative byte map. */
+bundle VectorPackedCheckpoint(xlen :: XLen, vlen :: VectorLength):
+  sequence: Bits(vector_sequence_width(vlen))
+  before: VectorPackedCursor(xlen, vlen)
+  end: Bits(index_width(vlen + 1))
+  last: Bool
 
 /* Associates a prepared transport with its persistent completion slot. */
 bundle VectorPackedReservation(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int):
@@ -58,6 +73,8 @@ bundle VectorPackedReservation(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
 export:
   vector_sequence_width
   VectorPackedCursor
+  VectorPackedGeometry
+  VectorPackedCheckpoint
   VectorPackedLayout
   VectorPackedEntry
   VectorPackedReservation

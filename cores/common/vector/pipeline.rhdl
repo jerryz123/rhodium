@@ -173,7 +173,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
   def element_memory_decision = element_decision_input |> filter_valid(_event => !feedback_packed)
   def packed_decision = packed_decision_input |> filter_valid(_event => feedback_packed)
   packed_decision |> packed.commit
-  instructions.packed_finished.valid <== packed_decision.valid & (packed_decision.bits.disposition === VectorDisposition.Authorized) & packed.resolved.layout.last
+  instructions.packed_finished.valid <== packed_decision.valid & (packed_decision.bits.disposition === VectorDisposition.Authorized) & packed.resolved.last
   instructions.packed_finished.bits <== feedback_owner
   def Array(local_completion, packed_completion_input) = completion |> demux_flow(2, event => entry_packed[event.tag])
   packed_completion_input |> packed.completion
@@ -432,7 +432,6 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
           layout: operation.packed_layout
           mask: operation.byte_mask
           store: operation.beat.control.store
-          segmented: operation.beat.control.memory_nf.any() & !operation.beat.control.memory_mode.is_one_of(VectorMemoryMode.WholeRegister, VectorMemoryMode.Mask)
   ) |> packed.reserve
 
   writeback_calendar.reserve[2].valid <== operand_fetch.request.fire() & (s1_local_write ||| s1_simd_multiply ||| s1_direct_packed)
@@ -672,7 +671,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
       fault_address: event.fault_address
       last: mux(early_memory_progress, ex_beat.last ||| ex_pipe.egress.bits.splat, checked_memory_beat.last)
       compress_state: mux(early_memory_progress, empty_compress_state(xlen, vlen, ex_beat.first), checked_memory_beat.compress_state)
-      packed_layout: dont_care(VectorPackedLayout(xlen, vlen))
+      packed_cursor: dont_care(VectorPackedCursor(xlen, vlen))
 
   // Progress metadata comes directly from the registered beat, never through
   // the shared ALU/alignment result and back into preparation's control path.
@@ -686,7 +685,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
     fault_address: Bits(xlen.width)(0)
     last: operation.beat.last
     compress_state: ex_beat.compress_state()
-    packed_layout: dont_care(VectorPackedLayout(xlen, vlen))
+    packed_cursor: dont_care(VectorPackedCursor(xlen, vlen))
 
   def feedback_matches_current = (feedback_owner === current_owner) & (instructions.memory[feedback_owner] ||| instructions.serial[feedback_owner])
   def current_needs_feedback = !current_descriptor.precertified ||| current_descriptor.zero_stride_load()
@@ -701,21 +700,21 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
     fault_address: Bits(xlen.width)(0)
     last: Bool(#false)
     compress_state: empty_compress_state(xlen, vlen, operation.beat.first)
-    packed_layout: dont_care(VectorPackedLayout(xlen, vlen))
+    packed_cursor: dont_care(VectorPackedCursor(xlen, vlen))
 
   def delayed_splat_skip = splat_skip_feedback |> valid_pipe(1)
   splat.skipped.valid <== delayed_splat_skip.valid
   def packed_feedback = packed_decision |> map_valid(event => VectorFeedback(xlen, vlen, Bits(xlen.width))):
     context: event.pc
     sequence: packed.resolved.sequence
-    first: packed.resolved.layout.before.element
-    end: packed.resolved.layout.after.element
+    first: packed.resolved.before.element
+    end: packed.resolved.end
     disposition: event.disposition
     cause: event.cause
     fault_address: event.fault_address
-    last: packed.resolved.layout.last
+    last: packed.resolved.last
     compress_state: literal(VectorCompressState(xlen, vlen), 0)
-    packed_layout: packed.resolved.layout
+    packed_cursor: packed.resolved.before
 
   def ordinary_feedback = Array(relevant_memory_feedback, compute_feedback) |> valid_arbiter()
   def Array(sequencer_ordinary_feedback, operand_feedback) = ordinary_feedback |> fork_valid(2)

@@ -16,6 +16,84 @@ import:
   lib("rhodium/std/reduction.rhdl").tree_reduce
   lib("flow/main.rhdl") open
 
+/* A word touches at most two successive rows per field. Each half of the claim
+   mask names one of those rows across the eight possible register displacements. */
+bundle PackedReturnSlot(xlen :: XLen, vlen :: VectorLength):
+  checkpoint: VectorPackedCheckpoint(xlen, vlen)
+  geometry: VectorPackedGeometry(xlen, vlen)
+  claims: Bits(16)
+  mask: Bits(vector_word_bytes(xlen))
+  store: Bool
+  direct: Bool
+
+/* Encode claims from the issued byte map, not a future head or a live descriptor.
+   A legal segment spans at most eight registers, including its EMUL spacing. */
+fun reserve_word(xlen :: XLen, vlen :: VectorLength, entry :: VectorPackedEntry(xlen, vlen)) :~ PackedReturnSlot(xlen, vlen):
+  def layout = entry.layout
+  def row_shift = bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
+  def claims = for List (lane in 0..vector_word_bytes(xlen)):
+    def delta = layout.rows[lane] - layout.geometry.base
+    def index = if row_shift == 0 | delta[0..4] | delta[0] ++ delta[row_shift..row_shift + 3]
+    mux(entry.mask[lane].into(Bool), Bits(16)(1) << index, Bits(16)(0))
+
+  PackedReturnSlot(xlen, vlen):
+    checkpoint:
+      VectorPackedCheckpoint(xlen, vlen):
+        sequence: entry.sequence
+        before: layout.before
+        end: layout.after.element
+        last: layout.last
+    geometry: layout.geometry
+    claims: tree_reduce(claims, fun (left, right): left ||| right)
+    mask: entry.mask
+    store: entry.store
+    direct: !entry.store & !layout.geometry.nf.any() & layout.direct_row(entry.mask)
+
+/* Spread the stored claims at fixed register spacing, then place the window once.
+   Single-row registers instead use a contiguous relative bitmap. */
+fun claimed_rows(xlen :: XLen, vlen :: VectorLength, slot :: PackedReturnSlot(xlen, vlen)):
+  def layout = VectorRegisterLayout(vlen, xlen.width)
+  def relative = for List (row in 0..layout.depth):
+    def register = row div layout.rows_per_register
+    def offset = row % layout.rows_per_register
+    cond
+    | layout.rows_per_register == 1 && row < 16: slot.claims[row]
+    | layout.rows_per_register > 1 && register < 8 && offset < 2: slot.claims[8 * offset + register]
+    | ~else: Bits(1)(0)
+  vec(relative).as_bits() << slot.geometry.base
+
+/* Decode the ordinal within a word plus its starting field into element advance
+   and field number. All division is on host constants, never on data addresses. */
+fun segment_position(nf :: Bits(3), ordinal :: Bits(4)) :~ Bits(6):
+  def cases = for List (count in 1..9):
+    def positions = for List (step in 0..count + 7):
+      [step, Bits(3)(step div count) ++ Bits(3)(step % count)]
+    [count - 1, mux_lookup(ordinal, ~default: dont_care(Bits(6)), positions)]
+  mux_lookup(nf, ~default: dont_care(Bits(6)), cases)
+
+/* Only the ordered head needs byte placement. The live mask already excludes
+   leading/trailing padding; disabled interior bytes still advance the layout. */
+fun drain_lanes(xlen :: XLen, vlen :: VectorLength, slot :: PackedReturnSlot(xlen, vlen)):
+  def width = vector_byte_offset_width(xlen)
+  def row_shift = bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
+  def Row = Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth))
+  def cursor = slot.checkpoint.before
+  def g = slot.geometry
+  def origin = (cursor.element[0..width] << g.eew).zext(width + 1)
+  def byte_mask = (Bits(width)(1) << g.eew) - Bits(width)(1)
+  def lanes = for List (lane in 0..vector_word_bytes(xlen)):
+    def distance = Bits(width + 1)(lane) + cursor.byte.zext(width + 1) - cursor.leading.zext(width + 1)
+    def ordinal = cursor.field.zext(4) + (distance >> g.eew).zext(4)
+    def position = segment_position(g.nf, ordinal)
+    def field = position[0..3]
+    def advance = position[3..6]
+    def byte = origin + (advance.zext(width + 1) << g.eew) + (distance[0..width] & byte_mask).zext(width + 1)
+    def row = g.base + ((field.zext(Row.width) << g.group_shift) << row_shift) + byte[width].zext(Row.width)
+    row ++ byte[0..width]
+  def lanes_by_byte :: Vec(vector_word_bytes(xlen), Bits(Row.width + width)) = vec(lanes)
+  values(vec(for List (i in 0..vector_word_bytes(xlen)): lanes_by_byte[i][width..width + Row.width]),
+         vec(for List (i in 0..vector_word_bytes(xlen)): lanes_by_byte[i][0..width]))
+
 /* Writes complete aligned rows on arrival, releasing a head slot on the same edge.
    Other layouts use shared byte alignment and persistent partial-row carry;
    out-of-order writes retain their metadata until ordered reclamation. */
@@ -23,7 +101,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def bytes = xlen.width / 8
   def Tag = Bits(index_width(slots))
   def Owner = Bits(index_width(owner_count))
-  def Entry = VectorPackedEntry(xlen, vlen)
+  def Entry = PackedReturnSlot(xlen, vlen)
   interface reserve(Valid(VectorPackedReservation(xlen, vlen, slots)), ~role: consumer)
   interface commit(Valid(VectorCommit(xlen, slots)), ~role: consumer)
   interface completion(Decoupled(VectorCompletion(xlen, slots)), ~role: consumer)
@@ -45,7 +123,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   input closed_owners: Vec(owner_count, Bool)
   output(busy_rows, foreign_rows): Vec(VectorRegisterLayout(vlen, xlen.width).depth, Bool)
   output(active, drain_blocked): Bool
-  output resolved: Entry
+  output resolved: VectorPackedCheckpoint(xlen, vlen)
 
 
   /* Accepted-word and partial-row ownership.
@@ -82,7 +160,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   wire release_slot: Bool
   def assembly_available = write_available & !direct_write
   def flush_carry = carry_pending & assembly_available
-  resolved <== entries[wb.bits]
+  resolved <== entries[wb.bits].checkpoint
   drain_blocked <== carry_pending
 
 
@@ -91,14 +169,16 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
      Response arrival may reorder; alignment offers must not depend on the write-port grant. */
 
   def entry = entries[head]
+  def values(rows :: Vec(bytes, Bits(index_width(row_count))), offsets :: Vec(bytes, Bits(vector_byte_offset_width(xlen)))) = drain_lanes(xlen, vlen, entry)
+  def segmented = entry.geometry.nf.any()
   def head_owner = slot_owners[head]
   def head_ready = drain_enable & !carry_pending & accepted_slots[head] & completed[head]
   def drainable = head_ready & (entry.store ||| written[head] ||| assembly_available)
   def remaining = mux(draining, drain_remaining, entry.mask)
   def target_lane = priority_encoder(remaining)
-  def target_row = entry.layout.rows[target_lane]
-  def group = vec(for List (lane in 0..bytes): remaining[lane].into(Bool) & (entry.layout.rows[lane] === target_row)).as_bits()
-  def rotation = target_lane - entry.layout.offsets[target_lane]
+  def target_row = rows[target_lane]
+  def group = vec(for List (lane in 0..bytes): remaining[lane].into(Bool) & (rows[lane] === target_row)).as_bits()
+  def rotation = target_lane - offsets[target_lane]
   // Offer the alignment independently of write-port arbitration; only a free
   // write cycle consumes it. This keeps the shared ALU out of its own grant path.
   def load_alignment = head_ready & !entry.store & !written[head] & remaining.any() & alignment_available
@@ -118,7 +198,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
       for List (offset in 0..bytes):
         def selected = vec(
           for List (lane in 0..bytes):
-            lanes[lane].into(Bool) & (entry.layout.offsets[lane] === Bits(vector_byte_offset_width(xlen))(offset))
+            lanes[lane].into(Bool) & (offsets[lane] === Bits(vector_byte_offset_width(xlen))(offset))
         ).as_bits().any()
 
         mux(selected, !Bits(8)(0), Bits(8)(0))
@@ -131,29 +211,29 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
       def mutable value = Bits(8)(0)
       for (lane in 0..bytes):
         def index = Bits(vector_byte_offset_width(xlen))(lane) - rotation
-        def selected = group[lane].into(Bool) & (entry.layout.offsets[lane] === Bits(vector_byte_offset_width(xlen))(offset))
+        def selected = group[lane].into(Bool) & (offsets[lane] === Bits(vector_byte_offset_width(xlen))(offset))
         value := mux(selected, aligned_bytes[index], value)
 
-      mux(entry.segmented, value, aligned[offset * 8..offset * 8 + 8])
+      mux(segmented, value, aligned[offset * 8..offset * 8 + 8])
   ).as_bits()
 
   def piece_mask = row_byte_mask(group)
   def same_row = carry_valid & (carry.address === target_row)
   def suffix = remaining & !group
   def suffix_lane = priority_encoder(suffix)
-  def suffix_row = entry.layout.rows[suffix_lane]
+  def suffix_row = rows[suffix_lane]
   def suffix_mask = row_byte_mask(suffix)
   def carry_can_merge = !carry_valid ||| same_row
   // One rotated word supplies both sides of a row boundary. Emit the completed
   // prefix and retain its suffix on the same edge, sustaining one beat/cycle.
-  def split_load = load_piece & !entry.segmented & suffix.any() & carry_can_merge
+  def split_load = load_piece & !segmented & suffix.any() & carry_can_merge
   def carry_data = mux(same_row, carry.data, Bits(xlen.width)(0))
   def combined = VectorRegisterWrite(xlen.width, vlen):
     address: target_row
     data: carry_data.masked_merge(piece_data, piece_mask)
     mask: mux(same_row, carry.mask, Bits(xlen.width)(0)) ||| piece_mask
 
-  def full_row = load_piece & !entry.segmented & combined.mask.all() & carry_can_merge
+  def full_row = load_piece & !segmented & combined.mask.all() & carry_can_merge
   def word_drained = entry.store ||| written[head] ||| !remaining.any() ||| (load_piece & (!suffix.any() ||| split_load))
   def stored_release = drainable & word_drained
   def write_previous_carry = load_piece & carry_valid & !same_row
@@ -162,10 +242,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   /* Full rows bypass assembly and the ordered metadata head.
      Immediate hits own a scheduled cycle; variable returns wait at their producer. */
 
-  def direct_rows = vec(
-    for List (slot in 0..slots):
-      !entries[slot].store & !entries[slot].segmented & entries[slot].layout.direct_row(entries[slot].mask)
-  )
+  def direct_rows = vec(for List (slot in 0..slots): entries[slot].direct)
   def Array(immediate_hit, retained_hit) = loads.completed[0] |> fork_valid(2)
   retained_hit |> filter_valid(result => !direct_rows[result.tag]) |> retain_hit
   loads.completed[1] |> filter_valid(result => !direct_rows[result.tag]) |> retain_return
@@ -178,7 +255,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def direct_head_release = drain_enable & !carry_pending & (accepted_slots[head] ||| accepting_head) & direct_write & (direct_tag === head)
   release_slot <== stored_release ||| direct_head_release
   def direct_value = VectorRegisterWrite(xlen.width, vlen):
-    address: entries[direct_tag].layout.rows[0]
+    address: entries[direct_tag].geometry.base
     data: mux(immediate_direct, loads.completed[0].bits.data, completion.bits.data)
     mask: !Bits(xlen.width)(0)
 
@@ -292,6 +369,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
     draining <== Bool(#true)
     drain_remaining <== remaining & !group
 
+  def reservation = reserve_word(xlen, vlen, reserve.bits.entry)
   for (slot in 0..slots):
     def tag = Bits(index_width(slots))(slot)
     def reserve_here = reserve.valid & (reserve.bits.tag === tag)
@@ -300,7 +378,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
     def store_here = store_completed.valid & (store_completed.bits === tag)
     def release_here = release_slot & (head === tag)
     when reserve_here:
-      entries[slot] <== reserve.bits.entry
+      entries[slot] <== reservation
 
     // A same-edge head write consumes its completion instead of leaving stale
     // completed/written bits behind for the next owner of this physical slot.
@@ -321,11 +399,8 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
 
   def carry_rows = mux(carry_valid, Bits(row_count)(1) << carry.address, Bits(row_count)(0))
   def slot_rows = for List (slot in 0..slots):
-    def lane_rows = for List (lane in 0..bytes):
-      mux(entries[slot].mask[lane].into(Bool), Bits(row_count)(1) << entries[slot].layout.rows[lane], Bits(row_count)(0))
-
-    def rows = tree_reduce(lane_rows, fun (left, right): left ||| right)
-    mux(accepted_slots[slot] & !entries[slot].store & !written[slot], rows, Bits(row_count)(0))
+    def claims = claimed_rows(xlen, vlen, entries[slot])
+    mux(accepted_slots[slot] & !entries[slot].store & !written[slot], claims, Bits(row_count)(0))
 
   def foreign_slot_rows = for List (slot in 0..slots):
     mux(slot_owners[slot] =/= owner, slot_rows[slot], Bits(row_count)(0))

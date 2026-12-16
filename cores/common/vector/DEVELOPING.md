@@ -172,6 +172,15 @@ and reservation clear completion/written bits ahead of same-edge arrival updates
 so a reclaimed physical slot cannot leak stale state into its next owner. The
 accepted-beat trace storage describes same-edge acceptance/release as a bypass,
 not as a stored enqueue/dequeue.
+
+Keep the byte layout in request preparation. At reservation, retain the replay
+cursor and end element, field-zero base row, EEW, field count, register spacing,
+byte enables, and direct-write decision. Encode pending rows relative to the
+base: a word can touch two consecutive rows per field across at most eight
+registers. Derive claims from enabled bytes, not the whole segment footprint.
+Only the ordered assembly head reconstructs byte placement; neither issue
+hazards nor direct returns should wait for that reconstruction.
+
 Clear the exact row claim at that write, not at slot release. Partial, rotated,
 and segmented words and carry flushing retain their assembly grants. Neither
 assembly, splat writes, nor variable element returns may consume another
@@ -622,6 +631,8 @@ writes overlapping bytes under the next owner without stale enables. Every
 split position also exercises same-edge prefix write/suffix capture and a stalled
 merge that finishes the next row. Keep both instrumented packed fixtures and
 `rv5stage-vector-overlap` for integration and accepted-byte lineage.
+Check segment claims at register boundaries with masked holes, and replay
+words that split a field mid-element against the original issued byte map.
 The `vector-packed-carry-reuse-rv32` and `vector-packed-carry-reuse-rv64`
 variants force the successor to reuse the same physical slot while the old
 carry is stalled; check both owners' row hazards before and after the flush.

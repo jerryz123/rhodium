@@ -138,7 +138,6 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
           layout: operation.packed_layout
           mask: operation.byte_mask
           store: operation.beat.control.store
-          segmented: operation.beat.control.memory_nf.any() & !operation.beat.control.memory_mode.is_one_of(VectorMemoryMode.WholeRegister, VectorMemoryMode.Mask)
   ) |> engine.reserve
 
   issue_path |> to_valid() |> attempts.ingress
@@ -190,14 +189,14 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
   sequencer.feedback.bits <== VectorFeedback(xlen, vlen, Bits(xlen.width)):
     context: engine.commit.bits.pc
     sequence: engine.resolved.sequence
-    first: engine.resolved.layout.before.element
-    end: engine.resolved.layout.after.element
+    first: engine.resolved.before.element
+    end: engine.resolved.end
     disposition: engine.commit.bits.disposition
     cause: dont_care(ExceptionCause)
     fault_address: Bits(xlen.width)(0)
-    last: engine.resolved.layout.last
+    last: engine.resolved.last
     compress_state: literal(VectorCompressState(xlen, vlen), 0)
-    packed_layout: engine.resolved.layout
+    packed_cursor: engine.resolved.before
 
   def Array(bank_write, observed_write) = engine.write |> fork_valid(2)
   Array(initialize, bank_write) |> valid_arbiter() |> registers.write
@@ -243,10 +242,14 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
     assert(sequence_address === stalled_address, "packed_stalled_address_stable")
 
   reg replay_pending(~init: Bool(#false))
+  // Keep the original byte map independently of the compact hardware checkpoint.
+  reg issued_layouts(Vec(slots, VectorPackedLayout(xlen, vlen)))
+  when (engine.reserve.valid):
+    issued_layouts[engine.reserve.bits.tag] <== engine.reserve.bits.entry.layout
   reg rejected_layout(VectorPackedLayout(xlen, vlen))
   reg rejected_address(Bits(xlen.width))
   when (attempts.egress.valid & retry):
-    rejected_layout <== engine.resolved.layout
+    rejected_layout <== issued_layouts[attempts.egress.bits.completion_tag]
     rejected_address <== attempts.egress.bits.address
     replay_pending <== Bool(#true)
   elsewhen (sequenced & replay_pending):

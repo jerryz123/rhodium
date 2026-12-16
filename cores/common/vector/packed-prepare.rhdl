@@ -121,7 +121,15 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
     byte := next_byte
 
   // The sequencer holds the descriptor and cursor through every preparation phase and issue stall.
+  def row_shift = bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
+  def origin = cursor.element.zext(index_width(vlen + 1) + 3) << eew
   def layout = VectorPackedLayout(xlen, vlen):
+    geometry:
+      VectorPackedGeometry(xlen, vlen):
+        base: (vd.zext(Address.width) << row_shift) + (origin >> vector_byte_offset_width(xlen))[0..Address.width]
+        group_shift: group_shift[0..2]
+        nf: nf
+        eew: eew
     before: cursor
     after:
       VectorPackedCursor(xlen, vlen):

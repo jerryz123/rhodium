@@ -77,6 +77,8 @@ void reserve_row(unsigned row, unsigned enabled, unsigned instruction_owner,
   reserve_in.pbits.ptag = head;
   auto &entry = reserve_in.pbits.pentry;
   entry.pmask = enabled;
+  entry.playout.pgeometry.pbase = row;
+  entry.playout.pbefore.pelement = split ? bytes - split : 0;
   entry.playout.plive = enabled;
   for (unsigned lane = 0; lane < bytes; ++lane) {
     entry.playout.prows[lane] = row + (split && lane >= split);
@@ -202,6 +204,52 @@ void split_merge(unsigned count, unsigned row) {
   CHECK(!active && !busy_rows[row + 1]);
 }
 
+// Start on the last byte of the last field at a row or register boundary. The
+// remaining bytes wrap to field zero, with holes and EMUL-spaced destinations.
+void segmented_claims(unsigned fields, unsigned shift) {
+  dut.inputs = {};
+  reset = 1;
+  tick_model();
+  reset = 0;
+  drain_enable = alignment_available = direct_write_available = 1;
+  constexpr unsigned register_bytes = 16;
+  constexpr unsigned base = 8 * register_bytes;
+  const unsigned stride = register_bytes << shift;
+  const unsigned boundary = shift ? register_bytes : bytes;
+  reserve_in.pvalid = 1;
+  auto &entry = reserve_in.pbits.pentry;
+  auto &layout = entry.playout;
+  layout.pgeometry.pbase = (base + boundary - 1) / bytes;
+  layout.pgeometry.pnf = fields - 1;
+  layout.pgeometry.pgroup_ushift = shift;
+  layout.pgeometry.peew = 1;
+  layout.pbefore.pelement = boundary / 2 - 1;
+  layout.pbefore.pfield = fields - 1;
+  layout.pbefore.pbyte = 1;
+  layout.plive = all_bytes;
+  entry.pmask = all_bytes & ~6u;
+  std::decay_t<decltype(busy_rows)> expected{};
+  for (unsigned lane = 0; lane < bytes; ++lane) {
+    const unsigned stream = (boundary * fields - 1) + lane;
+    const unsigned field = (stream / 2) % fields;
+    const unsigned byte = base + field * stride + (stream / (fields * 2)) * 2 + stream % 2;
+    layout.prows[lane] = byte / bytes;
+    layout.poffsets[lane] = byte % bytes;
+    if (entry.pmask & (1u << lane)) expected[byte / bytes] = 1;
+  }
+  step();
+  reserve_in = {};
+  accept(pattern(42));
+  for (unsigned cycle = 0; cycle < 4; ++cycle) {
+    owner = cycle & 1;
+    settle();
+    CHECK(busy_rows == expected);
+    for (unsigned row = 0; row < expected.size(); ++row)
+      CHECK(bool(foreign_rows[row]) == (owner && expected[row]));
+    step();
+  }
+}
+
 int main() {
   return run_test([] {
     reset = 1;
@@ -212,5 +260,8 @@ int main() {
       handoff(repeat % 2, 8 + repeat);
     for (unsigned count = 1; count < bytes; ++count)
       split_merge(count, 24 + count * 2);
+    for (unsigned fields = 2; fields <= 8; ++fields)
+      for (unsigned shift = 0; (fields << shift) <= 8; ++shift)
+        segmented_claims(fields, shift);
   });
 }
