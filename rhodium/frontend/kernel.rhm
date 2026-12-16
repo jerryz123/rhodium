@@ -1735,6 +1735,33 @@ fun collect_conditional_branch(body :: Function.of_arity(0),
 
   branch
 
+/* Align the nth write from each mutually exclusive branch to one physical
+   port. Missing writes disable that branch. Keep otherwise last when choosing
+   the first present write for provenance and unused payload defaults. */
+fun conditional_write_ports(branches :: List.of(ConditionalBranch),
+                            otherwise_branch :: maybe(ConditionalBranch),
+                            writes_for :: Function.of_arity(1)):
+  def rows = branches.map(writes_for)
+  def defaults = if otherwise_branch | writes_for(otherwise_branch) | []
+  def mutable count = defaults.length()
+  for (row in rows):
+    count := math.max(count, row.length())
+
+  for List (index in 0..count):
+    /* Preserve branch positions so conditions and switch keys stay aligned. */
+    fun at_port(row :: List):
+      if index < row.length() | row[index] | #false
+
+    def writes = rows.map(at_port)
+    def fallback = at_port(defaults)
+    def representative = writes.find(fun (write): write) || fallback
+    ConditionalWritePort(writes, fallback, representative)
+
+/* A column of source-ordered writes, with one representative even for an otherwise-only port. */
+class ConditionalWritePort(branches :: List.of(maybe(ConditionalMemoryWrite || ConditionalVectorWrite)),
+                           fallback :: maybe(ConditionalMemoryWrite || ConditionalVectorWrite),
+                           representative :: ConditionalMemoryWrite || ConditionalVectorWrite)
+
 /*
  * Resolves collected mutually exclusive branches through a caller-supplied
  * selection strategy, preserving the one-final-driver and shared-port rules.
@@ -1769,14 +1796,10 @@ fun resolve_conditional_branches(
       | for (assertion in otherwise_result.assertions):
           emit_conditional_assertion(assertion, otherwise_guard)
 
+  def all_results = branch_results ++ (if otherwise_result | [otherwise_result] | [])
   def mutable places = []
-  for (branch_result in branch_results):
+  for (branch_result in all_results):
     for (assignment in branch_result.assignments):
-      unless places.find(fun (place): place === assignment.place)
-      | places := places ++ [assignment.place]
-
-  when otherwise_result
-  | for (assignment in otherwise_result.assignments):
       unless places.find(fun (place): place === assignment.place)
       | places := places ++ [assignment.place]
 
@@ -1818,60 +1841,23 @@ fun resolve_conditional_branches(
     emit_conditional_assignment(place, selected, location)
 
   def mutable memories = []
-  /* Adds each memory touched by a branch once to the conditional resource inventory. */
-  fun include_branch_memories(
-        branch_result :: maybe(ConditionalBranch)):
-    when branch_result
-    | for (write in branch_result.memory_writes):
-        unless memories.find(
-          fun (resource): resource === write.resource
-        )
-        | memories := memories ++ [write.resource]
-
-  for (branch_result in branch_results):
-    include_branch_memories(branch_result)
-
-  include_branch_memories(otherwise_result)
-
-  /* Returns a branch's source-ordered write port for a resource, or false when absent. */
-  fun memory_write_at(branch_result :: maybe(ConditionalBranch),
-                      resource :: Memory,
-                      port_index :: Nat):
-    if !branch_result
-    | #false
-    | block:
-        def writes = branch_result.memory_writes_for(resource)
-        if port_index < writes.length() | writes[port_index] | #false
+  for (branch_result in all_results):
+    for (write in branch_result.memory_writes):
+      unless memories.find(fun (item): item === write.resource)
+      | memories := memories ++ [write.resource]
 
   for (resource in memories):
-    def all_results = branch_results ++ (if otherwise_result | [otherwise_result] | [])
-    def mutable port_count = 0
-    for (branch_result in all_results):
-      def count = branch_result.memory_writes_for(resource).length()
-      when count > port_count
-      | port_count := count
-
-    for (port_index in 0..port_count):
-      def mutable representative = #false
-      for (branch_result in all_results):
-        def candidate = memory_write_at(branch_result, resource, port_index)
-        when candidate && !representative
-        | representative := candidate
-
-      unless (for all (branch_result in all_results):
-                def candidate = memory_write_at(branch_result,
-                                                resource,
-                                                port_index)
-                !candidate || candidate.clock === representative.clock)
-      | frontend_fail(String.append("conditional writes to memory ",
-                                    resource.name,
-                                    " must use the same clock"),
-                      location)
+    def ports = conditional_write_ports(branch_results, otherwise_result,
+                                        fun (branch): branch.memory_writes_for(resource))
+    for (port in ports):
+      def representative = port.representative
+      def fallback_write = port.fallback
+      def branch_writes = port.branches
+      for (candidate in branch_writes ++ [fallback_write]):
+        when candidate && !(candidate.clock === representative.clock)
+        | frontend_fail("conditional writes to memory " ++ resource.name ++ " must use the same clock", location)
 
       def disabled = literal(Bits(1), 0, #false, location)
-      def fallback_write = memory_write_at(otherwise_result,
-                                           resource,
-                                           port_index)
       def fallback_address:
         fallback_write?.address || representative.address
 
@@ -1880,10 +1866,6 @@ fun resolve_conditional_branches(
 
       def fallback_enable:
         (fallback_write ?> fun (write): cast(write.enable, Bits(1), #false, location)) || disabled
-
-      def branch_writes:
-        for List (branch_result in branch_results):
-          memory_write_at(branch_result, resource, port_index)
 
       def selected_address = select_values(
         branch_writes.map(
@@ -1922,50 +1904,19 @@ fun resolve_conditional_branches(
       )
 
   def mutable vector_registers = []
-  /* Adds each dynamically written vector register once to the conditional resource inventory. */
-  fun include_branch_vector_registers(
-        branch_result :: maybe(ConditionalBranch)):
-    when branch_result
-    | for (write in branch_result.vector_writes):
-        unless vector_registers.find(
-          fun (register): register === write.register
-        )
-        | vector_registers := vector_registers ++ [write.register]
-
-  for (branch_result in branch_results):
-    include_branch_vector_registers(branch_result)
-
-  include_branch_vector_registers(otherwise_result)
-
-  /* Returns a branch's source-ordered vector-register write, or false when absent. */
-  fun vector_write_at(branch_result :: maybe(ConditionalBranch),
-                      register :: Register,
-                      port_index :: Nat):
-    if !branch_result
-    | #false
-    | block:
-        def writes = branch_result.vector_writes_for(register)
-        if port_index < writes.length() | writes[port_index] | #false
+  for (branch_result in all_results):
+    for (write in branch_result.vector_writes):
+      unless vector_registers.find(fun (item): item === write.register)
+      | vector_registers := vector_registers ++ [write.register]
 
   for (register in vector_registers):
-    def all_results = branch_results ++ (if otherwise_result | [otherwise_result] | [])
-    def mutable port_count = 0
-    for (branch_result in all_results):
-      def count = branch_result.vector_writes_for(register).length()
-      when count > port_count
-      | port_count := count
-
-    for (port_index in 0..port_count):
-      def mutable representative = #false
-      for (branch_result in all_results):
-        def candidate = vector_write_at(branch_result, register, port_index)
-        when candidate && !representative
-        | representative := candidate
-
+    def ports = conditional_write_ports(branch_results, otherwise_result,
+                                        fun (branch): branch.vector_writes_for(register))
+    for (port in ports):
+      def representative = port.representative
+      def fallback_write = port.fallback
+      def branch_writes = port.branches
       def disabled = literal(Bits(1), 0, #false, location)
-      def fallback_write = vector_write_at(otherwise_result,
-                                           register,
-                                           port_index)
       def fallback_index:
         fallback_write?.index || representative.index
 
@@ -1974,10 +1925,6 @@ fun resolve_conditional_branches(
 
       def fallback_enable:
         fallback_write?.enable || disabled
-
-      def branch_writes:
-        for List (branch_result in branch_results):
-          vector_write_at(branch_result, register, port_index)
 
       /* Avoids a mux when every present branch value is the identical fallback object. */
       fun select_write_value(branch_values :: List.of(maybe(Value)),
