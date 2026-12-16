@@ -16,7 +16,7 @@ void cleaner_contention() {
   Line dirty{}, other{};
   dirty[0].words[0] = 0xa1;
   other[0].words[0] = 0xb2;
-  for (auto [delay, last] : {std::pair{1u, false}, {2u, false}, {3u, false}, {2u, true}}) {
+  for (auto [delay, last] : {std::pair{1u, false}, {2u, false}, {3u, false}, {2u, true}, {3u, true}}) {
     reset = 1; tick_model(); reset = 0;
     quiesce_prefetch = 1;
     // Start the race with rotation pointing at either slot zero or the
@@ -40,16 +40,18 @@ void cleaner_contention() {
     CHECK(demand == (last ? 4 : 0));
     CHECK(training_addresses() == expected);
     if (last) {
-      // The same-edge cleaner must lose even though its slot was free.
-      // Once demand completes, the next acquisition wraps to slot zero.
-      for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, other[i]);
-      response(other[0]);
-      until([] { return core_out.pdrained; });
+      // The cleaner either loses arbitration or returns one cycle after
+      // demand took its slot. Keep that slot busy while slot zero accepts.
       request(base + 128, load);
       const auto next = accept_request(base + 128, 2);
       CHECK(next == 0);
+      expected.push_back(base + 128);
+      CHECK(training_addresses() == expected);
+      for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, other[i]);
+      response(other[0]);
       for (unsigned i = 0; i < 4; ++i) refill_packet(next, i, 1, other[i]);
       response(other[0]);
+      until([] { return core_out.pdrained; });
       continue;
     }
     if (delay == 2) {

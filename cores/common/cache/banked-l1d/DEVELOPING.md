@@ -229,6 +229,9 @@ cache supplies live set hazards and arbitrates the shared tag port: a
 predictor probe wins over a cleaner probe.
 A clean uses the last MSHR only when a second slot is available; foreground
 allocations win. Once started, it reserves its set against demand mutation.
+The MSHR bank advertises readiness whenever any slot is free, independently
+of arbitration. The cleaner must recheck its fixed slot on the probe return
+edge before offering a command; the bank asserts this precondition.
 The cleaner is the allocation arbiter's last input, with or without a
 prefetcher. Pass the combined offer of the higher-priority clients to the
 MSHR bank alongside the command. Those clients use the circular one-hot
@@ -253,7 +256,8 @@ It also holds one clean in flight while five more sets nominate victims: all
 five accesses retire, but only the first four sets can later trigger a clean.
 The three-slot `cache-mlop-acquisition` fixture times the cleaner's return
 before, on and after a demand allocation and checks the CHI IDs and residency.
-It also races a demand for the last slot and checks the next allocation wraps.
+It also checks that a demand taking the last slot on or just before the
+cleaner return leaves slot zero available to the next demand before refill.
 
 ## Miss ownership and ordered replay
 

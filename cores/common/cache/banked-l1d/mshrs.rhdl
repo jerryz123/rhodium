@@ -230,17 +230,19 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   interface data(Decoupled(CHIDatFlit(p)), ~role: consumer)
 
 
-  /* Admission uses slot capacity and arbitration ownership only. A free
-     slot can accept either a direct refill or a victim on this edge. */
+  /* Advertise capacity independently of arbitration. The cleaner checks
+     its fixed slot again when the probe returns, before offering a clean. */
 
   wire free: Vec(count, Bool)
   occupied <== (!free.as_bits()).as_vec(Bool)
+  allocate.ready <== free.any()
+
   reg next_slot(~init: Bits(index_width(count))(0))
   def chosen :: CircularPriorityChoice(count, index_width(count)) = circular_priority_onehot(free, next_slot)
   def last_slot = Bits(index_width(count))(count - 1)
   def cleaner_selected = allocate.valid & !rotating_request
-  allocate.ready <== mux(cleaner_selected, free[count - 1], chosen.valid)
   assert(!rotating_request ||| allocate.valid, "rotating_request_has_allocation")
+  assert(!cleaner_selected ||| free[count - 1], "l1d_cleaner_requires_free_last_slot")
   when (allocate.valid):
     assert(cleaner_selected === (allocate.bits.opcode === CHIReqOpcode.WriteCleanFull), "l1d_cleaner_owns_write_clean")
 
