@@ -38,9 +38,7 @@ jobs:
         run: git submodule update --init sw/riscv-arch-test
       - name: Install Spike runtime dependencies
         if: fromJSON(inputs.config).core == 'spike'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential device-tree-compiler zlib1g-dev
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential device-tree-compiler zlib1g-dev
       - name: Restore pinned Spike runtime libraries
         if: fromJSON(inputs.config).core == 'spike'
         uses: ./.github/actions/setup-fesvr

@@ -29,8 +29,7 @@ jobs:
         uses: ./.github/actions/setup-moon
       - name: Install Linux build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential bc bison flex cpio rsync unzip \
+          bash tools/ci/install-ubuntu-packages.sh build-essential bc bison flex cpio rsync unzip \
             file wget curl git patch perl python3 gawk xz-utils bzip2 libssl-dev libncurses-dev \
             device-tree-compiler
       - name: Prepare pinned sources

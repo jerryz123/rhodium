@@ -111,6 +111,10 @@ outside the HDL-free rsim suite.
 
 ## CI ownership
 
+Use [the Ubuntu package installer](../ci/install-ubuntu-packages.sh) when a
+hosted job needs to refresh APT indexes. It scopes both refresh and install to
+Ubuntu's repositories so unrelated runner feeds cannot block a Rhodium job.
+
 Moon is the sole product graph. [Shared file groups](../../.moon/tasks/inputs.yml),
 [executable products](../../.moon/tasks/products.yml)
 and [static checks](../../.moon/tasks/checks.yml) are native moon declarations.

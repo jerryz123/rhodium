@@ -60,6 +60,7 @@ def select(paths, enrolled):
     if not paths:
         return set()
     global_files = {'.gitmodules', '.github/workflows/ci.yml', 'sims/model_inputs.py',
+                    'tools/ci/install-ubuntu-packages.sh',
                     *('tools/ci/' + name + '.py' for name in
                       ('actions', 'catalog', 'inputs', 'moon', 'policy', 'gate', 'receipts'))}
     if any(p in global_files or p.startswith(('.moon/', '.github/actions/setup-moon/')) for p in paths):

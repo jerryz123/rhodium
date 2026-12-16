@@ -59,9 +59,7 @@ jobs:
           rhombus-checksum: ${{ inputs.rhombus-checksum }}
           artifact-name: rhodium-bytecode-${{ github.sha }}
       - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential cmake device-tree-compiler zlib1g-dev
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential cmake device-tree-compiler zlib1g-dev
       - name: Install Verilator
         uses: ./.github/actions/setup-verilator
       - name: Install CIRCT

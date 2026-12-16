@@ -29,14 +29,10 @@ jobs:
         uses: ./.github/actions/setup-moon
       - name: Install Spike runtime dependencies
         if: contains(fromJSON(inputs.config).soc, '-spike-')
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential device-tree-compiler zlib1g-dev
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential device-tree-compiler zlib1g-dev
       - name: Install Sail cosim runtime dependency
         if: fromJSON(inputs.config).cosim
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes libgmp10
+        run: bash tools/ci/install-ubuntu-packages.sh libgmp10
       - name: Restore pinned Spike runtime libraries
         if: contains(fromJSON(inputs.config).soc, '-spike-')
         uses: ./.github/actions/setup-fesvr

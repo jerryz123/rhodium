@@ -1065,6 +1065,9 @@ RV5Stage multihart baselines use 206 functionally passing measurements from
 [CI run 47064402612](https://github.com/jerryz123/rhodium/actions/runs/47064402612).
 The Simple RV3Wide SKL baseline was refreshed from all 28 functionally passing
 workloads in [CI run 47290971763](https://github.com/jerryz123/rhodium/actions/runs/47290971763).
+After fixing L1D refill publication, all 28 Simple RV3Wide SKL workloads passed
+functionally in [CI run 49725550241](https://github.com/jerryz123/rhodium/actions/runs/49725550241),
+which supplies the updated baseline.
 Files map workload names directly to counter-name/value maps, matching the
 runtime measurement without additional wrappers. Sort workload and counter names
 deterministically. Missing expectations are collected and reported without a

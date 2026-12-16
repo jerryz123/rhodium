@@ -151,9 +151,7 @@ jobs:
         with:
           task: rhodium:hash--sail
       - name: Install Sail model build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential cmake libgmp-dev z3 zlib1g-dev
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential cmake libgmp-dev z3 zlib1g-dev
       - name: Restore patched Sail model and compiler
         id: sail-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -213,9 +211,7 @@ jobs:
           rhombus-checksum: ${{ env.RHOMBUS_CHECKSUM }}
           artifact-name: rhodium-bytecode-${{ github.sha }}
       - name: Install mapped build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential cmake clang lld llvm device-tree-compiler zlib1g-dev
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential cmake clang lld llvm device-tree-compiler zlib1g-dev
       - uses: ./.github/actions/setup-verilator
       - uses: ./.github/actions/setup-circt
       - uses: ./.github/actions/setup-fesvr
@@ -312,8 +308,7 @@ jobs:
           artifact-name: rhodium-bytecode-${{ github.sha }}
       - name: Install native build dependencies
         if: contains(fromJSON(steps.work.outputs.work).setup, 'native-toolchain')
-        run: |-
-          sudo apt-get update && sudo apt-get install --yes build-essential cmake device-tree-compiler zlib1g-dev
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential cmake device-tree-compiler zlib1g-dev
       - name: Install Spike and FESVR
         if: contains(fromJSON(steps.work.outputs.work).setup, 'fesvr')
         uses: ./.github/actions/setup-fesvr
@@ -370,8 +365,7 @@ jobs:
         env:
           SETUP: ${{ join(fromJSON(steps.work.outputs.work).setup, ' ') }}
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential
+          bash tools/ci/install-ubuntu-packages.sh build-essential
           read -r -a setup <<< "$SETUP"
           if (( ${#setup[@]} )); then moon run "${setup[@]/#/rhodium:}"; fi
       - name: Run selected software adapters

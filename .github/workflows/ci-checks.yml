@@ -71,9 +71,7 @@ jobs:
           artifact-name: rhodium-bytecode-${{ github.sha }}
       - name: Install device-tree compiler
         if: ${{ steps.work.outputs.dtc == 'true' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes device-tree-compiler
+        run: bash tools/ci/install-ubuntu-packages.sh device-tree-compiler
       - name: Install Verilator
         if: ${{ steps.work.outputs.verilator == 'true' }}
         uses: ./.github/actions/setup-verilator

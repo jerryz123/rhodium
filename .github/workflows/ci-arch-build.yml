@@ -65,11 +65,7 @@ jobs:
           rhombus-checksum: ${{ inputs.rhombus-checksum }}
           artifact-name: rhodium-bytecode-${{ github.sha }}
       - name: Install ACT native dependencies
-        run: |
-          # These packages come from Ubuntu; unrelated runner feeds can fail apt-get update.
-          ubuntu_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-          sudo apt-get "${ubuntu_sources[@]}" update
-          sudo apt-get "${ubuntu_sources[@]}" install --yes build-essential ruby-dev bundler libgmp-dev libyaml-dev zlib1g-dev
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential ruby-dev bundler libgmp-dev libyaml-dev zlib1g-dev
       - name: Identify ACT installation inputs
         id: act-tools
         uses: ./.github/actions/product-input

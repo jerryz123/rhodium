@@ -25,9 +25,7 @@ jobs:
       - name: Set up moon workspace
         uses: ./.github/actions/setup-moon
       - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential clang libgmp-dev lld llvm opam
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential clang libgmp-dev lld llvm opam
       - name: Install RISC-V software toolchain
         uses: ./.github/actions/setup-riscv-toolchain
       - name: Build pinned litmus7 and herd7

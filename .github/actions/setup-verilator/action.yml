@@ -19,9 +19,7 @@ runs:
     - name: Install build dependencies
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
-      run: |
-        sudo apt-get update
-        sudo apt-get install --yes autoconf bison flex libfl-dev build-essential python3 zlib1g-dev liblz4-dev
+      run: bash tools/ci/install-ubuntu-packages.sh autoconf bison flex libfl-dev build-essential python3 zlib1g-dev liblz4-dev
     - name: Install and verify Verilator
       shell: bash
       run: |

@@ -61,9 +61,7 @@ jobs:
         if: ${{ (success()) && steps.work.outputs.active == 'true' }}
       - name: Install simulator runtime dependencies
         # Execution evidence is restored only after dependencies and inputs are verified.
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential cmake device-tree-compiler zlib1g-dev
+        run: bash tools/ci/install-ubuntu-packages.sh build-essential cmake device-tree-compiler zlib1g-dev
         if: ${{ (success()) && steps.work.outputs.active == 'true' }}
       - name: Restore exact Spike runtime libraries
         if: ${{ (contains(fromJSON(steps.work.outputs.config).soc, '-spike-')) && steps.work.outputs.active == 'true' }}
