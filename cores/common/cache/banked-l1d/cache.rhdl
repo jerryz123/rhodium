@@ -51,6 +51,12 @@ bundle L1DLineProbe(line_width :: PosInt):
   line: Bits(line_width)
   store: Bool
 
+/* An admission hit owns its bytes. Otherwise the ordered slow-response stream
+   supplies this position; no cache way is held while the consumer stalls. */
+bundle L1DReturnEntry(Response :: DataType):
+  captured: Bool
+  response: Response
+
 /* Captures hit, coherence, and victim metadata for the ordered resolution slot. */
 bundle L1DResolved(way_width :: PosInt):
   prefetch: Bool
@@ -226,6 +232,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Registered-only input capacity keeps response backpressure out of request
   // admission and the core's translation-flush ready path.
   inst service_responses(Queue(PhysicalMemoryBeatResp(xlen, Context, beat_bytes), 2))
+  def Response = PhysicalMemoryBeatResp(xlen, Context, beat_bytes)
+  def ReturnEntry = L1DReturnEntry(Response)
+  inst returns(Queue(ReturnEntry, DemandEntries))
   // An ordinary store has no return data. Its ACK must be able to pass a
   // stalled load without taking a data slot (including at refill completion).
   inst store_acks(Queue(Context, 2))
@@ -322,7 +331,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def spec_index_set = pipeline_lookup.bits.address[offset_width..(offset_width + set_width)]
   reg first_read(~init: Bool(#false))
   wire independent_demand: Bool
-  def spec_offer = pipeline_lookup.valid & (hit_path_available ||| (hit_under_miss & spec_load_offer) ||| independent_demand)
+  reg retry_admission(~init: Bool(#false))
+  def spec_offer = !retry_admission & pipeline_lookup.valid & (hit_path_available ||| (hit_under_miss & spec_load_offer) ||| independent_demand)
   def spec_read_grant = spec_offer & scheduler.demand.ready
   reg spec_read_independent(~init: Bool(#false))
   spec_read_independent <== spec_read_grant & independent_demand
@@ -452,13 +462,26 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     access_fault: Bool(#false)
     data: Bits(beat_width)(0)
     context: ctx
-  Array(ack_response, service_responses.egress) |> arbiter() |> core.response
-  def replies_empty = !store_acks.egress.valid & !service_responses.egress.valid
+  def Array(slow_ticket, saved_hit) = returns.egress |> demux_flow(2, entry => entry.captured.as_bits())
+  def slow_result = Array(slow_ticket, service_responses.egress) |> zip_flow(_ticket, response => response)
+  def hit_result = saved_hit |> map_flow(entry => entry.response)
+  def data_result = Array(hit_result, slow_result) |> arbiter()
+  Array(ack_response, data_result) |> arbiter() |> core.response
+  def replies_empty = !store_acks.egress.valid & !data_result.valid
+  // Reserve before issuing the synchronous read. Return storage cannot be
+  // taken by another producer between admission and its tag/data result.
+  def ReturnCount = Bits(index_width(DemandEntries + 1))
+  reg outstanding(~init: ReturnCount(0))
+  def return_room = outstanding < ReturnCount(DemandEntries)
   core.request_fault <== Bool(#false)
   def demand_fits = service_address_fits(core.request.bits.address)
   core.request_access_fault <== core.request.valid & !demand_fits
 
-  def authorized = core.request |> gate_flow(!core.request.valid ||| demand_fits)
+  def plain_store_offer = core.request.bits.access === CacheOperation.Store
+  def authorized = core.request |> gate_flow(!core.request.valid ||| (demand_fits & (plain_store_offer ||| return_room)))
+  def reserve_return = authorized.fire() & !plain_store_offer
+  when (reserve_return =/= data_result.fire()):
+    outstanding <== mux(reserve_return, outstanding + ReturnCount(1), outstanding - ReturnCount(1))
 
   def maintenance_active = !maintenance.command.ready
   // Multi-MSHR service has independent issue and retirement positions. Entries
@@ -518,37 +541,56 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   wire front_done: Bool
   def front_load = demand.bits.access === CacheOperation.Load
   def front_store = demand.bits.access === CacheOperation.Store
-  def load_first = service_requests.only_stores
-  def store_first = !service_requests.egress.valid
-  def front_candidate = (demand.bits.locality === RiscvMemoryLocality.Default) & ((front_load & load_first) ||| (front_store & store_first))
-  // A registered first lookup may need to spill. Its reserved path depends on
-  // the resident operation, never on which new request wins arbitration.
-  def first_room = !front_valid ||| mux(front_req.access === CacheOperation.Store, service_requests.write_room, service_requests.read_room)
+  // A store may arrive while the older lookup is still waiting for its
+  // banks. Bypass the slot on a hit; a retry or spill keeps the store here.
+  inst store_admission(Queue(Request, 1, ~flow: #true))
+  def pending_store_admission = store_admission.count.any()
+  reg store_older(~init: Bool(#false))
+  def ingress_busy = front_valid ||| pending_store_admission
+  def store_first = !service_requests.egress.valid & !pending_store_admission & !retry_admission
+  def front_candidate = (demand.bits.locality === RiscvMemoryLocality.Default) & (front_load ||| (front_store & store_first))
+  // With a younger store waiting, either the returning lookup hits or it
+  // can spill. Both free the lookup slot without a hit-to-ready path.
+  def spill_room = mux(front_req.access === CacheOperation.Store, service_requests.write_room, service_requests.read_room)
+  def handoff_room = service_requests.write_room & (!front_valid ||| !store_older)
+  def first_room = !retry_admission & mux(pending_store_admission, handoff_room, !front_valid ||| spill_room)
+  def store_room = !pending_store_admission & service_requests.write_room
   output (cached_load_blocked, cached_store_blocked): Bool
-  cached_load_blocked <== !mux(load_first, first_room, !front_valid & service_requests.read_room)
-  cached_store_blocked <== !mux(store_first, first_room, !front_valid & service_requests.write_room)
+  cached_load_blocked <== !return_room ||| !first_room
+  cached_store_blocked <== !mux(store_first, first_room, store_room)
   def Array(to_window, staged) = demand |> demux_flow(2, _req => front_candidate)
-  def straight = to_window |> gate_flow(!front_valid)
-  def fallback = interface_link(Decoupled(Request))
+  def Array(serial, writes) = to_window |> demux_flow(2, req => (req.access === CacheOperation.Store) & (req.locality === RiscvMemoryLocality.Default))
+  writes |> gate_flow(service_requests.write_room) |> store_admission.ingress
+  // Serial requests have exclusive use of the window ingress. Book their
+  // registered capacity without feeding the arbiter back into core ready.
+  def serial_write = serial.bits.access.into(CacheOperation).is_one_of(CacheOperation.Store, CacheOperation.StoreConditional, CacheOperation.Atomic)
+  def serial_room = mux(serial_write, service_requests.write_room, service_requests.read_room)
+  def straight = serial |> gate_flow(!ingress_busy & serial_room) |> to_valid() |> offer_decoupled()
+  // The virtual-address sideband is derived from acceptance. Keep ready
+  // independent of bank grants; a denied read stays in this admission slot.
   def capture = staged |> gate_flow(first_room) |> to_valid()
   def front = inject_interface(Valid(Request), ~valid: front_valid, ~bits: front_req)
   def Array(spill_parent, store_parent, load_parent) = front |> fork_valid(3)
-  def spill = spill_parent |> filter_valid(_req => !front_done)
-  // An older spill has exclusive access. A request that cannot probe waits
-  // for the actual queue credits, including its write operand when needed.
-  fallback.left.bits <== mux(front_valid, front_req, straight.bits)
-  fallback.left.valid <== spill.valid ||| straight.valid
-  straight.ready <== fallback.left.ready
+  def spill = spill_parent |> filter_valid(_req => !retry_admission & !front_done & !store_older) |> offer_decoupled()
+  def queued_store = store_admission.egress |> gate_flow(store_older ||| !front_valid ||| front_done)
+  Array(spill, queued_store, straight) |> arbiter() |> service_requests.ingress
+  assert(!straight.valid ||| straight.ready, "l1d_serial_owns_window_ingress")
+  // If the outgoing load consumed the enqueue port, the waiting store
+  // now precedes its replacement and owns the next window enqueue.
+  when (capture.valid & pending_store_admission & spill.fire()):
+    store_older <== Bool(#true)
+  elsewhen (queued_store.fire()):
+    store_older <== Bool(#false)
+
+  def release_front = front_done ||| spill.fire()
+  assert(!capture.valid ||| !front_valid ||| release_front, "l1d_lookup_handoff_releases_owner")
   when (capture.valid):
     front_valid <== Bool(#true)
     front_req <== capture.bits
-  elsewhen (front_done ||| fallback.left.fire()):
+  elsewhen release_front:
     front_valid <== Bool(#false)
-  describe_interface_retained_storage(capture.valid, front_valid & (front_done ||| fallback.left.fire()), front_valid, ~name: "first-lookup")
+  describe_interface_retained_storage(capture.valid, release_front, front_valid, ~name: "first-lookup")
   describe_interface_contract(capture, front, "first-lookup", ~trace_model: interface_trace_retained(~name: "first-lookup"))
-  describe_interface_selection([front_valid, !front_valid], ~name: "fallback-source")
-  describe_interface_contract(Array(spill, straight), fallback.left, "fallback-source", ~trace_model: interface_trace_selection(~name: "fallback-source"))
-  fallback.right |> service_requests.ingress
   def Array(head, management_endpoint) = service_requests.egress |> demux_flow(2, request => request.access.into(CacheOperation).is_cache_management().as_bits())
   head.ready <== retire_head
   def next_request = service_requests.issue_request
@@ -599,7 +641,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      service actions may stall independently of core cycles. */
 
   def window_nonempty = service_requests.count.any()
-  def hint_idle = !miss_busy & !virtual_lookup.valid & !window_nonempty & !reservation_count.any() & !pipeline_lookup.valid & !pipeline.request.valid & !store_candidate.egress.valid & stores.empty
+  def hint_idle = !miss_busy & !virtual_lookup.valid & !ingress_busy & !window_nonempty & !reservation_count.any() & !pipeline_lookup.valid & !pipeline.request.valid & !store_candidate.egress.valid & stores.empty
   def hint_eligible = prefetch_valid & hint_idle
 
 
@@ -1049,7 +1091,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   def engines_idle = arrays_available & !miss_active & backing_engines_ready
   def parked_same_line_waiter = service_requests.egress.valid & miss_active & waiter.access.is_load_or_store() & (waiter_address.align_down(CacheLineBytes) === retained_line_address)
-  def service_order_clear = !front_valid & (!service_requests.egress.valid ||| parked_same_line_waiter) & !read_tag.egress.valid & !resolution_slot.egress.valid & !virtual_lookup.valid
+  def service_order_clear = !ingress_busy & (!service_requests.egress.valid ||| parked_same_line_waiter) & !read_tag.egress.valid & !resolution_slot.egress.valid & !virtual_lookup.valid
   hit_path_available <== engines_idle & service_order_clear
   hit_under_miss <== miss_active & miss_allows_hits & arrays_available & service_order_clear & !snoop_pending & !misses.install_pending
   def drain_urgent = stores.urgent ||| service_requests.egress.valid ||| management_waiting ||| (snoop_pending & stores.queued_line_hazard) ||| (pipeline.request.valid & !spec_store & stores.queued_word_hazard)
@@ -1446,7 +1488,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   /* Check coherence both for the new probe and for the returning bytes. */
   fun row_safe(address :: Bits) :~ Bool:
     !load_waiting(address) & (!(resolved_valid ||| miss_active) ||| past_store(address)) & !pending_mutation_valid & !maintenance_active & !snoop_pending & !snoop_metadata_pending & !chi.snoops.valid & !snoop.update.valid & stores.empty & !store_candidate.egress.valid
-  def row_clear = mux(fresh_load, service_requests.incoming_disjoint, service_requests.returned_live) & row_safe(row_address)
+  def disjoint_retained_load = (resolved_access === CacheOperation.Load) & (retained_request.locality === RiscvMemoryLocality.Default) & (retained_line_address =/= row_address.align_down(CacheLineBytes))
+  def fresh_safe = (!(resolved_valid ||| miss_active) ||| disjoint_retained_load ||| past_store(row_address)) & !pending_mutation_valid & !maintenance_active & !snoop_pending & !snoop_metadata_pending & !chi.snoops.valid & !snoop.update.valid & stores.empty & !store_candidate.egress.valid
+  // A store still at ingress is not visible to the window's alias check.
+  def held_alias = store_older & (store_admission.egress.bits.address[offset_width..retained_width] === first_req.address[offset_width..retained_width])
+  def row_clear = mux(fresh_load, !held_alias & service_requests.incoming_disjoint & fresh_safe, service_requests.returned_live & row_safe(row_address))
   def row_matches = for List (w in 0..ways):
     valid_lines[row_set][w] & mux(row_known, service_requests.returned_known & (service_requests.returned_way === Bits(way_width)(w)),
                                   (scheduler.spec_result.bits.tags[w] === row_tag) & scheduler.spec_result.bits.states[w].into(CHICacheState).is_valid())
@@ -1459,13 +1505,15 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def row_current = row_read.valid & row_clear & !certified_conflict
   def resident_row = row_way.valid & !reserved_way(row_set, row_way.index)
   def row_hit = (row_current ||| (fresh_load & row_clear)) & resident_row & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data
-  def row_reply = row_hit & !ordered_data & service_responses.ingress.ready & (fresh_load ||| !(service_requests.returned_at_head & retire_head))
+  def row_reply = row_hit & (fresh_load ||| (!ordered_data & service_responses.ingress.ready & !(service_requests.returned_at_head & retire_head)))
+  def captured_hit = row_reply & fresh_load
   service_requests.bypass_complete <== row_reply & !fresh_load
-  front_done <== capture_first ||| (row_reply & fresh_load)
+  front_done <== capture_first ||| captured_hit
   def fresh_parent = load_parent |> filter_valid(_req => fresh_load) |> map_valid(_req => Bool(#true))
   def queued_parent = row_read |> map_valid(_id => Bool(#false))
   def row_return = Array(fresh_parent, queued_parent) |> valid_arbiter() |> filter_valid(_fresh => row_reply) |> trace_valid_event("dcache/row.hit", ~fields: _fresh):
     address: row_address
+  def Array(slow_parent, admission_parent) = row_return |> fork_valid(2)
   // Don't poll a known miss. The normal classifier and ordered replay still
   // own acquisition and will handle it if it reaches the head.
   reg row_missed(~init: Bool(#false))
@@ -1481,8 +1529,10 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   bypass_format.address <== row_address
   bypass_format.width <== mux(fresh_load, first_req.width, bypass_load.width)
   bypass_format.unsigned_load <== mux(fresh_load, first_req.unsigned, bypass_load.unsigned)
+  def row_value = mux(mux(fresh_load, is_raw_beat(first_req), bypass_load.raw_beat), bypass_row, scalar_response(bypass_format.value))
+  def slow_row = row_reply & !fresh_load
   def response_data = priority_mux(~default: Bits(beat_width)(0)):
-    row_reply: mux(mux(fresh_load, is_raw_beat(first_req), bypass_load.raw_beat), bypass_row, scalar_response(bypass_format.value))
+    slow_row: row_value
     replay_reply: mux(is_raw_beat(lookup_request), lookup_word, scalar_response(service_load_gen.value))
     maintenance_complete: Bits(beat_width)(0)
     mux(forward_waiter, is_raw_beat(waiter), retained_raw_beat) & (resolved_access === CacheOperation.Load): load_row
@@ -1492,18 +1542,34 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def response = PhysicalMemoryBeatResp(xlen, Context, beat_bytes):
     access_fault: maintenance_complete & (maintenance_done.bits.error =/= CHIRespErr.OK)
     data: response_data
-    context: mux(row_reply, mux(fresh_load, first_req.context, bypass_load.context), load_source.context)
+    context: mux(slow_row, bypass_load.context, load_source.context)
+
+  def saved_response = PhysicalMemoryBeatResp(xlen, Context, beat_bytes):
+    access_fault: Bool(#false)
+    data: row_value
+    context: first_req.context
+  def hit_ticket = admission_parent |> filter_valid(is_fresh => is_fresh) |> map_valid(_fresh):
+    L1DReturnEntry(Response):
+      captured: Bool(#true)
+      response: saved_response
+  def deferred_ticket = observe_transfer(service_requests.ingress) |> filter_valid(request => !request.access.into(CacheOperation).is_store()) |> map_valid(_request):
+    L1DReturnEntry(Response):
+      captured: Bool(#false)
+      response: dont_care(Response)
+  def ticket = Array(hit_ticket, deferred_ticket) |> valid_arbiter()
+  ticket |> to_decoupled() |> returns.ingress
+  when (ticket.valid): assert(returns.ingress.ready, "banked_load_return_reserved")
 
   // A retained store and an independently returning load own separate enqueue
   // ports and contexts. Only the external response arbiter serializes them.
-  def data_reply = inject_interface(Valid(PhysicalMemoryBeatResp(xlen, Context, beat_bytes)), ~valid: ordered_data ||| row_reply, ~bits: response)
+  def data_reply = inject_interface(Valid(Response), ~valid: ordered_data ||| slow_row, ~bits: response)
   def ack_reply = inject_interface(Valid(Context), ~valid: store_hit_write ||| refill_ack, ~bits: retained_request.context)
   data_reply |> to_decoupled() |> service_responses.ingress
   ack_reply |> to_decoupled() |> store_acks.ingress
   // Requests can enter the window before a prefetch starts tracking their
   // line. Credit the hit that actually supplies the reply, not a tag probe.
-  queued_load_hit <== service_responses.ingress.fire() & (replay_reply ||| row_reply ||| (resolved_load_hit & (resolved_access === CacheOperation.Load)))
-  queued_hit_line <== mux(row_reply, row_address, load_source.address.zext(width))[offset_width..physical_width]
+  queued_load_hit <== service_responses.ingress.fire() & (replay_reply ||| slow_row ||| (resolved_load_hit & (resolved_access === CacheOperation.Load)))
+  queued_hit_line <== mux(slow_row, row_address, load_source.address.zext(width))[offset_width..physical_width]
   def reply_count = service_responses.count
   next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!(ordered_data ||| row_read.valid ||| fresh_load) ||| !reply_count.any()))
   when (data_reply.valid):
@@ -1515,7 +1581,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // and the backing store buffer. Same-cycle acceptance is included so no
   // request can cross the reported quiescent boundary.
   def store_buffer_quiet = stores.empty & !stores.enqueue.fire()
-  def service_drained = !front_valid & !service_requests.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & replies_empty
+  def service_drained = !outstanding.any() & !ingress_busy & !service_requests.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & replies_empty
   def backing_work_drained = retained_array_work_idle & !miss_active & !miss_busy & !background_reservation & !cleaner.reserving
   core.drained <== store_buffer_quiet & !service_request_accept & service_drained & backing_work_drained
 
@@ -1568,11 +1634,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   service_requests.reserve_set.bits <== misses.allocate.bits.target.address[offset_width..tag_start]
 
   def live = core.request.bits.into(PhysicalMemoryBeatReq(xlen, Context, beat_bytes))
-  def first_turn = capture.valid & front_candidate & !pipeline_lookup.valid
-  def demand_address = mux(first_turn, live.address, pipeline_lookup.bits.address)
+  def first_turn = retry_admission ||| (capture.valid & !pipeline_lookup.valid)
+  def demand_address = mux(retry_admission, front_req.address.zext(width), mux(first_turn, live.address, pipeline_lookup.bits.address))
   def demand_set = demand_address[offset_width..(offset_width + set_width)]
-  def demand_load = mux(first_turn, live.access === CacheOperation.Load, spec_load_offer)
-  def fresh_offer = first_turn & stores.empty & !snoop_pending & (demand_load ||| !reserved_set(demand_set)) & (!miss_active ||| demand_load) & !pending_mutation_valid
+  def demand_load = retry_admission ||| mux(first_turn, live.access === CacheOperation.Load, spec_load_offer)
+  def fresh_offer = first_turn & (demand_load ||| (stores.empty & !snoop_pending & !reserved_set(demand_set) & !miss_active & !pending_mutation_valid))
   def probe_address = service_requests.bypass_load.address.zext(width)
   def probe_turn = !row_read.valid ||| row_reply
   bypass_offer <== !first_read & !fresh_offer & !pipeline_lookup.valid & row_candidate.valid & row_safe(probe_address) & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & past_store(probe_address))) & probe_turn & !(row_missed & (missed_id === row_candidate.bits)) & next_reply_free
@@ -1582,11 +1648,15 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   scheduler.bypass.bits <== read_command(probe_address, Bool(#true)).updated(~skip_tags: service_requests.candidate_known)
   row_known <== scheduler.bypass.fire() & service_requests.candidate_known
   first_read <== fresh_offer & scheduler.demand.ready
+  when (capture.valid & front_load):
+    retry_admission <== !(fresh_offer & scheduler.demand.ready)
+  elsewhen (first_turn & scheduler.demand.ready):
+    retry_admission <== Bool(#false)
   // A speculative load may pass ordinary ordered requests only in other
   // sets. Committed store bytes are checked again at physical resolution.
   service_requests.probe_set <== spec_index_set
   def incoming_clear = !core.request.valid ||| (live.access.is_load_or_store() & (live.address[offset_width..(offset_width + set_width)] =/= spec_index_set))
-  independent_demand <== !front_valid & incoming_clear & spec_load_offer & !snoop_pending & !maintenance_active & !pending_mutation_valid & (!miss_active ||| miss_allows_hits) & (!resolved_valid ||| (resolved_access.is_load_or_store() & (spec_index_set =/= retained_set))) & (!read_tag.egress.valid ||| (lookup_request.access.into(CacheOperation).is_load_or_store() & (spec_index_set =/= lookup_set))) & service_requests.independent
+  independent_demand <== !ingress_busy & incoming_clear & spec_load_offer & !snoop_pending & !maintenance_active & !pending_mutation_valid & (!miss_active ||| miss_allows_hits) & (!resolved_valid ||| (resolved_access.is_load_or_store() & (spec_index_set =/= retained_set))) & (!read_tag.egress.valid ||| (lookup_request.access.into(CacheOperation).is_load_or_store() & (spec_index_set =/= lookup_set))) & service_requests.independent
   victim_gather.read |> map_flow(row => copyback_request.bits.address[offset_width..(offset_width + set_width)] ++ row) |> scheduler.victim
   scheduler.victim_data |> victim_gather.returned
 
@@ -1607,8 +1677,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def mutation_done = inject_interface(Valid(Bool), ~valid: local_mutation_complete, ~bits: pending_zero)
   describe_interface_retained_storage(local_mutation_capture, local_mutation_complete, pending_mutation_valid, ~name: "mutation")
   describe_interface_contract(mutation_start, mutation_done, "mutation", ~trace_model: interface_trace_retained(~name: "mutation"))
-  describe_interface_selection([replay_reply, maintenance_complete, immediate_data, local_mutation_complete, forward_row, refill_data_reply, row_reply], ~name: "service-reply")
-  describe_interface_contract(Array(returning, maintenance_done, immediate, mutation_done, forwarded, refill_data_parent, row_return), data_reply,
+  describe_interface_selection([replay_reply, maintenance_complete, immediate_data, local_mutation_complete, forward_row, refill_data_reply, slow_row], ~name: "service-reply")
+  describe_interface_contract(Array(returning, maintenance_done, immediate, mutation_done, forwarded, refill_data_parent, slow_parent), data_reply,
                               "service-reply", ~trace_model: interface_trace_selection(~name: "service-reply"))
   describe_interface_selection([store_hit_write, refill_ack], ~name: "store-ack")
   describe_interface_contract(Array(store_ack_parent, refill_ack_parent), ack_reply,

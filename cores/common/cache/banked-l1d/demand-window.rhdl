@@ -79,7 +79,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   output (returned_live, returned_at_head): Bool
   input bypass_complete: Bool
   input incoming_line: Bits(address_width - offset_width)
-  output (only_stores, incoming_disjoint): Bool
+  output incoming_disjoint: Bool
   output (read_room, write_room): Bool
 
   // Only narrow IDs shift when an interior load leaves. SRAM results always
@@ -219,10 +219,12 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def ordinary_stores = for List (i in 0..DemandEntries):
     (entries[i].locality === RiscvMemoryLocality.Default) & (entries[i].access === CacheOperation.Store)
   def unfinished = (live.as_bits() & !vec(ordinary_stores).as_bits()).as_vec(Bool)
-  only_stores <== !unfinished.as_bits().any()
+  // An admission read can finish out of order only past disjoint ordinary
+  // work. Never sample younger bytes across an unresolved same-line access.
   def incoming_alias = for List (i in 0..DemandEntries):
-    live[i] & ordinary_stores[i] & (entries[i].address[offset_width..address_width] === incoming_line)
-  incoming_disjoint <== only_stores & !vec(incoming_alias).any()
+    def entry :: DemandDescriptor(address_width, Context) = entries[i]
+    live[i] & (!entry.access.is_load_or_store() ||| (entry.locality =/= RiscvMemoryLocality.Default) ||| (entry.address[offset_width..address_width] === incoming_line))
+  incoming_disjoint <== !vec(incoming_alias).any()
   // The outstanding probe was oldest at grant; no new request can insert
   // ahead of it. Look past that ID for issue, never for completion.
   returned_load <== entries[returning]

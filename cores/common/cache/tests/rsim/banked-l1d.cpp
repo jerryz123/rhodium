@@ -198,8 +198,8 @@ void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
   const auto trigger_txn = accept_request(trigger, 2);
   for (unsigned i = 0; i < 4; ++i) refill_packet(trigger_txn, i, 2, a[i]); // UniqueClean: the LR below hits.
   response(a[0]);
-  // Fill the reply FIFO and keep an unrelated head ahead of both waiters.
-  for (unsigned i = 0; i < 4; ++i) request(trigger, load, {}, 0xffff, true, i);
+  // Occupy the slow reply FIFO, not the independent admission-hit storage.
+  for (unsigned i = 0; i < 4; ++i) request(trigger, lr, {}, 0xff, false, i);
   // Hold discovery until the one-shot prefetch owns the line. This case
   // tests first use by an already-queued waiter, not demand acquisition.
   request(trigger, lr, {}, 0xff, false, 0xcf);
@@ -213,7 +213,7 @@ void check_queued_prefetch_use(const Line& a, const Line& b, bool row_bypass) {
   CHECK(std::count(probes.begin(), probes.end(), next) > 0);
   CHECK(samples(TrainSite, "line") == std::vector<std::uint64_t>{trigger/64});
   CHECK(samples(AcquireSite, "address") == std::vector<std::uint64_t>{first});
-  for (unsigned i = 0; i < 4; ++i) response(a[0], i);
+  for (unsigned i = 0; i < 4; ++i) response(Row{{a[0].words[0], a[0].words[1], 0, 0}}, i);
   response(Row{{a[0].words[0], a[0].words[1], 0, 0}}, 0xcf);
   // No new demand. Both queued loads use the line, but train it only once,
   // even though the receiver is still holding the first reply.
@@ -342,6 +342,39 @@ void check_reserved_victim(const Line &a, const Line &b) {
   CHECK(core_out.preservation_uvalid);
   request(reserved, sc, b[0], 0xff, false); response({});
   hit(reserved, load, Row{{b[0].words[0], b[0].words[1], a[0].words[2], a[0].words[3]}});
+}
+
+void check_captured_rows_survive_eviction(const Line &a, const Line &b) {
+  constexpr unsigned source = 0x10c0, reserved = 0x12c0, older = 0x1c00, replacement = 0x11c0;
+  quiesce_prefetch = 1;
+  request(source, load); refill(source, 2, a); response(a[0]);
+  request(reserved, lr, {}, 0xff, false); refill(reserved, 7, b);
+  response(Row{{b[0].words[0], b[0].words[1], 0, 0}});
+  request(older, load, {}, 0xffff, true, 1);
+  const auto miss = accept_request(older, 2);
+  for (unsigned i = 0; i < 4; ++i) {
+    request(source+16*i, load, {}, 0xffff, true, 2+i);
+    eval(); CHECK(!core_out.presponse.pvalid);
+  }
+  tick_model();
+  for (unsigned i = 0; i < 4; ++i)
+    CHECK(cycles(RowHitSite, "address", source+16*i).size() == 1);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(miss, i, 1, b[i]);
+  const auto set = (replacement / 64) % 4;
+  const auto previous_installs = cycles(InstallSite, "index", set).size();
+  quiesce_prefetch = 0;
+  refill(replacement, 2, b); // The LR sibling cannot be replaced.
+  until([&] {
+    CHECK(!core_in.presponse.pready && !chi_out.prequests.pvalid);
+    return cycles(InstallSite, "index", set).size() == previous_installs + 1;
+  });
+  CHECK(cycles(AcquireSite, "address", replacement).size() == 1);
+  CHECK(core_out.preservation_uvalid);
+  quiesce_prefetch = 1;
+  response(b[0], 1);
+  for (unsigned i = 0; i < 4; ++i) response(a[i], 2+i);
+  // A later request, unlike the saved replies, really does miss.
+  request(source, load); refill(source, 2, a); response(a[0]);
 }
 
 void check_background_acquisition(const Line &a, const Line &b, PrefetchUse use) {
@@ -509,7 +542,9 @@ void check_demand_window(const Line &a, Line b) {
     eval(); CHECK(!core_out.prequest.pready);
     req.pvalid = virtual_lookup_in.pvalid = 0;
   };
-  constexpr unsigned remaining = replay_slots - 1 - write_slots; // Exclude the load waiter.
+  // One waiter already occupies a replay slot. The ingress register can
+  // still own one final lookup even when its same-line spill must wait.
+  constexpr unsigned remaining = replay_slots - write_slots;
   check_full(store);
   eval(); CHECK(!cached_load_blocked && cached_store_blocked);
   for (unsigned i = 0; i < remaining; ++i)
@@ -553,7 +588,8 @@ void check_invalidated_head(const Line &a, const Line &b) {
   const auto first = accept_request(base, 2);
   request(cached+16, load, {}, 0xffff, true, 2);
   request(other, load, {}, 0xffff, true, 3);
-  const auto last = accept_request(other, 2); // The middle load was classified as a hit.
+  const auto last = accept_request(other, 2);
+  CHECK(cycles(RowHitSite, "address", cached+16).size() == 1);
   auto &snp = chi_in.psnoops;
   snp.pbits = {}; snp.pbits.paddress = cached >> 3; snp.pbits.popcode = 9; // SnpCleanInvalid
   snp.pbits.psrc_uid = 1; snp.pbits.ptxn_uid = 0x53; snp.pvalid = 1;
@@ -563,32 +599,35 @@ void check_invalidated_head(const Line &a, const Line &b) {
   tick_model();
   for (unsigned i = 0; i < 4; ++i) refill_packet(first, i, 1, a[i]);
   response(a[0], 1);
+  // Invalidation cannot revoke bytes already observed by a completed read.
+  response(a[1], 2);
   for (unsigned i = 0; i < 8; ++i) { eval(); CHECK(!core_out.presponse.pvalid); tick_model(); }
   for (unsigned i = 0; i < 4; ++i) refill_packet(last, i, 1, a[i]);
-  refill(cached, 2, b); response(b[1], 2); response(a[0], 3);
+  response(a[0], 3);
+  request(cached+16, load); refill(cached, 2, b); response(b[1]);
 }
 
 enum class ReplayRace { None, Reuse, Downgrade };
 
 void check_certified_read_overlap(const Line &a, const Line &b, bool different_row) {
   constexpr unsigned src = base + 64;
+  const unsigned row = different_row ? 2 : 1;
   request(base, store, a[0], 0xffff, true, 1);
   const auto held = accept_request(base, 7);
-  request(src, load, {}, 0xffff, true, 2);
+  request(src+16, load, {}, 0xffff, true, 2);
   const auto fill = accept_request(src, 2);
-  request(src+16, load, {}, 0xffff, true, 3);
+  request(src+16*row, load, {}, 0xffff, true, 3);
   for (unsigned i = 0; i < 4; ++i) refill_packet(fill, i, 1, b[i]);
   until([] { return !samples(InstallSite, "index").empty(); });
-  // Only the first two loads were present at publication. The held store
-  // keeps the third load on the classifier as the second one's data returns.
-  const unsigned row = different_row ? 2 : 1;
+  // The last arrival needs its own tag lookup. The held store lets the
+  // classifier inspect it while the first certified read returns.
   request(src+16*row, load, {}, 0xffff, true, 4);
-  response(b[0], 2); response(b[1], 3); response(b[row], 4);
+  response(b[1], 2); response(b[row], 3); response(b[row], 4);
   const auto &g = rheg::graph();
   bool overlapped = false;
   for (const auto &[hit, reply] : g.edges) {
     if (hit.site != RowHitSite || reply.site != ReplySite ||
-        g.field(reply, "context").unsigned_value() != 3) continue;
+        g.field(reply, "context").unsigned_value() != 2) continue;
     const auto &h = g.nodes.at(hit);
     for (const auto &[lookup, l] : g.nodes) {
       if (lookup.site != LookupSite || h.cycle != l.cycle) continue;
@@ -742,8 +781,8 @@ void check_replay_load_credits(const Line &a, const Line &b, bool block) {
   request(cached, load); refill(cached, 2, b); response(b[0]);
   request(base+48, load, {}, 0xffff, true, 3);
   const auto leader = accept_request(base, 2);
-  // Park four hits behind the ordered miss; keep a second MSHR busy
-  // throughout replay, exactly as for rows 4..7 in vec-memcpy.
+  // Capture four hits behind the ordered miss; keep a second MSHR busy
+  // throughout delivery, exactly as for rows 4..7 in vec-memcpy.
   for (unsigned i = 0; i < 4; ++i)
     request(cached+16*i, load, {}, 0xffff, true, 4+i);
   request(other, load, {}, 0xffff, true, 8);
@@ -758,7 +797,7 @@ void check_replay_load_credits(const Line &a, const Line &b, bool block) {
     const auto &graph = rheg::graph();
     unsigned reads = 0;
     for (const auto &[ref, node] : graph.nodes)
-      if (ref.site == ReadSite && !graph.field(ref, "write").unsigned_value()
+      if ((ref.site == DemandReadSite || ref.site == ReadSite) && !graph.field(ref, "write").unsigned_value()
           && graph.field(ref, "index").unsigned_value() == 6) ++reads;
     return reads;
   };
@@ -786,6 +825,7 @@ void check_replay_load_credits(const Line &a, const Line &b, bool block) {
   core_in.presponse.pready = 0;
   eval(); CHECK(!core_out.presponse.pvalid && !core_out.pdrained);
   CHECK(row6_reads() == 1);
+  CHECK(cycles(RowHitSite, "address", cached+32).size() == 1);
   for (unsigned i = 0; i < 4; ++i) refill_packet(outstanding, i, 1, a[i]);
   response(a[0], 8);
   until([] { return core_out.pdrained; });
@@ -1017,28 +1057,24 @@ void check_head_load_during_compack(const Line &a, const Line &b, bool same_set)
   until([] { return chi_out.prequester_uresponses.pvalid; });
   response(b[0], 1);
 
-  // Deny the first-lookup lane so the resident row has to use the FIFO head.
-  const auto tag_count = [] {
-    const auto grants = samples(TagSite, "index");
-    return std::count(grants.begin(), grants.end(), (base / 64) % 4);
-  };
-  const auto tags_before = tag_count();
+  // Deny the admission bank for one cycle. A retry can still use the
+  // resident sibling while the other way waits for CompAck.
+  const auto tags_before = cycles(DemandTagSite, "index", (base / 64) % 4).size();
+  const auto service_before = cycles(TagSite, "index", (base / 64) % 4).size();
   pipeline_lookup_in.pbits = {};
   pipeline_lookup_in.pbits.paddress = base + 128;
   pipeline_lookup_in.pbits.paccess = load;
   pipeline_lookup_in.pvalid = 1;
   request(base+16, load, {}, 0xffff, true, 2);
   tick_model(); pipeline_lookup_in.pvalid = 0;
-  const auto before = samples(LookupSite, "address");
   for (unsigned i = 0; i < 12; ++i) {
     eval(); CHECK(chi_out.prequester_uresponses.pvalid);
     CHECK(chi_out.prequester_uresponses.pbits.popcode == 2);
     tick_model();
   }
-  const auto after = samples(LookupSite, "address");
-  CHECK(std::count(after.begin(), after.end(), base+16) ==
-        std::count(before.begin(), before.end(), base+16) + 1);
-  CHECK(tag_count() - tags_before == 1);
+  CHECK(cycles(DemandTagSite, "index", (base / 64) % 4).size() == tags_before + 1);
+  CHECK(cycles(TagSite, "index", (base / 64) % 4).size() == service_before);
+  CHECK(cycles(RowHitSite, "address", base+16).size() == 1);
   response(a[1], 2);
   chi_in.prequester_uresponses.pready = 1; tick_model();
   until([] { return core_out.pdrained; });
@@ -1212,11 +1248,11 @@ void drain_copyback(unsigned dbid, const Line &line, bool valid, unsigned first 
   }
 }
 
-void check_way_under_miss(const Line &a, const Line &b) {
+void check_way_under_miss(const Line &a, const Line &b, bool store_miss) {
   constexpr unsigned victim = base, sibling = base+256, target = base+512;
   request(victim, store, a[0]); refill(victim, 7, a); response({});
   request(sibling, load); refill(sibling, 2, b); response(b[0]);
-  request(target, store, a[0], 0xffff, true, 1);
+  request(target, store_miss ? store : load, a[0], 0xffff, true, 1);
   const auto wb = accept_request(victim, 0x1b);
 
   // The old victim tag is still valid for snoops until copyback releases
@@ -1231,17 +1267,30 @@ void check_way_under_miss(const Line &a, const Line &b) {
     CHECK(pipeline_out.presponse.pbits.poutcome == (address == victim ? 3 : 0));
     tick_model(); pipeline_in.prequest.pvalid = 0;
   }
-  // A whole-row load can pass the older disjoint store before the grant.
+  // Capture the sibling hit before the grant. It can pass an older
+  // disjoint store, but must not return ahead of an older load.
   request(sibling+32, load, {}, 0xffff, true, 2);
-  response(b[2], 2);
+  if (store_miss) {
+    response(b[2], 2);
+  } else {
+    tick_model(); eval();
+    CHECK(!core_out.presponse.pvalid);
+  }
   CHECK(cycles(RowHitSite, "address", sibling+32).size() == 1);
   request(target+48, load, {}, 0xffff, true, 3);
   grant_copyback(wb, 0x51);
-  const auto read = accept_request(target, 7);
+  const auto read = accept_request(target, store_miss ? 7 : 2);
   drain_copyback(0x51, a, true);
   CHECK(!core_out.presponse.pvalid && cycles(RowHitSite, "address", target+48).empty());
-  for (unsigned i = 0; i < 4; ++i) refill_packet(read, i, 2, a[i]);
-  response({}, 1); response(a[3], 3);
+  if (store_miss) {
+    for (unsigned i = 0; i < 4; ++i) refill_packet(read, i, 2, a[i]);
+    response({}, 1);
+  } else {
+    refill_packet(read, 0, 1, a[0]);
+    response(a[0], 1); response(b[2], 2);
+    for (unsigned i = 1; i < 4; ++i) refill_packet(read, i, 1, a[i]);
+  }
+  response(a[3], 3);
   until([] { return core_out.pdrained; });
   hit(target+16, load, a[1]);
   hit(sibling+16, load, b[1]);
@@ -1537,23 +1586,25 @@ static void check_bank_overlap(const Line& a, const Line& b) {
   reset = 1; tick_model(); reset = 0;
   request(base, load); refill(base, 2, a); response(a[0]);
   request(base+64, load); refill(base+64, 2, b); response(b[0]);
-  for (unsigned row : {0u, 1u}) {
+  request(base+128, load); refill(base+128, 2, b); response(b[0]);
+  // Row zero shares the service data bank even in a different set.
+  for (unsigned offset : {64u, 80u, 128u, 160u}) {
     until([] { return core_out.pdrained; });
     auto &probe = pipeline_lookup_in;
     probe.pbits = {};
-    probe.pbits.paddress = base+64+16*row; probe.pbits.paccess = load;
+    probe.pbits.paddress = base+offset; probe.pbits.paccess = load;
     probe.pbits.pwidth = doubleword; probe.pbits.praw_ubeat = 1;
     probe.pbits.pbyte_umask = 0xffff; probe.pvalid = 1;
-    // Occupy the fresh lookup lane as A arrives. A must now use replay
-    // alongside the next speculative lookup of B, not the fresh-head shortcut.
-    request(base, load);
-    tick_model(); // The denied fresh probe transfers its descriptor to replay.
+    // A non-default-locality load uses the service port even on a hit.
+    // Pair that read with the speculative B lookup on the next edge.
+    request(base, load, {}, 0xffff, true, 0x97, doubleword, atomic_swap, 1);
     tick_model(); probe.pvalid = 0;
     pipeline_in.prequest = probe; pipeline_in.prequest.pvalid = 1;
     eval();
     CHECK(pipeline_out.presponse.pvalid);
-    CHECK(pipeline_out.presponse.pbits.poutcome == (row ? 1 : 3));
-    if (row) CHECK(pipeline_out.presponse.pbits.pdata == b[row]);
+    const bool conflict = offset == 64 || offset == 128;
+    CHECK(pipeline_out.presponse.pbits.poutcome == (conflict ? 3 : 1));
+    if (!conflict) CHECK(pipeline_out.presponse.pbits.pdata == b[(offset % 64) / 16]);
     tick_model(); pipeline_in.prequest.pvalid = 0;
     response(a[0]);
   }
@@ -1722,22 +1773,103 @@ void check_scalar_load_order(const Line& a, const Line& b) {
   until([] { return core_out.pdrained; });
 }
 
-void check_lookup_before_full_window(const Line& a, const Line& b) {
+void check_store_admission(const Line& a, const Line& b, bool retry, bool cold) {
+  constexpr unsigned src = base + 64;
+  if (!cold) {
+    request(src, load); refill(src, 2, a); response(a[0]);
+  }
+  // A second store keeps the window occupied so the following store has
+  // to enter it, even if the older load captures its bytes immediately.
+  request(base, store, b[0], 0xffff, true, 1);
+  const auto owner = accept_request(base, 7);
+  request(base+16, store, b[1], 0xffff, true, 2);
+  for (unsigned i = 0; i < 4; ++i) tick_model();
+  pipeline_lookup_in.pbits = {};
+  pipeline_lookup_in.pbits.paddress = base+128;
+  pipeline_lookup_in.pbits.paccess = load;
+  pipeline_lookup_in.pvalid = retry;
+  request(src+32, load, {}, 0xffff, true, 3);
+  pipeline_lookup_in.pvalid = 0;
+  const auto accepted = test_cycles;
+  eval(); CHECK(!cached_store_blocked && bool(cached_load_blocked) == retry);
+  request(src+32, store, b[2], 0xffff, true, 4);
+  CHECK(test_cycles == accepted+1);
+  if (!retry && !cold) CHECK(cycles(RowHitSite, "address", src+32).size() == 1);
+  request(src+32, load, {}, 0xffff, true, 5);
+  CHECK(test_cycles == accepted+2);
+  if (cold) {
+    // A miss that spills after the store was accepted must still be first.
+    refill(src, 2, a);
+  }
+  until([] { return core_out.presponse.pvalid; });
+  for (unsigned i = 0; i < 6; ++i) {
+    eval(); CHECK(!core_out.pdrained && !chi_out.prequests.pvalid);
+    CHECK(core_out.presponse.pbits.pcontext == 3 && core_out.presponse.pbits.pdata == a[2]);
+    tick_model();
+  }
+  response(a[2], 3);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(owner, i, 2, b[i]);
+  response({}, 1); response({}, 2);
+  refill(src, 7, a);
+  response({}, 4); response(b[2], 5);
+  until([] { return core_out.pdrained; });
+  eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid);
+}
+
+void check_spill_handoff(const Line& a, const Line& b, bool alias) {
+  constexpr unsigned target = base + 64, other = base + 128;
+  request(target, load); refill(target, 2, a); response(a[0]);
+  if (!alias) {
+    request(other, load); refill(other, 2, a); response(a[0]);
+  }
+  // A denied lookup retries alongside the store. On the next edge
+  // the cold load spills, leaving the store older than the incoming load.
+  pipeline_lookup_in.pbits = {};
+  pipeline_lookup_in.pbits.paddress = other;
+  pipeline_lookup_in.pbits.paccess = load;
+  pipeline_lookup_in.pvalid = 1;
+  request(base, load, {}, 0xffff, true, 1);
+  pipeline_lookup_in.pvalid = 0;
+  const auto start = test_cycles;
+  request(target+16, store, b[1], 0xffff, true, 2);
+  const auto younger = (alias ? target : other) + 16;
+  eval(); CHECK(!cached_load_blocked);
+  request(younger, load, {}, 0xffff, true, 3);
+  CHECK(test_cycles == start+2);
+  tick_model();
+  CHECK(cycles(RowHitSite, "address", younger).size() == (alias ? 0 : 1));
+  const auto miss = accept_request(base, 2);
+  for (unsigned i = 0; i < 6; ++i) {
+    eval(); CHECK(!core_out.presponse.pvalid && !core_out.pdrained);
+    tick_model();
+  }
+  for (unsigned i = 0; i < 4; ++i) refill_packet(miss, i, 1, a[i]);
+  response(a[0], 1);
+  if (!alias) response(a[1], 3);
+  refill(target, 7, a);
+  response({}, 2);
+  if (alias) response(b[1], 3);
+  until([] { return core_out.pdrained; });
+  eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid);
+}
+
+void check_full_return_queue(const Line& a, const Line& b) {
   constexpr unsigned src = base + 64, cold = base + 128;
   request(src, load); refill(src, 2, a); response(a[0]);
   request(base, store, b[0], 0xffff, true, 0xd0);
   const auto owner = accept_request(base, 7);
   request(base + 16, store, b[1], 0xffff, true, 0xd1);
 
-  // Deny fresh probes. Fill the window with genuinely outstanding loads
-  // behind a store whose ownership DAT will remain withheld.
+  // Force admission retries with a competing speculative lookup. Fill
+  // the return queue while the older disjoint store waits for ownership.
   pipeline_lookup_in.pbits.paddress = src;
   pipeline_lookup_in.pbits.paccess = load;
   pipeline_lookup_in.pvalid = 1;
-  for (unsigned i = 0; i < replay_slots-1; ++i)
+  for (unsigned i = 0; i < replay_slots; ++i)
     request(src + 16*(i%4), load, {}, 0xffff, true, i);
-  eval(); CHECK(cached_store_blocked);
   pipeline_lookup_in.pvalid = 0;
+  tick_model(); tick_model();
+  eval(); CHECK(cached_load_blocked && !cached_store_blocked);
   // Withhold store ownership throughout. Stream eight queued hits, then
   // drop ready mid-burst and check every remaining context and payload.
   core_in.presponse.pready = 1;
@@ -1750,14 +1882,13 @@ void check_lookup_before_full_window(const Line& a, const Line& b) {
     tick_model();
   }
   core_in.presponse.pready = 0;
-  // Keep the old head pinned and the response sink blocked. New descriptors
-  // occupy slots just freed by the interior hits; older loads retain priority.
+  // With the sink blocked again, reuse return slots freed by the hits.
   pipeline_lookup_in.pvalid = 1;
   request(base + 32, store, b[2], 0xffff, true, 0xd2);
   for (unsigned i = 0; i < 7; ++i)
     request(src + 16*(i%4), load, {}, 0xffff, true, 0x80+i);
   pipeline_lookup_in.pvalid = 0;
-  for (unsigned i = 8; i < replay_slots-1; ++i) response(a[i%4], i);
+  for (unsigned i = 8; i < replay_slots; ++i) response(a[i%4], i);
   for (unsigned i = 0; i < 7; ++i) response(a[i%4], 0x80+i);
   // A same-line read must wait for all three stores, and the later cold
   // load must not pass that read even if it acquires its line independently.
@@ -1778,8 +1909,7 @@ void check_lookup_before_full_window(const Line& a, const Line& b) {
 void check_vector_row_order(const Line& a, const Line& b, StoreConflict conflict) {
   constexpr unsigned dst = base, src = base+64;
   request(src, store, a[0]); refill(src, 7, a); response({});
-  // Denied first probes advance the replay ring. Exercise loads and stores on
-  // opposite sides of its wrap, even though fresh hits no longer allocate.
+  // Advance the return ring so the following data tickets wrap.
   pipeline_lookup_in.pbits.paddress = src;
   pipeline_lookup_in.pbits.paccess = load;
   for (unsigned i = 0; i < replay_slots-3; ++i) {
@@ -1790,7 +1920,7 @@ void check_vector_row_order(const Line& a, const Line& b, StoreConflict conflict
   const auto txn = accept_request(dst, 7); // Hold the oldest store in acquisition.
   request(conflict == StoreConflict::Queued ? src : dst+16, store, b[1], 0xffff, true, 0xd1);
   // Use a *different row* on the conflicting line, followed by a disjoint hit.
-  pipeline_lookup_in.pvalid = 1; // Force these through the wrapped replay slots.
+  pipeline_lookup_in.pvalid = 1; // Compete with the authorized demand reads.
   request(conflict == StoreConflict::Retained ? dst+48 : src+16, load, {}, 0xffff, true, 0xd2);
   request(src+32, load, {}, 0xffff, true, 0xd3);
   request(src, load, {}, 0xffff, true, 0xd4);
@@ -1800,7 +1930,7 @@ void check_vector_row_order(const Line& a, const Line& b, StoreConflict conflict
       eval(); CHECK(!core_out.presponse.pvalid); tick_model();
     }
   } else {
-    // Three loads cannot all fit in the two-entry reply queue.
+    // Captured bytes must remain stable until a load or ACK transfers.
     until([] { return core_out.presponse.pvalid; });
     for (unsigned n = 0; n < 12; ++n) {
       eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0xd2 &&
@@ -1847,8 +1977,10 @@ int main() {
   // Foreground-only CHI scripts neither issue nor service background cleans.
   quiesce_prefetch = 1;
   return run_wide_l1d([](const Line& a, const Line& b) {
-    reset = 1; tick_model(); reset = 0;
-    check_way_under_miss(a, b);
+    for (bool store_miss : {false, true}) {
+      reset = 1; tick_model(); reset = 0;
+      check_way_under_miss(a, b, store_miss);
+    }
     reset = 1; tick_model(); reset = 0;
     check_nonallocating_loads(a, b);
     for (auto conflict : {StoreConflict::None, StoreConflict::Queued, StoreConflict::Retained}) {
@@ -1861,8 +1993,18 @@ int main() {
     check_scalar_load_order(a, b);
     reset = 1; tick_model(); reset = 0;
     check_concurrent_data_and_ack(a, b);
+    for (bool retry : {false, true}) {
+      for (bool cold : {false, true}) {
+        reset = 1; tick_model(); reset = 0;
+        check_store_admission(a, b, retry, cold);
+      }
+    }
+    for (bool alias : {false, true}) {
+      reset = 1; tick_model(); reset = 0;
+      check_spill_handoff(a, b, alias);
+    }
     reset = 1; tick_model(); reset = 0;
-    check_lookup_before_full_window(a, b);
+    check_full_return_queue(a, b);
     reset = 1; tick_model(); reset = 0;
     check_miss_after_early_load(a);
     reset = 1; tick_model(); reset = 0;
@@ -1883,6 +2025,9 @@ int main() {
     }
     check_reserved_victim(a, b);
     reset = 1; tick_model(); reset = 0;
+    check_captured_rows_survive_eviction(a, b);
+    reset = 1; tick_model(); reset = 0;
+    quiesce_prefetch = 0;
     for (auto race : {VictimRace::None, VictimRace::Commit, VictimRace::Drain}) {
       check_clean_victim(a, b, race);
       reset = 1; tick_model(); reset = 0;

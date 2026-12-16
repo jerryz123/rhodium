@@ -49,13 +49,15 @@ do not defer publication. Queued bypass reads share the physical demand
 port but do not defer publication: their eligibility depends on retiring
 responses, which can themselves depend on a tag install.
 
-[The controller](cache.rhdl) gives a fresh ordinary demand one attempt
-without allocating a window entry. The lookup register owns its descriptor
-until the load enqueues a reply, the owned store enters resolution, or the
-window accepts the descriptor for replay. Recheck older store aliases and
-coherence at the return edge. If the read lost arbitration or the result
-cannot transfer, retain the request, not the SRAM result. A younger request
-cannot enter the window ahead of this spill.
+[The controller](cache.rhdl) reserves an ordered return entry before
+accepting a data-producing request. Retry a denied ordinary load lookup
+at ingress. At the return edge, recheck coherence and older aliases,
+including a store still at ingress. Capture a safe hit's bytes in its
+return entry; otherwise enqueue the descriptor for replay and mark the
+entry to consume a slow reply. Only the oldest entry may deliver data.
+A waiting store can enqueue alongside a captured hit, but cannot pass
+an older spill. If a new load replaces that spill, preserve the waiting
+store's priority over the new load.
 
 For service reads, pair the one-cycle SRAM result with its
 physical window entry ID, or the address of a prefetch. Never hold a bank

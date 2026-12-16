@@ -38,6 +38,7 @@ void check_discovery_edge(const Line &a, const Line &b, bool copyback) {
   request(new_a+stride, load);
   for (unsigned i = 0; i < 8; ++i) tick_model();
   request(new_b, load);
+  tick_model(); // B's admission miss transfers into the discovery window.
   chi_in.prequest_udata.pready = copyback;
   chi_in.prequester_uresponses.pready = 1;
   tick_model(); // Last DAT or CompAck transfers on B's tag-read edge.

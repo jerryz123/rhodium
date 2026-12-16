@@ -28,12 +28,22 @@ granted victim can drain even if the older miss is still waiting for its grant.
 Their writeback engines share one victim reader and one outgoing CHI data port;
 refills can finish out of order.
 
-Eligible ordinary demands look up the cache before allocating a replay entry.
-A fresh hit can return without taking a replay entry. A miss, denied probe
-or blocked hit goes into the 24-entry ordered window; if it is full, the lookup
-register holds the accepted request until space is available. When a queued
+An ordinary load looks up tags and its data row on admission, even behind
+older disjoint loads. A bank conflict holds the accepted read at ingress.
+A safe hit captures its bytes in a 24-entry return queue; delivery waits
+for older load data, but neither a way nor an MSHR is pinned by the consumer.
+A miss or a lookup that cannot safely complete uses the ordered service
+window for acquisition, same-line merging or retry. When a queued
 load bypasses older disjoint stores, its descriptor becomes available for a
 new request on the cycle after its reply enters the response FIFO.
+
+A younger ordinary store can enter the window on the same cycle that a
+load captures a hit. If the load is retrying a bank read or needs the
+window itself, one accepted store can wait at ingress. The store cannot
+become visible before the older load has captured its data or taken its
+earlier place in the window. When the window has space, the next load
+can enter on the returning lookup's cycle. It may hit past a waiting
+store only on a different line.
 
 For arbitration before the demand port, `cached_load_blocked` and
 `cached_store_blocked` report whether an ordinary, default-locality request
@@ -56,10 +66,10 @@ replay, a younger ordinary demand in a different set can use a spare tag bank
 and MSHR to acquire its line. This moves permission, not data: a store's byte
 mask, data, and acknowledgement stay in store order. A probe that revokes its
 ownership forces a fresh lookup.
-The oldest unfinished ordinary load can return a resident hit before older
-ordinary store ACKs when their physical lines differ. It cannot pass an older
-unreturned load, a same-line store, or a nonordinary operation such as an
-atomic or cache-management request. Load data stays in load order and store
+An ordinary load can capture a resident line before older disjoint requests
+complete. It cannot sample stale bytes across an older same-line access
+or a nonordinary operation such as an atomic or cache-management request.
+Load data stays in load order and store
 ACKs stay in store order, including under backpressure. A plain store ACK
 uses a separate context-only queue. An ACK and a disjoint load hit can enter
 their respective queues in the same cycle, even if the external sink is stalled.
