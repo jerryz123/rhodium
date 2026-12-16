@@ -45,7 +45,8 @@ not import one another.
 
 ## Elaboration lifecycle
 
-`foundation.rhm` expands a circuit declaration into a stable
+`foundation.rhm` and `layers/sync.rhm` use [shared expansion](support/circuit-expansion.rhm)
+to turn a circuit declaration into a stable
 `CircuitIdentity`, normalized generator parameters, and a call to
 `kernel.build_circuit`. The elaboration boundary uses the
 following lifecycle:
@@ -155,7 +156,8 @@ so member lookup needs no global instance registry. The shared member dispatcher
 consults that attachment before its legacy concrete-module resolvers. Copying
 remaps the operation while sharing detached descriptors; it does not execute
 member-binding callbacks. Interface declarations and their physical mapping are
-owned by `layers/interface.rhm`.
+exposed by `layers/interface.rhm`. [Interface types](support/interface-types.rhm)
+own compatibility and [endpoints](support/interface-endpoints.rhm) own physical binding.
 
 [`support/hardware-literal.rhm`](support/hardware-literal.rhm) supplies validated
 generic packed literals and reexports the pure `HardwareLiteral` protocol.

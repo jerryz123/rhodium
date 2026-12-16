@@ -1,0 +1,438 @@
+#lang rhombus
+/* Defines interface specializations, directional layout, and connection compatibility. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "../../core/ir.rhm" open
+  "../kernel.rhm" as kernel
+
+export:
+  InterfaceDirection
+  InterfaceMember
+  InterfaceSupport
+  InterfaceCompatibility
+  InterfaceIdentity
+  InterfaceType
+  nested_role_to_parent
+  interface_direction
+  interface_type_equal
+  interface_type_same_specialization
+  interface_type_has_connection_policy
+  interface_type_supports
+  make_refined_interface
+
+/* Marks the recursive interface branch of an interface member's type. */
+interface InterfaceMemberType
+
+/* Describes one role-to-role channel as a well-formed record of physical data fields. */
+class InterfaceDirection(from_role :: String, to_role :: String, type :: RecordType):
+  /* Requires distinct roles and a well-formed directional RecordType. */
+  constructor (from_role :: String, to_role :: String, type :: RecordType):
+    unless from_role != to_role
+    | error(~who: #'InterfaceDirection,
+            "interface direction requires two distinct role names")
+
+    unless type_well_formed(type)
+    | error(~who: #'InterfaceDirection,
+            "interface direction type must be a well-formed RecordType")
+
+    super(from_role, to_role, type)
+
+/* Names one data or nested-interface member and its role-relative direction. */
+class InterfaceMember(name :: String,
+                      type :~ DataType || InterfaceMemberType,
+                      from_role :: String,
+                      to_role :: String)
+/* Declares a provider-role behavioral contract supported by this interface. */
+class InterfaceSupport(role :: String, type :: InterfaceMemberType)
+/* Associates the provider role with a host predicate comparing offered and required specialization arguments. */
+class InterfaceCompatibility(role :: String,
+                             predicate :: Function.of_arity(2))
+/* Provides nominal identity for one interface declaration across its specializations. */
+class InterfaceIdentity()
+
+/*
+ * The parent supplies inherited layout. Additional supported types declare
+ * behavioral substitutability for the provider role and must be structural
+ * subsets. Identity distinguishes declarations while recursive structure
+ * distinguishes their parameterized specializations.
+ */
+class InterfaceType(name :: String,
+                    identity :: InterfaceIdentity,
+                    roles :: List.of(String),
+                    members :: NonemptyList.of(InterfaceMember),
+                    provider_role :: String,
+                    parent :~ maybe(InterfaceType) = #false,
+                    supported_contracts :: List.of(InterfaceSupport) = [],
+                    specialization_arguments :: List = [],
+                    connection_compatibility :: maybe(InterfaceCompatibility) = #false):
+  implements InterfaceMemberType
+  /* Validates two roles, inherited layout, member uniqueness/directions, provider policy, and structural support declarations. */
+  constructor (name :: String,
+               roles :: List.of(String),
+               declarations :: List,
+               parent :~ maybe(InterfaceType) = #false,
+               supported_contracts :: List.of(InterfaceSupport) = [],
+               ~provider_role: supplied_provider_role :: maybe(String) = #false,
+               ~identity: identity :: InterfaceIdentity = InterfaceIdentity(),
+               ~specialization_arguments: specialization_arguments :: List = [],
+               ~connection_compatibility: connection_compatibility :: maybe(InterfaceCompatibility) = #false):
+    unless roles.length() == 2 && roles[0] != roles[1]
+    | error(~who: #'InterfaceType, "interfaces require exactly two distinct roles")
+
+    def provider_role = supplied_provider_role || roles[0]
+    unless provider_role in roles
+    | error(~who: #'InterfaceType,
+            "interface provider role must be one of the declared roles")
+
+    when parent
+    | unless parent is_a InterfaceType
+      | error(~who: #'InterfaceType,
+              "interface refinement parent must be an InterfaceType")
+
+      unless roles == parent.roles
+      | error(~who: #'InterfaceType,
+              "refined interface roles must match the parent roles")
+
+      unless provider_role == parent.provider_role
+      | error(~who: #'InterfaceType,
+              "refined interface provider role must match the parent provider role")
+
+    when connection_compatibility
+    | unless connection_compatibility.role == provider_role
+      | error(~who: #'InterfaceType,
+              "interface compatibility role must match the provider role")
+
+    def mutable members = parent?.members || []
+    for (declaration in declarations):
+      cond
+      | declaration is_a InterfaceMember:
+          members := members ++ [declaration]
+      | declaration is_a InterfaceDirection:
+          members := members ++ declaration.type.fields.map(
+            fun (field):
+              InterfaceMember(field.name,
+                              field.type,
+                              declaration.from_role,
+                              declaration.to_role)
+          )
+      | ~else:
+          members := members ++ [declaration]
+
+    unless members.length() >= 1
+    | error(~who: #'InterfaceType, "interfaces require at least one member")
+
+    for (member in members):
+      unless member is_a InterfaceMember
+      | error(~who: #'InterfaceType, "interface members must be InterfaceMember values")
+
+      unless member.from_role in roles && member.to_role in roles && member.from_role != member.to_role
+      | error(~who: #'InterfaceType, "interface member uses an unknown or identical role")
+
+      unless member.type is_a DataType || member.type is_a InterfaceType
+      | error(~who: #'InterfaceType,
+              "interface member type must be a DataType or InterfaceType")
+
+      when members.filter(
+        ~keep: fun (candidate): candidate.name == member.name
+      ).length() != 1
+      | error(~who: #'InterfaceType, "interface member names must be unique")
+
+    for (supported_contract in supported_contracts):
+      unless supported_contract.role == provider_role
+      | error(~who: #'InterfaceType,
+              "supported interface contract role must match the provider role")
+
+      def supported_type = supported_contract.type
+      unless supported_type is_a InterfaceType
+      | error(~who: #'InterfaceType,
+              "supported interface contracts must be InterfaceType values")
+
+      unless roles == supported_type.roles
+      | error(~who: #'InterfaceType,
+              "supported interface roles must match")
+
+      unless provider_role == supported_type.provider_role
+      | error(~who: #'InterfaceType,
+              "supported interface provider roles must match")
+
+      for (supported_member in supported_type.members):
+        def member = members.find(
+          fun (candidate): candidate.name == supported_member.name
+        )
+
+        unless member
+        | error(~who: #'InterfaceType,
+                "supported interface members must be present with the same type and direction")
+
+        unless member.from_role == supported_member.from_role && member.to_role == supported_member.to_role && interface_member_type_equal(member.type, supported_member.type)
+        | error(~who: #'InterfaceType,
+                "supported interface members must be present with the same type and direction")
+
+    super(name,
+          identity,
+          roles,
+          members,
+          provider_role,
+          parent,
+          supported_contracts,
+          specialization_arguments,
+          connection_compatibility)
+
+  property directions: interface_directions(this)
+  property supported_types:
+    supported_contracts.map(fun (contract): contract.type)
+
+  /* Finds the directional record containing a declared member, or returns false for an unknown name. */
+  method direction_for_field(field_name :: String):
+    def member = members.find(fun (candidate): candidate.name == field_name)
+    if member
+    | directions.find(
+        fun (direction):
+          direction.from_role == member.from_role && direction.to_role == member.to_role
+      )
+    | #false
+
+  /* Returns the other declared role, rejecting unknown roles. */
+  method complementary_role(role :: String):
+    unless role in roles
+    | error(~who: #'interface, "unknown interface role " ++ role)
+
+    if roles[0] == role | roles[1] | roles[0]
+
+/* Maps the nested interface's first/second roles to the enclosing member's source/destination roles. */
+fun nested_role_to_parent(member :: InterfaceMember,
+                          nested_type :: InterfaceType,
+                          nested_role :: String):
+  if nested_role == nested_type.roles[0]
+  | member.from_role
+  | member.to_role
+
+/* Finds the nested directional channel corresponding to an enclosing role-to-role direction. */
+fun nested_direction_for_parent(member :: InterfaceMember,
+                                parent_from :: String,
+                                parent_to :: String):
+  def nested_type = member.type
+  nested_type.directions.find(
+    fun (direction):
+      (nested_role_to_parent(member, nested_type, direction.from_role) == parent_from) && (nested_role_to_parent(member, nested_type, direction.to_role) == parent_to)
+  )
+
+/* Collects data and nested directional records into one physical channel, omitting empty directions. */
+fun interface_direction(type :: InterfaceType,
+                        from_role :: String,
+                        to_role :: String):
+  def mutable fields = []
+  for (member in type.members):
+    if member.type is_a DataType
+    | when member.from_role == from_role && member.to_role == to_role
+      | fields := fields ++ [RecordField(member.name, member.type)]
+    | block:
+        def nested_direction = nested_direction_for_parent(member,
+                                                           from_role,
+                                                           to_role)
+        when nested_direction
+        | fields := fields ++ [RecordField(member.name, nested_direction.type)]
+
+  if fields.length() == 0
+  | #false
+  | InterfaceDirection(from_role, to_role, RecordType(fields))
+
+/* Returns the nonempty forward and reverse channels in declared-role order. */
+fun interface_directions(type :: InterfaceType):
+  def forward = interface_direction(type, type.roles[0], type.roles[1])
+  def backward = interface_direction(type, type.roles[1], type.roles[0])
+  [forward, backward].filter(
+    ~keep: fun (direction): direction
+  )
+
+/* Compares data descriptors or recursively nominal nested-interface types without mixing those categories. */
+fun interface_member_type_equal(left :: DataType || InterfaceType,
+                                right :: DataType || InterfaceType):
+  if left is_a InterfaceType || right is_a InterfaceType
+  | left is_a InterfaceType && right is_a InterfaceType && interface_type_equal(left, right)
+  | type_equal(left, right)
+
+/*
+ * Connection policies may relax specialization arguments, but never the
+ * recursively realized wire layout that an ordinary kernel connection sees.
+ */
+fun interface_member_wire_shape_equal(left :: DataType || InterfaceType,
+                                      right :: DataType || InterfaceType):
+  if left is_a InterfaceType || right is_a InterfaceType
+  | left is_a InterfaceType && right is_a InterfaceType && interface_type_wire_shape_equal(left, right)
+  | type_equal(left, right)
+
+/* Compares ordered realized member layouts, directions, and provider roles independently of nominal declaration identity. */
+fun interface_type_wire_shape_equal(left :: InterfaceType,
+                                    right :: InterfaceType):
+  left.roles == right.roles && left.provider_role == right.provider_role && left.members.length() == right.members.length() && (
+    for all (left_member in left.members, right_member in right.members):
+      left_member.name == right_member.name && left_member.from_role == right_member.from_role && left_member.to_role == right_member.to_role && interface_member_wire_shape_equal(left_member.type, right_member.type)
+  )
+
+/* Compares nominal identity, provider roles, inherited/support contracts, and recursively realized member types. */
+fun interface_type_equal(left :: InterfaceType, right :: InterfaceType):
+  if !(left.identity === right.identity) || left.roles != right.roles || left.provider_role != right.provider_role || !interface_parent_equal(left.parent, right.parent) || left.supported_contracts.length() != right.supported_contracts.length() || left.members.length() != right.members.length()
+  | #false
+  | (for all (left_supported in left.supported_contracts,
+              right_supported in right.supported_contracts):
+       left_supported.role == right_supported.role && interface_type_equal(left_supported.type, right_supported.type)) && (
+      for all (left_member in left.members, right_member in right.members):
+        left_member.name == right_member.name && left_member.from_role == right_member.from_role && left_member.to_role == right_member.to_role && interface_member_type_equal(left_member.type, right_member.type)
+    )
+
+/* Compares optional refinement parents, requiring both absent or recursively equal. */
+fun interface_parent_equal(left :: maybe(InterfaceType),
+                           right :: maybe(InterfaceType)):
+  if left || right
+  | left is_a InterfaceType && right is_a InterfaceType && interface_type_equal(left, right)
+  | #true
+
+/* Requires nominal layout equality without connection-policy-sensitive argument differences. */
+fun interface_type_same_specialization(left :: InterfaceType,
+                                       right :: InterfaceType):
+  interface_type_equal(left, right) && !interface_type_has_compatibility_difference(left, right)
+
+/* Detects same-declaration specialization differences relevant to local, inherited, supported, or nested connection policies. */
+fun interface_type_has_compatibility_difference(left :: InterfaceType,
+                                                right :: InterfaceType):
+  left.identity === right.identity && (
+    (left.connection_compatibility && !kernel.circuit_arguments_same(
+       left.specialization_arguments,
+       right.specialization_arguments
+     )) || (
+      for any (left_member in left.members, right_member in right.members):
+        left_member.type is_a InterfaceType && right_member.type is_a InterfaceType && interface_type_has_compatibility_difference(left_member.type, right_member.type)
+    ) || (
+      left.parent is_a InterfaceType && right.parent is_a InterfaceType && interface_type_has_compatibility_difference(left.parent, right.parent)
+    ) || (
+      for any (left_supported in left.supported_contracts,
+               right_supported in right.supported_contracts):
+        interface_type_has_compatibility_difference(left_supported.type,
+                                                    right_supported.type)
+    )
+  )
+
+/* Finds compatibility policy on this type or recursively on its parent, support contracts, and nested members. */
+fun interface_type_has_connection_policy(type :: InterfaceType):
+  type.connection_compatibility || (
+    type.parent is_a InterfaceType && interface_type_has_connection_policy(type.parent)
+  ) || (
+    for any (supported in type.supported_contracts):
+      interface_type_has_connection_policy(supported.type)
+  ) || (
+    for any (member in type.members):
+      member.type is_a InterfaceType && interface_type_has_connection_policy(member.type)
+  )
+
+/* Determines which nested endpoint supplies the provider contract after mapping roles into the parent. */
+fun nested_compatibility_provider_is_left(parent_type :: InterfaceType,
+                                          member :: InterfaceMember):
+  def nested_type = member.type
+  def nested_provider_parent_role:
+    if nested_type.provider_role == nested_type.roles[0]
+    | member.from_role
+    | member.to_role
+
+  nested_provider_parent_role == parent_type.provider_role
+
+/* Checks nested contracts in provider-directed order and requires exact ordinary data member types. */
+fun interface_nested_contracts_compatible(type :: InterfaceType,
+                                          expected_type :: InterfaceType):
+  for all (member in type.members, expected_member in expected_type.members):
+    if member.type is_a InterfaceType || expected_member.type is_a InterfaceType
+    | member.type is_a InterfaceType && expected_member.type is_a InterfaceType && (
+        if nested_compatibility_provider_is_left(type, member)
+        | interface_type_connection_compatible(member.type,
+                                               expected_member.type)
+        | interface_type_connection_compatible(expected_member.type,
+                                               member.type)
+      )
+    | type_equal(member.type, expected_member.type)
+
+/* Requires compatible refinement parents when either type has a parent. */
+fun interface_parent_contract_compatible(type :: InterfaceType,
+                                         expected_type :: InterfaceType):
+  if type.parent || expected_type.parent
+  | type.parent is_a InterfaceType && expected_type.parent is_a InterfaceType && interface_type_connection_compatible(
+      type.parent,
+      expected_type.parent
+    )
+  | #true
+
+/* Checks equally ordered supported-role contracts with provider-directed compatibility. */
+fun interface_supported_contracts_compatible(type :: InterfaceType,
+                                             expected_type :: InterfaceType):
+  type.supported_contracts.length() == expected_type.supported_contracts.length() && (
+    for all (supported in type.supported_contracts,
+             expected_supported in expected_type.supported_contracts):
+      supported.role == expected_supported.role && interface_type_connection_compatible(supported.type,
+                                                                                        expected_supported.type)
+  )
+
+/* Applies nominal provider policy only after exact wire-shape validation, then checks inherited, supported, and nested contracts. */
+fun interface_type_connection_compatible(type :: InterfaceType,
+                                         expected_type :: InterfaceType):
+  cond
+  | interface_type_same_specialization(type, expected_type) && !interface_type_has_connection_policy(type):
+      #true
+  | !(type.identity === expected_type.identity && interface_type_has_connection_policy(type)):
+      #false
+  | !interface_type_wire_shape_equal(type, expected_type):
+      error(~who: #'connect_interfaces,
+            "compatible interface specializations must have exactly the same wire shape")
+  | ~else:
+      def direct_result:
+        if type.connection_compatibility
+        | type.connection_compatibility.predicate(
+            type.specialization_arguments,
+            expected_type.specialization_arguments
+          )
+        | #true
+
+      unless direct_result is_a Boolean
+      | error(~who: #'connect_interfaces,
+              "interface connection compatibility predicate must return a host Boolean")
+
+      def parent_result = interface_parent_contract_compatible(type,
+                                                               expected_type)
+      def supported_result = interface_supported_contracts_compatible(
+        type,
+        expected_type
+      )
+      def nested_result = interface_nested_contracts_compatible(type,
+                                                                expected_type)
+      direct_result && parent_result && supported_result && nested_result
+
+/* Delegates provider-directed compatibility between two declared interface specializations. */
+fun interface_type_declared_compatible(type :: InterfaceType,
+                                       expected_type :: InterfaceType):
+  interface_type_connection_compatible(type, expected_type)
+
+/* Recognizes directly compatible contracts or contracts offered through refinement ancestry and explicit support declarations. */
+fun interface_type_supports(type :: InterfaceType,
+                            expected_type :: InterfaceType):
+  interface_type_declared_compatible(type, expected_type) || (
+    type.parent is_a InterfaceType && interface_type_supports(type.parent,
+                                                              expected_type)
+  ) || type.supported_contracts.find(
+    fun (supported_contract):
+      interface_type_supports(supported_contract.type, expected_type)
+  ) != #false
+
+/* Constructs a specialization inheriting parent roles/provider policy with this declaration's identity and added contracts. */
+fun make_refined_interface(identity :: InterfaceIdentity,
+                           name :: String,
+                           parent :: InterfaceType,
+                           declarations :: List,
+                           supported_contracts :: List.of(InterfaceSupport) = [],
+                           ~specialization_arguments: specialization_arguments :: List = []):
+  InterfaceType(name,
+                parent.roles,
+                declarations,
+                parent,
+                supported_contracts,
+                ~provider_role: parent.provider_role,
+                ~identity: identity,
+                ~specialization_arguments: specialization_arguments)

@@ -1,0 +1,472 @@
+#lang rhombus/and_meta
+/* Carries endpoint, handle, and field information through interface expressions. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  rhombus/meta open
+  "../../core/ir.rhm" open
+  "../kernel.rhm" as kernel
+  "fields.rhm".HardwareFields
+  "fields.rhm".HardwareMethodFields
+  "fields.rhm".value_surface_static_info_key
+  "instance-members.rhm".InstanceMembers
+  "interface-types.rhm" open
+  "interface-endpoints.rhm" open
+
+export:
+  Endpoint
+  Observation
+  Handle
+  Sink
+  InterfaceFields
+  InterfaceArrayFields
+  InterfaceTopologyFields
+  InterfaceTopologyResult
+  InterfaceTransformResult
+  interface_topology_key
+  EndpointSurface
+  InterfaceTypeSurface
+  meta:
+    interface_member_static_infos
+
+// Marks the static topology carried by interface annotations so higher-level
+// libraries can compute precise result information without knowing runtime
+// interface representation details.
+statinfo.key interface_topology_key:
+  ~and: fun (_left, right): right
+  ~or: fun (_left, right): right
+
+// Associates an interface type expression with the precise static surface of
+// an endpoint of that specialization.
+statinfo.key interface_endpoint_static_info_key:
+  ~and: fun (_left, right): right
+  ~or: fun (_left, right): right
+
+statinfo.key interface_member_static_info_key:
+  ~and: fun (_left, right): right
+  ~or: fun (_left, right): right
+
+statinfo.key interface_parent_static_info_key:
+  ~and: fun (_left, right): right
+  ~or: fun (_left, right): right
+
+annot.macro 'InterfaceTypeSurface($(endpoint :: annot_meta.Parsed))':
+  def (_endpoint_predicate, endpoint_infos) = annot_meta.unpack_predicate(endpoint)
+  annot_meta.pack_predicate(
+    'fun (value): value is_a InterfaceType',
+    '((interface_endpoint_static_info_key, $(statinfo_meta.pack(endpoint_infos))),
+      (value_surface_static_info_key, $(statinfo_meta.pack(endpoint_infos))))'
+  )
+
+// Selects precise static information for a configured interface transform
+// after Rhombus supplies the transform's eventual source through `|>`.
+meta.bridge interface_transform_result_static_infos:
+  fun (data, dependencies :: annot_meta.Dependencies):
+    let '($position, $connected_infos)' = data
+    def source_infos = dependencies.arguments[position.unwrap()]
+    def topology = statinfo_meta.find(
+      statinfo_meta.unpack(source_infos),
+      'interface_topology_key'
+    )
+    cond
+    | topology && topology.unwrap() in [#'endpoint, #'endpoint_array]:
+        statinfo_meta.pack(connected_infos)
+    | topology && topology.unwrap() == #'handle:
+        annot_meta.parse_to_packed_statinfo('Handle')
+    | ~else:
+        annot_meta.parse_to_packed_statinfo('InterfaceTopologyResult')
+
+// A configured transform returns its connected far-end shape for endpoint
+// sources and a complete handle for detached type seeds or earlier handles.
+annot.macro 'InterfaceTransformResult($source, $(connected :: annot_meta.Parsed))':
+  ~context context
+  def position = context.argument_names[
+    syntax_meta.flip_introduce(source)
+  ]
+  unless position is_a Nat
+  | error(~who: #'InterfaceTransformResult,
+          "source must name a positional argument of the annotated function")
+
+  def (_connected_predicate, connected_infos) = annot_meta.unpack_predicate(
+    connected
+  )
+  def dependent_infos = statinfo_meta.pack_dependent_result(
+    'interface_transform_result_static_infos',
+    '($position, $connected_infos)',
+    {}
+  )
+  annot_meta.pack_predicate(
+    'fun (_value): #true',
+    '(($(statinfo_meta.dependent_result_key), $dependent_infos))'
+  )
+
+// Applying a linear topology object preserves whether another handle remains
+// open. Concrete endpoint sources expose the object's far endpoint shape;
+// statically unknown sources retain the conservative topology surface.
+meta.bridge interface_topology_call_result_static_infos:
+  fun (_data, dependencies :: annot_meta.Dependencies):
+    def source_infos = dependencies.arguments[0]
+    def topology = statinfo_meta.find(
+      statinfo_meta.unpack(source_infos),
+      'interface_topology_key'
+    )
+    cond
+    | topology && topology.unwrap() == #'handle:
+        annot_meta.parse_to_packed_statinfo('Handle')
+    | topology && topology.unwrap() in [#'endpoint, #'endpoint_array]:
+        annot_meta.parse_to_packed_statinfo('InterfaceTopologyFields')
+    | ~else:
+        annot_meta.parse_to_packed_statinfo('InterfaceTopologyResult')
+
+// Calling an endpoint terminates a concrete topology. Terminating a detached
+// handle preserves its open input as a sink for later composition.
+meta.bridge interface_endpoint_call_result_static_infos:
+  fun (_data, dependencies :: annot_meta.Dependencies):
+    def source_infos = dependencies.arguments[0]
+    def topology = statinfo_meta.find(
+      statinfo_meta.unpack(source_infos),
+      'interface_topology_key'
+    )
+    if topology && topology.unwrap() == #'handle
+    | annot_meta.parse_to_packed_statinfo('Sink')
+    | annot_meta.parse_to_packed_statinfo('Void')
+
+annot.macro 'Endpoint':
+  let '$(methods :: annot_meta.Parsed)' = 'HardwareMethodFields'
+  def (_methods_predicate, method_infos) = annot_meta.unpack_predicate(methods)
+  def dependent_result = statinfo_meta.pack_dependent_result(
+    'interface_endpoint_call_result_static_infos',
+    '(unused)',
+    {}
+  )
+  def call_result = statinfo_meta.pack(
+    '(($(statinfo_meta.dependent_result_key), $dependent_result))'
+  )
+  def result_infos = statinfo_meta.and(
+    '(($(statinfo_meta.dot_provider_key), interface_field_dot),
+      (interface_topology_key, endpoint),
+      ($(statinfo_meta.call_result_key), $call_result))',
+    method_infos
+  )
+  annot_meta.pack_predicate(
+    'fun (value): value is_a InterfaceEndpoint',
+    result_infos
+  )
+
+namespace Endpoint:
+  export annot.macro 'of($expected_type)':
+    let '$(base :: annot_meta.Parsed)' = 'Endpoint'
+    def (_base_predicate, base_infos) = annot_meta.unpack_predicate(base)
+    def endpoint_infos = statinfo_meta.find(
+      statinfo_meta.gather(expected_type),
+      'interface_endpoint_static_info_key'
+    )
+    annot_meta.pack_predicate(
+      'fun (value): value is_a InterfaceEndpoint && interface_endpoint_has_type(value, $expected_type)',
+      if endpoint_infos
+      | statinfo_meta.unpack(endpoint_infos)
+      | base_infos
+    )
+
+  export annot.macro 'supports($expected_type)':
+    let '$(base :: annot_meta.Parsed)' = 'Endpoint'
+    def (_base_predicate, base_infos) = annot_meta.unpack_predicate(base)
+    annot_meta.pack_predicate(
+      'fun (value): value is_a InterfaceEndpoint && interface_endpoint_supports_type(value, $expected_type)',
+      base_infos
+    )
+
+// Selects an endpoint surface for nested interface members and a hardware
+// value surface for ordinary data members.
+annot.macro 'InterfaceMemberFields($(type :: expr_meta.Parsed))':
+  def endpoint_infos = statinfo_meta.find(
+    statinfo_meta.gather(type),
+    'interface_endpoint_static_info_key'
+  )
+  if endpoint_infos
+  | annot_meta.pack_predicate('fun (_value): #true', statinfo_meta.unpack(endpoint_infos))
+  | 'HardwareFields.from_type($type)'
+
+// Describes the locally declared members of one interface specialization and
+// retains the inherited endpoint surface for refinement lookup.
+annot.macro 'EndpointSurface($parent,
+                             $(field_name :: Identifier): $(field_type :: expr_meta.Parsed), ...)':
+  let '$(base :: annot_meta.Parsed)' = 'Endpoint'
+  def (predicate, base_infos) = annot_meta.unpack_predicate(base)
+  let [field_infos, ...]:
+    for List (type in [field_type, ...]):
+      let '$(field_annotation :: annot_meta.Parsed)' = 'InterfaceMemberFields($type)'
+      def (_field_predicate, infos) = annot_meta.unpack_predicate(field_annotation)
+      statinfo_meta.pack(infos)
+
+  def parent_infos:
+    match parent
+    | '#false': #false
+    | ~else:
+        statinfo_meta.find(
+          statinfo_meta.gather(parent),
+          'interface_endpoint_static_info_key'
+        )
+
+  def local_infos = '((interface_member_static_info_key,
+                       (($field_name, $field_infos), ...)))'
+  def result_infos = statinfo_meta.and(base_infos, local_infos)
+  annot_meta.pack_predicate(
+    predicate,
+    if parent_infos
+    | statinfo_meta.and(
+        result_infos,
+        '((interface_parent_static_info_key, $parent_infos))'
+      )
+    | result_infos
+  )
+
+annot.macro 'InterfaceArrayFields':
+  def endpoint_infos = statinfo_meta.unpack(
+    annot_meta.parse_to_packed_statinfo('Endpoint')
+  )
+  annot_meta.pack_predicate(
+    'fun (value): value is_a Array',
+    '(($(statinfo_meta.index_get_key), interface_array_index), ($(statinfo_meta.index_result_key), $(statinfo_meta.pack_index_result(endpoint_infos, []))), (interface_topology_key, endpoint_array))'
+  )
+
+namespace InterfaceArrayFields:
+  export annot.macro 'of($expected_type)':
+    let '$(endpoint :: annot_meta.Parsed)' = 'Endpoint.of($expected_type)'
+    def (_endpoint_predicate, endpoint_infos) = annot_meta.unpack_predicate(endpoint)
+    annot_meta.pack_predicate(
+      'fun (value): value is_a Array',
+      '(($(statinfo_meta.index_get_key), interface_array_index),
+        ($(statinfo_meta.index_result_key),
+         $(statinfo_meta.pack_index_result(endpoint_infos, []))),
+        (interface_topology_key, endpoint_array))'
+    )
+
+// A handle side can be either one endpoint or an endpoint array. The generic
+// annotation deliberately exposes both access paths while precise connected
+// stage results continue to use Endpoint or InterfaceArrayFields.
+annot.macro 'InterfaceTopologyFields':
+  let '$(methods :: annot_meta.Parsed)' = 'HardwareMethodFields'
+  def (_methods_predicate, method_infos) = annot_meta.unpack_predicate(methods)
+  def endpoint_infos = statinfo_meta.unpack(
+    annot_meta.parse_to_packed_statinfo('Endpoint')
+  )
+  def result_infos = statinfo_meta.and(
+    '(($(statinfo_meta.dot_provider_key), interface_field_dot),
+      ($(statinfo_meta.index_get_key), interface_array_index),
+      ($(statinfo_meta.index_result_key),
+       $(statinfo_meta.pack_index_result(endpoint_infos, []))))',
+    method_infos
+  )
+  annot_meta.pack_predicate(
+    'fun (value): value is_a InterfaceEndpoint || value is_a Array',
+    result_infos
+  )
+
+// Conservatively describes a stage result whose input topology was not known
+// statically. It supports endpoint fields, endpoint-array indexing, and handle
+// sides without claiming which runtime shape elaboration will produce.
+annot.macro 'InterfaceTopologyResult':
+  let '$(methods :: annot_meta.Parsed)' = 'HardwareMethodFields'
+  def (_methods_predicate, method_infos) = annot_meta.unpack_predicate(methods)
+  def endpoint_infos = statinfo_meta.unpack(
+    annot_meta.parse_to_packed_statinfo('Endpoint')
+  )
+  def dependent_result = statinfo_meta.pack_dependent_result(
+    'interface_topology_call_result_static_infos',
+    '(unused)',
+    {}
+  )
+  def call_result = statinfo_meta.pack(
+    '(($(statinfo_meta.dependent_result_key), $dependent_result))'
+  )
+  annot_meta.pack_predicate(
+    'fun (value): value is_a InterfaceEndpoint || value is_a Array || value is_a InterfaceHandle',
+    statinfo_meta.and(
+      '(($(statinfo_meta.dot_provider_key), interface_topology_result_dot), ($(statinfo_meta.index_get_key), interface_array_index), ($(statinfo_meta.index_result_key), $(statinfo_meta.pack_index_result(endpoint_infos, []))), ($(statinfo_meta.call_result_key), $call_result))',
+      method_infos
+    )
+  )
+
+/* Exposes the handle's still-open input endpoint shape. */
+fun interface_handle_left(handle :: InterfaceHandle) :~ InterfaceTopologyFields:
+  handle.left
+
+/* Exposes the handle's still-open output endpoint shape. */
+fun interface_handle_right(handle :: InterfaceHandle) :~ InterfaceTopologyFields:
+  handle.right
+
+annot.macro 'Handle':
+  def dependent_result = statinfo_meta.pack_dependent_result(
+    'interface_topology_call_result_static_infos',
+    '(unused)',
+    {}
+  )
+  def call_result = statinfo_meta.pack(
+    '(($(statinfo_meta.dependent_result_key), $dependent_result))'
+  )
+  annot_meta.pack_predicate(
+    'fun (value): value is_a InterfaceHandle',
+    '(($(statinfo_meta.dot_provider_key), interface_handle_dot), (interface_topology_key, handle), ($(statinfo_meta.call_result_key), $call_result))'
+  )
+
+dot.macro 'interface_handle_dot $left $dot $right':
+  match right
+  | 'left': 'interface_handle_left($left)'
+  | 'right': 'interface_handle_right($left)'
+  | ~else: #false
+
+dot.macro 'interface_topology_result_dot $left $dot $right':
+  ~tail: '$tail ...'
+  match right
+  | 'left': 'interface_handle_left($left)'
+  | 'right': 'interface_handle_right($left)'
+  | ~else:
+      interface_field_expansion(left, right, '($tail ...)')
+
+annot.macro 'Sink':
+  annot_meta.pack_predicate('fun (value): value is_a InterfaceSink')
+
+// Retains the implementation-facing name while the standard profile exports
+// Endpoint as the public annotation for interface-producing functions.
+annot.macro 'InterfaceFields': 'Endpoint'
+
+/* Projects recursively readable observation members or ordinary hardware record fields. */
+fun interface_observation_member(value :: InterfaceObservation || HardwareEntity,
+                                 name :: String):
+  if value is_a InterfaceObservation
+  | value.field(name)
+  | kernel.project(value, name)
+
+annot.macro 'Observation':
+  let '$(base :: annot_meta.Parsed)' = 'HardwareMethodFields'
+  def (_base_predicate, base_infos) = annot_meta.unpack_predicate(base)
+  def result_infos = statinfo_meta.and(
+    '(($(statinfo_meta.dot_provider_key), interface_observation_dot))',
+    base_infos
+  )
+  annot_meta.pack_predicate(
+    'fun (value): value is_a InterfaceObservation',
+    result_infos
+  )
+
+annot.macro 'InterfaceObservationFields':
+  let '$(base :: annot_meta.Parsed)' = 'HardwareMethodFields'
+  def (_base_predicate, base_infos) = annot_meta.unpack_predicate(base)
+  def result_infos = statinfo_meta.and(
+    '(($(statinfo_meta.dot_provider_key), interface_observation_dot))',
+    base_infos
+  )
+  annot_meta.pack_predicate(
+    'fun (value): value is_a InterfaceObservation || value is_a HardwareEntity',
+    result_infos
+  )
+
+dot.macro 'interface_observation_dot $left $dot $right':
+  ~tail: '$tail ...'
+  match '$right $tail ...'
+  | 'lookup($(selector :: expr_meta.Parsed),
+            ~default: $(default_value :: expr_meta.Parsed)) $rest ...': #false
+  | '$(method :: Identifier)($argument, ...) $rest ...': #false
+  | ~else:
+      match right
+      | 'field': #false
+      | 'endpoint': #false
+      | 'nested_observations': #false
+      | 'type': #false
+      | 'role': #false
+      | 'bindings': #false
+      | 'view': #false
+      | ~else:
+          'interface_observation_member($left, $(right.to_source_string())) :: InterfaceObservationFields'
+
+/*
+ * Restricts an endpoint to recursively readable leaves so instrumentation can
+ * inspect both interface directions without acquiring connection authority.
+ */
+fun observe(endpoint :: InterfaceEndpoint) :~ Observation:
+  InterfaceObservation(endpoint)
+
+/* Returns a host-indexed endpoint with its endpoint authoring surface. */
+fun interface_array_index(value :: Array, index :: Nat) :~ Endpoint:
+  value[index]
+
+meta:
+  /*
+   * Extracts one interface member's authoring surface without exposing the
+   * private representation used to store interface-member static information.
+   */
+  fun interface_member_static_infos(infos :: Syntax,
+                                    right :: Syntax):
+    def packed_members = statinfo_meta.find(
+      infos,
+      'interface_member_static_info_key'
+    )
+    def mutable member_infos = #false
+    when packed_members
+    | let '($member_entry, ...)' = packed_members
+      for (entry in [member_entry, ...]):
+        match entry
+        | '($(member_name :: Identifier), $(packed_infos :: Term))':
+            when right.to_source_string() == member_name.to_source_string()
+            | member_infos := statinfo_meta.unpack(packed_infos)
+        | ~else:
+            syntax_meta.error("invalid interface member static information", entry)
+
+    def packed_parent = statinfo_meta.find(
+      infos,
+      'interface_parent_static_info_key'
+    )
+    if member_infos
+    | member_infos
+    | if packed_parent
+      | interface_member_static_infos(
+          statinfo_meta.unpack(packed_parent),
+          right
+        )
+      | #false
+
+  /* Builds precise member projection syntax when local or inherited static information identifies the member. */
+  fun interface_member_static_expansion(left :: Syntax,
+                                        right :: Syntax,
+                                        infos :: Syntax):
+    def member_infos = interface_member_static_infos(infos, right)
+    if member_infos
+    | statinfo_meta.replace(
+        'interface_member($left, $(right.to_source_string()))',
+        member_infos
+      )
+    | #false
+
+  /* Resolves endpoint members without intercepting receiver-first method calls,
+     including when a transform's eventual endpoint/array/handle shape is unknown. */
+  fun interface_field_expansion(left :: Syntax, right :: Syntax, tail_syntax :: Syntax):
+    let '($tail ...)' = tail_syntax
+    def precise = interface_member_static_expansion(
+      left,
+      right,
+      statinfo_meta.gather(left)
+    )
+    if precise
+    | precise
+    | match '$right $tail ...'
+      | 'observe() $rest ...':
+          values('observe($left) :: Observation', '$rest ...')
+      | 'lookup($(selector :: expr_meta.Parsed),
+                ~default: $(default_value :: expr_meta.Parsed)) $rest ...': #false
+      | '$(method :: Identifier)($argument, ...) $rest ...': #false
+      | ~else:
+          match right
+          | 'field': #false
+          | 'type': #false
+          | 'role': #false
+          | 'represented_role': #false
+          | 'bindings': #false
+          | 'view': #false
+          | 'observe': 'fun () :~ Observation: observe($left)'
+          | ~else:
+              'interface_member($left, $(right.to_source_string())) :: InstanceMembers'
+
+dot.macro 'interface_field_dot $left $dot $right':
+  ~tail: '$tail ...'
+  interface_field_expansion(left, right, '($tail ...)')

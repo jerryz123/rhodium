@@ -1,0 +1,918 @@
+#lang rhombus
+/* Binds concrete and detached endpoints and connects linear interface shapes. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "../../../support/annotations.rhm".AsciiIdentifier
+  "../../core/ir.rhm" open
+  "../kernel.rhm" as kernel
+  "instance-members.rhm".register_member_resolver
+  "interface-types.rhm" open
+
+export:
+  InterfaceBinding
+  InterfaceEndpoint
+  InterfaceObservation
+  InterfaceHandle
+  InterfaceSink
+  InterfaceGroup
+  InterfaceArrayGroup
+  InterfaceConnectionGroup
+  InterfaceObservationBranch
+  InterfaceLinkGroup
+  interface_observation_namespace
+  interface_link_group_namespace
+  module_interface_groups
+  module_interface_array_groups
+  module_interface_connections
+  module_interface_observations
+  module_interface_links
+  InterfaceDeclaration
+  interface_signature
+  validate_interface_declaration
+  interface_boundary_endpoint
+  declare_interface
+  declare_interface_array
+  interface_member
+  interface_endpoint_has_type
+  interface_endpoint_supports_type
+  endpoint_view_has_origin
+  record_interface_connection
+  connect_endpoint_shapes
+  connect_interface_fields
+
+/* Pairs a detached directional descriptor and physical port name with its live value or place. */
+class InterfaceBinding(direction :: InterfaceDirection,
+                       port_name :: String,
+                       entity :: Value || Place):
+  implements IRRemappable
+  /* Rebind the live endpoint entity while retaining its detached direction and port name. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceBinding(direction, port_name, remap(entity))
+
+/* Marks a linear interface object that can participate in topology composition. */
+interface InterfaceTopologySource
+
+/* Binds a nominal interface and its declared/represented roles to live channels, caching nested endpoint projections. */
+class InterfaceEndpoint(type :: InterfaceType,
+                        role :: String,
+                        represented_role :: String,
+                        bindings :: NonemptyList.of(InterfaceBinding),
+                        view :: String,
+                        mutable nested_endpoints :: List = []):
+  implements IRRemappable
+  implements kernel.HardwareEntity
+  implements Callable
+  implements InterfaceTopologySource
+
+  /* Copy bindings and cached nested endpoints into the destination graph; retain type and roles. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceEndpoint(type, role, represented_role, remap(bindings), view, remap(nested_endpoints))
+
+  /*
+   * A concrete endpoint is a generic topology terminal when it appears as
+   * the callee on the right of `|>`. A detached handle remains a sink with
+   * its input side open; a concrete source completes the connection.
+   */
+  override method call(source :: InterfaceTopologySource || Array):
+    connect_interface_fields(source, this)
+
+  /* Projects a data member or returns a cached nested endpoint, rejecting unknown members. */
+  method field(field_name :: String):
+    def member = type.members.find(fun (candidate): candidate.name == field_name)
+    unless member
+    | error(~who: #'interface,
+            "interface " ++ type.name ++ " has no field named " ++ field_name)
+
+    if member.type is_a InterfaceType
+    | block:
+        def cached = nested_endpoints.find(
+          fun (candidate): candidate[0] == field_name
+        )
+
+        if cached
+        | cached[1]
+        | block:
+            def endpoint = nested_endpoint(this, member)
+            nested_endpoints := nested_endpoints ++ [[field_name, endpoint]]
+            endpoint
+    | block:
+        def binding = bindings.find(
+          fun (candidate):
+            candidate.direction.from_role == member.from_role && candidate.direction.to_role == member.to_role
+        )
+
+        kernel.project(binding.entity, field_name)
+
+/*
+ * Presents every interface leaf as a readable value, independent of which
+ * endpoint role drives that leaf. Instrumentation receives this view so it can
+ * correlate both directions without acquiring connection or drive access.
+ */
+class InterfaceObservation(endpoint :: InterfaceEndpoint,
+                           mutable nested_observations :: List = []):
+  /* Returns a readable data leaf or cached nested observation without exposing driveable places. */
+  method field(field_name :: String):
+    def member = endpoint.type.members.find(
+      fun (candidate): candidate.name == field_name
+    )
+
+    unless member
+    | error(~who: #'interface,
+            "interface " ++ endpoint.type.name ++ " has no field named " ++ field_name)
+
+    if member.type is_a InterfaceType
+    | block:
+        def cached = nested_observations.find(
+          fun (candidate): candidate[0] == field_name
+        )
+
+        if cached
+        | cached[1]
+        | block:
+            def observation = InterfaceObservation(endpoint.field(field_name))
+            nested_observations := nested_observations ++ [[field_name, observation]]
+            observation
+    | kernel.read(endpoint.field(field_name))
+
+/*
+ * Owns the two still-exposed ends of an interface transformation. Calling a
+ * handle connects a source shape to its left end and returns its right end;
+ * calling one handle with another composes their adjacent ends.
+ */
+class InterfaceHandle(left :: InterfaceEndpoint || Array,
+                      right :: InterfaceEndpoint || Array,
+                      mutable consumed :: Boolean = #false):
+  implements Callable
+  implements InterfaceTopologySource
+
+  /* Consumes this handle once, composing an earlier handle or connecting a concrete source to expose the far end. */
+  override method call(source :: InterfaceTopologySource || Array):
+    unless !consumed
+    | error(~who: #'InterfaceHandle,
+            "an interface handle can be consumed only once")
+
+    if source is_a InterfaceHandle
+    | block:
+        unless !source.consumed
+        | error(~who: #'InterfaceHandle,
+                "an interface handle can be consumed only once")
+
+        connect_endpoint_shapes(source.right, left)
+        source.consumed := #true
+        consumed := #true
+        InterfaceHandle(source.left, right)
+    | block:
+        connect_endpoint_shapes(source, left)
+        consumed := #true
+        right
+
+/*
+ * Owns the still-exposed input end of a transformation whose output has
+ * already been connected. Applying a concrete source completes the topology;
+ * composing an earlier handle produces another sink with its input exposed.
+ */
+class InterfaceSink(left :: InterfaceEndpoint || Array,
+                    mutable consumed :: Boolean = #false):
+  implements Callable
+
+  /* Consumes this sink once, completing a concrete connection or retaining an earlier handle's open input. */
+  override method call(source :: InterfaceTopologySource || Array):
+    unless !consumed
+    | error(~who: #'InterfaceSink,
+            "an interface sink can be consumed only once")
+
+    if source is_a InterfaceHandle
+    | block:
+        unless !source.consumed
+        | error(~who: #'InterfaceSink,
+                "an interface handle can be consumed only once")
+
+        connect_endpoint_shapes(source.right, left)
+        source.consumed := #true
+        consumed := #true
+        InterfaceSink(source.left)
+    | block:
+        connect_endpoint_shapes(source, left)
+        consumed := #true
+        #void
+
+/* Attaches one nominal interface declaration and its physical channel bindings to a module. */
+class InterfaceGroup(module_def :: Module,
+                     name :: String,
+                     type :: InterfaceType,
+                     role :: String,
+                     bindings :: NonemptyList.of(InterfaceBinding)):
+  implements ModuleMetadataPayload
+  /* Rebind the owning module and physical bindings while retaining the nominal interface type. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceGroup(remap(module_def), name, type, role, remap(bindings))
+
+/* Attaches an ordered collection of scalar interface groups as one named array. */
+class InterfaceArrayGroup(module_def :: Module,
+                          name :: String,
+                          groups :: NonemptyList.of(InterfaceGroup)):
+  implements ModuleMetadataPayload
+  /* Rebind the module and reuse remapped element groups in their original order. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceArrayGroup(remap(module_def), name, remap(groups))
+
+/* Records provider-to-consumer endpoint connectivity for inspection without adding hardware semantics. */
+class InterfaceConnectionGroup(module_def :: Module,
+                               source :: InterfaceEndpoint,
+                               destination :: InterfaceEndpoint):
+  implements ModuleMetadataPayload
+  /* Rebind both connection endpoints and their common owning module. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceConnectionGroup(remap(module_def), remap(source), remap(destination))
+
+/* Identifies the logical cut where a passive observer shares a transfer with
+   the original receiver. Neither side of this cut introduces RTL wiring. */
+class InterfaceObservationBranch(channel :: InterfaceEndpoint,
+                                 input :: InterfaceEndpoint,
+                                 continuation :: InterfaceEndpoint):
+  implements ModuleMetadataPayload
+  /* Rebinds the observed channel and both logical terminals in copied IR. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceObservationBranch(remap(channel), remap(input), remap(continuation))
+
+/* Records the complementary views of one named local interface link. */
+class InterfaceLinkGroup(module_def :: Module,
+                         name :: String,
+                         left :: InterfaceEndpoint,
+                         right :: InterfaceEndpoint):
+  implements ModuleMetadataPayload
+  /* Rebind both local link views and owner while retaining the link name. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceLinkGroup(remap(module_def), name, remap(left), remap(right))
+
+def interface_group_namespace = "rhodium.interface.group"
+def interface_array_group_namespace = "rhodium.interface.array-group"
+
+def interface_connection_group_namespace = "rhodium.interface.connection"
+def interface_observation_namespace = "rhodium.interface.observation"
+def interface_link_group_namespace = "rhodium.interface.link"
+
+/* Returns the module's scalar interface declaration metadata in attachment order. */
+fun module_interface_groups(module_def :: Module):
+  module_def.metadata_for(interface_group_namespace)
+
+/* Returns the module's interface-array declaration metadata. */
+fun module_interface_array_groups(module_def :: Module):
+  module_def.metadata_for(interface_array_group_namespace)
+
+/* Returns the module's recorded endpoint connections. */
+fun module_interface_connections(module_def :: Module):
+  module_def.metadata_for(interface_connection_group_namespace)
+
+/* Returns passive branches from observed endpoints to their event streams. */
+fun module_interface_observations(module_def :: Module):
+  module_def.metadata_for(interface_observation_namespace)
+
+/* Returns the module's local link-view metadata. */
+fun module_interface_links(module_def :: Module):
+  module_def.metadata_for(interface_link_group_namespace)
+
+/* Derives the physical group_in/group_out name from the endpoint role and channel direction. */
+fun direction_port_name(endpoint_name :: String,
+                        interface_direction :: InterfaceDirection,
+                        role :: String):
+  def suffix = if interface_direction.from_role == role | "out" | "in"
+  endpoint_name ++ "_" ++ suffix
+
+/* Describes scalar or array interface members without constructing a module body.
+   Uses the same nominal types, direction records, and physical names as ordinary ports. */
+class InterfaceDeclaration(name :: AsciiIdentifier, type :: InterfaceType, role :: String,
+                           count :: maybe(PosInt) = #false):
+  implements kernel.CircuitDeclaration
+  /* Validate the chosen role before storing a detached scalar or positive-length array. */
+  constructor (name :: AsciiIdentifier, type :: InterfaceType, role :: String,
+               ~count: count :: maybe(PosInt) = #false):
+    validate_interface_declaration(type, role)
+    super(name, type, role, count)
+
+  /* Expand array elements in index order using the ordinary name_index convention. */
+  method elements():
+    if count
+    | for List (index in 0..count): InterfaceDeclaration(name ++ "_" ++ to_string(index), type, role)
+    | [this]
+
+  /* Select physical input or output descriptors from each element's role and directions. */
+  method ports(output :: Boolean):
+    def result = MutableList[]
+    for (element in this.elements()):
+      for (direction in type.directions):
+        when (direction.from_role == role) == output
+        | result.add(kernel.PortSignature(direction_port_name(element.name, direction, role), direction.type))
+
+    result.snapshot()
+
+  /* Return the ordered physical ports consumed by the declared circuit role. */
+  method input_ports(): this.ports(#false)
+  /* Return the ordered physical ports produced by the declared circuit role. */
+  method output_ports(): this.ports(#true)
+
+  /* Reserve the group name and, for arrays, every individually addressable element name. */
+  override method member_names():
+    [name] ++ (if count | this.elements().map(fun (element): element.name) | [])
+
+  /* List all owned physical ports in element and interface-direction order. */
+  override method port_names():
+    def result = MutableList[]
+    for (element in this.elements()):
+      for (direction in type.directions): result.add(direction_port_name(element.name, direction, role))
+
+    result.snapshot()
+
+  /* Require the expected name, type, and direction for each physical interface port. */
+  override method validate_signature(signature :: kernel.ModuleSignature):
+    for (element in this.elements()):
+      for (direction in type.directions):
+        def port_name = direction_port_name(element.name, direction, role)
+        def port = if direction.from_role == role | signature.output(port_name) | signature.input(port_name)
+        unless port && type_equal(port.type, direction.type)
+        | error(~who: #'InterfaceDeclaration, "interface declaration does not match physical signature: " ++ port_name)
+
+  /* Require matching nominal groups and bindings to actual module ports.
+     Array metadata must preserve element order and refer to those same group objects. */
+  override method validate_implementation(module_def :: Module):
+    for (element in this.elements()):
+      def group = module_interface_groups(module_def).find(fun (candidate): candidate.name == element.name)
+      unless group && group.role == role && interface_type_same_specialization(group.type, type) && group.bindings.map(fun (binding): binding.port_name) == type.directions.map(fun (direction): direction_port_name(element.name, direction, role))
+      | error(~who: #'InterfaceDeclaration, "implementation does not match declared interface " ++ element.name)
+
+      for (binding in group.bindings, direction in type.directions):
+        def port = if direction.from_role == role | module_def.find_output(binding.port_name) | module_def.find_input(binding.port_name)
+        def entity = port && (if direction.from_role == role | port.place | port.value)
+        unless binding.direction.from_role == direction.from_role && binding.direction.to_role == direction.to_role && type_equal(binding.direction.type, direction.type) && binding.entity === entity
+        | error(~who: #'InterfaceDeclaration, "implementation has an invalid declared interface binding " ++ binding.port_name)
+
+    def array = module_interface_array_groups(module_def).find(fun (candidate): candidate.name == name)
+    when count
+    | unless array && array.groups.map(fun (group): group.name) == this.elements().map(fun (element): element.name) && (for all (group in array.groups): module_interface_groups(module_def).find(fun (candidate): candidate.name == group.name) === group)
+      | error(~who: #'InterfaceDeclaration, "implementation does not match declared interface array " ++ name)
+
+  /* Bind a scalar declaration to parent-side instance values and places without a body. */
+  method endpoint(instance :: HardwareEntity):
+    def bindings = type.directions.map(
+      fun (direction):
+        def port_name = direction_port_name(name, direction, role)
+        InterfaceBinding(direction, port_name,
+                         if direction.from_role == role | instance.output(port_name) | instance.input(port_name))
+    )
+
+    InterfaceEndpoint(type, role, role, bindings, "instance")
+
+  /* Resolve a group or array-element member; return false for names outside this declaration. */
+  override method member(instance :: HardwareEntity, member_name :: String):
+    if count && member_name == name
+    | Array(& this.elements().map(fun (element): element.endpoint(instance)))
+    | def element = this.elements().find(fun (candidate): candidate.name == member_name)
+      element && element.endpoint(instance)
+
+/* Append grouped ports after explicit scalar ports and validate the resulting boundary.
+   ModuleSignature rejects collisions across declarations and both port directions. */
+fun interface_signature(declarations :: List.of(InterfaceDeclaration),
+                        ~inputs: inputs :: List.of(kernel.PortSignature) = [],
+                        ~outputs: outputs :: List.of(kernel.PortSignature) = []):
+  def input_ports = MutableList(& inputs)
+  def output_ports = MutableList(& outputs)
+  for (declaration in declarations):
+    for (port in declaration.input_ports()): input_ports.add(port)
+    for (port in declaration.output_ports()): output_ports.add(port)
+
+  kernel.ModuleSignature(input_ports.snapshot(), output_ports.snapshot())
+
+/* Maps a nested member's roles and directions to parent bindings while preserving represented-role provenance. */
+fun nested_endpoint(endpoint :: InterfaceEndpoint,
+                    member :: InterfaceMember):
+  def nested_type = member.type
+  def nested_role:
+    if endpoint.role == member.from_role
+    | nested_type.roles[0]
+    | nested_type.roles[1]
+
+  def nested_represented_role:
+    if endpoint.represented_role == member.from_role
+    | nested_type.roles[0]
+    | nested_type.roles[1]
+
+  def nested_bindings:
+    nested_type.directions.map(
+      fun (nested_direction):
+        def parent_from = nested_role_to_parent(member,
+                                                nested_type,
+                                                nested_direction.from_role)
+        def parent_to = nested_role_to_parent(member,
+                                              nested_type,
+                                              nested_direction.to_role)
+        def parent_binding = endpoint.bindings.find(
+          fun (binding):
+            binding.direction.from_role == parent_from && binding.direction.to_role == parent_to
+        )
+
+        InterfaceBinding(nested_direction,
+                         parent_binding.port_name ++ "__" ++ member.name,
+                         kernel.project(parent_binding.entity, member.name))
+    )
+
+  InterfaceEndpoint(nested_type,
+                    nested_role,
+                    nested_represented_role,
+                    nested_bindings,
+                    endpoint.view ++ "." ++ member.name)
+
+/* Requires an endpoint role declared by its interface type. */
+fun validate_interface_declaration(type :: InterfaceType, role :: String):
+  unless role in type.roles
+  | error(~who: #'interface, "unknown interface role " ++ to_string(role))
+
+/* Finds an existing scalar or array declaration using the proposed endpoint name. */
+fun interface_name_taken(module_def :: Module, name :: String):
+  module_interface_groups(module_def).find(
+    fun (group): group.name == name
+  ) || module_interface_array_groups(module_def).find(
+    fun (group): group.name == name
+  )
+
+/* Builds the circuit-side view whose represented role is complementary to the declared boundary role. */
+fun interface_boundary_endpoint(group :: InterfaceGroup):
+  InterfaceEndpoint(group.type,
+                    group.role,
+                    group.type.complementary_role(group.role),
+                    group.bindings,
+                    "boundary")
+
+/* Creates directional core ports and group metadata after the caller has checked role/name legality. */
+fun declare_interface_unchecked(module_def :: Module,
+                                name :: String,
+                                type :: InterfaceType,
+                                role :: String):
+  def bindings:
+    type.directions.map(
+      fun (direction):
+        def port_name = direction_port_name(name, direction, role)
+        def entity:
+          if direction.from_role == role
+          | kernel.output(port_name, direction.type)
+          | kernel.input(port_name, direction.type)
+
+        InterfaceBinding(direction, port_name, entity)
+    )
+
+  def group = InterfaceGroup(module_def, name, type, role, bindings)
+  module_def.add_metadata(interface_group_namespace, group)
+  [group, interface_boundary_endpoint(group)]
+
+/* Checks role and group-name uniqueness before declaring a scalar boundary endpoint. */
+fun declare_interface(name :: String,
+                      type :: InterfaceType,
+                      role :: String):
+  validate_interface_declaration(type, role)
+  def module_def = kernel.active_module()
+  when interface_name_taken(module_def, name)
+  | error(~who: #'interface, "duplicate interface endpoint " ++ name)
+
+  declare_interface_unchecked(module_def, name, type, role)[1]
+
+/* Checks group/element names and declares an ordered array of boundary endpoints with array metadata. */
+fun declare_interface_array(name :: String,
+                            count :: PosInt,
+                            type :: InterfaceType,
+                            role :: String):
+  validate_interface_declaration(type, role)
+  def module_def = kernel.active_module()
+  def element_names:
+    for List (index in 0..count): name ++ "_" ++ to_string(index)
+
+  when interface_name_taken(module_def, name) || element_names.find(
+    fun (element_name): interface_name_taken(module_def, element_name)
+  )
+  | error(~who: #'interface, "duplicate interface endpoint " ++ name)
+
+  def declarations:
+    for List (element_name in element_names):
+      declare_interface_unchecked(module_def, element_name, type, role)
+
+  module_def.add_metadata(
+    interface_array_group_namespace,
+    InterfaceArrayGroup(module_def,
+                        name,
+                        declarations.map(fun (declaration): declaration[0]))
+  )
+
+  Array(& declarations.map(fun (declaration): declaration[1]))
+
+/* Rebinds a concrete child's interface group to its parent-side instance ports. */
+fun endpoint_for_group(instance :: Instance, group :: InterfaceGroup):
+  def bindings:
+    group.bindings.map(
+      fun (binding):
+        def entity:
+          if binding.direction.from_role == group.role
+          | instance.output(binding.port_name)
+          | instance.input(binding.port_name)
+
+        InterfaceBinding(binding.direction, binding.port_name, entity)
+    )
+
+  InterfaceEndpoint(group.type,
+                    group.role,
+                    group.role,
+                    bindings,
+                    "instance")
+
+/* Resolves a named scalar group on a concrete child and returns its instance endpoint, or false. */
+fun endpoint_for_instance(instance :: Instance, name :: String):
+  def group = module_interface_groups(instance.module_def).find(
+    fun (candidate): candidate.name == name
+  )
+
+  group ?> endpoint_for_group(instance, _)
+
+/* Resolves a named interface array on a concrete child and rebinds its ordered groups, or returns false. */
+fun endpoint_array_for_instance(instance :: Instance, name :: String):
+  def group = module_interface_array_groups(instance.module_def).find(
+    fun (candidate): candidate.name == name
+  )
+
+  group ?> fun (group):
+    Array(& group.groups.map(fun (element_group): endpoint_for_group(instance, element_group)))
+
+/* Projects a logical endpoint member or ordinary hardware record field. */
+fun interface_member(value :: InterfaceEndpoint || HardwareEntity,
+                     name :: String):
+  if value is_a InterfaceEndpoint
+  | value.field(name)
+  | kernel.project(value, name)
+
+/* Supplies the shared member dispatcher with endpoint fields and concrete-instance interface groups. */
+fun resolve_interface_member(value :: HardwareEntity || InterfaceEndpoint,
+                             name :: String):
+  cond
+  | value is_a InterfaceEndpoint: value.field(name)
+  | value is_a Instance:
+      endpoint_for_instance(value, name) || endpoint_array_for_instance(value, name)
+  | ~else: #false
+
+def registered_interface_member_resolver = register_member_resolver(resolve_interface_member)
+
+/* Tests an endpoint's exact nominal specialization, including compatibility-sensitive argument distinctions. */
+fun interface_endpoint_has_type(value :: InterfaceEndpoint,
+                                expected_type :: InterfaceType):
+  interface_type_same_specialization(value.type, expected_type)
+
+/* Tests whether an endpoint's provider type supports the required contract. */
+fun interface_endpoint_supports_type(value :: InterfaceEndpoint,
+                                     expected_type :: InterfaceType):
+  interface_type_supports(value.type, expected_type)
+
+/* Requires one value and one undriven place of exactly equal type before returning a connection pair. */
+fun validate_interface_entity_pair(left_entity :: Value || Place,
+                                   right_entity :: Value || Place):
+  unless ((left_entity is_a Place && right_entity is_a Value) || (left_entity is_a Value && right_entity is_a Place))
+  | error(~who: #'connect_interfaces,
+          "interface endpoints have incompatible roles and boundary directions")
+
+  def place = if left_entity is_a Place | left_entity | right_entity
+  def value = if left_entity is_a Value | left_entity | right_entity
+  unless type_equal(place.type, value.type)
+  | error(~who: #'connect_interfaces, "interface member types do not match")
+
+  when place.driver
+  | error(~who: #'connect_interfaces, "interface destination already has a driver")
+
+  [left_entity, right_entity]
+
+/* Recursively collects validated leaf pairs for the supplied member subset without emitting drives. */
+fun interface_member_connection_pairs(left :: InterfaceEndpoint,
+                                      right :: InterfaceEndpoint,
+                                      members :: NonemptyList.of(InterfaceMember)):
+  def mutable pairs = []
+  for (member in members):
+    def left_entity = left.field(member.name)
+    def right_entity = right.field(member.name)
+    if member.type is_a InterfaceType
+    | pairs := pairs ++ interface_member_connection_pairs(
+        left_entity,
+        right_entity,
+        member.type.members
+      )
+    | pairs := pairs ++ [validate_interface_entity_pair(left_entity,
+                                                        right_entity)]
+
+  pairs
+
+/*
+ * Endpoint provenance identifies which connected component plays the provider
+ * role. Operand order and the presence of any particular member are irrelevant.
+ */
+fun interface_connection_direction(left :: InterfaceEndpoint,
+                                   right :: InterfaceEndpoint):
+  unless left.type.roles == right.type.roles
+  | error(~who: #'connect_interfaces,
+          "bulk-connected interface roles must match")
+
+  unless left.type.provider_role == right.type.provider_role
+  | error(~who: #'connect_interfaces,
+          "compatible interface provider roles must match")
+
+  unless left.represented_role != right.represented_role && left.represented_role in left.type.roles && right.represented_role in right.type.roles
+  | error(~who: #'connect_interfaces,
+          "interface endpoints have incompatible roles and boundary directions")
+
+  def provider_role = left.type.provider_role
+  def source:
+    if left.represented_role == provider_role
+    | left
+    | if right.represented_role == provider_role
+      | right
+      | error(~who: #'connect_interfaces,
+              "compatible interface endpoints do not represent the provider role")
+
+  [source, if source === left | right | left]
+
+/* Pairs matching directional channel bindings and validates their types, driveability, and existing drivers. */
+fun exact_interface_connection_pairs(left :: InterfaceEndpoint,
+                                     right :: InterfaceEndpoint):
+  def pairs:
+    for List (left_binding in left.bindings):
+      def right_binding = right.bindings.find(
+        fun (candidate):
+          candidate.direction.from_role == left_binding.direction.from_role && candidate.direction.to_role == left_binding.direction.to_role
+      )
+
+      [left_binding.entity, right_binding.entity]
+
+  for (pair in pairs):
+    validate_interface_entity_pair(pair[0], pair[1])
+
+  pairs
+
+/* Returns the child's declared members not present in the parent contract. */
+fun refinement_members(child_type :: InterfaceType,
+                       parent_type :: InterfaceType):
+  child_type.members.filter(
+    ~keep: fun (member): !parent_type.members.find(
+      fun (candidate): candidate.name == member.name
+    )
+  )
+
+/* Normalizes positional or named refinement bindings, requiring complete coverage when the connection needs added fields. */
+fun supplied_refinement_members(delta_members :: List.of(InterfaceMember),
+                                extra_values :: List,
+                                extra_fields :: Map,
+                                required :: Boolean):
+  when extra_values.length() > 0 && extra_fields.length() > 0
+  | error(~who: #'connect_interfaces,
+          "refinement members must use either positional or named arguments")
+
+  def supplied:
+    if extra_values.length() > 0
+    | block:
+        unless delta_members.length() == 1 && extra_values.length() == 1
+        | error(~who: #'connect_interfaces,
+                "a positional refinement member requires exactly one unmatched field")
+
+        [[delta_members[0], extra_values[0]]]
+    | block:
+        def all_fields_present:
+          for all (member in delta_members):
+            extra_fields.has_key(Keyword.from_string(member.name))
+
+        unless extra_fields.length() == 0 || extra_fields.length() == delta_members.length() && all_fields_present
+        | error(~who: #'connect_interfaces,
+                "named refinement members must supply every unmatched field exactly once")
+
+        if extra_fields.length() == 0
+        | []
+        | for List (member in delta_members):
+            [member, extra_fields[Keyword.from_string(member.name)]]
+
+  when required && delta_members.length() > 0 && supplied.length() == 0
+  | error(~who: #'connect_interfaces,
+          "connection requires every refinement member")
+
+  supplied
+
+/* Validates one supplied refinement member's exact type and direction, recursively expanding nested interfaces. */
+fun explicit_member_connection_pairs(endpoint :: InterfaceEndpoint,
+                                     member :: InterfaceMember,
+                                     supplied :: InterfaceEndpoint || HardwareEntity):
+  def endpoint_entity = endpoint.field(member.name)
+  if member.type is_a InterfaceType
+  | block:
+      unless supplied is_a InterfaceEndpoint
+      | error(~who: #'connect_interfaces,
+              "supplied refinement member has the wrong interface type")
+
+      unless interface_type_equal(supplied.type, member.type)
+      | error(~who: #'connect_interfaces,
+              "supplied refinement member has the wrong interface type")
+
+      interface_member_connection_pairs(endpoint_entity,
+                                        supplied,
+                                        member.type.members)
+  | block:
+      def supplied_entity:
+        if endpoint_entity is_a Place
+        | block:
+            when supplied is_a Place
+            | error(~who: #'connect_interfaces,
+                    "supplied refinement member has the wrong direction")
+
+            kernel.read(supplied)
+        | block:
+            unless supplied is_a Place
+            | error(~who: #'connect_interfaces,
+                    "supplied refinement member must be a driveable hardware place")
+
+            supplied
+
+      [validate_interface_entity_pair(endpoint_entity, supplied_entity)]
+
+/* Determines provider/consumer contracts, validates support or structural refinement, and collects common plus explicit member pairs. */
+fun compatible_interface_connection_pairs(
+      left :: InterfaceEndpoint,
+      right :: InterfaceEndpoint,
+      extra_values :: List,
+      extra_fields :: Map):
+  let [source, destination] = interface_connection_direction(left, right)
+  def source_supports_destination = interface_type_supports(source.type,
+                                                            destination.type)
+  // Structural refinement can assemble a richer destination only when the
+  // child actually adds fields. A fieldless refinement represents a stronger
+  // behavioral promise and cannot be manufactured by wiring alone.
+  def destination_delta:
+    if destination.type.parent is_a InterfaceType && interface_type_equal(destination.type.parent, source.type)
+    | refinement_members(destination.type, source.type)
+    | []
+
+  def destination_refines_source = destination_delta.length() > 0
+  unless source_supports_destination || destination_refines_source
+  | error(~who: #'connect_interfaces,
+          "provider interface does not support the peer interface contract")
+
+  def richer = if source_supports_destination | source | destination
+  def poorer = if source_supports_destination | destination | source
+  def delta_members = refinement_members(richer.type, poorer.type)
+  def supplied = supplied_refinement_members(delta_members, extra_values, extra_fields, destination_refines_source)
+  def common_members = if source_supports_destination | destination.type.members | source.type.members
+  def mutable pairs = interface_member_connection_pairs(left, right, common_members)
+  for (binding in supplied):
+    pairs := pairs ++ explicit_member_connection_pairs(richer, binding[0], binding[1])
+
+  pairs
+
+/* Recognizes an exact endpoint view origin or its nested-field descendants. */
+fun endpoint_view_has_origin(endpoint :: InterfaceEndpoint, origin :: String):
+  endpoint.view == origin || endpoint.view.starts_with(origin ++ ".")
+
+/* Recognizes complementary boundary/instance views of one declared role and nominal interface identity.
+ * Equal declared roles identify hierarchical views of one endpoint, so forwarding
+ * preserves one exact contract and must not apply peer legality.
+ */
+fun same_role_interface_forwarding(left :: InterfaceEndpoint,
+                                   right :: InterfaceEndpoint):
+  left.role == right.role && left.represented_role != right.represented_role && (
+    left.type.identity === right.type.identity
+  ) && (
+    endpoint_view_has_origin(left, "boundary") && endpoint_view_has_origin(right, "instance") || (
+      endpoint_view_has_origin(left, "instance") && endpoint_view_has_origin(right, "boundary")
+    )
+  )
+
+/* Requires the exact specialization and no refinement extras for hierarchy forwarding. */
+fun forwarded_interface_connection_pairs(left :: InterfaceEndpoint,
+                                         right :: InterfaceEndpoint,
+                                         extra_values :: List,
+                                         extra_fields :: Map):
+  unless interface_type_same_specialization(left.type, right.type)
+  | error(~who: #'connect_interfaces,
+          "hierarchy forwarding requires the exact interface specialization")
+
+  unless extra_values.length() == 0 && extra_fields.length() == 0
+  | error(~who: #'connect_interfaces,
+          "hierarchy forwarding cannot supply refinement members")
+
+  exact_interface_connection_pairs(left, right)
+
+/* Selects exact, hierarchy-forwarding, or provider-compatible connection validation before any drives are emitted. */
+fun interface_connection_pairs(left :: InterfaceEndpoint,
+                               right :: InterfaceEndpoint,
+                               extra_values :: List = [],
+                               extra_fields :: Map = {}):
+  cond
+  | same_role_interface_forwarding(left, right):
+      forwarded_interface_connection_pairs(left, right, extra_values, extra_fields)
+  | interface_type_same_specialization(left.type, right.type) && !interface_type_has_connection_policy(left.type) && !interface_type_has_connection_policy(right.type) && extra_values.length() == 0 && extra_fields.length() == 0:
+      exact_interface_connection_pairs(left, right)
+  | ~else:
+      compatible_interface_connection_pairs(left, right, extra_values, extra_fields)
+
+/* Recursively collects connection pairs for matching scalar endpoints or equally sized arrays. */
+fun endpoint_shape_connection_pairs(left :: InterfaceEndpoint || Array,
+                                    right :: InterfaceEndpoint || Array):
+  cond
+  | left is_a InterfaceEndpoint && right is_a InterfaceEndpoint:
+      interface_connection_pairs(left, right)
+  | left is_a Array && right is_a Array:
+      unless left.length() == right.length()
+      | error(~who: #'connect_interfaces,
+              "bulk-connected interface endpoint arrays must have the same length")
+
+      def mutable pairs = []
+      for (index in 0..left.length()):
+        pairs := pairs ++ endpoint_shape_connection_pairs(left[index],
+                                                          right[index])
+
+      pairs
+  | ~else:
+      error(~who: #'connect_interfaces,
+            "bulk interface connection requires matching endpoint shapes")
+
+/* Records provider-oriented scalar or array connectivity as module inspection metadata. */
+fun record_interface_connection(left :: InterfaceEndpoint || Array,
+                                right :: InterfaceEndpoint || Array):
+  cond
+  | left is_a InterfaceEndpoint && right is_a InterfaceEndpoint:
+      let [source, destination] = interface_connection_direction(left, right)
+      def module_def = kernel.active_module()
+      module_def.add_metadata(
+        interface_connection_group_namespace,
+        InterfaceConnectionGroup(module_def, source, destination)
+      )
+  | left is_a Array && right is_a Array:
+      for (index in 0..left.length()):
+        record_interface_connection(left[index], right[index])
+  | ~else: #void
+
+/* Validates endpoint shapes, emits each leaf drive, and records logical connectivity. */
+fun connect_interfaces(left :: InterfaceEndpoint || Array,
+                       right :: InterfaceEndpoint || Array):
+  def pairs = endpoint_shape_connection_pairs(left, right)
+  for (pair in pairs):
+    if pair[0] is_a Place
+    | kernel.connect(pair[0], pair[1])
+    | kernel.connect(pair[1], pair[0])
+
+  record_interface_connection(left, right)
+  #void
+
+/*
+ * Recursively connects interface endpoint shapes. Arrays are the initial
+ * structural product; additional host product syntax can lower to Arrays.
+ */
+fun connect_endpoint_shapes(left :: InterfaceEndpoint || Array,
+                            right :: InterfaceEndpoint || Array):
+  connect_interfaces(left, right)
+
+/*
+ * Connects the output end of a handle now and returns its still-open input as
+ * a linear sink for later serial or parallel composition.
+ */
+fun terminate_interface_handle(handle :: InterfaceHandle,
+                               terminal :: InterfaceEndpoint || Array):
+  unless !handle.consumed
+  | error(~who: #'InterfaceHandle,
+          "an interface handle can be consumed only once")
+
+  connect_endpoint_shapes(handle.right, terminal)
+  handle.consumed := #true
+  InterfaceSink(handle.left)
+
+/* Dispatches handle termination, endpoint-array connection, or scalar connection with optional refinement bindings. */
+fun connect_interface_fields(left :: InterfaceHandle || InterfaceEndpoint || Array,
+                             right :: InterfaceEndpoint || Array,
+                             & extra_values :: List,
+                             ~& extra_fields :: Map):
+  cond
+  | left is_a InterfaceHandle:
+      unless extra_values.length() == 0 && extra_fields.length() == 0
+      | error(~who: #'connect_interfaces,
+              "handle termination requires exactly one endpoint shape")
+
+      terminate_interface_handle(left, right)
+  | left is_a Array:
+      when extra_fields.length() > 0
+      | error(~who: #'connect_interfaces,
+              "an endpoint-array sequence cannot use named refinement members")
+
+      def items:
+        if extra_values.length() == 0 && right is_a Array
+        | right
+        | Array(& ([right] ++ extra_values))
+
+      connect_interfaces(left, items)
+  | ~else:
+      def pairs = interface_connection_pairs(left,
+                                             right,
+                                             extra_values,
+                                             extra_fields)
+      for (pair in pairs):
+        if pair[0] is_a Place
+        | kernel.connect(pair[0], pair[1])
+        | kernel.connect(pair[1], pair[0])
+
+      record_interface_connection(left, right)
+      #void

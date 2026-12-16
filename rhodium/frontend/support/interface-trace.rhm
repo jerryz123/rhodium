@@ -1,0 +1,748 @@
+#lang rhombus
+/* Describes functional transfer evidence and validates trace routes and storage controls. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "../../core/ir.rhm" open
+  "../kernel.rhm" as kernel
+  "interface-endpoints.rhm" open
+
+export:
+  InterfaceTraceRoute
+  InterfaceTraceCombinational
+  InterfaceTraceFixedLatency
+  InterfaceTraceElastic
+  InterfaceTraceRetained
+  InterfaceTraceRetainedBank
+  InterfaceTraceEdge
+  InterfaceTraceQueue
+  InterfaceTraceWindow
+  InterfaceTraceSelection
+  InterfaceTraceRouting
+  InterfaceTraceAtomicFork
+  InterfaceTraceAtomicJoin
+  InterfaceTraceBufferedBroadcast
+  InterfaceTraceModel
+  interface_retained_storage_namespace
+  interface_retained_bank_namespace
+  module_interface_trace_edges
+  interface_trace_passthrough
+  interface_trace_combinational
+  interface_trace_fixed_latency
+  describe_interface_retained_storage
+  interface_trace_retained
+  describe_interface_retained_bank
+  interface_trace_retained_bank
+  describe_interface_trace_edge
+  describe_interface_elastic_stages
+  interface_trace_elastic
+  describe_interface_queue_storage
+  interface_trace_queue
+  describe_interface_window_storage
+  interface_trace_window
+  describe_interface_selection
+  interface_trace_selection
+  interface_trace_routing
+  interface_trace_atomic_fork
+  interface_trace_atomic_join
+  describe_interface_broadcast_storage
+  interface_trace_buffered_broadcast
+  interface_trace_broadcast
+  interface_trace_merge
+  interface_trace_crossbar
+  validate_interface_trace_model
+
+/*
+ * Describes one possible transaction route through an N-to-M interface
+ * transform. Indices refer to the flattened top-level endpoint arrays.
+ */
+class InterfaceTraceRoute(input_index :: Nat, output_index :: Nat)
+
+/* Certifies combinational transfer with an optional guard, independently of static routes. */
+class InterfaceTraceCombinational(guard :: maybe(Value) = #false):
+  implements IRRemappable
+  /* Rebind the optional transfer guard used by this combinational trace relation. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceCombinational(remap(guard))
+
+/* Certifies a fixed cycle delay for survivors of synchronous reset and optional flush. */
+class InterfaceTraceFixedLatency(cycles :: PosInt, flush :: maybe(Value) = #false):
+  implements IRRemappable
+  /* Retain the cycle count and rebind the optional flush signal. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceFixedLatency(cycles, remap(flush))
+
+/* Identifies the valid and advance signals that establish one elastic residency stage. */
+class InterfaceElasticStage(advance :: Value, valid :: Value):
+  implements IRRemappable
+  /* Rebind the stage's advance and valid signals to destination state. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceElasticStage(remap(advance), remap(valid))
+
+/* Names a module-owned ordered collection of functional elastic-stage controls. */
+class InterfaceElasticStages(module_def :: Module, stages :: NonemptyList.of(InterfaceElasticStage), name :: String = "data"):
+  implements ModuleMetadataPayload
+  /* Copy the owner and ordered stage descriptions through the shared remapper. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceElasticStages(remap(module_def), remap(stages), name)
+
+/* Associates elastic-stage evidence with the declaring module or an immediate child instance. */
+class InterfaceTraceElastic(instance :: maybe(Instance), stages :: NonemptyList.of(InterfaceElasticStage)):
+  implements IRRemappable
+  /* Rebind the instance and elastic-stage evidence used to reconstruct transfers. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceElastic(remap(instance), remap(stages))
+
+/* One transaction owner may emit repeatedly until release; outputs do not pop it. */
+class InterfaceRetainedStorage(module_def :: Module, capture :: Value, release :: Value, active :: Value, name :: String):
+  implements ModuleMetadataPayload
+  /* Rebind the owner and capture, release, and active-state evidence. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceRetainedStorage(remap(module_def), remap(capture), remap(release), remap(active), name)
+
+  /* Returns capture, release, and active controls in observation order. */
+  method controls(): [capture, release, active]
+
+/* Associates one retained transaction owner with a local or child implementation. */
+class InterfaceTraceRetained(instance :: maybe(Instance), storage :: InterfaceRetainedStorage):
+  implements IRRemappable
+  /* Rebind the instance and its retained-storage evidence together. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceRetained(remap(instance), remap(storage))
+
+/* Independently allocated owners; each output selects one entry using actual grants. */
+class InterfaceRetainedBank(module_def :: Module, entries :: NonemptyList.of(InterfaceRetainedStorage), grants :: NonemptyList.of(NonemptyList.of(Value)), name :: String):
+  implements ModuleMetadataPayload
+  /* Copy the owner, entry evidence, and selection grants without retaining source state. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceRetainedBank(remap(module_def), remap(entries), remap(grants), name)
+
+/* Associates independently allocated transaction owners with their implementation instance. */
+class InterfaceTraceRetainedBank(instance :: maybe(Instance), storage :: InterfaceRetainedBank):
+  implements IRRemappable
+  /* Rebind the instance and the bank evidence used to track entry ownership. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceRetainedBank(remap(instance), remap(storage))
+
+/*
+ * Connects two annotated route occurrences through one retained transaction
+ * storage declaration without adding a functional interface connection.
+ */
+class InterfaceTraceEdge(module_def :: Module,
+                         parent :: InterfaceEndpoint,
+                         child :: InterfaceEndpoint,
+                         storage :: InterfaceRetainedStorage):
+  implements ModuleMetadataPayload
+  /* Rebind parent/child endpoints and storage evidence within the copied owner module. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceEdge(remap(module_def), remap(parent), remap(child), remap(storage))
+
+/* Certifies an in-order, async-read queue using its functional storage controls. */
+class InterfaceQueueStorage(module_def :: Module, depth :: PosInt,
+                            enqueue :: Value, dequeue :: Value,
+                            read_address :: Value, write_address :: Value,
+                            stored_valid :: Value, bypass :: Value, name :: String = "data"):
+  implements ModuleMetadataPayload
+  /* Rebind queue controls, addresses, occupancy evidence, and bypass signal; retain depth and name. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceQueueStorage(remap(module_def), depth, remap(enqueue), remap(dequeue), remap(read_address), remap(write_address), remap(stored_valid), remap(bypass), name)
+
+  /* Returns enqueue/dequeue, pointer, occupancy, and bypass controls in observation order. */
+  method controls(): [enqueue, dequeue, read_address, write_address, stored_valid, bypass]
+
+/* Associates an in-order queue's storage evidence with its implementation instance. */
+class InterfaceTraceQueue(instance :: maybe(Instance), storage :: InterfaceQueueStorage):
+  implements IRRemappable
+  /* Rebind the instance and queue-storage evidence used to track buffered transfers. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceQueue(remap(instance), remap(storage))
+
+/* Ordered retained entries support repeated reads and multi-entry contributions. */
+class InterfaceWindowStorage(module_def :: Module, depth :: PosInt,
+                             enqueue :: Value, release_count :: Value, count :: Value, flush :: Value,
+                             selected :: NonemptyList.of(Value), name :: String, live :: maybe(Value) = #false,
+                             append_count :: maybe(Value) = #false):
+  implements ModuleMetadataPayload
+  /* Rebind window controls, selection, live-entry and batched-append evidence; retain depth and name. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceWindowStorage(remap(module_def), depth, remap(enqueue), remap(release_count), remap(count), remap(flush), remap(selected), name, remap(live), remap(append_count))
+
+  /* Returns update/count/flush, slot/live selection, and optional append-count controls in observation order. */
+  method controls(): [enqueue, release_count, count, flush] ++ selected ++ ((live ?> List) || []) ++ ((append_count ?> List) || [])
+
+/* Associates a retained-entry window with its implementation instance. */
+class InterfaceTraceWindow(instance :: maybe(Instance), storage :: InterfaceWindowStorage):
+  implements IRRemappable
+  /* Rebind the instance and window evidence used to track entry lifetimes. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceWindow(remap(instance), remap(storage))
+
+/* Names a module-owned ordered set of functional input-selection grants. */
+class InterfaceSelection(module_def :: Module, grants :: NonemptyList.of(Value), name :: String = "data"):
+  implements ModuleMetadataPayload
+  /* Rebind selection grants and their owning module. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceSelection(remap(module_def), remap(grants), name)
+
+/* Describes grant-selected transfer, with optional pending-request residency. */
+class InterfaceTraceSelection(instance :: maybe(Instance), grants :: NonemptyList.of(Value), pending :: Boolean = #false):
+  implements IRRemappable
+  /* Rebind the selected instance and grant evidence while retaining the pending policy. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceSelection(remap(instance), remap(grants), pending)
+
+/* Describes transfer routes controlled by the supplied hardware predicates. */
+class InterfaceTraceRouting(predicates :: NonemptyList.of(Value)):
+  implements IRRemappable
+  /* Rebind routing predicates so the trace model observes destination decisions. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceRouting(remap(predicates))
+
+/* Certifies zero-storage replication: every output transfers exactly with the input. */
+class InterfaceTraceAtomicFork(output_count :: PosInt):
+  implements IRRemappable
+  /* Copy the detached output-count policy; there are no live references to resolve. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceAtomicFork(output_count)
+
+/* Certifies zero-storage rendezvous: every input transfers exactly with the output. */
+class InterfaceTraceAtomicJoin(input_count :: PosInt):
+  implements IRRemappable
+  /* Copy the detached input-count policy; there are no live references to resolve. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceAtomicJoin(input_count)
+
+/* One resident item, captured on acceptance, retained for independent recipients. */
+class InterfaceBroadcastStorage(module_def :: Module, accept :: Value, pending :: NonemptyList.of(Value), name :: String = "data"):
+  implements ModuleMetadataPayload
+  /* Rebind acceptance and pending-recipient state in the owning destination module. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceBroadcastStorage(remap(module_def), remap(accept), remap(pending), name)
+
+  /* Returns acceptance followed by per-recipient pending controls. */
+  method controls(): [accept] ++ pending
+
+/* Associates independently completing recipients with their shared buffered owner. */
+class InterfaceTraceBufferedBroadcast(instance :: maybe(Instance), storage :: InterfaceBroadcastStorage):
+  implements IRRemappable
+  /* Rebind the instance and buffered-broadcast evidence used for recipient lifetimes. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceBufferedBroadcast(remap(instance), remap(storage))
+
+/* Combines possible flattened routes with optional dynamic transfer/storage evidence for compiler consumers. */
+class InterfaceTraceModel(routes :: NonemptyList.of(InterfaceTraceRoute),
+                          dynamic :: maybe(InterfaceTraceCombinational || InterfaceTraceFixedLatency || InterfaceTraceElastic || InterfaceTraceRetained || InterfaceTraceRetainedBank || InterfaceTraceQueue || InterfaceTraceWindow || InterfaceTraceSelection || InterfaceTraceRouting || InterfaceTraceAtomicFork || InterfaceTraceBufferedBroadcast || InterfaceTraceAtomicJoin) = #false):
+  implements IRRemappable
+  /* Share immutable route descriptions and rebind the dynamic transfer evidence. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTraceModel(routes, remap(dynamic))
+
+  /* Returns certified fixed latency, including zero for combinational transfer, or false for variable/unspecified latency. */
+  method latency_cycles():
+    cond
+    | dynamic is_a InterfaceTraceFixedLatency: dynamic.cycles
+    | dynamic is_a InterfaceTraceCombinational: 0
+    | dynamic is_a InterfaceTraceSelection: 0
+    | dynamic is_a InterfaceTraceRouting: 0
+    | dynamic is_a InterfaceTraceAtomicFork: 0
+    | dynamic is_a InterfaceTraceAtomicJoin: 0
+    | ~else: #false
+
+  /* Returns ordered elastic-stage evidence, or false for other trace kinds. */
+  method elastic_stages():
+    if dynamic is_a InterfaceTraceElastic | dynamic.stages | #false
+
+  /* Returns a fixed-latency model's optional flush signal, or false. */
+  method fixed_latency_flush():
+    if dynamic is_a InterfaceTraceFixedLatency | dynamic.flush | #false
+
+  /* Returns the optional child owning elastic controls, or false. */
+  method elastic_instance():
+    if dynamic is_a InterfaceTraceElastic | dynamic.instance | #false
+
+  /* Returns scalar retained-owner evidence, or false for other trace kinds. */
+  method retained_storage():
+    if dynamic is_a InterfaceTraceRetained | dynamic.storage | #false
+
+  /* Returns the optional child owning scalar retained controls, or false. */
+  method retained_instance():
+    if dynamic is_a InterfaceTraceRetained | dynamic.instance | #false
+
+  /* Returns the retained-bank trace descriptor, or false. */
+  method retained_bank():
+    if dynamic is_a InterfaceTraceRetainedBank | dynamic | #false
+
+  /* Returns in-order queue evidence, or false. */
+  method queue_storage():
+    if dynamic is_a InterfaceTraceQueue | dynamic.storage | #false
+
+  /* Returns the optional child owning queue controls, or false. */
+  method queue_instance():
+    if dynamic is_a InterfaceTraceQueue | dynamic.instance | #false
+
+  /* Returns retained-window evidence, or false. */
+  method window_storage():
+    if dynamic is_a InterfaceTraceWindow | dynamic.storage | #false
+
+  /* Returns the optional child owning window controls, or false. */
+  method window_instance():
+    if dynamic is_a InterfaceTraceWindow | dynamic.instance | #false
+
+  /* Returns functional input grants, or false for other trace kinds. */
+  method selection_grants():
+    if dynamic is_a InterfaceTraceSelection | dynamic.grants | #false
+
+  /* Returns the optional child owning selection grants, or false. */
+  method selection_instance():
+    if dynamic is_a InterfaceTraceSelection | dynamic.instance | #false
+
+  /* Reports whether selection grants also identify pending offers. */
+  method selection_pending():
+    dynamic is_a InterfaceTraceSelection && dynamic.pending
+
+  /* Returns functional output-routing predicates, or false. */
+  method routing_predicates():
+    if dynamic is_a InterfaceTraceRouting | dynamic.predicates | #false
+
+  /* Returns the certified atomic fanout count, or false. */
+  method atomic_fork_outputs():
+    if dynamic is_a InterfaceTraceAtomicFork | dynamic.output_count | #false
+
+  /* Returns the certified atomic rendezvous input count, or false. */
+  method atomic_join_inputs():
+    if dynamic is_a InterfaceTraceAtomicJoin | dynamic.input_count | #false
+
+  /* Returns shared buffered-broadcast evidence, or false. */
+  method broadcast_storage():
+    if dynamic is_a InterfaceTraceBufferedBroadcast | dynamic.storage | #false
+
+  /* Returns the optional child owning buffered-broadcast controls, or false. */
+  method broadcast_instance():
+    if dynamic is_a InterfaceTraceBufferedBroadcast | dynamic.instance | #false
+
+  /*
+   * Controls are relative to the declaring module, or an explicitly bound
+   * immediate child. Occurrence expansion resolves this once for all models.
+   */
+  method control_instance():
+    if dynamic is_a (InterfaceTraceElastic || InterfaceTraceRetained || InterfaceTraceRetainedBank || InterfaceTraceQueue || InterfaceTraceWindow || InterfaceTraceSelection || InterfaceTraceBufferedBroadcast)
+    | dynamic.instance
+    | #false
+
+  /* Resolve the certified instance name relative to the declaring module. */
+  method owner_path():
+    def instance = this.control_instance()
+    (instance ?> (fun (instance): [instance.operation.attribute("name")])) || []
+
+def interface_elastic_stages_namespace = "rhodium.interface.elastic-stages"
+def interface_retained_storage_namespace = "rhodium.interface.retained-storage"
+def interface_retained_bank_namespace = "rhodium.interface.retained-bank"
+def interface_queue_storage_namespace = "rhodium.interface.queue-storage"
+def interface_window_storage_namespace = "rhodium.interface.window-storage"
+def interface_broadcast_storage_namespace = "rhodium.interface.broadcast-storage"
+def interface_selection_namespace = "rhodium.interface.selection"
+def interface_trace_edge_namespace = "rhodium.interface.trace-edge"
+
+/* Returns explicit retained-storage causal edges attached to the module. */
+fun module_interface_trace_edges(module_def :: Module):
+  module_def.metadata_for(interface_trace_edge_namespace)
+
+/* Returns one for a scalar endpoint or the top-level array cardinality. */
+fun interface_endpoint_shape_count(shape :: InterfaceEndpoint || Array):
+  if shape is_a InterfaceEndpoint | 1 | shape.length()
+
+/* Resolve a named declaration only in the local module or a direct child. */
+fun trace_declaration(instance :: maybe(Instance), name :: String, key :: String,
+                      who :: Symbol, kind :: String, missing :: String):
+  unless !instance || instance.operation.module_def === kernel.active_module()
+  | error(~who: who, kind ++ " must be a local instance")
+
+  def owner = instance?.module_def || kernel.active_module()
+  def matches = owner.metadata_for(key).filter(~keep: fun (item): item.name == name)
+  unless matches.length() == 1
+  | error(~who: who, missing)
+
+  matches[0]
+
+/* Read functional controls from the current module and check their physical width. */
+fun trace_signal(entity :: HardwareEntity, width :: PosInt, who :: Symbol, message :: String) :: Value:
+  def value = kernel.read(entity)
+  unless value.module_def === kernel.active_module() && scalar_data_type(value.type) && scalar_width(value.type) == width
+  | error(~who: who, message)
+
+  value
+
+/* Describes one possible input-to-output route without claiming dynamic lineage semantics. */
+fun interface_trace_passthrough():
+  InterfaceTraceModel([InterfaceTraceRoute(0, 0)])
+
+/*
+ * Certifies zero-storage, non-inventing, one-to-one transfer. An optional
+ * guard is the original filter predicate, not a reconstructed selection policy.
+ */
+fun interface_trace_combinational(~guard: guard :: maybe(HardwareEntity) = #false):
+  def value = guard ?> kernel.read
+  when value && (!(value.module_def === kernel.active_module()) || !scalar_data_type(value.type) || scalar_width(value.type) != 1)
+  | error(~who: #'interface_trace_combinational, "trace guard must be local one-bit data")
+
+  InterfaceTraceModel([InterfaceTraceRoute(0, 0)], InterfaceTraceCombinational(value))
+
+/*
+ * Every surviving output transfer corresponds to the input exactly this many
+ * cycles earlier. No backpressure, clock enable, or variable latency is allowed.
+ */
+fun interface_trace_fixed_latency(cycles :: PosInt, ~flush: flush :: maybe(HardwareEntity) = #false):
+  def value = flush ?> kernel.read
+  when value && (!(value.module_def === kernel.active_module()) || !scalar_data_type(value.type) || scalar_width(value.type) != 1)
+  | error(~who: #'interface_trace_fixed_latency, "trace flush must be local one-bit data")
+
+  InterfaceTraceModel([InterfaceTraceRoute(0, 0)], InterfaceTraceFixedLatency(cycles, value))
+
+/* Validates local one-bit capture/release/active controls and declares uniquely named retained-owner evidence. */
+fun describe_interface_retained_storage(capture :: HardwareEntity, release :: HardwareEntity, active :: HardwareEntity, ~name: name :: String = "data"):
+  def module_def = kernel.active_module()
+  unless name != "" && !module_def.metadata_for(interface_retained_storage_namespace).find(fun (declaration): declaration.name == name) && !module_def.metadata_for(interface_retained_bank_namespace).find(fun (declaration): declaration.name == name)
+  | error(~who: #'describe_interface_retained_storage, "retained storage controls already declared or empty name")
+
+  /* Read one bit of ownership evidence. */
+  fun signal(entity :: HardwareEntity):
+    trace_signal(entity, 1, #'describe_interface_retained_storage, "retained controls must be local one-bit data")
+
+  module_def.add_metadata(interface_retained_storage_namespace, InterfaceRetainedStorage(module_def, signal(capture), signal(release), signal(active), name))
+
+/* Resolves named local or immediate-child retained controls and records one ordered route per output. */
+fun interface_trace_retained(instance :: maybe(Instance) = #false, ~name: name :: String = "data", ~outputs: output_count :: PosInt = 1):
+  def storage = trace_declaration(instance, name, interface_retained_storage_namespace,
+                                  #'interface_trace_retained, "retained implementation",
+                                  "retained implementation requires declared storage controls")
+  def routes = for List (index in 0..output_count): InterfaceTraceRoute(0, index)
+  InterfaceTraceModel(routes, InterfaceTraceRetained(instance, storage))
+
+/*
+ * A bank has one input, exclusive allocation, independent entry lifetimes, and
+ * one one-hot grant row per output. Entries may release concurrently.
+ */
+fun describe_interface_retained_bank(captures :: NonemptyList.of(HardwareEntity), releases :: NonemptyList.of(HardwareEntity), actives :: NonemptyList.of(HardwareEntity), ~grants: grants :: NonemptyList.of(NonemptyList.of(HardwareEntity)), ~name: name :: String = "data"):
+  def module_def = kernel.active_module()
+  unless captures.length() == releases.length() && captures.length() == actives.length()
+  | error(~who: #'describe_interface_retained_bank, "retained bank controls must have matching lengths")
+
+  unless name != "" && !module_def.metadata_for(interface_retained_storage_namespace).find(fun (item): item.name == name) && !module_def.metadata_for(interface_retained_bank_namespace).find(fun (item): item.name == name)
+  | error(~who: #'describe_interface_retained_bank, "retained bank already declared or empty name")
+
+  /* Read one bit of ownership evidence. */
+  fun signal(entity :: HardwareEntity):
+    trace_signal(entity, 1, #'describe_interface_retained_bank, "retained bank controls must be local one-bit data")
+
+  def entries = for List (capture in captures, release in releases, active in actives, index in 0..captures.length()):
+    InterfaceRetainedStorage(module_def, signal(capture), signal(release), signal(active), name ++ "[" ++ to_string(index) ++ "]")
+
+  def selections = for List (row in grants):
+    unless row.length() == entries.length()
+    | error(~who: #'describe_interface_retained_bank, "retained bank requires one grant per entry on each output")
+
+    row.map(signal)
+
+  module_def.add_metadata(interface_retained_bank_namespace, InterfaceRetainedBank(module_def, entries, selections, name))
+
+/* Resolves named local or immediate-child bank controls and records one route per grant row. */
+fun interface_trace_retained_bank(instance :: maybe(Instance) = #false, ~name: name :: String = "data"):
+  def storage = trace_declaration(instance, name, interface_retained_bank_namespace,
+                                  #'interface_trace_retained_bank, "retained bank implementation",
+                                  "retained bank requires declared storage controls")
+  InterfaceTraceModel(for List (index in 0..storage.grants.length()): InterfaceTraceRoute(0, index), InterfaceTraceRetainedBank(instance, storage))
+
+/*
+ * Adds a metadata-only causal edge between two annotated route endpoints. The
+ * named retained-storage declaration supplies the shared capture, active, and
+ * release lifetime; no functional wiring is introduced.
+ */
+fun describe_interface_trace_edge(parent :: InterfaceEndpoint,
+                                  child :: InterfaceEndpoint,
+                                  ~scope: scope :: String = "data"):
+  def module_def = kernel.active_module()
+  unless scope != ""
+  | error(~who: #'describe_interface_trace_edge, "trace edge scope must not be empty")
+
+  for (endpoint in [parent, child]):
+    unless for all (binding in endpoint.bindings): binding.entity.module_def === module_def
+    | error(~who: #'describe_interface_trace_edge, "trace edge endpoints must belong to the local module")
+
+  when parent === child
+  | error(~who: #'describe_interface_trace_edge, "trace edge parent and child must be distinct endpoints")
+
+  def declarations = module_def.metadata_for(interface_retained_storage_namespace).filter(
+    ~keep: fun (declaration): declaration.name == scope
+  )
+
+  unless declarations.length() == 1
+  | error(~who: #'describe_interface_trace_edge,
+          "trace edge requires one retained-storage declaration: " ++ scope)
+
+  when module_interface_trace_edges(module_def).find(
+    fun (edge): edge.parent === parent && edge.child === child
+  )
+  | error(~who: #'describe_interface_trace_edge, "duplicate trace edge")
+
+  when module_interface_trace_edges(module_def).find(
+    fun (edge): edge.storage === declarations[0] && !(edge.parent === parent)
+  )
+  | error(~who: #'describe_interface_trace_edge,
+          "trace edge scope must retain one parent route: " ++ scope)
+
+  module_def.add_metadata(
+    interface_trace_edge_namespace,
+    InterfaceTraceEdge(module_def, parent, child, declarations[0])
+  )
+  #void
+
+/*
+ * A pipeline publishes its actual stage load and input-valid signals. This
+ * contract describes one ordered pipeline, with synchronous reset flushing.
+ */
+fun describe_interface_elastic_stages(advances :: NonemptyList.of(HardwareEntity),
+                                      valids :: NonemptyList.of(HardwareEntity), ~name: name :: String = "data"):
+  def module_def = kernel.active_module()
+  unless advances.length() == valids.length()
+  | error(~who: #'describe_interface_elastic_stages, "elastic stage controls must have matching lengths")
+
+  unless name != "" && !module_def.metadata_for(interface_elastic_stages_namespace).find(fun (declaration): declaration.name == name)
+  | error(~who: #'describe_interface_elastic_stages, "elastic stage controls already declared")
+
+  /* Read one bit of ownership evidence. */
+  fun signal(entity :: HardwareEntity):
+    trace_signal(entity, 1, #'describe_interface_elastic_stages, "elastic stage controls must be local one-bit data")
+
+  def stages = for List (advance in advances, valid in valids):
+    InterfaceElasticStage(signal(advance), signal(valid))
+
+  module_def.add_metadata(interface_elastic_stages_namespace, InterfaceElasticStages(module_def, stages, name))
+
+/* Resolves named local or immediate-child elastic-stage controls for a one-to-one trace model. */
+fun interface_trace_elastic(instance :: maybe(Instance) = #false, ~name: name :: String = "data"):
+  def storage = trace_declaration(instance, name, interface_elastic_stages_namespace,
+                                  #'interface_trace_elastic, "elastic trace implementation",
+                                  "elastic trace implementation requires declared stage controls")
+  InterfaceTraceModel([InterfaceTraceRoute(0, 0)], InterfaceTraceElastic(instance, storage.stages))
+
+/*
+ * Storage writes and removals exclude empty bypass transfers. Addresses are
+ * pre-edge functional pointers; stored_valid excludes bypass. Reset flushes
+ * occupancy, and simultaneous read/write observes the old stored item.
+ */
+fun describe_interface_queue_storage(depth :: PosInt,
+                                     enqueue :: HardwareEntity, dequeue :: HardwareEntity,
+                                     read_address :: HardwareEntity, write_address :: HardwareEntity,
+                                     stored_valid :: HardwareEntity, bypass :: HardwareEntity, ~name: name :: String = "data"):
+  def module_def = kernel.active_module()
+  unless name != "" && !module_def.metadata_for(interface_queue_storage_namespace).find(fun (declaration): declaration.name == name)
+  | error(~who: #'describe_interface_queue_storage, "queue storage controls already declared")
+
+  /* Read the address, count or control at its declared width. */
+  fun signal(entity :: HardwareEntity, width :: PosInt):
+    trace_signal(entity, width, #'describe_interface_queue_storage, "queue controls must be local flat data with the required width")
+
+  def address_width = memory_address_width(depth)
+  module_def.add_metadata(interface_queue_storage_namespace,
+                          InterfaceQueueStorage(module_def, depth, signal(enqueue, 1), signal(dequeue, 1),
+                                                signal(read_address, address_width), signal(write_address, address_width),
+                                                signal(stored_valid, 1), signal(bypass, 1), name))
+
+/* Resolves named local or immediate-child queue evidence for an in-order one-to-one trace model. */
+fun interface_trace_queue(instance :: maybe(Instance) = #false, ~name: name :: String = "data"):
+  def storage = trace_declaration(instance, name, interface_queue_storage_namespace,
+                                  #'interface_trace_queue, "queue trace implementation",
+                                  "queue trace implementation requires declared storage controls")
+  InterfaceTraceModel([InterfaceTraceRoute(0, 0)], InterfaceTraceQueue(instance, storage))
+
+/*
+ * Release a prefix, then append at the remaining occupancy. Selection observes
+ * pre-edge entries without consuming them; flush cancels release and append.
+ * An explicit append count replicates one accepted input's lineage into a prefix of new entries.
+ */
+fun describe_interface_window_storage(depth :: PosInt, enqueue :: HardwareEntity,
+                                      release_count :: HardwareEntity, count :: HardwareEntity, flush :: HardwareEntity,
+                                      selected :: NonemptyList.of(HardwareEntity), ~name: name :: String = "data",
+                                      ~live: live :: maybe(HardwareEntity) = #false,
+                                      ~append_count: append_count :: maybe(HardwareEntity) = #false):
+  def module_def = kernel.active_module()
+  unless name != "" && !module_def.metadata_for(interface_window_storage_namespace).find(fun (declaration): declaration.name == name)
+  | error(~who: #'describe_interface_window_storage, "window storage controls already declared")
+
+  unless selected.length() <= depth
+  | error(~who: #'describe_interface_window_storage, "window selection exceeds storage depth")
+
+  /* Read the address, count or control at its declared width. */
+  fun signal(entity :: HardwareEntity, width :: PosInt):
+    trace_signal(entity, width, #'describe_interface_window_storage, "window controls must be local flat data with the required width")
+
+  def width = memory_address_width(depth + 1)
+  module_def.add_metadata(interface_window_storage_namespace,
+                          InterfaceWindowStorage(module_def, depth, signal(enqueue, 1), signal(release_count, width),
+                                                 signal(count, width), signal(flush, 1), selected.map(fun (value): signal(value, 1)), name,
+                                                 live ?> signal(_, 1), append_count ?> signal(_, width)))
+
+/* Resolves named local or immediate-child retained-window evidence for a one-to-one trace model. */
+fun interface_trace_window(instance :: maybe(Instance) = #false, ~name: name :: String = "data"):
+  def storage = trace_declaration(instance, name, interface_window_storage_namespace,
+                                  #'interface_trace_window, "window trace implementation",
+                                  "window trace implementation requires declared storage controls")
+  InterfaceTraceModel([InterfaceTraceRoute(0, 0)], InterfaceTraceWindow(instance, storage))
+
+/*
+ * Grants select the live output offer, not a remembered winner or inferred
+ * priority. At most one grant is asserted, and no grant means no output offer.
+ */
+fun describe_interface_selection(grants :: NonemptyList.of(HardwareEntity), ~name: name :: String = "data"):
+  def module_def = kernel.active_module()
+  unless name != "" && !module_def.metadata_for(interface_selection_namespace).find(fun (declaration): declaration.name == name)
+  | error(~who: #'describe_interface_selection, "selection controls already declared")
+
+  def grant_values = for List (grant in grants):
+    def value = kernel.read(grant)
+    unless value.module_def === module_def && scalar_data_type(value.type) && scalar_width(value.type) == 1
+    | error(~who: #'describe_interface_selection, "selection grants must be local one-bit data")
+
+    value
+
+  module_def.add_metadata(interface_selection_namespace, InterfaceSelection(module_def, grant_values, name))
+
+/* Resolves functional grants and builds one route per input with optional pending-offer evidence. */
+fun interface_trace_selection(instance :: maybe(Instance) = #false, ~name: name :: String = "data", ~pending: pending :: Boolean = #false):
+  def storage = trace_declaration(instance, name, interface_selection_namespace,
+                                  #'interface_trace_selection, "selection trace implementation",
+                                  "selection trace implementation requires declared grants")
+  def grants = storage.grants
+  InterfaceTraceModel(for List (index in 0..grants.length()): InterfaceTraceRoute(index, 0),
+                      InterfaceTraceSelection(instance, grants, pending))
+
+/*
+ * Certifies exclusive inline routing: no output selected means input blocked,
+ * and each predicate is the original functional output-selection signal.
+ */
+fun interface_trace_routing(predicates :: NonemptyList.of(HardwareEntity)):
+  def predicate_values = for List (predicate in predicates):
+    def value = kernel.read(predicate)
+    unless value.module_def === kernel.active_module() && scalar_data_type(value.type) && scalar_width(value.type) == 1
+    | error(~who: #'interface_trace_routing, "routing predicates must be local one-bit data")
+
+    value
+
+  InterfaceTraceModel(for List (index in 0..predicate_values.length()): InterfaceTraceRoute(0, index),
+                      InterfaceTraceRouting(predicate_values))
+
+/* Certifies simultaneous zero-storage fanout with one ordered route per output. */
+fun interface_trace_atomic_fork(output_count :: PosInt):
+  InterfaceTraceModel(for List (index in 0..output_count): InterfaceTraceRoute(0, index),
+                      InterfaceTraceAtomicFork(output_count))
+
+/* Certifies simultaneous zero-storage rendezvous with one ordered route per input. */
+fun interface_trace_atomic_join(input_count :: PosInt):
+  InterfaceTraceModel(for List (index in 0..input_count): InterfaceTraceRoute(index, 0),
+                      InterfaceTraceAtomicJoin(input_count))
+
+/*
+ * Outputs observe the old resident item on an edge that accepts a replacement.
+ * Pending bits are the functional per-recipient ownership state; reset flushes it.
+ */
+fun describe_interface_broadcast_storage(accept :: HardwareEntity, pending :: NonemptyList.of(HardwareEntity), ~name: name :: String = "data"):
+  def module_def = kernel.active_module()
+  unless name != "" && !module_def.metadata_for(interface_broadcast_storage_namespace).find(fun (declaration): declaration.name == name)
+  | error(~who: #'describe_interface_broadcast_storage, "broadcast storage controls already declared")
+
+  /* Read one bit of ownership evidence. */
+  fun signal(entity :: HardwareEntity):
+    trace_signal(entity, 1, #'describe_interface_broadcast_storage, "broadcast controls must be local one-bit data")
+
+  module_def.add_metadata(interface_broadcast_storage_namespace, InterfaceBroadcastStorage(module_def, signal(accept), pending.map(signal), name))
+
+/* Resolves shared local or child storage and builds one route per independently pending recipient. */
+fun interface_trace_buffered_broadcast(instance :: maybe(Instance) = #false, ~name: name :: String = "data"):
+  def storage = trace_declaration(instance, name, interface_broadcast_storage_namespace,
+                                  #'interface_trace_buffered_broadcast, "broadcast trace implementation",
+                                  "broadcast trace implementation requires declared storage controls")
+  InterfaceTraceModel(for List (index in 0..storage.pending.length()): InterfaceTraceRoute(0, index),
+                      InterfaceTraceBufferedBroadcast(instance, storage))
+
+/* Lists possible fanout routes without certifying dynamic replication behavior. */
+fun interface_trace_broadcast(output_count :: PosInt):
+  InterfaceTraceModel(
+    for List (output_index in 0..output_count):
+      InterfaceTraceRoute(0, output_index)
+  )
+
+/* Lists possible input-to-single-output routes without certifying functional selection. */
+fun interface_trace_merge(input_count :: PosInt):
+  InterfaceTraceModel(
+    for List (input_index in 0..input_count):
+      InterfaceTraceRoute(input_index, 0)
+  )
+
+/* Lists every possible input/output route without certifying arbitration or dynamic ancestry. */
+fun interface_trace_crossbar(input_count :: PosInt, output_count :: PosInt):
+  InterfaceTraceModel(
+    for List (input_index in 0..input_count,
+              output_index in 0..output_count):
+      InterfaceTraceRoute(input_index, output_index)
+  )
+
+/* Checks endpoint counts, ordered routes, and model-specific control cardinalities/ownership. */
+fun validate_interface_trace_model(trace_model :: InterfaceTraceModel,
+                                   input_shape :: InterfaceEndpoint || Array,
+                                   output_shape :: InterfaceEndpoint || Array):
+  def input_count = interface_endpoint_shape_count(input_shape)
+  def output_count = interface_endpoint_shape_count(output_shape)
+  /* Dynamic traces certify route order as well as endpoint counts. */
+  fun ordered_routes(inputs :: Nat, outputs :: Nat):
+    def expected:
+      if inputs == 1
+      | for List (index in 0..outputs): [0, index]
+      | for List (index in 0..inputs): [index, 0]
+
+    input_count == inputs && output_count == outputs && trace_model.routes.map(fun (route): [route.input_index, route.output_index]) == expected
+
+  cond
+  | !trace_model.dynamic: #void
+  | trace_model.atomic_join_inputs():
+      unless ordered_routes(trace_model.atomic_join_inputs(), 1)
+      | error(~who: #'describe_interface_transform, "atomic join trace requires exactly one output and one ordered route per input")
+  | trace_model.retained_storage() || trace_model.retained_bank():
+      unless ordered_routes(1, output_count)
+      | error(~who: #'describe_interface_transform, "retained trace requires one input and one ordered route per output")
+
+      when trace_model.retained_bank() && output_count != trace_model.retained_bank().storage.grants.length()
+      | error(~who: #'describe_interface_transform, "retained bank requires one grant row per output")
+  | trace_model.selection_grants():
+      unless ordered_routes(trace_model.selection_grants().length(), 1)
+      | error(~who: #'describe_interface_transform, "selection trace requires one grant and route per input and exactly one output")
+  | trace_model.routing_predicates():
+      unless ordered_routes(1, trace_model.routing_predicates().length())
+      | error(~who: #'describe_interface_transform, "routing trace requires one predicate and route per output and exactly one input")
+
+      for (value in trace_model.routing_predicates()):
+        unless value.module_def === kernel.active_module() && scalar_data_type(value.type) && scalar_width(value.type) == 1
+        | error(~who: #'describe_interface_transform, "routing predicates must be local one-bit data")
+  | trace_model.atomic_fork_outputs():
+      unless ordered_routes(1, trace_model.atomic_fork_outputs())
+      | error(~who: #'describe_interface_transform, "atomic fork trace requires exactly one input and one ordered route per output")
+  | trace_model.broadcast_storage():
+      unless ordered_routes(1, trace_model.broadcast_storage().pending.length())
+      | error(~who: #'describe_interface_transform, "broadcast trace requires exactly one input and one ordered route and pending bit per output")
+  | ~else:
+      unless ordered_routes(1, 1)
+      | error(~who: #'describe_interface_transform, "dynamic trace semantics require exactly one input and output")
+
+      def guard = if trace_model.dynamic is_a InterfaceTraceCombinational | trace_model.dynamic.guard | #false
+      when guard && (!(guard.module_def === kernel.active_module()) || !scalar_data_type(guard.type) || scalar_width(guard.type) != 1)
+      | error(~who: #'describe_interface_transform, "trace guard must be local one-bit data")
+
+  for (route in trace_model.routes):
+    unless route.input_index < input_count
+    | error(~who: #'describe_interface_transform,
+            "interface trace route input index is outside the transform input shape")
+
+    unless route.output_index < output_count
+    | error(~who: #'describe_interface_transform,
+            "interface trace route output index is outside the transform output shape")
+
+  #void

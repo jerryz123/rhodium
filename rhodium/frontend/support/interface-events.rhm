@@ -1,0 +1,514 @@
+#lang rhombus
+/* Attaches transform contracts, observations, and local event metadata to endpoints. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "../../../support/annotations.rhm".AsciiIdentifier
+  "../../core/ir.rhm" open
+  "../kernel.rhm" as kernel
+  "fields.rhm".bool_type
+  "../../../support/variants.rhm".enum_type
+  "../../../support/variants.rhm".enum_values
+  "interface-types.rhm" open
+  "interface-endpoints.rhm" open
+  "interface-surfaces.rhm" open
+  "interface-trace.rhm" open
+
+export:
+  InterfaceTransformGroup
+  InterfaceEventField
+  event_field
+  InterfaceEventGroup
+  module_interface_transforms
+  module_trace_instances
+  describe_trace_instance
+  module_interface_events
+  validate_interface_contracts
+  describe_interface_transform
+  describe_interface_contract
+  describe_interface_event_parents
+  describe_interface_event
+  describe_interface_observation
+
+/* Attaches transform endpoints, descriptive properties, implementation ownership, and optional trace/contract evidence. */
+class InterfaceTransformGroup(module_def :: Module,
+                              kind :: String,
+                              input :: InterfaceEndpoint || Array,
+                              output :: InterfaceEndpoint || Array,
+                              properties :: Map,
+                              implementation :: maybe(Instance),
+                              trace_model :: maybe(InterfaceTraceModel) = #false,
+                              contract_name :: maybe(String) = #false):
+  implements kernel.MaterializationCheck
+  /* Recertify interface contracts against the finished destination implementation. */
+  override method check_materialized(module_def :: Module):
+    validate_interface_contracts(module_def)
+
+  /* Rebind endpoints, implementation, properties, and tracing through one identity map.
+     Contract and transform names remain detached descriptions. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceTransformGroup(remap(module_def), kind, remap(input), remap(output), remap(properties), remap(implementation), remap(trace_model), contract_name)
+
+/* Describes one sampled scalar and its display format, instruction context, enum symbols, or label selection. */
+class InterfaceEventField(name :: String, value :: Value, encoding :: String,
+                          isa :: String = "", pc :: String = "",
+                          symbols :: List.of(Map) = [], label :: Boolean = #false):
+  implements IRRemappable
+  /* Rebind the sampled value and symbolic encodings while retaining descriptive field metadata. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceEventField(name, remap(value), encoding, isa, pc, remap(symbols), label)
+
+/* Capture expressions are local observations, independent of lineage metadata. */
+fun event_field(name :: String, value :: HardwareEntity,
+                ~format: encoding :: maybe(String) = #false,
+                ~isa: isa :: String = "", ~pc: pc :: String = "",
+                ~label: label :: Boolean = #false,
+                ~location: location :: Location = Location()) :: InterfaceEventField:
+  def captured = kernel.read(value, location)
+  unless name is_a AsciiIdentifier && scalar_data_type(captured.type)
+  | error(~who: #'event_field, "capture requires an ASCII identifier name and scalar DataType")
+
+  when name in ["cycle", "sequence", "ancestry_unknown", "duration_cycles"]
+  | error(~who: #'event_field, "reserved capture field name: " ++ name)
+
+  def format = encoding || (if bool_type(captured.type) | "bool" | (if signed_arithmetic_type(captured.type) | "signed" | "hex"))
+  unless format in ["hex", "unsigned", "signed", "bool", "riscv", "enum"]
+  | error(~who: #'event_field, "unsupported capture format")
+
+  when format == "bool" && captured.type.packed_width() != 1
+  | error(~who: #'event_field, "boolean capture must be one bit")
+
+  if format == "riscv"
+  | block:
+      unless captured.type.packed_width() in [16, 32] && isa is_a AsciiIdentifier && (isa.starts_with("rv32i") || isa.starts_with("rv64i")) && pc is_a AsciiIdentifier
+      | error(~who: #'event_field, "RISC-V capture requires 16/32 bits, an rv32i/rv64i ISA, and a PC field name")
+  | unless isa == "" && pc == ""
+    | error(~who: #'event_field, "ISA and PC options require RISC-V capture format")
+
+  def symbols:
+    if format == "enum"
+    | block:
+        unless enum_type(captured.type) && captured.type.packed_width() <= 64
+        | error(~who: #'event_field, "enum capture requires a hardware enum of at most 64 bits")
+
+        enum_values(captured.type).map(fun (member): {"name": member.member_name, "value": to_string(member.encoding)})
+    | []
+
+  when label && format != "enum"
+  | error(~who: #'event_field, "event label selection requires enum capture format")
+
+  InterfaceEventField(name, captured, format, isa, pc, symbols, label)
+
+/* Attaches one local checkpoint with handshake/captures, optional stalls/residency, and single-assignment parent selection. */
+class InterfaceEventGroup(module_def :: Module,
+                          site_index :: Nat,
+                          label :: String,
+                          input :: InterfaceEndpoint,
+                          output :: InterfaceEndpoint,
+                          payload :: maybe(Value),
+                          location :: Location,
+                          valid :: maybe(Value) = #false,
+                          ready :: maybe(Value) = #false,
+                          fields :: List.of(InterfaceEventField) = [],
+                          stalls :: Boolean = #false,
+                          mutable parents :: maybe(List.of(Nat)) = #false,
+                          residency :: maybe(String) = #false,
+                          phased :: Boolean = #false):
+  implements ModuleMetadataPayload
+  /* Rebind event endpoints, handshake signals, payload, and sampled fields.
+     Stable parent IDs and source labels retain their original event attribution. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    InterfaceEventGroup(remap(module_def), site_index, label, remap(input), remap(output), remap(payload), location, remap(valid), remap(ready), remap(fields), stalls, parents, residency, phased)
+
+  /* Resolve after elaboration so the storage declaration may follow its input. */
+  method residency_bank():
+    residency && module_def.metadata_for(interface_retained_bank_namespace).find(fun (item): item.name == residency)
+
+  /* Resolves named retained storage after construction, selecting a bank entry when applicable and rejecting missing declarations. */
+  method residency_storage(index :: maybe(Nat) = #false):
+    if residency
+    | def bank = this.residency_bank()
+      when phased && bank
+      | error(~who: #'trace_event, "phase observation requires scalar retained storage")
+      def storage = if bank | bank.entries[index || 0] | module_def.metadata_for(interface_retained_storage_namespace).find(fun (item): item.name == residency)
+      unless storage | error(~who: #'trace_event, "residency requires named retained storage: " ++ residency)
+      storage
+    | #false
+
+def interface_transform_group_namespace = "rhodium.interface.transform"
+def interface_event_group_namespace = "rhodium.interface.event"
+
+/* Returns the module's transform and named-contract metadata. */
+fun module_interface_transforms(module_def :: Module):
+  module_def.metadata_for(interface_transform_group_namespace)
+
+/* Instance context is hierarchy metadata, never transaction payload or lineage. */
+class TraceInstance(label :: String, value :: Value, group :: maybe(String)):
+  implements ModuleMetadataPayload
+  /* Rebind the traced object while preserving its user-visible label. */
+  override method remap_ir(remap :: Function.of_arity(1)):
+    TraceInstance(label, remap(value), group)
+
+/* Returns hierarchy identity annotations attached to this module. */
+fun module_trace_instances(module_def :: Module):
+  module_def.metadata_for("rhodium.interface.trace-instance")
+
+/* Attaches one local 1-to-64-bit Bits identity and label outside hardware conditionals, rejecting duplicate or finished-module annotations. */
+fun describe_trace_instance(label :: AsciiIdentifier, identity :: HardwareEntity, ~under: group :: maybe(AsciiIdentifier) = #false):
+  kernel.reject_unsupported_conditional_effect("instance context", Location(), "declare instance context outside hardware control flow")
+  def module_def = kernel.active_module()
+  when module_def.finished | error(~who: #'describe_trace_instance, "cannot annotate a finished module")
+  def value = kernel.read(identity)
+  unless value.module_def === module_def && bits_type(value.type) && scalar_width(value.type) <= 64
+  | error(~who: #'describe_trace_instance, "instance identity must be local Bits of width 1..64")
+
+  when module_trace_instances(module_def).length() > 0
+  | error(~who: #'describe_trace_instance, "instance context already declared")
+
+  module_def.add_metadata("rhodium.interface.trace-instance", TraceInstance(label, value, group))
+
+/* Returns the module's local checkpoint annotations. */
+fun module_interface_events(module_def :: Module):
+  module_def.metadata_for(interface_event_group_namespace)
+
+/* Finds checkpoint or trace-model annotations recursively through concrete child modules. */
+fun module_has_interface_trace(module_def :: Module):
+  module_interface_events(module_def).length() > 0 || module_interface_transforms(module_def).find(fun (transform): transform.trace_model != #false) || module_def.operations.find(fun (operation): operation.opcode == "rtl.instance" && module_has_interface_trace(operation.attribute("module")))
+
+/*
+ * Whole-instance adapters claim their implementation. Named endpoint contracts
+ * claim only their attachment points; diagram extraction checks that frontier.
+ */
+fun validate_interface_contracts(module_def :: Module):
+  def transforms = module_interface_transforms(module_def)
+  for (transform in transforms):
+    when transform.trace_model && transform.implementation && module_has_interface_trace(transform.implementation.module_def)
+    | error(~who: #'validate_interface_contracts, "competing trace contract for implementation " ++ transform.implementation.operation.attribute("name"))
+
+  #void
+
+/* Detects repeated endpoint attachment by exact binding entity identity and physical port names. */
+fun interface_shapes_overlap(left :: InterfaceEndpoint || Array, right :: InterfaceEndpoint || Array):
+  /* Normalizes a scalar endpoint or top-level endpoint array to a host list for overlap checks. */
+  fun elements(shape :: InterfaceEndpoint || Array):
+    if shape is_a Array
+    | for List (endpoint in shape): endpoint
+    | [shape]
+
+  for any (a in elements(left)):
+    for any (b in elements(right)):
+      a.bindings.length() == b.bindings.length() && for all (x in a.bindings, y in b.bindings): x.entity === y.entity && x.port_name == y.port_name
+
+/* Validates implementation ownership, nonoverlapping claims, route shapes, and trace controls before attaching inspection metadata. */
+fun describe_interface_transform(handle :: Handle,
+                                 kind :: String,
+                                 properties :: Map = {},
+                                 implementation :: maybe(Instance) = #false,
+                                 ~trace_model: trace_model :: maybe(InterfaceTraceModel) = #false,
+                                 ~contract_name: contract_name :: maybe(String) = #false) :: Handle:
+  def module_def = kernel.active_module()
+  when implementation && !(implementation.operation.module_def === module_def)
+  | error(~who: #'describe_interface_transform,
+          "interface transform implementation must be a local instance")
+
+  for (existing in module_interface_transforms(module_def)):
+    when (implementation && existing.implementation === implementation) || (trace_model && existing.trace_model && (interface_shapes_overlap(handle.left, existing.input) || interface_shapes_overlap(handle.right, existing.output)))
+    | error(~who: #'describe_interface_transform, "competing interface transforms: " ++ existing.kind ++ " and " ++ kind)
+
+  when trace_model
+  | validate_interface_trace_model(trace_model, handle.left, handle.right)
+    when implementation && trace_model.fixed_latency_flush()
+    | error(~who: #'describe_interface_transform, "flushable fixed latency must be declared locally; delegate through the implementation")
+
+    def control_instance = trace_model.control_instance()
+    when control_instance
+    | unless implementation && control_instance === implementation
+      | error(~who: #'describe_interface_transform, "trace model must match the transform implementation")
+
+    def owner = control_instance?.module_def || module_def
+    def mutable controls = []
+    def mutable widths = []
+    cond
+    | trace_model.fixed_latency_flush():
+        controls := [trace_model.fixed_latency_flush()]
+        widths := [1]
+    | trace_model.retained_storage():
+        controls := trace_model.retained_storage().controls()
+        widths := [1, 1, 1]
+    | trace_model.retained_bank():
+        def bank = trace_model.retained_bank().storage
+        for (entry in bank.entries): controls := controls ++ entry.controls()
+        for (row in bank.grants): controls := controls ++ row
+        widths := controls.map(fun (_): 1)
+    | trace_model.elastic_stages():
+        for (stage in trace_model.elastic_stages()):
+          controls := controls ++ [stage.advance, stage.valid]
+          widths := widths ++ [1, 1]
+    | trace_model.queue_storage():
+        def storage = trace_model.queue_storage()
+        controls := storage.controls()
+        widths := [1, 1, memory_address_width(storage.depth), memory_address_width(storage.depth), 1, 1]
+    | trace_model.window_storage():
+        def storage = trace_model.window_storage()
+        controls := storage.controls()
+        widths := [1, memory_address_width(storage.depth + 1), memory_address_width(storage.depth + 1), 1] ++ storage.selected.map(fun (_): 1) ++ (if storage.live | [1] | []) ++ (if storage.append_count | [memory_address_width(storage.depth + 1)] | [])
+    | trace_model.selection_grants():
+        controls := trace_model.selection_grants()
+        widths := controls.map(fun (_): 1)
+    | trace_model.broadcast_storage():
+        controls := trace_model.broadcast_storage().controls()
+        widths := controls.map(fun (_): 1)
+    | ~else: #void
+
+    for (value in controls, width in widths):
+      unless value.module_def === owner && scalar_data_type(value.type) && scalar_width(value.type) == width
+      | error(~who: #'describe_interface_transform, "trace controls must belong to their owner with the required width")
+
+    when implementation && module_has_interface_trace(implementation.module_def)
+    | error(~who: #'describe_interface_transform, "competing trace contract for implementation " ++ implementation.operation.attribute("name") ++ "; delegate to its declared contracts instead")
+
+  module_def.add_metadata(
+    interface_transform_group_namespace,
+    InterfaceTransformGroup(module_def,
+                            kind,
+                            handle.left,
+                            handle.right,
+                            properties,
+                            implementation,
+                            trace_model,
+                            contract_name)
+  )
+  handle
+
+/*
+ * Declares a named local relation, including cuts at internal endpoints.
+ * Normalize attachment polarity with metadata-only views, never RTL wiring.
+ */
+fun describe_interface_contract(input :: InterfaceEndpoint || Array,
+                                output :: InterfaceEndpoint || Array,
+                                name :: String,
+                                ~kind: kind :: String = "contract",
+                                ~trace_model: trace_model :: InterfaceTraceModel):
+  def module_def = kernel.active_module()
+  unless name != ""
+  | error(~who: #'describe_interface_contract, "contract name must not be empty")
+
+  for (existing in module_interface_transforms(module_def)):
+    when existing.contract_name
+    | when existing.contract_name == name || interface_shapes_overlap(input, existing.input) || interface_shapes_overlap(output, existing.output)
+      | error(~who: #'describe_interface_contract, "competing interface contracts: " ++ existing.contract_name ++ " and " ++ name)
+
+  /* Orients local contract endpoints through metadata-only complementary views, rejecting invalid boundary polarity. */
+  fun attach(shape :: InterfaceEndpoint || Array, provider :: Boolean):
+    if shape is_a Array
+    | Array(& (for List (endpoint in shape): attach(endpoint, provider)))
+    | block:
+        unless for all (binding in shape.bindings): binding.entity.module_def === module_def
+        | error(~who: #'describe_interface_contract, "contract endpoints must belong to the local module")
+
+        def already_oriented = (shape.represented_role == shape.type.provider_role) == provider
+        when endpoint_view_has_origin(shape, "boundary") && already_oriented
+        | error(~who: #'describe_interface_contract, if provider | "contract output must be a produced boundary" | "contract input must be a consumed boundary")
+
+        if already_oriented
+        | shape
+        | block:
+            def endpoint = InterfaceEndpoint(shape.type, shape.role, shape.type.complementary_role(shape.represented_role), shape.bindings, "contract")
+            record_interface_connection(shape, endpoint)
+            endpoint
+
+  def inputs = attach(input, #false)
+  def outputs = attach(output, #true)
+  describe_interface_transform(InterfaceHandle(inputs, outputs), kind, ~trace_model: trace_model, ~contract_name: name)
+  #void
+
+/*
+ * Both inline and late parent selection use local checkpoint identities.
+ * Selection is single-assignment metadata during module construction only.
+ */
+fun selected_event_parents(module_def :: Module, parents :: List.of(InterfaceEndpoint), who :: Symbol):
+  unless parents.length() > 0
+  | error(~who: who, "selected parents must not be empty")
+
+  def existing = module_interface_events(module_def)
+  def selected = for List (parent in parents):
+    def event = existing.find(fun (event): event.output === parent)
+    unless event
+    | error(~who: who, "selected parent must be an annotated local checkpoint endpoint")
+
+    event.site_index
+
+  unless selected.length() == (for Set (index in selected): index).length()
+  | error(~who: who, "duplicate selected parent")
+
+  selected
+
+/* Binds a local checkpoint's selected parent IDs once during construction, outside hardware conditionals. */
+fun describe_interface_event_parents(child :: InterfaceEndpoint, parents :: List.of(InterfaceEndpoint)):
+  kernel.reject_unsupported_conditional_effect("event parent selection", Location(), "bind parents outside hardware control flow")
+  def module_def = kernel.active_module()
+  when module_def.finished
+  | error(~who: #'describe_interface_event_parents, "cannot bind parents in a finished module")
+
+  def event = module_interface_events(module_def).find(fun (event): event.output === child)
+  unless event
+  | error(~who: #'describe_interface_event_parents, "child must be an annotated local checkpoint endpoint")
+
+  when event.parents != #false
+  | error(~who: #'describe_interface_event_parents, "event parents are already bound")
+
+  event.parents := selected_event_parents(module_def, parents, #'describe_interface_event_parents)
+  #void
+
+/*
+ * Marks a transparent one-to-one transform as a user-visible event site while
+ * retaining a dedicated metadata record for compiler consumers.
+ */
+fun describe_interface_event(handle :: Handle,
+                             label :: String,
+                             ~parents: parents :: maybe(List.of(InterfaceEndpoint)) = #false,
+                             ~stalls: stalls :: Boolean = #false,
+                             ~residency: residency :: maybe(String) = #false,
+                             ~phase: phase :: maybe(HardwareEntity) = #false,
+                             ~payload: payload :: maybe(HardwareEntity) = #false,
+                             ~fields: captures :: List.of(InterfaceEventField) = [],
+                             ~valid: valid :: maybe(HardwareEntity) = #false,
+                             ~ready: ready :: maybe(HardwareEntity) = #false,
+                             ~location: location :: Location = Location()) :: Handle:
+  unless label != ""
+  | error(~who: #'describe_interface_event, "event label must not be empty")
+
+  when residency && (residency == "" || stalls)
+  | error(~who: #'describe_interface_event, "residency requires a nonempty storage name and cannot observe stalls")
+
+  when phase && !residency
+  | error(~who: #'describe_interface_event, "phase observation requires residency")
+
+  def fields = if phase | captures ++ [event_field("phase", phase, ~format: "enum", ~label: #true, ~location: location)] | captures
+
+  unless handle.left is_a InterfaceEndpoint && handle.right is_a InterfaceEndpoint
+  | error(~who: #'describe_interface_event,
+          "an event annotation requires one input and one output endpoint")
+
+  def module_def = kernel.active_module()
+  when payload && fields.length() > 0
+  | error(~who: #'describe_interface_event, "choose either raw payload or named capture fields")
+
+  def names = MutableSet{}
+  for (field in fields):
+    // Validate even descriptors constructed directly through the public class.
+    def normalized = event_field(field.name, field.value, ~format: field.encoding, ~isa: field.isa, ~pc: field.pc, ~label: field.label, ~location: location)
+    unless field.symbols == normalized.symbols
+    | error(~who: #'describe_interface_event, "enum symbols must match the captured hardware type")
+
+    when field.name in names
+    | error(~who: #'describe_interface_event, "duplicate capture field name: " ++ field.name)
+
+    names.add(field.name)
+    unless field.value.module_def === module_def
+    | error(~who: #'describe_interface_event, "capture field must belong to the annotated module")
+
+  when fields.filter(~keep: fun (field): field.label).length() > 1
+  | error(~who: #'describe_interface_event, "at most one capture may select the event label")
+
+  for (field in fields):
+    when field.encoding == "riscv"
+    | def pc_field = fields.find(fun (candidate): candidate.name == field.pc)
+      unless pc_field && pc_field.encoding in ["hex", "unsigned"] && pc_field.value.type.packed_width() == (if field.isa.starts_with("rv32") | 32 | 64)
+      | error(~who: #'describe_interface_event, "RISC-V capture PC must reference a hex/unsigned field of ISA XLEN width")
+
+  def existing = module_interface_events(module_def)
+  def selected_parents:
+    parents ?> selected_event_parents(module_def, _, #'describe_interface_event)
+
+  def labels = if stalls | [label, label ++ ".stall"] | [label]
+  when existing.find(fun (event): labels.find(fun (name): name == event.label || (event.stalls && name == (event.label ++ ".stall"))))
+  | error(~who: #'describe_interface_event,
+          "event label must be unique within a module: " ++ label)
+
+  def payload_value:
+    if payload
+    | block:
+        def value = kernel.read(payload!!, location)
+        unless value.module_def === module_def
+        | error(~who: #'describe_interface_event,
+                "event payload must belong to the annotated module")
+
+        unless data_type(value.type)
+        | error(~who: #'describe_interface_event,
+                "event payload must have a packed DataType")
+
+        value
+    | if fields.length() == 0
+      | #false
+      | block:
+          // Pack only the selected observations, never the functional bundle.
+          def record_fields = for List (field in fields, index in 0..fields.length()):
+            RecordField("f" ++ to_string(index), field.value.type)
+
+          kernel.record_create(RecordType(record_fields),
+                               for List (field in fields, declared in record_fields):
+                                 [declared.name, field.value])
+
+  def site_index = existing.length()
+  /* Materializes an optional event handshake control and requires local one-bit scalar data. */
+  fun transfer_value(signal :: maybe(HardwareEntity)):
+    def value = signal ?> kernel.read(_, location)
+    when value && (!(value.module_def === module_def) || !scalar_data_type(value.type) || scalar_width(value.type) != 1)
+    | error(~who: #'describe_interface_event, "event transfer controls must be local one-bit data")
+
+    value
+
+  when ready && !valid
+  | error(~who: #'describe_interface_event, "event ready requires valid")
+
+  when stalls && (!valid || !ready)
+  | error(~who: #'describe_interface_event, "stall tracing requires valid and ready controls")
+
+  def event = InterfaceEventGroup(module_def,
+                                  site_index,
+                                  label,
+                                  handle.left,
+                                  handle.right,
+                                  payload_value,
+                                  location,
+                                  transfer_value(valid),
+                                  transfer_value(ready),
+                                  if payload | [InterfaceEventField("raw", payload_value, "hex")] | fields,
+                                  stalls,
+                                  selected_parents,
+                                  residency,
+                                  if phase | #true | #false)
+
+  module_def.add_metadata(interface_event_group_namespace, event)
+  describe_interface_transform(
+    handle,
+    "event",
+    {"label": label, "site": site_index},
+    ~trace_model: interface_trace_passthrough()
+  )
+
+/* Describes a simultaneous copy of each transfer onto an independent event
+   output. Only this branch is certified; functional consumers retain their
+   existing ownership. Both endpoints must be local flat channels. */
+fun describe_interface_observation(source :: InterfaceEndpoint, events :: InterfaceEndpoint):
+  def module_def = kernel.active_module()
+  unless events.represented_role == events.type.provider_role && (
+    for all (port in [source, events]):
+      !port.type.members.find(fun (member): member.type is_a InterfaceType) && (
+        for all (binding in port.bindings): binding.entity.module_def === module_def
+      )
+  )
+  | error(~who: #'describe_interface_observation, "expected a local flat channel and a local event output")
+  /* Gives the fork's functional terminals independent topology identities
+     while borrowing the original hardware signals. */
+  fun terminal(role :: String):
+    def bindings = for List (binding in source.bindings):
+      InterfaceBinding(binding.direction, kernel.fresh_name("observe_" ++ binding.port_name), binding.entity)
+    InterfaceEndpoint(source.type, source.role, role, bindings, "observation")
+
+  def continuation = terminal(source.type.provider_role)
+  def input = terminal(source.type.complementary_role(source.type.provider_role))
+  describe_interface_transform(InterfaceHandle(input, Array(continuation, events)), "observe-transfer",
+                               ~trace_model: interface_trace_atomic_fork(2))
+  module_def.add_metadata(interface_observation_namespace, InterfaceObservationBranch(source, input, continuation))

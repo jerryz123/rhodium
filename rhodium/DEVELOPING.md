@@ -116,7 +116,7 @@ neither language imports the other's operator implementations.
 | [`analysis/`](analysis/README.md) | Clock compile target plus internal certification, provenance, and diagnostics | Core and analysis modules; only `clocking.rhm` imports neutral compile contracts and RTL preparation |
 | [`frontend/kernel.rhm`](frontend/kernel.rhm) | Context-sensitive elaboration, signature-bearing definition references and layer-owned boundary declarations, checked literal/deferred-value materialization | Core IR, signatures, Builder; `lowering/program.rhm`; pure hardware-data protocols |
 | [`frontend/support/`](frontend/support/) | Shared cross-layer macros, static-information machinery, and policy certification; not a language profile | Kernel, approved core APIs, approved analyses, other frontend support modules, pure host support |
-| [`frontend/foundation.rhm`](frontend/foundation.rhm) | Circuits, ports, connections, elaboration, basic types including callable `Bits` descriptors and `Bool`, extension-defined hardware type declarations and protocols, receiver-owned scalar membership and width extension, selection, and representation methods | Kernel, support including bit-descriptor support, approved core type APIs |
+| [`frontend/foundation.rhm`](frontend/foundation.rhm) | Circuits, ports, connections, elaboration, basic types including callable `Bits` descriptors and `Bool`, extension-defined hardware type declarations and protocols, receiver-owned scalar membership and width extension, selection, and representation methods | Kernel, support including bit descriptors and shared circuit expansion, approved core type APIs |
 | [`frontend/port-signature.rhm`](frontend/port-signature.rhm) | Opt-in detached synchronous signatures and lexical port bindings | Foundation, core signature comparison, Rhombus macro support; no formal engine |
 | [`frontend/support/declared-boundary.rhm`](frontend/support/declared-boundary.rhm) | Share lexical boundary names and non-private generator argument positions between foundation and sync | Kernel circuit identity and Rhombus macro support |
 | [`frontend/layers/`](frontend/layers/README.md) | Independently selectable notation and abstractions over existing semantics | Kernel, support, approved core APIs and analyses |
@@ -1060,12 +1060,12 @@ it when adding, removing, or changing a layer's direct dependencies.
 | `assertion.rhm` | Reset-suppressed clocked assertions with branch-derived guards and optional labels | kernel, clocking support |
 | `dpi.rhm` | Design-level DPI-C imports, result-less procedure calls, and explicit named DPI result registers | core IR, kernel, clocking support, field support |
 | `statistics.rhm` | Independently imported passive `stat_count` declarations | core IR, kernel, clocking support, field support, dependency-neutral `support/annotations.rhm` |
-| `interface.rhm` | Roles, directional interfaces, refinement, endpoint shapes, local links, N-to-M transforms, typed trace routes and named event captures, linear callable handles and sinks, topology static information, generic circuit boundaries, annotations, and compatible bulk connection | core IR, kernel, field support, instance-member support, variant-schema support, dependency-neutral `support/annotations.rhm` |
+| `interface.rhm` | Roles, directional interfaces, refinement, endpoint shapes, local links, N-to-M transforms, typed trace routes and named event captures, linear callable handles and sinks, topology static information, generic circuit boundaries, annotations, and compatible bulk connection | core IR, kernel, generator parameters, interface types, endpoints, surfaces, trace and events |
 | `wire.rhm` | Binding-derived forward-readable single-driver connections | kernel, field support |
 | `sequential.rhm` | Binding-derived explicit and ambient registers | kernel, clocking support, field support |
 | `conditional.rhm` | Flat hardware `when`/`elsewhen` priority chains where omitted register updates hold, plus exact-key `switch`, memory-write, and assertion effects | core IR, kernel, mux-lookup support |
 | `hierarchy.rhm` | Binding-derived concrete/retained instances, child-member access, and sync-child propagation | core IR and construct bindings, clocking support, instance-member support |
-| `sync.rhm` | Sync circuits with ambient controls and a lexical boundary for declaration consumers | clocking support, fields, generator-parameter support, shared declared-boundary macro |
+| `sync.rhm` | Sync circuits with ambient controls and a lexical boundary for declaration consumers | clocking support, fields, shared circuit expansion |
 | `clocking.rhm` | Root-owned timing metadata, clock relationships, and durable sync-level evidence | core IR, kernel, clocking data types and declaration metadata, clocking support |
 
 </details>
@@ -1102,6 +1102,17 @@ language profiles:
   state remain legal and are inventoried separately.
 - `generator-parameters.rhm` extracts runtime bindings from the ordinary
   Rhombus parameter forms shared by circuit generators.
+- `circuit-expansion.rhm` shares declaration identity, call forwarding and
+  member surfaces between circuit forms. It uses declared boundaries, fields
+  and generator parameters. The calling layer supplies its builder and hooks.
+- The interface support modules all use core IR and the kernel.
+  `interface-types.rhm` defines protocol identity and compatibility.
+  `interface-endpoints.rhm` binds those types to physical ports using
+  instance members and identifier annotations. `interface-surfaces.rhm` derives
+  static information from types, endpoints, fields and instance members.
+  `interface-trace.rhm` binds trace controls to endpoints.
+  `interface-events.rhm` combines these four modules with fields, identifier
+  annotations and variant schemas for transform and event metadata.
 - `mux-lookup.rhm` lets independent layers contribute typed static keys,
   lookup selector behavior, finite-enum coverage, and one-hot selector types
   without importing one another.
