@@ -279,10 +279,16 @@ sync_circuit FesvrCHIAccess(flit :: CHIFlitParams,
   port.snoops |> snoop.snoops
   snoop.responses |> port.requester_responses
 
+  /* A command either assembles read fragments or holds write bytes until the final DAT. */
+  tagged_union CommandWord:
+    Read(Bits(64))
+    Write(Bits(64))
+
   reg state(~init: FesvrCHIState.Idle)
   reg address(Bits(p.request_address_width))
-  reg data(Bits(64))
-  reg write(Bool)
+  reg word(CommandWord)
+  def write = word.is(CommandWord.Write)
+  def result = word.view(CommandWord.Read).payload
   reg cacheable(Bool)
   reg device(Bool)
   reg remaining(Bits(4))
@@ -290,7 +296,6 @@ sync_circuit FesvrCHIAccess(flit :: CHIFlitParams,
   reg transfer_size(Bits(3))
   reg home_id(Bits(p.node_id_width))
   reg write_dbid(Bits(12))
-  reg result(~init: Bits(64)(0))
   reg status(~init: FesvrMemoryStatus.Success)
 
   def incoming = requests.bits
@@ -312,7 +317,7 @@ sync_circuit FesvrCHIAccess(flit :: CHIFlitParams,
   requests.ready <== state === FesvrCHIState.Idle
   responses.valid <== state === FesvrCHIState.Response
   responses.bits <== FesvrMemoryResponse():
-    data: result
+    data: mux(write, Bits(64)(0), result)
     status: status
 
   def current_home = home_map.lookup(address)
@@ -333,7 +338,7 @@ sync_circuit FesvrCHIAccess(flit :: CHIFlitParams,
   def transfer_bytes = Bits(4)(1) << transfer_size
   def data_shift = offset.zext(7) << 3
   port.request_data.valid <== state === FesvrCHIState.WriteData
-  port.request_data.bits <== fesvr_chi_write_data(p, address, data >> data_shift, transfer_size, write_dbid, node.node_id, home_id)
+  port.request_data.bits <== fesvr_chi_write_data(p, address, word.view(CommandWord.Write).payload >> data_shift, transfer_size, write_dbid, node.node_id, home_id)
 
   def read_pending = state === FesvrCHIState.ReadPending
   def dbid_pending = state === FesvrCHIState.WriteAwaitDBID
@@ -362,13 +367,11 @@ sync_circuit FesvrCHIAccess(flit :: CHIFlitParams,
 
   when (requests.fire()):
     address <== incoming.address[0..p.request_address_width]
-    data <== incoming.data
-    write <== incoming.write
+    word <== mux(incoming.write, CommandWord.Write(incoming.data), CommandWord.Read(Bits(64)(0)))
     cacheable <== first.cacheable
     device <== first.device
     remaining <== incoming.length[0..4]
     offset <== Bits(4)(0)
-    result <== Bits(64)(0)
     status <== mux(command_supported, FesvrMemoryStatus.Success, FesvrMemoryStatus.AccessFault)
     state <== mux(command_supported, FesvrCHIState.Request, FesvrCHIState.Response)
   elsewhen (protocol_error ||| slave_error):
@@ -388,7 +391,7 @@ sync_circuit FesvrCHIAccess(flit :: CHIFlitParams,
     state <== FesvrCHIState.WriteAwaitComp
   elsewhen completed:
     when read_pending:
-      result <== result ||| ((read_value & read_mask) << data_shift)
+      word <== CommandWord.Read(result ||| ((read_value & read_mask) << data_shift))
 
     address <== address + transfer_bytes.zext(p.request_address_width)
     offset <== offset + transfer_bytes

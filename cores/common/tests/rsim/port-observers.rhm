@@ -4,6 +4,7 @@ import:
   lib("rhodium/core/ir.rhm") open
   lib("rhodium/core/builder.rhm").Builder
   lib("rhodium/core/types.rhm").Bits
+  lib("rhodium/core/types.rhm").RecordType
   lib("rhodium/event/copy.rhm").copy_module
   lib("rhodium/compile/pipeline.rhm") open
 
@@ -45,7 +46,12 @@ fun port_observer_pass(specs):
               def prefix = "test_observer_" ++ spec[1] ++ "_arg" ++ to_string(index)
               def mutable value = port(path[0])
               for (field in path.drop(1), depth in 0..):
-                value := builder.record_get(module_def, value, field, prefix ++ "_field" ++ to_string(depth))
+                def name = prefix ++ "_field" ++ to_string(depth)
+                if field == "tag" && !(value.type is_a RecordType)
+                | def width = value.type.packed_width()
+                  def packed = builder.cast(module_def, value, Bits(width), name ++ "_union")
+                  value := builder.extract(module_def, packed, width - 1, value.type.payload_width, name)
+                | value := builder.record_get(module_def, value, field, name)
 
               def width = value.type.packed_width()
               unless width <= 64 | error("observer fields must fit one word")

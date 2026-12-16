@@ -66,6 +66,8 @@ bit-manip-rv32	cores-components	cores/common/tests/rsim/emit-bit-manip-rv32.rhm	
 iterative-multiplier	cores-components	cores/common/tests/rsim/emit-iterative-multiplier.rhm	program	cores/common/tests/rsim/iterative-multiplier.cpp
 iterative-divider	cores-components	cores/common/tests/rsim/emit-iterative-divider.rhm	program	cores/common/tests/rsim/iterative-divider.cpp
 load-store	cores-components	cores/common/tests/rsim/emit-load-store.rhm	program	cores/common/tests/rsim/load-store.cpp
+misaligned-access-rv32	cores-components	cores/common/tests/rsim/emit-misaligned-access.rhm	rv32	cores/common/tests/rsim/misaligned-access.cpp
+misaligned-access-rv64	cores-components	cores/common/tests/rsim/emit-misaligned-access.rhm	rv64	cores/common/tests/rsim/misaligned-access.cpp
 load-store-wide	cores-components	cores/common/tests/rsim/emit-load-store.rhm	wide_program	cores/common/tests/rsim/load-store-wide.cpp
 load-store-rv32-word	cores-components	cores/common/tests/rsim/emit-load-store-rv32-word.rhm	program	cores/common/tests/rsim/load-store-rv32-word.cpp
 rv64i-alu-integrated	cores-components	examples/cores/decoded-alu.rhdl	program	cores/common/tests/rsim/rv64i-alu-integrated.cpp

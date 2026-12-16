@@ -26,6 +26,7 @@ sync_circuit SuperscalarVectorMemoryFixture(xlen :: XLen, slots :: Pow2Int):
   input(lookup_valid, commit_ready): Bool
   input lookup_outcome: CachePipelineOutcome
   input lookup_data: Bits(xlen.width)
+  input lookup_guest: RiscvGuestException()
   input(request_ready, response_valid, completion_ready, ordered_busy, request_fault): Bool
   input response_data: Bits(xlen.width)
   input fault_cause: ExceptionCause
@@ -74,7 +75,7 @@ sync_circuit SuperscalarVectorMemoryFixture(xlen :: XLen, slots :: Pow2Int):
     physical_address: Bits(xlen.width)(0)
     outcome: lookup_outcome
     data: lookup_data
-    guest: literal(RiscvGuestException(), 0)
+    guest: lookup_guest
 
   dut.pipeline.commit_ready <== commit_ready
   committed <== dut.pipeline.commit

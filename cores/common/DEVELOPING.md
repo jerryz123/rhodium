@@ -48,11 +48,12 @@ passive observation declarations. None selects a named core's profile or
 implements its retirement policy. Architectural encodings and stateless
 architectural policy stay under `riscv/isa/` and `riscv/rtl/`.
 
-The misaligned engine's saved request has one XLEN data word. Store replies
-must leave it intact for a possible second request. Loads use it for assembly:
-the first reply supplies all lanes, and the second replaces only those below
-the original byte offset. The address, width, signedness, and caller context
-remain those of the original request through completion, including on faults.
+The misaligned engine retains request metadata separately from `SplitPayload`.
+Store replies must leave `Data` intact for a possible second request. Loads
+use it for assembly: the first reply supplies all lanes, and the second
+replaces only those below the original byte offset. Only rejection before a
+physical transfer replaces `Data` with `Rejected`, preserving the complete
+guest exception even on RV32. A physical response error is not a rejection.
 
 `integer-execution.rhdl` supplies opaque arithmetic request/result ownership;
 `integer-service.rhdl` carries those tags through iterative multiply/divide and
@@ -304,7 +305,9 @@ the helper changes no functional signature and belongs to no production core.
 CSR, translation, and floating-point checks are routed by their respective
 [CSR](csr/DEVELOPING.md#change-workflow-and-validation) and
 [MMU](mmu/DEVELOPING.md#validation) and [FP](fp/DEVELOPING.md#validation) guides. For shared split-engine changes,
-cover both callers with `rv2wide-mmu` and `rv5stage-hypervisor-core` fixtures.
+run `misaligned-access-rv32` and `misaligned-access-rv64` for fragment ownership
+and fault details, then cover both callers with `rv2wide-mmu` and
+`rv5stage-hypervisor-core`.
 Changes to passive observation metadata need the cosim pass tests.
 Shared predictor behavior is covered by the `bpred-btb` and `bpred-ras`
 fixtures; use the [predictor guide](bpred/DEVELOPING.md#validation) for

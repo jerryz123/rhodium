@@ -366,9 +366,11 @@ squashing the scalar pipes; only blocking retained operations retain that policy
 The retained lifecycle is `Idle -> Draining -> Ready -> Accepted -> Idle`;
 completion can exit an earlier phase for a reservation wake or admission fault.
 Keep capture/completion priority and the registered drain edge unchanged.
-`SuperscalarServiceOwner` retains only the instruction/observation metadata,
-destination, memory operands/control, guest-access mode, wait selector, FP-load
-schedule, and vector classification. It carries the selected lane's existing
+`SuperscalarServiceOwner` retains the instruction/observation metadata,
+destination, and one tagged service: split access, cache management, reservation
+wait, or vector authorization. Only a split retains locality and FP scheduling
+state. The service tag selects the completion source independently of the drain
+phase. The owner carries the selected lane's existing
 successor tag rather than a second full PC or newly encoded offset. Capture
 requires a continuing, nonbranch service with no CSR, arithmetic, hint, or
 non-memory FP operation. Completion supplies fresh data and fault resolution

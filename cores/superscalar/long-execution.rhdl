@@ -64,35 +64,27 @@ sync_circuit SuperscalarMultiply(xlen :: XLen = XLen.X64, ~vector_enabled: vecto
   if vector_enabled
   | block:
       /* Identifies vector returns without putting scalar WB policy in the arithmetic service. */
-      bundle MultiplyOwner():
-        vector: Bool
-        tag: VectorMultiplyTag(slots)
+      tagged_union MultiplyOwner():
+        Scalar
+        Vector(VectorMultiplyTag(slots))
 
       inst execution(TaggedPipelinedMultiplier(xlen.width, MultiplyOwner()))
       inst vector_returns(CompletionQueue(IntegerExecutionRequest(MultiplierRequest(xlen.width), VectorMultiplyTag(slots)), IntegerExecutionResult(Bits(xlen.width * 2), VectorMultiplyTag(slots)), slots, ~pipe: #false))
       vector_request |> gate_flow(!reserved) |> vector_returns.request
       def scalar = operand_issue |> map_valid(request => IntegerExecutionRequest(MultiplierRequest(xlen.width), MultiplyOwner())):
-        tag:
-          MultiplyOwner():
-            vector: Bool(#false)
-            tag: dont_care(VectorMultiplyTag(slots))
-
+        tag: MultiplyOwner().Scalar
         operands: request.operands
 
       def vector = vector_returns.issue |> map_valid(operation => IntegerExecutionRequest(MultiplierRequest(xlen.width), MultiplyOwner())):
-        tag:
-          MultiplyOwner():
-            vector: Bool(#true)
-            tag: operation.tag
-
+        tag: MultiplyOwner().Vector(operation.tag)
         operands: operation.operands
 
       /* RR owns operand and tag selection. A late EX squash cancels launch
          without switching the product inputs to a waiting vector. */
       valid_owner_mux(reserved, scalar, vector) |> execution.request
 
-      (execution.result |> filter_valid(result => result.tag.vector) |> map_valid(result => IntegerExecutionResult(Bits(xlen.width * 2), VectorMultiplyTag(slots))):
-        tag: result.tag.tag
+      (execution.result |> filter_valid(result => result.tag.is(MultiplyOwner().Vector)) |> map_valid(result => IntegerExecutionResult(Bits(xlen.width * 2), VectorMultiplyTag(slots))):
+        tag: result.tag.view(MultiplyOwner().Vector).payload
         value: result.value
       ) |> vector_returns.completion
 
@@ -105,7 +97,7 @@ sync_circuit SuperscalarMultiply(xlen :: XLen = XLen.X64, ~vector_enabled: vecto
         owner.completion(integer_multiply_result(xlen, execution.result.bits.value, owner.high_result, owner.word_result))
       ) |> completed
       when (completed.valid):
-        assert(execution.result.valid & !execution.result.bits.tag.vector, "superscalar_multiply_scheduled_result")
+        assert(execution.result.valid & execution.result.bits.tag.is(MultiplyOwner().Scalar), "superscalar_multiply_scheduled_result")
   | block:
       vector_request.ready <== Bool(#false)
       vector_result.valid <== Bool(#false)

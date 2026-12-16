@@ -16,6 +16,7 @@ void initialize() {
   enabled = last = lookup_valid = commit_ready = completion_ready = 1;
   request_ready = split_ready = 1;
   lookup_outcome = 1;
+  lookup_guest = {};
   lookup_data = UINT64_C(0x8877665544332211);
   width = 0;
   byte_mask = 2;
@@ -210,6 +211,32 @@ int main() {
     CHECK(feedback.pcause == 13 && !feedback.pslow && outcome_valid);
     drain();
     request_fault = 0;
+
+    // The MEM register must hold the selected fault payload, not the live
+    // lookup word or the following cycle's guest metadata.
+    address = 0x1001;
+    for (unsigned kind : {4u, 5u}) {
+      lookup_outcome = kind;
+      lookup_guest.ppage_ufault = kind == 4;
+      lookup_guest.pdetails.pguest_uvirtual_uaddress = 1;
+      lookup_guest.pdetails.pguest_uphysical_uaddress = UINT64_C(0x8000000000002345);
+      lookup_guest.pdetails.paccess = 1;
+      launch();
+      step(2);
+      lookup_guest = {};
+      lookup_outcome = 1;
+      eval();
+      CHECK(outcome_valid && feedback_valid && feedback.pdisposition == 2);
+      CHECK(feedback.pcause == (kind == 4 ? 21 : 5) && feedback.pfault_uaddress == address);
+      CHECK(guest.pguest_uvirtual_uaddress && guest.paccess == 1);
+      CHECK(guest.pguest_uphysical_uaddress == UINT64_C(0x8000000000002345));
+      CHECK(!completion_valid && !requested);
+      drain();
+      precise_wb();
+      CHECK(feedback.pdisposition == 0 && feedback.pdata == ((raw >> 8) & 255));
+      CHECK(!guest.pguest_uvirtual_uaddress);
+      drain();
+    }
 
     // Stores position byte data for the raw-word cache port and retry failed commits.
     is_store = 1;

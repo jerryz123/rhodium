@@ -19,7 +19,7 @@ def program = elaborate(CoreFixture(SuperscalarPipelineConfig(~floating_point: F
 def rv32_program = elaborate(CoreFixture(SuperscalarPipelineConfig(~xlen: XLen.X32, ~floating_point: FloatingPointProfile.F, ~zihintntl: #true), ~fp_timing: FpExecutionTiming(3, 5, 3)))
 def multiply_program = elaborate(SuperscalarMultiply())
 def multiply_target = rtl_pipeline_target(rsim_target, [port_observer_pass([
-  ["TaggedPipelinedMultiplier", "observe_multiply_launch", [["request_in", "valid"], ["request_in", "bits", "tag", "vector"]]]
+  ["TaggedPipelinedMultiplier", "observe_multiply_launch", [["request_in", "valid"], ["request_in", "bits", "tag", "tag"]]]
 ])])
 export:
   program

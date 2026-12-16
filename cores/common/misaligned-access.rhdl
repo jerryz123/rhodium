@@ -56,12 +56,20 @@ sync_circuit RiscvMisalignedEngine(xlen :: XLen, Context :: DataType):
      An accepted fragment keeps its reply owner until the response arrives;
      address, controls and context survive until one final completion. */
 
+  /* Rejection terminates the transfer, so fault provenance can replace the
+     store payload or a partially assembled load. */
+  tagged_union SplitPayload():
+    Data(Bits(width))
+    Rejected(RiscvGuestException())
+
   reg state(RiscvMisalignedState, ~init: RiscvMisalignedState.Idle)
   reg saved(PhysicalMemoryReq(xlen, Context))
+  reg payload(SplitPayload())
   reg second(~init: Bool(#false))
   reg page_fault(~init: Bool(#false))
   reg access_fault(~init: Bool(#false))
-  reg guest(RiscvGuestException())
+  def data = payload.view(SplitPayload().Data).payload
+  def rejection = payload.view(SplitPayload().Rejected)
   busy <== state =/= RiscvMisalignedState.Idle
   start.ready <== !busy
   def capture = start.fire()
@@ -82,7 +90,7 @@ sync_circuit RiscvMisalignedEngine(xlen :: XLen, Context :: DataType):
     ~address: saved.address.align_down(word_bytes),
     ~width: if xlen == XLen.X32 | MemoryWidth.Word | MemoryWidth.Double,
     ~unsigned: Bool(#true),
-    ~data: saved.data << shift
+    ~data: data << shift
   )
 
   def second_fragment = saved.updated(
@@ -90,7 +98,7 @@ sync_circuit RiscvMisalignedEngine(xlen :: XLen, Context :: DataType):
     ~address: second_address,
     ~width: if xlen == XLen.X32 | MemoryWidth.Word | MemoryWidth.Double,
     ~unsigned: Bool(#true),
-    ~data: saved.data >> remaining_shift
+    ~data: data >> remaining_shift
   )
 
   request.valid <== state === RiscvMisalignedState.Request
@@ -100,15 +108,15 @@ sync_circuit RiscvMisalignedEngine(xlen :: XLen, Context :: DataType):
   def physical_fire = request.fire() & !rejected
 
 
-  /* Shared store payload and load assembly word. A store keeps its original
-     bytes across both requests. A load takes the whole first reply, then wraps
-     the next word's low bytes into the lanes below the original offset. */
+  /* A store keeps its original bytes across both requests. A load takes the
+     whole first reply, then wraps the next word's low bytes into the lanes
+     below the original offset. */
 
   def Array(first_responses, second_responses) = physical_response |> demux_flow(2, _response => second.as_bits())
   def first_response = first_responses |> to_valid()
   def second_response = second_responses |> to_valid()
   def wrapped_lanes = Mask(word_bytes).prefix(offset)
-  def previous = saved.data.as_vec(Bits(8))
+  def previous = data.as_vec(Bits(8))
   def incoming = physical_response.bits.data.as_vec(Bits(8))
   def assembled = vec(
     for List (lane in 0..word_bytes):
@@ -116,27 +124,30 @@ sync_circuit RiscvMisalignedEngine(xlen :: XLen, Context :: DataType):
   )
 
   when capture:
-    saved <== start.bits
+    saved <== start.bits.updated(~data: Bits(width)(0))
+    payload <== SplitPayload().Data(start.bits.data)
+  elsewhen rejected:
+    payload <== SplitPayload().Rejected(request_guest)
   elsewhen (physical_response.fire() & (saved.access === CacheOperation.Load)):
-    saved <== saved.updated(~data: assembled.as_bits())
+    payload <== SplitPayload().Data(assembled.as_bits())
 
   /* Rotate the assembled bytes to lane zero before normal load extension. */
   inst load(LoadGen(xlen, word_bytes))
   load.address <== Bits(width)(0)
   load.width <== saved.width
   load.unsigned_load <== saved.unsigned
-  load.data <== ((saved.data ++ saved.data) >> shift)[0..width]
+  load.data <== ((data ++ data) >> shift)[0..width]
   completion.valid <== state === RiscvMisalignedState.Complete
   completion.bits <== RiscvSplitResult(xlen, Context):
     response:
       PhysicalMemoryResp(xlen, Context):
         access_fault: access_fault
-        data: mux(saved.access === CacheOperation.Store, Bits(width)(0), load.value)
+        data: mux(rejection.valid ||| (saved.access === CacheOperation.Store), Bits(width)(0), load.value)
         context: saved.context
 
     page_fault: page_fault
     fault_address: fault_address
-    guest: guest
+    guest: mux(rejection.valid, rejection.payload, literal(RiscvGuestException(), 0))
 
   def completion_fire = completion.valid
   describe_interface_retained_storage(capture, completion_fire, busy, ~name: "split_owner")
@@ -152,12 +163,10 @@ sync_circuit RiscvMisalignedEngine(xlen :: XLen, Context :: DataType):
     second <== Bool(#false)
     page_fault <== Bool(#false)
     access_fault <== Bool(#false)
-    guest <== literal(RiscvGuestException(), 0)
     state <== RiscvMisalignedState.Request
   elsewhen rejected:
     page_fault <== request_fault
     access_fault <== request_access_fault
-    guest <== request_guest
     state <== RiscvMisalignedState.Complete
   elsewhen (physical_fire):
     state <== RiscvMisalignedState.Response

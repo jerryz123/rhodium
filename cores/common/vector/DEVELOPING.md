@@ -477,9 +477,11 @@ bypass those slots and retain the full VA through lookup.
 Do not add buffering or flush the durable-feedback pipe during recovery. An
 older registered lookup wins over a packed bypass; the latter retains ready-valid
 backpressure until it can launch. Both adapters use `VectorMemoryController`,
-which drives this frontend from the WB decision. Each adapter supplies its
-MEM/WB occupancy, native cache admission, formatted data, and precise fault
-cause and address. `vector_split_writeback` retains the accepted lookup until
+which drives this frontend from the WB decision. Each adapter registers a
+`VectorLookup` with either load data or guest fault provenance, never both.
+The WB `VectorMemoryAction` distinguishes immediate data from split returns,
+keeps the exact cause and fragment address on faults, and carries no payload
+for admission, split launch, or retry. `vector_split_writeback` retains the accepted lookup until
 the adapter converts its split reply into a WB decision. The controller reports
 precise feedback on that edge and queues successful split data for completion.
 Only certified hits depend on completion readiness. Keep that ready path out

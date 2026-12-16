@@ -25,6 +25,7 @@ import:
   lib("cores/common/cache/protocol.rhdl").PhysicalMemoryReq
   lib("cores/common/cache/operation.rhdl").CacheOperation
   lib("riscv/rtl/svpbmt.rhdl").PageMemoryType
+  lib("riscv/rtl/zihintntl.rhdl").RiscvMemoryLocality
   lib("cores/common/cache-prefetch.rhdl").CachePrefetchOperation
   lib("cores/common/reservation-wait.rhdl").ReservationWaitMode
   lib("cores/common/bpred/protocol.rhdl") open
@@ -590,7 +591,7 @@ bundle SuperscalarResult(xlen :: XLen, hypervisor :: Boolean):
 
   /* Captures only a continuing split/maintenance/wait/vector-memory owner.
      The lane's existing successor tag avoids recoding or adding a PC adder. */
-  method service_owner(result, pc :: Bits(xlen.width), fp_request :: SuperscalarFpRetirement(xlen)) :: SuperscalarServiceOwner(xlen, hypervisor):
+  method service_owner(result, pc :: Bits(xlen.width), service :: SuperscalarService(xlen)) :: SuperscalarServiceOwner(xlen, hypervisor):
     SuperscalarServiceOwner(xlen, hypervisor):
       identity: result.fetched.identity(pc)
       instruction: result.fetched.instruction
@@ -604,15 +605,7 @@ bundle SuperscalarResult(xlen :: XLen, hypervisor :: Boolean):
       prediction_repair: result.branch.mispredicted
       rd: result.rd
       write: result.write
-      memory_active: result.memory_active
-      memory: result.memory
-      guest_access: result.guest_access
-      address: result.address_or_left
-      store_data: result.right
-      wait: result.system.wait
-      fp: result.fp
-      fp_schedule: fp_request.tag
-      vector: result.vector
+      service: service
 
 /* Carries only resolved training decisions; comparison controls end at MEM. */
 bundle SuperscalarRetirementBranch():
@@ -664,6 +657,27 @@ bundle SuperscalarRetirementCommand(xlen :: XLen, hypervisor :: Boolean):
       vector: result.vector.operation
 
 
+/* Both split accesses and management operations re-drive a scalar request. */
+bundle SuperscalarMemoryService(xlen :: XLen):
+  memory: ScalarMemoryControl()
+  guest_access: RiscvGuestMemoryAccess
+  address: Bits(xlen.width)
+  store_data: Bits(xlen.width)
+
+/* Only split accesses can retain an FP load destination or locality hint. */
+bundle SuperscalarSplitService(xlen :: XLen):
+  request: SuperscalarMemoryService(xlen)
+  locality: RiscvMemoryLocality
+  fp: SuperscalarFpControl()
+  fp_schedule: SuperscalarFpSchedule()
+
+/* A retained lane owns exactly one service, independently of its drain phase. */
+tagged_union SuperscalarService(xlen :: XLen):
+  Split(SuperscalarSplitService(xlen))
+  Management(SuperscalarMemoryService(xlen))
+  ReservationWait(ReservationWaitMode)
+  Vector(SuperscalarVectorLane())
+
 /* Owns accepted WB services, never a branch, CSR operation, or arithmetic launch.
    Faults and data arrive at completion; frontend observation metadata survives,
    but fetch-fault state, execution operands, and inactive controls do not. */
@@ -680,15 +694,7 @@ bundle SuperscalarServiceOwner(xlen :: XLen, hypervisor :: Boolean):
   prediction_repair: Bool
   rd: Bits(5)
   write: Bool
-  memory_active: Bool
-  memory: ScalarMemoryControl()
-  guest_access: RiscvGuestMemoryAccess
-  address: Bits(xlen.width)
-  store_data: Bits(xlen.width)
-  wait: ReservationWaitMode
-  fp: SuperscalarFpControl()
-  fp_schedule: SuperscalarFpSchedule()
-  vector: SuperscalarVectorLane()
+  service: SuperscalarService(xlen)
 
   /* Supplies a completed service to retirement; inactive dispatch controls cannot relaunch work. */
   method completed(owner, data :: Bits(xlen.width), resolution :: SuperscalarResolution(xlen)) :: SuperscalarRetirementCommand(xlen, hypervisor):
@@ -711,12 +717,21 @@ bundle SuperscalarServiceOwner(xlen :: XLen, hypervisor :: Boolean):
     def inactive :: SuperscalarRetirementCommand(xlen, hypervisor) = literal(SuperscalarRetirementCommand(xlen, hypervisor), 0)
     def update = inactive.branch.update.updated(~predicted_ras_action: owner.speculated_ras_action)
     def branch = inactive.branch.updated(~mispredicted: owner.prediction_repair, ~update: update)
+    def Service = SuperscalarService(xlen)
+    def split = owner.service.view(Service.Split)
+    def management = owner.service.view(Service.Management)
+    def wait = owner.service.view(Service.ReservationWait)
+    def vector = owner.service.view(Service.Vector)
+    def memory_active = split.valid ||| management.valid
+    def request = mux(split.valid, split.payload.request, management.payload)
     inactive.updated(
       ~fetched: fetched, ~rd: owner.rd, ~write: owner.write, ~resolution: resolution.with_result(data), ~result_ready: Bool(#true),
       ~branch: branch,
-      ~memory_active: owner.memory_active, ~memory: owner.memory, ~address: owner.address,
-      ~operands: inactive.operands.updated(~right: owner.store_data),
-      ~system: inactive.system.updated(~wait: owner.wait), ~fp: owner.fp, ~vector: owner.vector
+      ~memory_active: memory_active, ~memory: mux(memory_active, request.memory, inactive.memory),
+      ~address: mux(memory_active, request.address, inactive.address),
+      ~operands: inactive.operands.updated(~right: mux(memory_active, request.store_data, inactive.operands.right)),
+      ~system: inactive.system.updated(~wait: mux(wait.valid, wait.payload, ReservationWaitMode.None)),
+      ~fp: mux(split.valid, split.payload.fp, inactive.fp), ~vector: mux(vector.valid, vector.payload, inactive.vector)
     )
 
 /* The instruction fields sampled by the passive WB observer. Only identity
@@ -900,6 +915,9 @@ export:
   SuperscalarLaneInstruction
   SuperscalarLanePrediction
   SuperscalarServiceOwner
+  SuperscalarService
+  SuperscalarMemoryService
+  SuperscalarSplitService
   SuperscalarPendingTrap
   SuperscalarBoundaryInstruction
   SuperscalarVectorLane

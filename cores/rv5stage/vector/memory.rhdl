@@ -31,13 +31,12 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
     request: PhysicalMemoryReq(xlen, RV5StageMemoryContext(slots))
     misaligned: Bool
 
+  def Guest = if hypervisor | RiscvGuestException() | Bool
+  def Result = VectorLookup(xlen, Guest)
   /* Pairs the retained lookup with its cache outcome and optional guest-fault provenance. */
   bundle Decision():
     request_context: Lookup()
-    outcome: CachePipelineOutcome
-    data: Bits(xlen.width)
-    if hypervisor:
-      guest: RiscvGuestException()
+    outcome: Result
 
   interface issue(Decoupled(Token), ~role: consumer)
   interface pipeline(CachePipelineAccess(xlen), ~role: requester)
@@ -51,12 +50,12 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
   input store: Bool
   input pointer_masking: PointerMaskControl()
   output(pipeline_physical, request_physical, requests_idle, memory_start_ready): Bool
-  def pipeline_guest :: RiscvGuestException():
+  def pipeline_guest:
     if hypervisor
     | block:
         input pipeline_guest_fault: RiscvGuestException()
         pipeline_guest_fault
-    | literal(RiscvGuestException(), 0)
+    | Bool(#false)
 
   def request_guest :: RiscvGuestException():
     if hypervisor
@@ -128,34 +127,22 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
   def result = Array(returned, absent) |> valid_arbiter()
   // Both operands are available in this cycle; the join adds no storage or wait.
   def wb = Array(context_capture |> to_decoupled(), result |> to_decoupled()) |> zip_flow(lookup, response):
-    wire decision: Decision()
-    decision.request_context <== lookup
-    decision.outcome <== response.outcome
-    decision.data <== response.data
-    if hypervisor
-    | decision.guest <== pipeline_guest
-    | #void
-
-    decision
+    Decision():
+      request_context: lookup
+      outcome: vector_lookup(xlen, response.outcome, response.data, pipeline_guest)
 
   def arrival = wb |> to_valid() |> valid_pipe(1, ~flush: controller.recover)
 
 
   /* Translates a completed MMU split using the accepted lookup's original owner. */
   fun finish_split(saved :: Lookup(), reply :: RiscvSplitResult(xlen, RV5StageMemoryContext(slots))) :~ Decision():
-    wire result: Decision()
-    result.request_context <== saved
-    def split_outcome :: CachePipelineOutcome = priority_mux(~default: CachePipelineOutcome.LoadHit):
-      reply.page_fault: CachePipelineOutcome.PageFault
-      reply.response.access_fault: CachePipelineOutcome.AccessFault
-
-    result.outcome <== split_outcome
-    result.data <== reply.response.data
-    if hypervisor
-    | result.guest <== reply.guest
-    | #void
-
-    result
+    def guest = if hypervisor | reply.guest | Bool(#false)
+    Decision():
+      request_context: saved
+      outcome:
+        priority_mux(~default: Result.LoadHit(reply.response.data)):
+          reply.page_fault: Result.PageFault(guest)
+          reply.response.access_fault: Result.AccessFault(guest)
 
   def (wb_context :: Endpoint.of(Valid(Decision())), split_owner :: Endpoint.of(Decoupled(Lookup()))) = vector_split_writeback(
     arrival, split_completion, split_capture,
@@ -170,13 +157,15 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
   def token = operation.request_context.token
   request_physical <== token.precertified
   def memory_operation = wb_context.valid & token.memory & token.enabled
-  def slow = memory_operation & (operation.outcome === CachePipelineOutcome.Slow)
-  def store_hit = !split_pending & memory_operation & (operation.outcome === CachePipelineOutcome.StoreHit)
+  def slow = memory_operation & operation.outcome.is(Result.Slow)
+  def store_hit = !split_pending & memory_operation & operation.outcome.is(Result.StoreHit)
   pipeline.commit <== store_hit
-  def page_fault = memory_operation & ((operation.outcome === CachePipelineOutcome.PageFault) ||| (slow & memory.request_fault))
-  def access_fault = memory_operation & !page_fault & ((operation.outcome === CachePipelineOutcome.AccessFault) ||| (slow & memory.request_access_fault))
+  def page_fault = memory_operation & (operation.outcome.is(Result.PageFault) ||| (slow & memory.request_fault))
+  def access_fault = memory_operation & !page_fault & (operation.outcome.is(Result.AccessFault) ||| (slow & memory.request_access_fault))
   def fault = wb_context.valid & (page_fault ||| access_fault)
-  def cache_replay = operation.outcome === CachePipelineOutcome.Replay
+  def cache_replay = operation.outcome.is(Result.Replay)
+  def load_hit = operation.outcome.view(Result.LoadHit)
+  def load_data = mux(load_hit.valid, load_hit.payload, Bits(xlen.width)(0))
   def hit = wb_context.valid & !slow & !fault & !cache_replay
   def slow_blocked = slow & !memory.request.ready
   def store_commit_blocked = store_hit & !pipeline.commit_ready
@@ -189,7 +178,7 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
   controller.wb_valid <== arrival.valid
 
   def guest :: RiscvGuestException():
-    if hypervisor | mux(slow, request_guest, operation.guest) | literal(RiscvGuestException(), 0)
+    if hypervisor | mux(slow, request_guest, vector_lookup_guest(xlen, Guest, operation.outcome)) | literal(RiscvGuestException(), 0)
 
   if hypervisor
   | block:
@@ -202,7 +191,7 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
     pc: decision.request_context.token.context
     address: decision.request_context.request.address
     slot(~format: "unsigned"): decision.request_context.token.completion_tag
-    outcome(~format: "enum"): decision.outcome
+    outcome(~format: "enum"): decision.outcome.tag
     fault: fault
     replay: controller.retry
     admitted: accepted
@@ -217,12 +206,10 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
   (decision_path |> map_valid(_operation => VectorMemoryDecision(xlen, slots)):
     token: token
     action: vector_memory_action(
+      xlen, load_data, ~cause: fault_cause, ~address: fault_address,
       ~fault: fault, ~retry: precise_retry, ~accepted: accepted,
       ~split_start: split_capture, ~split_return: split_pending
     )
-    data: operation.data
-    cause: fault_cause
-    fault_address: fault_address
   ) |> controller.decision
 
   (
@@ -244,7 +231,7 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
   describe_cosim_signals({
     "direct": memory_operation & hit & !controller.retry & !token.precertified & !split_pending,
     "direct_tag": token.completion_tag,
-    "direct_data": operation.data,
+    "direct_data": load_data,
     "completed": completion.fire(),
     "completion": completion.bits,
     "store_completed": store_completed.valid,

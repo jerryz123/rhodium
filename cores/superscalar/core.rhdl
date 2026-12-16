@@ -1395,11 +1395,15 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_retained_sent = wb_retained_state === SuperscalarRetainedState.Accepted
   def wb_retained_ready = wb_retained_state === SuperscalarRetainedState.Ready
   reg wb_retained_owner(SuperscalarServiceOwner(xlen, hypervisor))
-  reg wb_retained_vector(~init: Bool(#false))
-  reg wb_retained_locality(RiscvMemoryLocality)
   reg wb_pending_locality(~init: RiscvMemoryLocality.Default)
-  def wb_management = wb_retained_pending & wb_retained_owner.memory_active & wb_retained_owner.memory.access.is_cache_management()
-  wb_reservation_waiting <== wb_retained_pending & (wb_retained_owner.wait =/= ReservationWaitMode.None)
+  def Service = SuperscalarService(xlen)
+  def wb_split_owner = wb_retained_owner.service.view(Service.Split)
+  def wb_split_request :: SuperscalarMemoryService(xlen) = wb_split_owner.payload.request
+  def wb_management_owner = wb_retained_owner.service.view(Service.Management)
+  def wb_wait_owner = wb_retained_owner.service.view(Service.ReservationWait)
+  def wb_vector_pending = wb_retained_pending & wb_retained_owner.service.is(Service.Vector)
+  def wb_management = wb_retained_pending & wb_management_owner.valid
+  wb_reservation_waiting <== wb_retained_pending & wb_wait_owner.valid
 
   /* Reservation-wait completion uses retained instruction context.
      Wake wins over timeout faults; the counter saturates until completion. */
@@ -1408,7 +1412,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   wb_wait.active <== wb_reservation_waiting
   wb_wait.reservation_valid <== scalar_memory.reservation_valid
   wb_wait.interrupt_wake <== wb_csrs.wfi_wake
-  wb_wait.short_timeout <== wb_retained_owner.wait === ReservationWaitMode.ShortTimeout
+  wb_wait.short_timeout <== wb_wait_owner.payload === ReservationWaitMode.ShortTimeout
   wb_wait.trap_on_timeout <== (wb_csrs.privilege =/= PrivilegeMode.Machine) & csr_flag(wb_csrs.mstatus, MstatusTW)
   wb_wait.virtual_trap_on_timeout <== guest_state.virtualized & csr_flag(guest_state.hstatus, HstatusVTW)
   def wb_wait_complete = wb_wait.completion.valid
@@ -1424,12 +1428,14 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   wire wb_management_fault: Bool
   wire wb_management_accepted: Bool
-  def wb_retained_complete = scalar_split.response.valid ||| wb_management_completed.valid ||| wb_management_fault ||| wb_wait_complete ||| (wb_retained_pending & wb_retained_vector & vector.outcome.valid)
+  def wb_retained_complete = (wb_retained_pending & wb_split_owner.valid & scalar_split.response.valid) ||| (
+    wb_management & (wb_management_completed.valid ||| wb_management_fault)
+  ) ||| (wb_reservation_waiting & wb_wait_complete) ||| (wb_vector_pending & vector.outcome.valid)
   def wb_split_fault = scalar_split.response.bits.page_fault ||| scalar_split.response.bits.guest.page_fault ||| scalar_split.response.bits.response.access_fault
   def wb_split_resolution = SuperscalarResolution(xlen):
     guest: scalar_split.response.bits.guest.details
     disposition: mux(wb_split_fault, SuperscalarDisposition.Fault, SuperscalarDisposition.Continue)
-    cause: data_fault_cause(wb_retained_owner.memory.access.store_fault_class(), ~page_fault: scalar_split.response.bits.page_fault, ~guest_page_fault: scalar_split.response.bits.guest.page_fault)
+    cause: data_fault_cause(wb_split_request.memory.access.store_fault_class(), ~page_fault: scalar_split.response.bits.page_fault, ~guest_page_fault: scalar_split.response.bits.guest.page_fault)
     value: scalar_split.response.bits.fault_address[0..xlen.width]
 
   def wb_vector_resolution = SuperscalarResolution(xlen):
@@ -1441,7 +1447,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_admission_outcome :: SuperscalarResolution(xlen) = scalar_memory.fault.bits
   def wb_admission_resolution = wb_admission_outcome
   def wb_retained_resolution = priority_mux(~default: wb_split_resolution):
-    wb_retained_vector: wb_vector_resolution
+    wb_vector_pending: wb_vector_resolution
     wb_reservation_waiting: wb_wait_resolution
     wb_management: mux(wb_management_fault, wb_admission_resolution, literal(SuperscalarResolution(xlen), 0))
 
@@ -1462,8 +1468,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   // Vector authorization retains the older instruction, not the scalar pipes.
   // On success its retirement may share the second slot with a simple scalar
   // result; service/CSR work instead replays to its original physical WB lane.
-  def wb_vector_pending = wb_retained_pending & wb_retained_vector
-  def wb_blocking_retained = wb_retained_pending & !wb_retained_vector
+  def wb_blocking_retained = wb_retained_pending & !wb_vector_pending
   def wb_vector_success = wb_vector_pending & wb_retained_complete & (wb_retained_result.resolution.disposition === SuperscalarDisposition.Continue)
   // Live owners drive admission; retained results drive only normalized retirement.
   def wb_live_valid :: Vec(issue_width, Bool) = vec(for List (stage in wb_pipe): stage.egress.valid)
@@ -1686,26 +1691,38 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_global_vector_block = !(Bool(distributed_rows) & wb_memory.memory.access.is_load_or_store()) & (vector.service.stores_pending ||| (wb_memory.memory.access.store_fault_class() & vector.service.loads_pending))
   def wb_memory_blocked = scalar_memory.ordered_busy ||| wb_ordered_memory_pending ||| wb_global_vector_block ||| wb_group_memory_conflict
   def wb_prior_drained = wb_memory_completion.drained & scalar_memory.drained & ex_multiply.drained & wb_divide.drained & !wb_completion_count.any() & !rr_completion.valid & fp.drained & !vector.active & !wb_vector_scalar_pending & !wb_vector_fpr_pending
-  scalar_split.request.valid <== wb_retained_ready & !wb_management & !wb_reservation_waiting & !wb_retained_vector
-  memory_ports.scalar_guest_access <== wb_retained_owner.guest_access
+  scalar_split.request.valid <== wb_retained_ready & wb_split_owner.valid
+  memory_ports.scalar_guest_access <== wb_split_request.guest_access
   scalar_split.request.bits <== PhysicalMemoryReq(xlen, Bool):
-    address: wb_retained_owner.address
-    access: wb_retained_owner.memory.access
+    address: wb_split_request.address
+    access: wb_split_request.memory.access
     atomic: dont_care(scalar_split.request.bits.atomic.type)
-    width: wb_retained_owner.memory.width
-    unsigned: wb_retained_owner.memory.unsigned
-    data: wb_retained_owner.store_data
+    width: wb_split_request.memory.width
+    unsigned: wb_split_request.memory.unsigned
+    data: wb_split_request.store_data
     byte_mask: dont_care(Bits(xlen.width / 8))
     context: Bool(#false)
-    locality: wb_retained_locality
+    locality: wb_split_owner.payload.locality
 
   def wb_retained_accepted = scalar_split.request.fire() ||| wb_management_accepted
   def wb_retained_drained = (wb_retained_state === SuperscalarRetainedState.Draining) & wb_prior_drained
+  def wb_capture_memory = SuperscalarMemoryService(xlen):
+    memory: wb_retained_candidate.memory
+    guest_access: wb_retained_candidate.guest_access
+    address: wb_retained_candidate.address_or_left
+    store_data: wb_retained_candidate.right
+  def wb_capture_split = SuperscalarSplitService(xlen):
+    request: wb_capture_memory
+    locality: wb_memory_locality
+    fp: wb_retained_candidate.fp
+    fp_schedule: wb_fp_request.tag
+  def wb_capture_service = priority_mux(~default: Service.Split(wb_capture_split)):
+    wb_vector_capture: Service.Vector(wb_retained_candidate.vector)
+    wb_wait_capture: Service.ReservationWait(wb_retained_candidate.system.wait)
+    wb_management_capture: Service.Management(wb_capture_memory)
   when wb_retained_capture:
     wb_retained_state <== mux(wb_vector_capture, SuperscalarRetainedState.Accepted, SuperscalarRetainedState.Draining)
-    wb_retained_owner <== wb_retained_candidate.service_owner(wb_retained_candidate_pc, wb_fp_request)
-    wb_retained_locality <== wb_memory_locality
-    wb_retained_vector <== wb_vector_capture
+    wb_retained_owner <== wb_retained_candidate.service_owner(wb_retained_candidate_pc, wb_capture_service)
   elsewhen wb_retained_complete:
     wb_retained_state <== SuperscalarRetainedState.Idle
   elsewhen wb_retained_accepted:
@@ -1716,16 +1733,16 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   wb_wait.capture.valid <== wb_wait_capture
 
   when (scalar_split.response.valid):
-    assert(wb_retained_pending & wb_retained_sent, "superscalar_split_response_has_retirement_owner")
+    assert(wb_split_owner.valid & wb_retained_sent, "superscalar_split_response_has_retirement_owner")
 
   /* WB service dispatch and admission outcomes.
      Request offers depend on pre-dispatch owners, not final retirement;
      successful acceptance, admission faults, and replay remain distinct. */
 
-  def wb_request_address = mux(wb_management, wb_retained_owner.address, wb_memory.address_or_left)
-  def wb_request_data = mux(wb_management, wb_retained_owner.store_data, wb_memory.right)
-  def wb_request_memory :: ScalarMemoryControl() = mux(wb_management, wb_retained_owner.memory, wb_memory.memory)
-  def wb_request_guest = mux(wb_management, wb_retained_owner.guest_access, wb_memory.guest_access)
+  def wb_request_address = mux(wb_management, wb_management_owner.payload.address, wb_memory.address_or_left)
+  def wb_request_data = mux(wb_management, wb_management_owner.payload.store_data, wb_memory.right)
+  def wb_request_memory :: ScalarMemoryControl() = mux(wb_management, wb_management_owner.payload.memory, wb_memory.memory)
+  def wb_request_guest = mux(wb_management, wb_management_owner.payload.guest_access, wb_memory.guest_access)
   inst wb_store(StoreGen(xlen, xlen.width / 8))
   wb_store.address <== wb_request_address
   wb_store.value <== wb_request_data
@@ -1783,8 +1800,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def wb_fp_lane = superscalar_service_lane(for List (lane in 0..issue_width): wb_valid[lane] & wb_group[lane].fp.valid)
   def wb_empty_fp :: SuperscalarFpRetirement(xlen) = literal(SuperscalarFpRetirement(xlen), 0)
-  def wb_retained_fp = wb_empty_fp.updated(~tag: wb_retained_owner.fp_schedule, ~destination: wb_retained_owner.fp.bits.registers.destination)
-  def wb_selected_fp = mux(wb_retained_pending, wb_retained_fp, wb_fp_request)
+  def wb_retained_fp = wb_empty_fp.updated(~tag: wb_split_owner.payload.fp_schedule, ~destination: wb_split_owner.payload.fp.bits.registers.destination)
+  def wb_selected_fp = mux(wb_retained_pending, mux(wb_split_owner.valid, wb_retained_fp, wb_empty_fp), wb_fp_request)
   def wb_fp_token :: SuperscalarRetirementCommand(xlen, hypervisor) = wb_group[service_index(wb_fp_lane)]
   def wb_fp_token_pc = wb_group_pcs[service_index(wb_fp_lane)]
   fp.variable_issue.valid <== wb_dispatch[service_index(wb_fp_lane)] & wb_fp_token.fp.valid & (wb_fp_token.fp.bits.execution.unit === FloatUnit.DivideSquareRoot) & wb_scalar_prefix

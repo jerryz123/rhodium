@@ -5,38 +5,76 @@
 import:
   "bundles.rhdl" open
   "memory-issue.rhdl".VectorMemoryIssue
+  "../cache/protocol.rhdl".CachePipelineOutcome
   lib("riscv/isa/xlen.rhm").XLen
   lib("riscv/rtl/trap.rhdl").ExceptionCause
   lib("rhodium/std/bits.rhdl").Pow2Int
   lib("flow/main.rhdl") open
 
-/* Describes what happened to a live attempt at the scalar LSU admission boundary. */
-hardware_enum VectorMemoryAction:
-  Hit
+/* The MEM-to-WB lookup carries either the raw load word or fault provenance.
+   Preserve the cache outcome names and ordering for the lookup trace. */
+tagged_union VectorLookup(xlen :: XLen, Guest :: DataType):
+  Slow
+  LoadHit(Bits(xlen.width))
+  StoreHit
+  Replay
+  PageFault(Guest)
+  AccessFault(Guest)
+
+/* Project native cache feedback before registering the lookup. */
+fun vector_lookup(xlen :: XLen, outcome :: CachePipelineOutcome, data :: Bits(xlen.width), guest :: Hardware.packable):
+  def Lookup = VectorLookup(xlen, guest.type)
+  mux_lookup(outcome, ~default: Lookup.Slow):
+    CachePipelineOutcome.LoadHit: Lookup.LoadHit(data)
+    CachePipelineOutcome.StoreHit: Lookup.StoreHit
+    CachePipelineOutcome.Replay: Lookup.Replay
+    CachePipelineOutcome.PageFault: Lookup.PageFault(guest)
+    CachePipelineOutcome.AccessFault: Lookup.AccessFault(guest)
+
+/* Both fault classes preserve the caller's guest information, including implicit reads. */
+fun vector_lookup_guest(xlen :: XLen, Guest :: DataType, lookup :: VectorLookup(xlen, Guest)) :~ Hardware.of(Guest):
+  def Lookup = VectorLookup(xlen, Guest)
+  def page = lookup.view(Lookup.PageFault)
+  def access = lookup.view(Lookup.AccessFault)
+  priority_mux(~default: literal(Guest, 0)):
+    page.valid: page.payload
+    access.valid: access.payload
+
+/* Retain the exact failing fragment rather than the element's starting address. */
+bundle VectorMemoryFault(xlen :: XLen):
+  cause: ExceptionCause
+  address: Bits(xlen.width)
+
+/* Hit and split-return data use different completion paths. */
+tagged_union VectorMemoryAction(xlen :: XLen):
+  Hit(Bits(xlen.width))
   Retry
-  Fault
+  Fault(VectorMemoryFault(xlen))
   Admitted
   SplitStarted
-  SplitReturned
+  SplitReturned(Bits(xlen.width))
 
 /* Carries a scalar LSU decision and its precise fault or formatted load value. */
 bundle VectorMemoryDecision(xlen :: XLen, slots :: Pow2Int):
   token: VectorMemoryAttempt(xlen, Bits(xlen.width), slots)
-  action: VectorMemoryAction
-  data: Bits(xlen.width)
-  cause: ExceptionCause
-  fault_address: Bits(xlen.width)
+  action: VectorMemoryAction(xlen)
 
 /* Admission faults win over stalls. A successful split takes its owner's place
    until its return, even when both transfers use the ordinary slow port. */
-fun vector_memory_action(~fault: fault :: Bool, ~retry: retry :: Bool, ~accepted: accepted :: Bool,
-                         ~split_start: start :: Bool, ~split_return: returned :: Bool) :~ VectorMemoryAction:
-  priority_mux(~default: VectorMemoryAction.Hit):
-    fault: VectorMemoryAction.Fault
-    retry: VectorMemoryAction.Retry
-    start: VectorMemoryAction.SplitStarted
-    returned: VectorMemoryAction.SplitReturned
-    accepted: VectorMemoryAction.Admitted
+fun vector_memory_action(xlen :: XLen, data :: Bits(xlen.width), ~fault: fault :: Bool,
+                         ~cause: cause :: ExceptionCause, ~address: address :: Bits(xlen.width),
+                         ~retry: retry :: Bool, ~accepted: accepted :: Bool,
+                         ~split_start: start :: Bool, ~split_return: returned :: Bool) :~ VectorMemoryAction(xlen):
+  def Action = VectorMemoryAction(xlen)
+  def failure = VectorMemoryFault(xlen):
+    cause: cause
+    address: address
+  priority_mux(~default: Action.Hit(data)):
+    fault: Action.Fault(failure)
+    retry: Action.Retry
+    start: Action.SplitStarted
+    returned: Action.SplitReturned(data)
+    accepted: Action.Admitted
 
 /* Holds the accepted split's lookup across recovery. Its reply rejoins the original
    WB path with the retained owner and the scalar adapter's native fault details. */
@@ -77,33 +115,36 @@ sync_circuit VectorMemoryController(xlen :: XLen, slots :: Pow2Int):
   def Array(hit_path, store_path, split_path, precise_path) = decision |> fork_valid(4)
   def token = decision.bits.token
   def action = decision.bits.action
-  def fault = decision.valid & (action === VectorMemoryAction.Fault)
-  def split_start = decision.valid & (action === VectorMemoryAction.SplitStarted)
-  def immediate_hit = action === VectorMemoryAction.Hit
+  def Action = VectorMemoryAction(xlen)
+  def failure = action.view(Action.Fault)
+  def immediate = action.view(Action.Hit)
+  def split = action.view(Action.SplitReturned)
+  def fault = decision.valid & failure.valid
+  def split_start = decision.valid & action.is(Action.SplitStarted)
 
   /* Both data lanes retain their original slot through arbitration. */
-  fun completion_value(result :: VectorMemoryDecision(xlen, slots)) :~ VectorCompletion(xlen, slots):
+  fun completion_value(data :: Bits(xlen.width)) :~ VectorCompletion(xlen, slots):
     VectorCompletion(xlen, slots):
-      tag: result.token.completion_tag
-      data: result.data
+      tag: token.completion_tag
+      data: data
 
-  def hit = hit_path |> filter_valid(_result => immediate_hit & token.precertified & !token.store)
-    |> map_valid(result => completion_value(result)) |> offer_decoupled()
+  def hit = hit_path |> filter_valid(_result => immediate.valid & token.precertified & !token.store)
+    |> map_valid(_result => completion_value(immediate.payload)) |> offer_decoupled()
   inst split_returns(Queue(VectorCompletion(xlen, slots), 1))
-  split_path |> filter_valid(_result => action === VectorMemoryAction.SplitReturned)
-    |> map_valid(result => completion_value(result)) |> offer_decoupled() |> split_returns.ingress
+  split_path |> filter_valid(_result => split.valid)
+    |> map_valid(_result => completion_value(split.payload)) |> offer_decoupled() |> split_returns.ingress
   split_capacity <== split_returns.ingress.ready
   Array(hit, returned, split_returns.egress) |> arbiter() |> completion
   when (split_returns.ingress.valid):
     assert(split_capacity, "vector_split_return_reserved")
 
-  retry <== (decision.valid & (action === VectorMemoryAction.Retry)) ||| (hit.valid & !hit.ready)
+  retry <== (decision.valid & action.is(Action.Retry)) ||| (hit.valid & !hit.ready)
   recover <== retry ||| fault ||| split_start
   def resolved = decision.valid & token.precertified & !recover
   launch.retry <== retry
   launch.recover <== recover
   launch.release <== resolved
-  store_path |> filter_valid(_result => resolved & token.store & immediate_hit)
+  store_path |> filter_valid(_result => resolved & token.store & immediate.valid)
     |> map_valid(result => result.token.completion_tag) |> store_completed
   when (decision.valid & token.precertified):
     assert(!fault, "certified_vector_request_cannot_fault")
@@ -111,17 +152,17 @@ sync_circuit VectorMemoryController(xlen :: XLen, slots :: Pow2Int):
 
   def disposition = priority_mux(~default: VectorDisposition.Authorized):
     fault: mux(token.truncate_on_fault, VectorDisposition.Truncate, VectorDisposition.Fault)
-    action === VectorMemoryAction.Retry: VectorDisposition.Retry
+    action.is(Action.Retry): VectorDisposition.Retry
 
   def precise = precise_path |> filter_valid(_result => !token.precertified & !split_start)
     |> map_valid(result => VectorCommit(xlen, slots)):
          tag: result.token.completion_tag
          pc: result.token.context
          disposition: disposition
-         slow: action.is_one_of(VectorMemoryAction.Admitted, VectorMemoryAction.SplitReturned)
-         data: result.data
-         cause: result.cause
-         fault_address: result.fault_address
+         slow: action.is(Action.Admitted) ||| split.valid
+         data: mux(immediate.valid, immediate.payload, mux(split.valid, split.payload, Bits(xlen.width)(0)))
+         cause: failure.payload.cause
+         fault_address: mux(failure.valid, failure.payload.address, result.token.address)
 
   def Array(progress, retire) = precise |> fork_valid(2)
   Array(launch.durable, progress) |> valid_arbiter() |> feedback
@@ -132,6 +173,9 @@ sync_circuit VectorMemoryController(xlen :: XLen, slots :: Pow2Int):
   memory_start_ready <== launch.empty_after_release & !issue.valid & !lookup.valid & !mem_valid & (!wb_valid ||| resolved) & !split_pending
 
 export:
+  VectorLookup
+  vector_lookup
+  vector_lookup_guest
   VectorMemoryAction
   VectorMemoryDecision
   vector_memory_action
