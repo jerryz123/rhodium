@@ -1,6 +1,5 @@
 #lang rhodium
-/* Writes aligned packed returns directly and retains byte-enabled partial rows independently
-   of replayable request preparation. */
+/* Shares memory checkpoints by completion tag and assembles packed returns into VRF rows. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -19,12 +18,36 @@ import:
 /* A word touches at most two successive rows per field. Each half of the claim
    mask names one of those rows across the eight possible register displacements. */
 bundle PackedReturnSlot(xlen :: XLen, vlen :: VectorLength):
-  checkpoint: VectorPackedCheckpoint(xlen, vlen)
   geometry: VectorPackedGeometry(xlen, vlen)
   claims: Bits(16)
   mask: Bits(vector_word_bytes(xlen))
   store: Bool
   direct: Bool
+
+/* An element awaits a decision, not data. Its slot already holds the instruction
+   owner and the decision carries its PC. Only byte-granular writes reach this path. */
+bundle VectorCheckedPlacement(xlen :: XLen, vlen :: VectorLength):
+  splat: Bool
+  destination: Bits(5)
+  store: Bool
+  row: Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth))
+  offset: Bits(vector_byte_offset_width(xlen))
+  enables: Mask(vector_word_bytes(xlen))
+
+/* The retry position is common to both kinds of memory operation. */
+bundle VectorCheckedMetadata(xlen :: XLen, vlen :: VectorLength):
+  checkpoint: VectorPackedCheckpoint(xlen, vlen)
+  placement: VectorCheckedPlacement(xlen, vlen)
+
+/* Carries the original completion tag through the fixed lookup latency. */
+bundle VectorCheckedArrival(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int):
+  tag: Bits(index_width(slots))
+  metadata: VectorCheckedMetadata(xlen, vlen)
+
+/* A slot holds packed-byte geometry or one pending element, never both. */
+tagged_union MemoryMetadata(xlen :: XLen, vlen :: VectorLength):
+  Packed(PackedReturnSlot(xlen, vlen))
+  Checked(VectorCheckedPlacement(xlen, vlen))
 
 /* Encode claims from the issued byte map, not a future head or a live descriptor.
    A legal segment spans at most eight registers, including its EMUL spacing. */
@@ -37,12 +60,6 @@ fun reserve_word(xlen :: XLen, vlen :: VectorLength, entry :: VectorPackedEntry(
     mux(entry.mask[lane].into(Bool), Bits(16)(1) << index, Bits(16)(0))
 
   PackedReturnSlot(xlen, vlen):
-    checkpoint:
-      VectorPackedCheckpoint(xlen, vlen):
-        sequence: entry.sequence
-        before: layout.before
-        end: layout.after.element
-        last: layout.last
     geometry: layout.geometry
     claims: tree_reduce(claims, fun (left, right): left ||| right)
     mask: entry.mask
@@ -73,11 +90,10 @@ fun segment_position(nf :: Bits(3), ordinal :: Bits(4)) :~ Bits(6):
 
 /* Only the ordered head needs byte placement. The live mask already excludes
    leading/trailing padding; disabled interior bytes still advance the layout. */
-fun drain_lanes(xlen :: XLen, vlen :: VectorLength, slot :: PackedReturnSlot(xlen, vlen)):
+fun drain_lanes(xlen :: XLen, vlen :: VectorLength, slot :: PackedReturnSlot(xlen, vlen), cursor :: VectorPackedCursor(xlen, vlen)):
   def width = vector_byte_offset_width(xlen)
   def row_shift = bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
   def Row = Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth))
-  def cursor = slot.checkpoint.before
   def g = slot.geometry
   def origin = (cursor.element[0..width] << g.eew).zext(width + 1)
   def byte_mask = (Bits(width)(1) << g.eew) - Bits(width)(1)
@@ -94,14 +110,17 @@ fun drain_lanes(xlen :: XLen, vlen :: VectorLength, slot :: PackedReturnSlot(xle
   values(vec(for List (i in 0..vector_word_bytes(xlen)): lanes_by_byte[i][width..width + Row.width]),
          vec(for List (i in 0..vector_word_bytes(xlen)): lanes_by_byte[i][0..width]))
 
-/* Writes complete aligned rows on arrival, releasing a head slot on the same edge.
-   Other layouts use shared byte alignment and persistent partial-row carry;
-   out-of-order writes retain their metadata until ordered reclamation. */
-sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, owner_count :: Pow2Int):
+/* Matches faultable elements at decision and retains packed layouts through ordered
+   release. Only the checked path is speculative after the packed authorization edge. */
+sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, owner_count :: Pow2Int):
   def bytes = xlen.width / 8
   def Tag = Bits(index_width(slots))
   def Owner = Bits(index_width(owner_count))
-  def Entry = PackedReturnSlot(xlen, vlen)
+  def Entry = MemoryMetadata(xlen, vlen)
+  interface checked(Valid(VectorCheckedArrival(xlen, vlen, slots)), ~role: consumer)
+  interface decide(Valid(Tag), ~role: consumer)
+  interface matched(Valid(VectorCheckedMetadata(xlen, vlen)), ~role: producer)
+  input replay: Bool
   interface reserve(Valid(VectorPackedReservation(xlen, vlen, slots)), ~role: consumer)
   interface commit(Valid(VectorCommit(xlen, slots)), ~role: consumer)
   interface completion(Decoupled(VectorCompletion(xlen, slots)), ~role: consumer)
@@ -126,6 +145,50 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   output resolved: VectorPackedCheckpoint(xlen, vlen)
 
 
+  /* The decision can consume a new arrival immediately or an older slot while
+     the new arrival is retained. Flush kills waiting elements, not packed owners. */
+  reg checkpoints(Vec(slots, VectorPackedCheckpoint(xlen, vlen)))
+  reg metadata(Vec(slots, Entry))
+  reg waiting(~init: Bits(slots)(0).as_vec(Bool))
+  def saved = metadata[decide.bits].view(Entry.Checked)
+  def bypass = checked.valid & (checked.bits.tag === decide.bits)
+  matched.valid <== decide.valid & (bypass ||| waiting[decide.bits])
+  def retained_element = VectorCheckedMetadata(xlen, vlen):
+    checkpoint: checkpoints[decide.bits]
+    placement: saved.payload
+  matched.bits <== mux(bypass, checked.bits.metadata, retained_element)
+  when (decide.valid & !bypass):
+    assert(waiting[decide.bits] & saved.valid, "checked_decision_has_pending_element")
+  when (checked.valid):
+    assert(!waiting[checked.bits.tag] & !accepted_slots[checked.bits.tag], "checked_arrival_has_exclusive_slot")
+    assert(!reserve.valid ||| (reserve.bits.tag =/= checked.bits.tag), "memory_metadata_writes_are_disjoint")
+
+  def reservation = reserve_word(xlen, vlen, reserve.bits.entry)
+  def layout = reserve.bits.entry.layout
+  def position = VectorPackedCheckpoint(xlen, vlen):
+    sequence: reserve.bits.entry.sequence
+    before: layout.before
+    end: layout.after.element
+    last: layout.last
+  for (slot in 0..slots):
+    def tag = Tag(slot)
+    def arriving = checked.valid & (checked.bits.tag === tag)
+    def deciding = decide.valid & (decide.bits === tag)
+    when (replay ||| deciding):
+      waiting[slot] <== Bool(#false)
+    elsewhen arriving:
+      waiting[slot] <== Bool(#true)
+
+    when (reserve.valid & (reserve.bits.tag === tag)):
+      assert(!waiting[slot], "packed_reservation_has_exclusive_slot")
+      checkpoints[slot] <== position
+      metadata[slot] <== Entry.Packed(reservation)
+    elsewhen (arriving & !deciding & !replay):
+      checkpoints[slot] <== checked.bits.metadata.checkpoint
+      metadata[slot] <== Entry.Checked(checked.bits.metadata.placement)
+
+  def entries :: Vec(slots, PackedReturnSlot(xlen, vlen)) = vec(for List (slot in 0..slots): metadata[slot].view(Entry.Packed).payload)
+
   /* Accepted-word and partial-row ownership.
      Completion slots and carry remain live independently of replayable preparation. */
 
@@ -134,7 +197,6 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   def wb = retirement_commit |> map_valid(event => event.tag)
   def successful = commit.valid & (commit.bits.disposition === VectorDisposition.Authorized)
   inst loads(VectorLoadResponse(xlen, slots))
-  reg entries(Vec(slots, Entry))
   reg completed(~init: Bits(slots)(0).as_vec(Bool))
   reg written(~init: Bits(slots)(0).as_vec(Bool))
   reg drain_remaining(~init: Bits(bytes)(0))
@@ -160,7 +222,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   wire release_slot: Bool
   def assembly_available = write_available & !direct_write
   def flush_carry = carry_pending & assembly_available
-  resolved <== entries[wb.bits].checkpoint
+  resolved <== checkpoints[wb.bits]
   drain_blocked <== carry_pending
 
 
@@ -169,7 +231,7 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
      Response arrival may reorder; alignment offers must not depend on the write-port grant. */
 
   def entry = entries[head]
-  def values(rows :: Vec(bytes, Bits(index_width(row_count))), offsets :: Vec(bytes, Bits(vector_byte_offset_width(xlen)))) = drain_lanes(xlen, vlen, entry)
+  def values(rows :: Vec(bytes, Bits(index_width(row_count))), offsets :: Vec(bytes, Bits(vector_byte_offset_width(xlen)))) = drain_lanes(xlen, vlen, entry, checkpoints[head].before)
   def segmented = entry.geometry.nf.any()
   def head_owner = slot_owners[head]
   def head_ready = drain_enable & !carry_pending & accepted_slots[head] & completed[head]
@@ -369,7 +431,6 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
     draining <== Bool(#true)
     drain_remaining <== remaining & !group
 
-  def reservation = reserve_word(xlen, vlen, reserve.bits.entry)
   for (slot in 0..slots):
     def tag = Bits(index_width(slots))(slot)
     def reserve_here = reserve.valid & (reserve.bits.tag === tag)
@@ -377,9 +438,6 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
     def immediate_here = loads.completed[0].valid & (loads.completed[0].bits.tag === tag)
     def store_here = store_completed.valid & (store_completed.bits === tag)
     def release_here = release_slot & (head === tag)
-    when reserve_here:
-      entries[slot] <== reservation
-
     // A same-edge head write consumes its completion instead of leaving stale
     // completed/written bits behind for the next owner of this physical slot.
     when (reserve_here ||| release_here):
@@ -420,4 +478,8 @@ sync_circuit VectorPackedLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   when (store_completed.valid):
     assert(accepted_slots[store_completed.bits] & entries[store_completed.bits].store & !completed[store_completed.bits], "packed_store_completion_has_unique_accepted_owner")
 
-export VectorPackedLoad
+export:
+  VectorCheckedPlacement
+  VectorCheckedMetadata
+  VectorCheckedArrival
+  VectorMemoryReturns

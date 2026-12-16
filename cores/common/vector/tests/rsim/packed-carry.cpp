@@ -250,6 +250,101 @@ void segmented_claims(unsigned fields, unsigned shift) {
   }
 }
 
+// Distinct positions and masks make a live input, stale slot, or wrong tag observable.
+void arrive(unsigned tag, unsigned element) {
+  checked_in.pvalid = 1;
+  checked_in.pbits.ptag = tag;
+  auto &pos = checked_in.pbits.pmetadata.pcheckpoint;
+  auto &m = checked_in.pbits.pmetadata.pplacement;
+  pos.psequence = 256 + element;
+  pos.pbefore.pelement = element;
+  pos.pend = element + 1;
+  pos.plast = element & 1;
+  m.psplat = (element >> 1) & 1;
+  m.pdestination = 8 + element;
+  m.pstore = (element >> 2) & 1;
+  m.prow = 16 + element;
+  m.poffset = element % bytes;
+  m.penables = m.pstore ? 0 : 1u << m.poffset;
+}
+
+void resolve(unsigned tag, unsigned element) {
+  decide_in.pvalid = 1;
+  decide_in.pbits = tag;
+  settle();
+  CHECK(matched_out.pvalid);
+  const auto &pos = matched_out.pbits.pcheckpoint;
+  const auto &m = matched_out.pbits.pplacement;
+  CHECK(pos.psequence == 256 + element && pos.pbefore.pelement == element && pos.pend == element + 1);
+  CHECK(pos.plast == (element & 1) && m.psplat == ((element >> 1) & 1));
+  CHECK(m.pdestination == 8 + element && m.pstore == ((element >> 2) & 1));
+  CHECK(m.prow == 16 + element && m.poffset == element % bytes);
+  CHECK(m.penables == (m.pstore ? 0 : 1u << (element % bytes)));
+  step();
+  decide_in = {};
+  checked_in = {};
+}
+
+void mixed_metadata() {
+  dut.inputs = {};
+  reset = 1;
+  tick_model();
+  reset = 0;
+  drain_enable = alignment_available = direct_write_available = 1;
+  arrive(0, 1);
+  resolve(0, 1); // Same-cycle decision bypass.
+  arrive(0, 2);
+  step();
+  checked_in = {};
+  for (unsigned i = 0; i < 5; ++i) step();
+  if (slots > 1) arrive(1, 4);
+  resolve(0, 2); // Older decision must not consume the younger arrival.
+  if (slots > 1) resolve(1, 4);
+
+  if (slots > 1) {
+    // Simultaneous writes to different slots. A retry must leave the older
+    // packed slot intact and drop both the held and the returning suffix.
+    arrive(1, 3);
+    reserve_row(12, all_bytes, 0);
+    checked_in = {};
+    accept(pattern(81), true);
+    claim(12, 1, true);
+    arrive(2, 4);
+    step();
+    arrive(3, 5);
+    replay = 1;
+    resolve(1, 3);
+    replay = 0;
+    claim(12, 1, true);
+    for (unsigned tag = 1; tag <= 3; ++tag) {
+      arrive(tag, 8 + tag);
+      resolve(tag, 8 + tag);
+    }
+    completion_in.pvalid = 1;
+    completion_in.pbits.ptag = head;
+    completion_in.pbits.pdata = pattern(81);
+    step({true, 12, pattern(81), all_bytes, true});
+    completion_in = {};
+  }
+
+  // Reassign the same slot after a rejected checked attempt, even at depth one.
+  arrive(head, 6);
+  step();
+  checked_in = {};
+  replay = 1;
+  resolve(head, 6);
+  replay = 0;
+  reserve_row(14, all_bytes, 0);
+  commit_in = {};
+  commit_in.pvalid = 1;
+  commit_in.pbits.ptag = head;
+  commit_in.pbits.pdata = pattern(99);
+  step({true, 14, pattern(99), all_bytes, true});
+  commit_in = {};
+  settle();
+  CHECK(!active && !matched_out.pvalid);
+}
+
 int main() {
   return run_test([] {
     reset = 1;
@@ -263,5 +358,6 @@ int main() {
     for (unsigned fields = 2; fields <= 8; ++fields)
       for (unsigned shift = 0; (fields << shift) <= 8; ++shift)
         segmented_claims(fields, shift);
+    mixed_metadata();
   });
 }

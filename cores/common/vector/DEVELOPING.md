@@ -132,13 +132,24 @@ at most one word minus one byte remains. Their counts and destinations stay
 independent. Cancellation discards the pending write before a new descriptor
 can be admitted.
 
-Aligned faultable memory beats may sequence on consecutive cycles. Their
-slot-bounded metadata FIFO pairs in-order LSU decisions with the authorized
-frontier; retry flushes only the unaccepted suffix. At checked-memory ingress,
-assert that the compression suffix is empty and its destination is the beat's
-first element. Use those values through the pipe and FIFO; only compute beats
-need an independent compression checkpoint. The checked beat retains the VRF
-row and one enable per destination byte, not result data: hits use decision
+Aligned faultable memory beats may sequence on consecutive cycles.
+`VectorMemoryReturns` shares one metadata bank between packed reservations
+and checked arrivals from the two-cycle memory pipe. Each completion tag
+indexes a common retry checkpoint and a tagged union of packed layout or
+checked write placement. Keep the checkpoint outside the union so its
+assertion-only sequence number never shares bits with functional payload.
+Both paths can write different slots on the same edge. An in-order LSU decision consumes
+the arriving element if its tag matches, otherwise the waiting element at
+the decision tag. The completion slot supplies the owner and the decision
+supplies the PC. Retry, fault, truncation, or cancellation clears waiting
+elements, including a simultaneous younger arrival, without disturbing
+accepted packed entries or delayed result ownership.
+
+At checked-memory ingress, assert that the compression suffix is empty and
+its destination is the beat's first element. Reconstruct that checkpoint
+at decision; only compute beats need independent compression state.
+The checked beat retains the VRF row and one enable per destination byte,
+not result data: hits use decision
 data, delayed loads use tagged response data, and store data travels on the
 issue token. All vector memory decode rows explicitly disable FP service.
 At checked-memory ingress, assert that the VRF write shift is byte-aligned and
@@ -382,7 +393,8 @@ RV3Wide trace and compare cycles to the unmodified run.
 | `instructions.rhdl`, `dependencies.rhdl` | Persistent instruction owners and register-row hazards |
 | `completion.rhdl`, `slots.rhdl` | Result writeback, accepted ownership, and ordered metadata reclamation |
 | `register-file.rhdl`, `packing.rhdl`, `mask.rhdl`, `execute.rhdl` | VRF with dedicated v0 read and packed SIMD operand/result shaping |
-| `packed-prepare.rhdl`, `packed-load.rhdl`, `splat-load.rhdl`, `load-response.rhdl` | Packed and splat transport preparation, response assembly, and retained carry |
+| `packed-load.rhdl` | Shared packed/checked memory metadata, packed response assembly, and retained carry |
+| `packed-prepare.rhdl`, `splat-load.rhdl`, `load-response.rhdl` | Packed and splat transport preparation and immediate/delayed load response routing |
 | `geometry.rhdl`, `precheck.rhdl` | Scheduling geometry and conservative certification footprints; captured-descriptor queries live on `VectorDescriptor` in `bundles.rhdl` |
 | `backend.rhdl` | Common admission/execution composition, service forwarding, and precise fault transport; no named LSU protocol |
 | `service.rhdl` | Shared arithmetic/result interfaces and lifetime summaries, independent of LSU and scalar scheduling |
@@ -587,7 +599,9 @@ The RV32/RV64 multiply fixtures check consecutive mask and integer MAC beats
 with the multiplier stalled, then read back both destinations.
 The `vector-masked-load-rv32` and `vector-masked-load-rv64` fixtures retry
 an enabled byte, complete a younger byte first, then read back the whole row
-to check that the delayed write preserves its neighbors.
+to check that the delayed write preserves its neighbors. They also stall
+aligned and split indexed gathers, retry or fault the second element, and
+read back the accepted prefix after its delayed response.
 The RV2Wide memory adapter fixtures also check consecutive
 precise commits and younger-attempt suppression on retry/fault. Packed and RV32
 fixtures cover transport and row geometry. The `vector-memory-element-step-rv32`
@@ -633,6 +647,8 @@ merge that finishes the next row. Keep both instrumented packed fixtures and
 `rv5stage-vector-overlap` for integration and accepted-byte lineage.
 Check segment claims at register boundaries with masked holes, and replay
 words that split a field mid-element against the original issued byte map.
+For the metadata bank, check simultaneous packed and checked writes,
+decision bypass, and reuse after replay while a packed load remains pending.
 The `vector-packed-carry-reuse-rv32` and `vector-packed-carry-reuse-rv64`
 variants force the successor to reuse the same physical slot while the old
 carry is stalled; check both owners' row hazards before and after the flush.

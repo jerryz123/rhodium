@@ -5,9 +5,12 @@ using Word = decltype(response_in.pbits.pdata);
 constexpr unsigned bytes = sizeof(Word), word_sew = bytes == 8 ? 3 : 2;
 constexpr unsigned word_eew = bytes == 8 ? 7 : 6;
 
+static unsigned issued_beats;
+
 static void step() {
   CHECK(test_cycles < 500);
   eval();
+  if (issued) ++issued_beats;
   tick_model();
   eval();
 }
@@ -48,6 +51,67 @@ static void respond(unsigned tag, Word data) {
   while (!response_out.pready) step();
   step();
   response_in = {};
+}
+
+// Hold a whole indexed group or the prefix before a split. The accepted
+// first element must survive both retry and fault on the second element.
+static void indexed_checkpoint(bool split, bool reject) {
+  constexpr unsigned load = (1u << 25) | (word_eew << 12) | 0x07;
+  constexpr unsigned gather = load | (1u << 26) | (2u << 20) | (12u << 7);
+  constexpr Word prefix = 0x7112;
+  vtype = (word_sew << 3) | 1; // LMUL=2, four XLEN elements fit on both widths.
+  vl = 4;
+  launch(load | (2u << 7), 0x400);
+  for (unsigned i = 0; i < 4; ++i) {
+    pending(0x400 + i * bytes);
+    hit_data = i * bytes + (split && i == 1);
+    decide();
+  }
+  drain();
+
+  issued_beats = 0;
+  launch(gather, 0x500);
+  for (unsigned i = 0; i < 12; ++i) step();
+  CHECK(issued_beats == (split ? 2 : 4));
+  const auto first = pending(0x500);
+  CHECK(!first.ppacked && !first.pprecertified);
+  slow = 1;
+  decide();
+  slow = 0;
+  const auto second = pending(0x500 + bytes + split);
+  for (unsigned i = 0; i < 5; ++i) step();
+  CHECK(issued_beats == (split ? 2 : 4));
+  retry = reject;
+  fault = !reject;
+  decision_hold = 0;
+  eval();
+  CHECK(bool(fault_start_out.pvalid) == !reject);
+  if (!reject) CHECK(fault_start_out.pbits == 1);
+  step();
+  fault = retry = 0;
+  decision_hold = 1;
+  if (reject) {
+    for (unsigned i = 1; i < 4; ++i) {
+      const auto token = pending(0x500 + i * bytes + (split && i == 1));
+      if (i == 1) CHECK(token.pcompletion_utag == second.pcompletion_utag);
+      hit_data = prefix + i;
+      decide();
+    }
+  }
+  for (unsigned i = 0; i < 4; ++i) {
+    step();
+    CHECK(active && !resolution_out.pvalid);
+  }
+  respond(first.pcompletion_utag, prefix);
+  drain();
+  vl = reject ? 4 : 1;
+  launch(load | (12u << 7) | 0x20, 0x600);
+  for (unsigned i = 0; i < vl; ++i) {
+    const auto word = pending(0x600 + i * bytes);
+    CHECK(word.pstore && word.pstore_udata == prefix + i);
+    decide();
+  }
+  drain();
 }
 
 int main() {
@@ -120,5 +184,8 @@ int main() {
     }
     decide();
     drain();
+    for (bool split : {false, true})
+      for (bool reject : {false, true})
+        indexed_checkpoint(split, reject);
   });
 }

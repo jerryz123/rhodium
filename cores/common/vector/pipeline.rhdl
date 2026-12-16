@@ -153,7 +153,8 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
 
   inst ex_pipe(ValidPipe(OwnedBeat(), 1, ~flushable: #true))
   inst execute(VectorExecute(xlen, vlen))
-  inst memory_pipe(ValidPipe(OwnedResult, 2, ~flushable: #true))
+  def CheckedArrival = VectorCheckedArrival(xlen, vlen, vector_completion_slots)
+  inst memory_pipe(ValidPipe(CheckedArrival, 2, ~flushable: #true))
   def decision_tag = decision.bits.tag
   def feedback_packed = entry_packed[decision_tag]
   def feedback_owner = entry_owner[decision_tag]
@@ -161,7 +162,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
 
   /* Packed-memory completion routing */
 
-  inst packed(VectorPackedLoad(xlen, vlen, vector_completion_slots, owners))
+  inst packed(VectorMemoryReturns(xlen, vlen, vector_completion_slots, owners))
   inst slot_words(VectorCompletionWords(xlen, vector_completion_slots))
   completions.retain_word |> slot_words.ordinary
   packed.retain_hit |> slot_words.packed_hit
@@ -507,6 +508,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
 
   def Array(early_memory, checked_memory) = memory_route |> demux_flow(2, _result => !ex_pipe.egress.bits.precertified)
   def checked_beat = checked_memory.bits.beat
+  def empty_cursor :: VectorPackedCursor(xlen, vlen) = literal(VectorPackedCursor(xlen, vlen), 0)
   def checkpoint = empty_compress_state(xlen, vlen, checked_beat.first)
   def write_intent :: VectorRegisterWrite(xlen.width, vlen) = checked_beat.write
   def checked_mask = expand_mask(write_intent.byte_enables().as_bits(), 8)
@@ -518,27 +520,52 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
     assert(checked_beat.compress_state.as_bits() === checkpoint.as_bits(), "vector_checked_memory_checkpoint_is_reconstructible")
     assert(write_intent.mask === checked_mask, "vector_checked_memory_mask_is_byte_granular")
 
-  // The LSU supplies load data at completion; stores carry their data on the issue token.
-  def checked_write = write_intent.updated(~data: Bits(xlen.width)(0), ~mask: checked_mask)
-  def checked_metadata = checked_beat.updated(
-    ~memory: Bool(#true), ~floating_point: Bool(#false), ~fp_execute: Bool(#false),
-    ~multiply_divide: Bool(#false), ~multiply_execute: Bool(#false), ~divide: Bool(#false),
-    ~multiply_accumulate: Bool(#false), ~multiply_subtract: Bool(#false),
-    ~reduction: Bool(#false), ~mask_destination: Bool(#false),
-    ~shift: byte_offset ++ Bits(3)(0), ~compress_state: checkpoint, ~write: checked_write)
+  (
+    checked_memory |> to_valid() |> map_valid(result => VectorCheckedArrival(xlen, vlen, vector_completion_slots)):
+      tag: result.tag
+      metadata:
+        VectorCheckedMetadata(xlen, vlen):
+          checkpoint:
+            VectorPackedCheckpoint(xlen, vlen):
+              sequence: checked_beat.sequence
+              before: empty_cursor.updated(~element: checked_beat.first)
+              end: checked_beat.end
+              last: checked_beat.last
+          placement:
+            VectorCheckedPlacement(xlen, vlen):
+              splat: result.splat
+              destination: checked_beat.destination
+              store: checked_beat.store
+              row: write_intent.address
+              offset: byte_offset
+              enables: write_intent.byte_enables()
+  ) |> memory_pipe.ingress
 
-  checked_memory |> to_valid() |> map_valid(result => result.updated(~beat: checked_metadata)) |> memory_pipe.ingress
+  // A checked decision selects its reserved slot, not the live sequencer.
+  // Certified elements resolve directly from EX without accessing the bank.
+  memory_pipe.egress |> packed.checked
+  packed.replay <== replay
+  element_memory_decision |> filter_valid(_event => !early_memory.valid) |> map_valid(event => event.tag) |> packed.decide
+  def position = packed.matched.bits.checkpoint
+  def saved = packed.matched.bits.placement
+  def checked_write = VectorRegisterWrite(xlen.width, vlen):
+    address: saved.row
+    data: Bits(xlen.width)(0)
+    mask: expand_mask(saved.enables.as_bits(), 8)
 
-  // Faultable memory retains its result metadata until the LSU's decision.
-  // Slot-bounded metadata follows the ordered authorization frontier, including
-  // a split access delayed behind older aligned attempts. Replay drops only
-  // this unauthorized suffix; accepted completion owners remain elsewhere.
-  def checked_memory_input = memory_pipe.egress |> to_decoupled()
-  def checked_memory_owner = checked_memory_input |> shift_queue(vector_completion_slots, ~flow: #true, ~flush: replay)
-  when (memory_pipe.egress.valid):
-    assert(checked_memory_input.ready, "vector_faultable_memory_has_owner_space")
+  def empty_result :: VectorResultBeat(xlen, vlen, VectorRegisterWrite(xlen.width, vlen)) = literal(VectorResultBeat(xlen, vlen, VectorRegisterWrite(xlen.width, vlen)), 0)
+  def checked_memory_beat = empty_result.updated(
+    ~sequence: position.sequence, ~first: position.before.element, ~end: position.end, ~last: position.last,
+    ~memory: Bool(#true), ~store: saved.store, ~destination: saved.destination,
+    ~shift: saved.offset ++ Bits(3)(0), ~write: checked_write,
+    ~compress_state: empty_compress_state(xlen, vlen, position.before.element))
+  def checked_memory_maturity = packed.matched |> map_valid(result => VectorOwnedResult(xlen, vlen, vector_completion_slots, owners)):
+    beat: checked_memory_beat
+    tag: decision_tag
+    owner: feedback_owner
+    pc: decision.bits.pc
+    splat: result.placement.splat
 
-  def checked_memory_maturity = checked_memory_owner |> gate_flow(element_memory_decision.valid) |> to_valid()
   def memory_maturity = Array(early_memory |> to_valid(), checked_memory_maturity) |> valid_arbiter()
   def Array(completion_memory, resolution_memory) = memory_maturity |> fork_valid(2)
   def memory_result = memory_maturity.bits
@@ -660,7 +687,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
 
   // Early memory progress is registered input metadata, not shared ALU data.
   def early_memory_progress = ex_pipe.egress.valid & ex_pipe.egress.bits.precertified
-  def checked_memory_beat = checked_memory_owner.bits.beat
+
   def memory_feedback = element_memory_decision |> map_valid(event => VectorFeedback(xlen, vlen, Bits(xlen.width))):
       context: event.pc
       sequence: mux(early_memory_progress, ex_beat.sequence, checked_memory_beat.sequence)

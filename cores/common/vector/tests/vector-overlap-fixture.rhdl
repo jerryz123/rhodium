@@ -32,6 +32,7 @@ sync_circuit VectorOverlap(xlen :: XLen, ~instruction_owners: owners :: Pow2Int 
   interface scalar_result(Valid(RegisterFileWrite(xlen)), ~role: producer)
   interface attempt(Valid(VectorToken(xlen, Bits(xlen.width), slots)), ~role: producer)
   interface resolution(Valid(VectorToken(xlen, Bits(xlen.width), slots)), ~role: producer)
+  interface fault_start(Valid(Bits(xlen.width)), ~role: producer)
   output(request_ready, active, issued, issue_finished, sequencing_finished, retired): Bool
   output owner_capacity: Bits(index_width(owners + 1))
   owner_capacity <== Bits(index_width(owners + 1))(owners)
@@ -102,6 +103,7 @@ sync_circuit VectorOverlap(xlen :: XLen, ~instruction_owners: owners :: Pow2Int 
   ) |> vector.decision
 
   response |> vector.completion
+  vector.fault_start |> fault_start
   vector.store_completed.valid <== Bool(#false)
   vector.store_completed.bits <== dont_care(vector.store_completed.bits.type)
   vector.memory_drained <== Bool(#true)
