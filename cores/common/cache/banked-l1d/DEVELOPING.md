@@ -381,6 +381,10 @@ set, not an incoming packet's set, with the completing MSHR. A data write
 for a different set may coincide with tag publication and waiter wakeup.
 For the same set, wait until the held packet has drained, including its final
 row. Snoop, mutation, copyback release, and tag-port arbitration still apply.
+Compose line-valid updates on the same edge: an allocation in another set
+must not drop a demand publication. The `cache-banked-l1d` fixture overlaps
+these two transfers and checks that a second store hits the published line
+without reacquiring it or losing the first store's bytes.
 
 For a queued load bypass, the window selects the oldest unfinished descriptor
 that is not an ordinary store. Only an ordinary load is eligible; compare its

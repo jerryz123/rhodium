@@ -1036,6 +1036,37 @@ void check_store_head_under_refill(Line a, const Line &b, unsigned packet_delay)
   snoop_dirty_line(base, a, 0x58);
 }
 
+void check_publication_with_disjoint_store_miss(const Line &a, const Line &b) {
+  constexpr unsigned other = base + 64;
+  chi_in.prequester_uresponses.pready = 0;
+  request(base, store, b[0], 0xffff, true, 1);
+  const auto first = accept_request(base, 7);
+  request(base+16, store, b[1], 0xffff, true, 2);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(first, i, 2, a[i]);
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+
+  // Issue the disjoint lookup as CompAck transfers. Its miss allocates on
+  // the edge that publishes the first store's completed refill.
+  const auto prior_installs = cycles(InstallSite, "index", (base/64)%4).size();
+  request(other, store, b[2], 0xffff, true, 3);
+  chi_in.prequester_uresponses.pready = 1;
+  const auto second = accept_request(other, 7);
+  const auto installs = cycles(InstallSite, "index", (base/64)%4);
+  const auto lookups = cycles(LookupSite, "address", other);
+  CHECK(installs.size() == prior_installs + 1 && !lookups.empty() &&
+        installs.back() == lookups.back());
+
+  response({}, 1);
+  until([] {
+    CHECK(!chi_out.prequests.pvalid); // The second store to A must not reacquire it.
+    return core_out.presponse.pvalid;
+  });
+  response({}, 2);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(second, i, 2, a[i]);
+  response({}, 3);
+  hit(base, load, b[0]); hit(base+16, load, b[1]); hit(other, load, b[2]);
+}
+
 void check_store_replay_permission(Line a, const Line &b, bool invalidate) {
   request(base, load);
   const auto warm = accept_request(base, 2);
@@ -1824,6 +1855,8 @@ int main() {
       check_store_head_under_refill(a, b, delay);
       reset = 1; tick_model(); reset = 0;
     }
+    check_publication_with_disjoint_store_miss(a, b);
+    reset = 1; tick_model(); reset = 0;
     check_hit_after_forwarded_leader(a, b);
     reset = 1; tick_model(); reset = 0;
     check_full_forward_responses(a, b);
