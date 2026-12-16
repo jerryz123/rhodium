@@ -25,9 +25,20 @@ void gather(bool ei16, unsigned sew, unsigned lmul, Word index, bool stall, Word
   CHECK(request_out.pready);
   tick_model();
   request_in = {};
+  const unsigned index_row = vs1 * rows + start * index_bytes / row_bytes;
+  if (stall) {
+    blocked_rows[index_row] = 1;
+    for (unsigned cycle = 0; cycle < 2; ++cycle) {
+      eval();
+      CHECK(prepare_owns_read[1] && prepare_reads_1_out.pbits == index_row);
+      CHECK(!prepare_reads_1_out.pvalid && !sequence_request_out.pvalid);
+      tick_model();
+    }
+    blocked_rows[index_row] = 0;
+  }
   eval();
   CHECK(prepare_reads_1_out.pvalid && !sequence_request_out.pvalid);
-  CHECK(prepare_reads_1_out.pbits == vs1 * rows + start * index_bytes / row_bytes);
+  CHECK(prepare_reads_1_out.pbits == index_row);
   tick_model();
 
   // Select a nonzero lane where possible; all neighboring indices are out of range.

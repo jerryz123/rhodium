@@ -210,5 +210,72 @@ int main() {
     const Word acc = mask_to_fused(false, next_scalar);
     const Word product = mask_to_fused(true, acc);
     readback(18, {static_cast<unsigned>(product)});
+    while (active) step();
+
+    // Both clients use port 0: prepare v16/v17, then read v9
+    // for an ordinary store accepted on the packed tail's authorization.
+    constexpr unsigned segmented_store = store | (1u << 29) | (16u << 7);
+    offer(segmented_store, 0x700, 0, true, 1);
+    accept();
+    offer(store | (9u << 7), 0x780, 0, false, 1);
+    pending(0x700, true);
+    auto check_packed = [&](Word data) {
+      for (unsigned i = 0; i < 3; ++i) {
+        CHECK(!request_ready && resolution_out.pvalid && resolution_out.pbits.pstore);
+        CHECK(resolution_out.pbits.pstore_udata == data);
+        step();
+      }
+    };
+    if constexpr (sizeof(Word) == 8) {
+      check_packed(Word((std::uint64_t(fp_word) << 32) | gpr));
+    } else {
+      check_packed(gpr);
+      decide();
+      pending(0x704, true);
+      check_packed(fp_word);
+    }
+    handoff();
+    pending(0x780, false);
+    CHECK(resolution_out.pbits.pstore && std::uint32_t(resolution_out.pbits.pstore_udata) == 0x33334444);
+    decide();
+    while (active) step();
+
+    // Enter Read, then cancel on the first source-row read edge. Releasing
+    // the issue stall must not resurrect the canceled segmented store.
+    issue_ready = 0;
+    offer(segmented_store, 0x800, 0, true, 1);
+    accept();
+    step();
+    cancel = 1;
+    eval();
+    CHECK(!issued && !resolution_out.pvalid);
+    step();
+    cancel = 0;
+    issue_ready = 1;
+    readback(8, {0x11112222});
+    while (active) step();
+
+    // Port 1 reads the gather index in v20 while issue is blocked. The
+    // immediately following add must read v8 on that port, not v20.
+    offer(move | (4u << 12) | (20u << 7), 1, 0, false, 1);
+    accept();
+    while (active) step();
+    constexpr unsigned gather = (12u << 26) | unmasked | (9u << 20) | (20u << 15) | (21u << 7) | 0x57;
+    constexpr unsigned add = unmasked | (21u << 20) | (8u << 15) | (22u << 7) | 0x57;
+    issue_ready = 0;
+    offer(gather, 0, 0, false, 1);
+    accept();
+    offer(add, 0, 0, false, 1);
+    for (unsigned i = 0; i < 3; ++i) {
+      CHECK(!request_ready && !issued);
+      step();
+    }
+    issue_ready = 1;
+    eval();
+    CHECK(request_ready);
+    accept();
+    readback(21, {0x55556666});
+    readback(22, {0x55556666 + 0x11112222});
+    while (active) step();
   });
 }

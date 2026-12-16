@@ -95,6 +95,13 @@ position. The sequencer restores the issue address from its authorization
 frontier, not the slot or a younger offer. A new descriptor admitted on tail
 authorization initializes both addresses for the new mode.
 
+The sequencer selects the address owner of each general VRF read port before
+launch. Packed store preparation owns port 0 in its registered `Read` phase;
+a vector-index gather owns port 1 for its VS1 index. All other reads, including
+both direct packed-store reads and every port-2 read, belong to operand fetch.
+Keep hazards, cancellation, and issue readiness on read validity. Route the
+one-cycle result by the client that launched it, not by the current owner.
+
 Packed preparation keeps one byte mask per offered beat. The low v0 read
 supplies the low row's live lanes; the high read fills only lanes outside that
 row. When both reads name the same row, the second contributes nothing.

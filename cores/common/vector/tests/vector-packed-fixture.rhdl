@@ -177,7 +177,7 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
 
   response |> engine.completion
   for (port in 0..3):
-    Array(operand_fetch.reads[port], sequencer.prepare_reads[port]) |> valid_arbiter() |> registers.reads[port]
+    valid_owner_mux(sequencer.prepare_owns_read[port], sequencer.prepare_reads[port], operand_fetch.reads[port]) |> registers.reads[port]
     def Array(operands, preparation) = registers.results[port] |> fork_valid(2)
     operands |> operand_fetch.results[port]
     preparation |> sequencer.prepare_results[port]

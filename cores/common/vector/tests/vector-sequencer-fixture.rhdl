@@ -94,7 +94,7 @@ sync_circuit VectorSequencerFixture(xlen :: XLen, vlen :: VectorLength, vector_e
   suffix_pending <== operand_fetch.suffix.valid
   operand_fetch.begin_macro <== sequencer.request.fire()
   for (port in 0..3):
-    Array(operand_fetch.reads[port], sequencer.prepare_reads[port]) |> valid_arbiter() |> bank.reads[port]
+    valid_owner_mux(sequencer.prepare_owns_read[port], sequencer.prepare_reads[port], operand_fetch.reads[port]) |> bank.reads[port]
     def Array(operand_result, preparation_result) = bank.results[port] |> fork_valid(2)
     operand_result |> operand_fetch.results[port]
     preparation_result |> sequencer.prepare_results[port]

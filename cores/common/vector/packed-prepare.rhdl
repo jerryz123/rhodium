@@ -46,8 +46,8 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   output candidate_data: Bits(xlen.width)
   output read_enables: Bits(3)
   output read_addresses: Vec(3, Address)
-  interface reads[3](Valid(Address), ~role: producer)
-  interface results[3](Valid(Bits(xlen.width)), ~role: consumer)
+  interface store_read(Valid(Address), ~role: producer)
+  interface store_result(Valid(Bits(xlen.width)), ~role: consumer)
   interface mask_read(Valid(Bits(index_width(VectorRegisterLayout(vlen, xlen.width).rows_per_register))), ~role: producer)
   interface mask_result(Valid(Bits(xlen.width)), ~role: consumer)
   interface alignment(Valid(VectorAlignment(xlen)), ~role: producer)
@@ -177,9 +177,8 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   read_addresses <== vec([layout.rows[first_store_lane], last_store_row, source_row])
   def store_read_pending = store & store_remaining.any()
   def read_step_ready = !store ||| !store_remaining.any() ||| !blocked_rows[source_row]
-  for (port in 0..3):
-    reads[port].valid <== Bool(port == 0) & !direct_store & enable & (prepare === VectorPreparePhase.Read) & store_read_pending & !blocked_rows[source_row]
-    reads[port].bits <== source_row
+  store_read.valid <== !direct_store & enable & (prepare === VectorPreparePhase.Read) & store_read_pending & !blocked_rows[source_row]
+  store_read.bits <== source_row
 
   def store_group = vec(for List (lane in 0..bytes): store_remaining[lane].into(Bool) & (layout.rows[lane] === read_row)).as_bits()
   def store_rotation = layout.offsets[read_lane] - read_lane
@@ -212,7 +211,7 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
     VectorPreparePhase.MaskHigh: mux(masks_ready, VectorPreparePhase.MaskDone, prepare)
     VectorPreparePhase.MaskDone: VectorPreparePhase.Read
     VectorPreparePhase.Read: mux(read_step_ready, phase_after_read, prepare)
-    VectorPreparePhase.ReadDone: mux(results[0].valid, VectorPreparePhase.Align, prepare)
+    VectorPreparePhase.ReadDone: mux(store_result.valid, VectorPreparePhase.Align, prepare)
     VectorPreparePhase.Align: mux(slow_store_alignment, phase_after_alignment, prepare)
 
   next_phase <== mux(!enable ||| fast_load ||| direct_store, prepare, prepared_next_phase)
@@ -238,8 +237,8 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
         read_row <== source_row
         read_lane <== source_lane
     elsewhen (prepare === VectorPreparePhase.ReadDone):
-      when (results[0].valid):
-        read_data <== results[0].bits
+      when (store_result.valid):
+        read_data <== store_result.bits
     elsewhen (slow_store_alignment):
       def mask = vec(for List (lane in 0..bytes): mux(if lane < bytes | store_group[lane].into(Bool) | Bool(#false), !Bits(8)(0), Bits(8)(0))).as_bits()
       store_data <== store_data.masked_merge(gathered_word, mask)

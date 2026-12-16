@@ -343,11 +343,10 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
   read_element <== vec(for List (port in 0..3): operand_fetch.reads[port].valid).as_bits()
   mask_element <== operand_fetch.mask_read.valid
   for (port in 0..3):
-    assert(!(operand_fetch.reads[port].valid & sequencer.prepare_reads[port].valid), "vector_read_owners_exclusive")
-    Array(operand_fetch.reads[port], sequencer.prepare_reads[port]) |> valid_arbiter() |> registers.reads[port]
-    def Array(element_result, packed_result) = registers.results[port] |> fork_valid(2)
+    valid_owner_mux(sequencer.prepare_owns_read[port], sequencer.prepare_reads[port], operand_fetch.reads[port]) |> registers.reads[port]
+    def Array(element_result, prepare_result) = registers.results[port] |> fork_valid(2)
     element_result |> filter_valid(_value => read_element[port].into(Bool)) |> operand_fetch.results[port]
-    packed_result |> filter_valid(_value => !read_element[port].into(Bool)) |> sequencer.prepare_results[port]
+    prepare_result |> filter_valid(_value => !read_element[port].into(Bool)) |> sequencer.prepare_results[port]
 
   assert(!(splat.mask_read.valid & (operand_fetch.mask_read.valid ||| sequencer.prepare_mask_read.valid)), "vector_splat_mask_port_exclusive")
   Array(operand_fetch.mask_read, sequencer.prepare_mask_read, splat.mask_read) |> valid_arbiter() |> registers.mask_read

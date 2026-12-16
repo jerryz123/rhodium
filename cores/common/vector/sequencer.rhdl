@@ -31,6 +31,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   interface request(Decoupled(VectorInstruction(xlen, Context)), ~role: consumer)
   input packed_memory: Bool
   output packed: Bool
+  output prepare_owns_read: Vec(3, Bool)
   input alignment_available: Bool
   input aligned: Bits(xlen.width)
   interface prepare_reads[3](Valid(Address), ~role: producer)
@@ -250,8 +251,14 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   def gather_index = mux(gather_pending, index_low, held_gather_index)
   def gather_in_range = mux(gather_pending, returned_in_range, held_gather_in_range)
   def gather_address = slide_base + mux(gather_in_range, (gather_index >> (Bits(2)(vector_byte_offset_width(xlen)) - sew))[0..row_base_width], Bits(row_base_width)(0))
-  def gather_read = occupied & gather_vector & !packed_mode & !all_issued & !clear & !gather_index_valid & !gather_pending & !ordinary_source_blocked.any()
-  gather_pending <== gather_read
+  // A vector gather reserves VS1 for index preparation throughout the macro;
+  // its scheduled data beat reads VS2 on a different port.
+  def prepare_gather = !packed_mode & gather_vector
+  prepare_owns_read <== vec([packed_phase === VectorPreparePhase.Read, prepare_gather, Bool(#false)])
+  prepare_reads[1].valid <== prepare_gather & occupied & !all_issued & !clear & !gather_index_valid & !gather_pending & !ordinary_source_blocked.any()
+  prepare_reads[1].bits <== second_address
+  gather_pending <== prepare_reads[1].valid
+
   preparation.instruction <== instruction
   preparation.cursor <== issue_cursor
   preparation.prepare <== packed_phase
@@ -259,10 +266,10 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   preparation.blocked_rows <== blocked_rows
   preparation.alignment_available <== alignment_available
   preparation.aligned <== aligned
-  for (port in 0..3):
-    prepare_reads[port].valid <== preparation.reads[port].valid ||| (Bool(port == 1) & gather_read)
-    prepare_reads[port].bits <== mux(Bool(port == 1) & gather_read, second_address, preparation.reads[port].bits)
-    prepare_results[port] |> preparation.results[port]
+  preparation.store_read |> prepare_reads[0]
+  prepare_results[0] |> preparation.store_result
+  prepare_reads[2].valid <== Bool(#false)
+  prepare_reads[2].bits <== dont_care(Address)
 
   preparation.mask_read |> prepare_mask_read
   prepare_mask_result |> preparation.mask_result
