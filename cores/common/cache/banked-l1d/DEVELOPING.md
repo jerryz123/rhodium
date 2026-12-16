@@ -96,9 +96,11 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
 - **Train (cache → predictor):** one sample on each accepted MSHR allocation
   for an ordinary load or store that must install an absent line. The ordered
   head, younger classifier and discovery path share this allocation point.
-  Zero-extend the admitted cacheable address when forming the demand training
-  line; candidate probes still use
-  the full physical line-number width. A hardware-prefetched line also
+  Prepare the training line in that priority order, defaulting to discovery
+  without waiting for its hazard checks. Check reacquisition using this line,
+  not the shared allocation payload. Only an actual demand fill qualifies
+  the sample. Zero-extend the admitted cacheable address; candidate probes
+  still use the full physical line-number width. A hardware-prefetched line also
   trains once, on its first ordinary load or store. For a request queued before
   tracking began, count a load when its hit reply enters the response FIFO,
   or a store when it writes the owned line or acquires permission to do so.
