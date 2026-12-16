@@ -78,6 +78,7 @@ def select(paths, enrolled):
     tasks = affected(set.union(*probes.values()))
     for path, files in probes.items():
         hardware = (path.startswith(('cores/', 'socs/', 'sims/', 'rhodium/')) and '/tests/' not in path
+                    and not path.startswith('rhodium/formal/') and not path.endswith('/formal.rhm')
                     and path.endswith(('.rhdl', '.rhm', '.rkt')))
         direct = owners(tasks, files)
         # Moon reports witness paths rather than an exhaustive list for each

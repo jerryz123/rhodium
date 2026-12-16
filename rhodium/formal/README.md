@@ -216,8 +216,10 @@ persistent isolated build cache, then runs the Rhodium formal tests:
 moon run rhodium:formal-test
 ```
 
-Rosette is optional: ordinary Rhodium host and backend targets do not require
-it. When CIRCT and Verilator are also available, run the independent backend
+Rosette is optional for ordinary host and backend targets. The dedicated
+[formal CI pool](../../tools/testing/README.md#formal-checks) runs affected
+regressions and checks enrolled designs through the [RSPECL
+runner](../../rspecl/README.md#check-every-discovered-goal). When CIRCT and Verilator are also available, run the independent backend
 differential check:
 
 ```sh

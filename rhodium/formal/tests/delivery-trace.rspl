@@ -23,17 +23,24 @@ fun delivery_trace(~duplicate: duplicate = #false, ~wrong_word: wrong = #false, 
   receipt_pulse
 export delivery_trace
 
+fun delivery_cases(sent, received, bad_claim, bad_witness):
+  def offer = fun (v): fields(~valid: #true, ~bits: v)
+  def accept = fields(~ready: #true)
+  [trace_case(~start: trace_row(fields(~reset: #true), fields()), ~idle_between: trace_row(fields(), fields()),
+              ~steps: [trace_row(fields(~ingress_in: offer(sent)), fields(~ingress_out: accept))],
+              ~terminal: trace_row(fields(~egress_0_in: accept), fields(~egress_0_out: offer(received))),
+              ~expect: (if bad_claim | received =/= sent | received === sent),
+              ~feasible_with: fields(~received: (if bad_witness | sent + 1 | sent)))]
+
+theorem single_delivery from FanoutContract:
+  traces (sent: Bits(1), received: Bits(1)):
+    delivery_cases(sent, received, #false, #false)
+
 // The same sealed one-bit interface, without a recorder. Corrupt either
 // the universally checked conclusion or the independently supplied witness.
 fun terminal_delivery(~bad_claim: bad_claim = #false, ~bad_witness: bad_witness = #false):
   theorem delivered_word from FanoutContract:
     traces (sent: Bits(1), received: Bits(1)):
-      def offer = fun (v): fields(~valid: #true, ~bits: v)
-      def accept = fields(~ready: #true)
-      [trace_case(~start: trace_row(fields(~reset: #true), fields()), ~idle_between: trace_row(fields(), fields()),
-                  ~steps: [trace_row(fields(~ingress_in: offer(sent)), fields(~ingress_out: accept))],
-                  ~terminal: trace_row(fields(~egress_0_in: accept), fields(~egress_0_out: offer(received))),
-                  ~expect: (if bad_claim | received =/= sent | received === sent),
-                  ~feasible_with: fields(~received: (if bad_witness | sent + 1 | sent)))]
+      delivery_cases(sent, received, bad_claim, bad_witness)
   delivered_word
 export terminal_delivery

@@ -56,14 +56,30 @@ def patterns(path):
 
 
 EXCLUSIONS = ('!**/tests/**/*', '!**/check-boundaries.sh')
+# Contracts and verification configurations are not simulator build inputs.
+FORMAL_ONLY = ('**/*.rspl', '**/formal.json', '**/formal.rhm')
 INSTRUMENTATION = {'cosim': ['sims/cosim/**/*'], 'statistics': ['sims/statistics/**/*', 'rhodium/statistics/**/*']}
 
 
 def group_specs(shape, core):
-    specs = {k: [*v, *EXCLUSIONS] for k, v in IMPLEMENTATION.items()}
+    specs = {k: [*v, *EXCLUSIONS, *('!' + p for p in FORMAL_ONLY)] for k, v in IMPLEMENTATION.items()}
+    for k, paths in IMPLEMENTATION.items():
+        roots = [p[:-4] for p in paths if p.endswith('/**/*')]
+        companions = [p[:-5] + '.rspl' for p in paths if p.endswith('.rhdl') and not p.startswith('!')]
+        specs['specs--' + k] = [*(root + '**/*.rspl' for root in roots), *companions, *EXCLUSIONS]
     specs.update({'config-' + k: [*(g for p in v for g in patterns(p)), *EXCLUSIONS]
                   for k, v in config_groups(shape, core).items()})
     return specs
+
+
+def hardware_inputs(shape, core):
+    """Share selected hardware ownership without pulling in harnesses or backend emitters."""
+    family = 'tiled' if shape in ('tiled4core', 'tiled8core') else shape
+    groups = [*('config-' + k for k in config_groups(shape, core)), 'language', 'library', 'architecture',
+              'soc-config', 'soc-hardware', 'hart-interface', 'shape--' + family, 'core--' + core]
+    if core != 'spike':
+        groups.append('shared-core')
+    return groups
 
 
 def emission_inputs(shape, core, backend, *, cosim=False, stats=False):
@@ -73,11 +89,7 @@ def emission_inputs(shape, core, backend, *, cosim=False, stats=False):
     files = ['sims/model_inputs.py', 'socs/configs/inputs.py', 'socs/configs/selection.py',
              'sims/emit-soc-harness.rhm', 'sims/fesvr/direct-memory-htif.rhdl',
              'socs/configs/selections.tsv', f'sims/{harness}-soc-harness.rhdl']
-    groups = [*('config-' + k for k in config_groups(shape, core)), 'language', 'library', 'architecture',
-              'soc-config', 'soc-hardware', 'hart-interface', 'shape--' + family, 'core--' + core,
-              'compilation', 'backend--' + backend]
-    if core != 'spike':
-        groups.append('shared-core')
+    groups = [*hardware_inputs(shape, core), 'compilation', 'backend--' + backend]
     if cosim:
         groups.append('cosim')
     if stats:

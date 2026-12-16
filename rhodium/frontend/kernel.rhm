@@ -24,7 +24,7 @@ alias 'all':
 export:
   StableCircuitParam
   CircuitIdentity
-  checked_circuit_parameters CircuitParameterFields
+  circuit_family checked_circuit_parameters CircuitParameterFields
   HardwareEntity
   DeferredHardwareValue
   StaticHardwareValue
@@ -225,14 +225,19 @@ class RegisterPath(materialize_current :: Function.of_arity(0),
   /* Returns the stored next-state place without reading the register. */
   override method drive_hardware(location :: Location): next
 
-/* Identifies a declaration and the positions of its non-private generator bindings. */
-class CircuitIdentity(name :: String, parameter_slots :: Map = Map{})
+/* The optional source locates companion files; identity, never the path or spelling, binds a declaration. */
+class CircuitIdentity(name :: String, parameter_slots :: Map = Map{}, source :: maybe(Path) = #false)
 
 /* Retains only detached contract values on the finished module, not arbitrary host arguments. */
 class CircuitBoundary(family :: CircuitIdentity, parameters :: Map):
   implements ModuleMetadataPayload
   /* A family token and a tree of scalar constants do not reference the copied hardware graph. */
   override method remap_ir(remap :: Function.of_arity(1)): this
+
+/* Low-level IR definitions need not originate in a circuit declaration. */
+fun circuit_family(top :: Module):
+  def entries = top.metadata_for("rhodium.circuit.family")
+  if entries.length() == 1 | entries[0].family | #false
 
 /* Return this specialization's detached parameters only after checking its declaration identity. */
 fun checked_circuit_parameters(top :: Module, family :: CircuitIdentity):

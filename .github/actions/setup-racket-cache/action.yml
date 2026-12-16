@@ -5,6 +5,9 @@ name: Set up Racket bytecode cache
 description: Cache dependency bytecode while keeping checkout-specific bytecode fresh.
 
 inputs:
+  formal:
+    description: Install and isolate the pinned solver dependencies.
+    default: "false"
   racket-version:
     description: Installed Racket version.
     required: true
@@ -20,6 +23,12 @@ runs:
       run: |
         echo "PLTUSERHOME=$RUNNER_TEMP/rhodium-racket-user" >> "$GITHUB_ENV"
         echo "RHODIUM_DEPENDENCY_COMPILED_ROOT=$RUNNER_TEMP/rhodium-dependency-compiled" >> "$GITHUB_ENV"
+    - name: Identify formal installer inputs
+      if: inputs.formal == 'true'
+      id: solver
+      uses: ./.github/actions/product-input
+      with:
+        task: rhodium:hash--rosette
     - name: Cache Racket and Rhombus dependencies
       id: racket-dependencies
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -27,7 +36,7 @@ runs:
         path: |
           ${{ runner.temp }}/rhodium-racket-user
           ${{ runner.temp }}/rhodium-dependency-compiled
-        key: ${{ runner.os }}-${{ runner.arch }}-racket-bytecode-v2-${{ inputs.racket-version }}-rhombus-${{ inputs.rhombus-checksum }}
+        key: ${{ runner.os }}-${{ runner.arch }}-racket-bytecode-v2-${{ steps.solver.outputs.key && format('formal-{0}-', steps.solver.outputs.key) || '' }}${{ inputs.racket-version }}-rhombus-${{ inputs.rhombus-checksum }}
     - name: Install and compile Rhombus
       if: steps.racket-dependencies.outputs.cache-hit != 'true'
       shell: bash
@@ -36,6 +45,10 @@ runs:
         env PLTCOMPILEDROOTS="$RHODIUM_DEPENDENCY_COMPILED_ROOT" \
           raco pkg install --user --auto --batch --no-docs \
           --checksum "${{ inputs.rhombus-checksum }}" rhombus
+    - name: Install pinned Rosette and Z3
+      if: inputs.formal == 'true' && steps.racket-dependencies.outputs.cache-hit != 'true'
+      shell: bash
+      run: env PLTCOMPILEDROOTS="$RHODIUM_DEPENDENCY_COMPILED_ROOT" bash tools/ci/setup-rosette.sh install
     - name: Seed fresh project bytecode root
       shell: bash
       run: |

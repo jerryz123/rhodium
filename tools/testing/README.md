@@ -47,7 +47,7 @@ maps those owners to aggregate commands:
 | Standard library | `moon run rhodium:std-test` |
 | Flow library | `moon run rhodium:flow-test` |
 | Rhodium backend | `moon run rhodium:backend-test` |
-| Optional formal engine | `moon run rhodium:formal-test` |
+| Formal checks | [Formal targets](#formal-checks) |
 | Emacs mode | `moon run rhodium:emacs-test` |
 
 `moon run rhodium:frontend-test` deliberately combines core, analysis, and frontend tests,
@@ -166,13 +166,22 @@ Executable FESVR transport, DPI binding, reusable SoC simulators, and mapped
 MiniRV5StageSoC smoke tests are a separate external-toolchain boundary owned by the
 [simulation guide](../../sims/README.md), not by the backend fixture runner.
 
-### Optional formal checks
+### Formal checks
 
-Formal validation is solver-backed and remains outside ordinary host and
-the broad `moon run rhodium:test` aggregate:
+The dedicated formal CI pool runs affected checks with Rosette and Z3.
+Formal validation is outside ordinary host checks and the local
+`moon run rhodium:test` aggregate. Run `moon query tasks --tags pool-formal`
+to list the enrolled checks. The [RSPECL guide](../../rspecl/README.md#check-every-discovered-goal)
+explains suite configuration, proof coverage and the explicit large-RAM budget.
 
 | Target | Work performed |
 |---|---|
+| `moon run rhodium:check--formal-engine` | Symbolic execution, interface checks, solver and refinement regressions |
+| `moon run rhodium:check--formal-examples` | Discovery, examples, oracles and mutants |
+| `moon run rhodium:check--formal-chi-regressions` | CHI scheduler proofs and replays |
+| `moon run rhodium:check--formal-std` | Standalone RAM parameter sweep |
+| `moon run rhodium:check--formal-flow` | FIFO, completion and arbitration sweeps |
+| `moon run rhodium:check--formal-simple-rv5stage-rva23` | All discovered goals in a configured SoC; see [other enrollments](../../socs/configs/formal.json) |
 | `moon run rhodium:formal-test` | Probe Rosette and Z3, then run the equivalence, register-transition, replay, and fail-closed suite |
 | `moon run rhodium:examples-formal` | Run the optional formal example |
 | `moon run rhodium:formal-differential-test` | Replay selected formal models independently through CIRCT and Verilator |

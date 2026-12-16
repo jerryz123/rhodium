@@ -1,0 +1,81 @@
+{
+  "_purpose": "Identify production SoCs and the goals that must not disappear from their inventories.",
+  "_license": "SPDX-License-Identifier: Apache-2.0",
+  "cases": [
+    {
+      "id": "simple-rv5stage-rva23",
+      "design": "socs/configs/formal.rhm",
+      "entry": "configured_soc",
+      "args": [
+        "String:simple-rv5stage-rva23"
+      ],
+      "required": [
+        "flow/queue.rspl:Queue",
+        "flow/rr-arbiter.rspl:RRArbiter"
+      ]
+    },
+    {
+      "id": "simple-rv2wide-rva23",
+      "design": "socs/configs/formal.rhm",
+      "entry": "configured_soc",
+      "args": [
+        "String:simple-rv2wide-rva23"
+      ],
+      "required": [
+        "flow/queue.rspl:Queue",
+        "flow/rr-arbiter.rspl:RRArbiter",
+        "flow/completion-queue.rspl:CompletionQueue"
+      ]
+    },
+    {
+      "id": "simple-rv3wide-rva23",
+      "design": "socs/configs/formal.rhm",
+      "entry": "configured_soc",
+      "args": [
+        "String:simple-rv3wide-rva23"
+      ],
+      "required": [
+        "flow/queue.rspl:Queue",
+        "flow/rr-arbiter.rspl:RRArbiter",
+        "flow/completion-queue.rspl:CompletionQueue"
+      ]
+    },
+    {
+      "id": "tiled4core-rv5stage-rva23",
+      "design": "socs/configs/formal.rhm",
+      "entry": "configured_soc",
+      "args": [
+        "String:tiled4core-rv5stage-rva23"
+      ],
+      "required": [
+        "flow/queue.rspl:Queue",
+        "flow/rr-arbiter.rspl:RRArbiter"
+      ]
+    },
+    {
+      "id": "tiled8core-rv5stage-rva23",
+      "design": "socs/configs/formal.rhm",
+      "entry": "configured_soc",
+      "args": [
+        "String:tiled8core-rv5stage-rva23"
+      ],
+      "required": [
+        "flow/queue.rspl:Queue",
+        "flow/rr-arbiter.rspl:RRArbiter"
+      ]
+    }
+  ],
+  "limits": {
+    "rhodium/std/sync-ram.rspl:SyncRam1RW": {
+      "depth": 8
+    }
+  },
+  "allow": {
+    "flow/completion-queue.rspl:CompletionQueue": [
+      "requirement:reserved-completion"
+    ],
+    "rhodium/std/sync-ram.rspl:SyncRam1RW": [
+      "requirement:in-range"
+    ]
+  }
+}

@@ -4,9 +4,15 @@
 
 import:
   rhombus/meta open
+  lib("racket/base.rkt").#{syntax-source} as syntax_source
   "../kernel.rhm".CircuitIdentity
 
 export declare_boundary
+
+/* Keep file-backed declaration provenance without assuming an interactive source is a path. */
+fun declaration_file(id :: Syntax):
+  def source = syntax_source(id)
+  source is_a Path && source
 
 meta:
   /* Introduce names in the consumer's scope; the elaborated top supplies specialization values. */
@@ -49,7 +55,7 @@ defn.macro 'declare_boundary $name($family, $sync) ($arg, ...): $body; ...':
   let [e, ...] = endpoints
   let [a, ...] = arrays
   '«
-     def $family = CircuitIdentity($(name.to_source_string()), Map{$c: $index, ...})
+     def $family = CircuitIdentity($(name.to_source_string()), Map{$c: $index, ...}, declaration_file('$name'))
      defn.macro 'request $('$')consumer $('$')local: $('$')clause; $('...')':
        expand_boundary('$('$')consumer $('$')local: $('$')clause; $('...')', '$family', $sync,
                        [[$p, ...], [$c, ...], [$e, ...], [$a, ...], [$o, ...]])

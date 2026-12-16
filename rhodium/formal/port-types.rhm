@@ -43,7 +43,9 @@ fun sampled_type(type :: hw.HardwareType, bool :: hw.HardwareType):
     | SpecBits(t.packed_width())
   cond
   | hw.reset_type(type) || hw.type_equal(type, bool): SpecBool()
-  | hw.bits_type(type): SpecBits(type.width)
+  // A packed scalar (including enum or tagged-union data) has the same wire representation
+  // as a standalone pin, a memory element or a member of a ready/valid record.
+  | hw.scalar_data_type(type) && hw.scalar_width(type): SpecBits(hw.scalar_width(type))
   | hw.vector_type(type): SpecVec(type.length, member(type.element_type))
   | hw.record_type(type):
       record_layout(for List (f in type.fields): [f.name, member(f.type)])

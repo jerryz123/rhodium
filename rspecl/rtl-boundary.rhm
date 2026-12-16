@@ -7,12 +7,33 @@ import:
   lib("rhodium/core/ir.rhm").Module
   lib("rhodium/core/types.rhm") as hw
   lib("rhodium/frontend/kernel.rhm").CircuitIdentity
+  lib("rhodium/frontend/kernel.rhm").circuit_family
   lib("rhodium/frontend/kernel.rhm").checked_circuit_parameters
   lib("rhodium/frontend/foundation.rhm").Bool
   lib("rhodium/frontend/layers/interface.rhm") as iface
   lib("rhodium/formal/port-types.rhm") open
   lib("rhodium/formal/spec.rhm") open
   lib("rhodium/formal/fifo-view.rhm").make_fifo_view
+
+export describe_definition register_declaration declaration_info
+
+/* Inspect only the direct instances, keeping definition identity distinct from the allocated name. */
+fun describe_definition(top :: Module):
+  def family = circuit_family(top)
+  def children = for List (op in top.operations):
+    keep_when op.opcode == "rtl.instance"
+    PairList[op.attribute("name"), op.attribute("module")]
+  PairList[top.name, family, family && family.name, family && family.source, PairList[& children]]
+
+def declarations = WeakMutableMap.by(===){}
+
+/* Record lexical bindings independently of elaboration, without retaining local declarations. */
+fun register_declaration(value :: Function, family :: CircuitIdentity, kind :: String):
+  declarations[value] := PairList[family, kind]
+
+/* Only explicitly declared constructors are discoverable; never invoke an unknown export. */
+fun declaration_info(value :~ matching(_)):
+  declarations.get(value, #false)
 
 export declared_ports interface_prefixes Endpoint sampling_endpoint sampler_from_signature SampledPorts
 export rv_transfers ready_valid_events bind_event_source event_reader read_physical

@@ -389,7 +389,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pool: [host, rsim, verilog, circt]
+        pool: [host, rsim, verilog, circt, formal]
         worker: [0, 1]
     uses: ./.github/workflows/ci-checks.yml
     with:

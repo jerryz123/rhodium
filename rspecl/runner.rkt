@@ -7,7 +7,7 @@
          (only-in "../rhodium/formal/transaction-induction.rkt" projection-related?)
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot)
          "../rhodium/formal/spec-engine.rkt")
-(provide prove-design (rename-out [prove-design prove_design]) child_definition)
+(provide prove-design make-design-prover (rename-out [prove-design prove_design]) child_definition)
 
 #| Logical Booleans may arrive as one physical bit; never truncate a wider pin or register. |#
 (define (typed sort v)
@@ -54,9 +54,19 @@
    Each cut still checks its RTL occurrences and allocates independent histories. |#
 (define (prove-design top specification #:children [supplied automatic-children] #:from [source automatic-children]
                       #:implementations [implementations (hash)])
+  (certify top specification supplied source implementations (make-hasheq) #f))
+
+#| Reuse only automatic proofs within one design query. Explicit seals never enter this cache.
+   A resolver can propose a proof for a shared cut, but the issuer still checks its entire public IR. |#
+(define (make-design-prover resolve)
+  (define proved (make-hasheq))
+  (lambda (top specification #:implementations [choices (hash)])
+    (certify top specification automatic-children automatic-children choices proved resolve)))
+
+#| Cache by live definition, contract and descendant choices, never by a printed family name. |#
+(define (certify top specification supplied source implementations proved resolve)
   (unless (or (eq? supplied automatic-children) (hash? supplied))
     (raise-argument-error 'prove-design "occurrence-to-contract hash for #:children" supplied))
-  (define proved (make-hasheq))
   (unless (and (hash? implementations)
                (for/and ([(path spec) implementations])
                  (and (list? path) (pair? path) (andmap string? path) (procedure? spec))))
@@ -77,8 +87,13 @@
         (error 'prove-design "#:children expected occurrences ~a; received ~a" sites (hash-keys children))))
     #| Issuers below validate the seal's view, physical specialization and premises in both modes. |#
     (define (child-seal site child child-spec)
+      #| Explicit overrides win. A nominal cut already names the exact spec to prove. |#
+      (define (default-spec)
+        (if (and resolve (shared_expectation (child-spec child #:transaction_view #t)))
+            (resolve child)
+            child-spec))
       (if (eq? children automatic-children)
-          (visit child (hash-ref choices (list site) (lambda () child-spec)) automatic-children automatic-children
+          (visit child (hash-ref choices (list site) default-spec) automatic-children automatic-children
                  (for/hash ([(path impl) choices] #:when (and (equal? (car path) site) (pair? (cdr path))))
                    (values (cdr path) impl)))
           (hash-ref children site)))
@@ -128,4 +143,7 @@
                (match-define (list child child-spec) binding)
                (values site (child-seal site child child-spec))) #:requires requirement #:suppliers suppliers #:under domain
                #:resolve (match resolvers ['() #f] [(list r) r]))]))))
-  (visit top specification supplied source implementations))
+  ;; Match the immutable occurrence maps built by child-seal. A caller's mutable
+  ;; options table must not become a cache key or miss an identical child proof.
+  (visit top specification supplied source
+         (for/hash ([(path impl) implementations]) (values path impl))))

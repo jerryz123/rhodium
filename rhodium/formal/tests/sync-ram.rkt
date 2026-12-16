@@ -1,15 +1,29 @@
 #lang rosette
 ;; SPDX-License-Identifier: Apache-2.0
 (require rackunit racket/match
+         (only-in "../../../rspecl/runner.rkt" prove-design)
          (only-in "../../../rspecl/rtl-boundary.rhm" interface_prefixes)
+         (only-in "../../std/sync-ram.rspl" SyncRam1RW)
          (only-in "../port-types.rhm" leaf_layout)
          (only-in "../snapshot.rhm" formal_snapshot)
          (only-in "../refinement.rkt" pack-pins)
+         (only-in "stall-replay.rhm" replay_sample)
          "../engine.rkt" "record-pins.rkt" "sync-ram-fixture.rhm")
 
 (module+ test
+  (test-case "the address requirement checks only the current active request"
+    (define top (lane_ram 3 5 3))
+    (match-define (list* "parent" _ _ domain _) (SyncRam1RW top #:proof_plan #t))
+    (define request (packet-type top "port" "inputs" "request"))
+    (for* ([rst '(#f #t)] [valid '(0 1)] [wr '(0 1)] [addr (in-range 4)])
+      (define rq (pack request (hash "valid" valid "bits" (hash "address" addr "write" wr "mask" 7))))
+      (define-values (next verdict) (replay_sample domain #f (hash "reset" rst "port.request" rq)))
+      (check-true (hash-empty? next))
+      (check-equal? (hash-ref verdict "in-range") (or rst (zero? valid) (< addr 3)))))
+
   (test-case "non-power-of-two depth and non-byte granules"
     (define top (lane_ram 3 5 3))
+    (prove-design top SyncRam1RW)
     (define plan (prepare_transition_snapshot (formal_snapshot top) "clock"))
     (match-define (list inputs _) (leaf_layout top (interface_prefixes top)))
     (define request (packet-type top "port" "inputs" "request"))

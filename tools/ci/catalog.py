@@ -11,7 +11,7 @@ import shlex
 import tempfile
 
 from socs.configs.inputs import NATIVE_WRITER_INPUTS, groups as config_groups
-from sims.model_inputs import emission_inputs
+from sims.model_inputs import IMPLEMENTATION, emission_inputs, hardware_inputs
 from .harness import BY_TEST, BY_SUITE
 from .programs import build_options, native_build_env, NATIVE_COMPILER
 from .inputs import ACT_TOOLS, RECIPE_CACHE_KEYS, RUNNER, RUNTIME, catalog_groups, group, patterns, recipe
@@ -434,9 +434,37 @@ def local_execution_tasks(add):
     add('sim-arch-test-run', extends='arch-program-run', deps=[sim])
 
 
+def formal_tasks(tasks):
+    """One independent check per enrolled production config, without any simulator products."""
+    def cases(path):
+        entries = json.loads((ROOT / path).read_text())['cases']
+        if not entries or len({c['id'] for c in entries}) != len(entries):
+            raise ValueError('invalid formal inventory: ' + path)
+        return entries
+
+    def enroll(name, path, entry, groups):
+        key = tasks.add('check:formal-' + name,
+                        ['bash', 'tools/testing/check-formal.sh', name, path, entry['id']],
+                        inputs=[path, entry['design'], *group('formal-runtime', *groups)],
+                        deps=['racket-cache'], hosted=True)
+        tasks.nodes[task_id(key)]['tags'].extend(['ci-check', 'pool-formal', 'needs-rosette'])
+        return key
+
+    inventory = 'socs/configs/formal.json'
+    for case in cases(inventory):
+        soc = case['id']
+        shape, core, _ = SELECTIONS[soc]
+        if case['args'] != ['String:' + soc]:
+            raise ValueError('verification parameters do not match hardware ownership: ' + soc)
+        hardware = hardware_inputs(shape, core)
+        contracts = ['specs--' + name for name in hardware if name in IMPLEMENTATION]
+        enroll(soc, inventory, case, [*hardware, *contracts])
+
+
 def materialize(directory=None, paths=(), *, local=False):
     tasks = Tasks()
     bindings = archive_bindings(tasks, directory, local)
+    formal_tasks(tasks)
     hardware_tasks(tasks.add, bindings)
     workload_tasks(tasks.add, bindings)
     act_tasks(tasks.add)

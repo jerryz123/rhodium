@@ -39,7 +39,7 @@ jobs:
     name: ${{ format('{0} / shard {1}', inputs.pool, inputs.worker) }}
     if: ${{ inputs.targets != 'null' && (inputs.worker == 0 || fromJSON(inputs.targets)[1] != null) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.pool == 'rsim' && 60 || 30 }}
+    timeout-minutes: ${{ inputs.pool == 'formal' && 90 || inputs.pool == 'rsim' && 60 || 30 }}
     steps:
       - name: Read pool requirements
         id: work
@@ -50,7 +50,7 @@ jobs:
           count=$(jq 'length' <<< "$TARGETS")
           test "$count" -gt 0
           echo "workers=$(( count < 2 ? 1 : 2 ))" >> "$GITHUB_OUTPUT"
-          for tool in dtc circt verilator; do
+          for tool in dtc circt verilator rosette; do
             value=$(jq -r --arg tag "needs-$tool" --argjson targets "$TARGETS" '
               any(.[$tag][]?; . as $task | $targets | index($task))' <<< "$METADATA")
             echo "$tool=$value" >> "$GITHUB_OUTPUT"
@@ -68,7 +68,14 @@ jobs:
         with:
           racket-version: ${{ inputs.racket-version }}
           rhombus-checksum: ${{ inputs.rhombus-checksum }}
+          formal: ${{ steps.work.outputs.rosette }}
           artifact-name: rhodium-bytecode-${{ github.sha }}
+      - name: Verify solver and enable incremental compilation of formal modules
+        if: steps.work.outputs.rosette == 'true'
+        run: |
+          bash tools/ci/setup-rosette.sh verify
+          # The verified host artifact does not contain solver-only modules.
+          echo "RHODIUM_PRECOMPILED=0" >> "$GITHUB_ENV"
       - name: Install device-tree compiler
         if: ${{ steps.work.outputs.dtc == 'true' }}
         run: bash tools/ci/install-ubuntu-packages.sh device-tree-compiler
@@ -102,6 +109,7 @@ jobs:
           name: checks-${{ inputs.pool }}-${{ inputs.worker }}-${{ github.sha }}
           path: |
             .moon/cache/states/rhodium/*/std*.log
+            .rhodium-cache/formal/*.json
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7

@@ -9,7 +9,8 @@
                     [port_map port-map] [validate_assumptions validate-assumptions])
          (prefix-in plan: "transition-plan.rhm"))
 
-(provide check_equivalent_snapshots
+(provide exn:fail:formal:unsupported?
+         check_equivalent_snapshots
          interpret_snapshot
          combinational_sample
          prepare_transition_snapshot

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves one RSPECL specialization with the worktree's Racket runtime and collections.
+# Discovers and proves RSPECL contracts in an elaborated design with the worktree's Racket runtime and collections.
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

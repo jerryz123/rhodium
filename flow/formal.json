@@ -1,0 +1,85 @@
+{
+  "_purpose": "Exercise stored queues, completion reservations and round-robin arbitration.",
+  "_license": "SPDX-License-Identifier: Apache-2.0",
+  "cases": [
+    {
+      "id": "queue",
+      "design": "flow/queue.rhdl",
+      "entry": "Queue",
+      "args": [
+        [
+          "Bits:1",
+          "Bits:8",
+          "Bits:64"
+        ],
+        [
+          "1",
+          "2",
+          "3",
+          "8"
+        ],
+        [
+          "pipe=true",
+          "pipe=false"
+        ],
+        [
+          "flow=false",
+          "flow=true"
+        ]
+      ],
+      "required": [
+        "flow/queue.rspl:Queue"
+      ]
+    },
+    {
+      "id": "round-robin",
+      "design": "flow/rr-arbiter.rhdl",
+      "entry": "RRArbiter",
+      "args": [
+        [
+          "Bits:8",
+          "Bits:64"
+        ],
+        [
+          "1",
+          "2",
+          "3",
+          "4"
+        ]
+      ],
+      "required": [
+        "flow/rr-arbiter.rspl:RRArbiter"
+      ]
+    },
+    {
+      "id": "completions",
+      "design": "flow/completion-queue.rhdl",
+      "entry": "CompletionQueue",
+      "args": [
+        "Bits:4",
+        [
+          "Bits:1",
+          "Bits:8"
+        ],
+        [
+          "1",
+          "2",
+          "3"
+        ],
+        [
+          "pipe=true",
+          "pipe=false"
+        ]
+      ],
+      "required": [
+        "flow/completion-queue.rspl:CompletionQueue",
+        "flow/queue.rspl:Queue"
+      ],
+      "allow": {
+        "flow/completion-queue.rspl:CompletionQueue": [
+          "requirement:reserved-completion"
+        ]
+      }
+    }
+  ]
+}

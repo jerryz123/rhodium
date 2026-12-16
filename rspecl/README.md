@@ -55,6 +55,79 @@ With [Rosette installed](../rhodium/formal/README.md#install-and-quick-start),
 run its leaf proof with
 `tools/rspecl-prove examples/formal/granted-selector.rhdl RegisteredLaneSelector`.
 
+### Check an elaborated design
+
+With Rosette installed, use `list` to find contracts and named theorems, and
+`prove` to check one of them. A design file can export an already elaborated
+`program` built with ordinary Rhombus configuration code. Alternatively,
+use `--entry` to construct the design with the arguments described below.
+
+```sh
+tools/rspecl-prove list --design socs/configs/single-core-rv5stage-soc.rhdl --module Queue
+tools/rspecl-prove list --design examples/formal/queue-pair-series.rhdl --entry QueuePairSeries --json 1 2
+tools/rspecl-prove prove --design examples/formal/queue-pair-series.rhdl --entry QueuePairSeries
+tools/rspecl-prove prove --design examples/formal/queue-pair-series.rhdl --entry QueuePairSeries --instance front
+```
+
+Without a selector, `list` walks the hierarchy and `prove` checks the root.
+Use `--instance front/a` for one occurrence (`.` is the root), or
+`--module QueuePair` for every specialization of that declared family.
+Each distinct elaborated definition is reported once with all matching paths.
+`--json` includes the detached public parameters, not arbitrary host objects.
+An instance proof checks the selected definition **in isolation**. It does
+not assume its enclosing design supplies legal inputs. To check that a parent
+discharges a child's requirements, prove the parent's contract.
+
+Discovery looks next to the declaring RTL file for a same-stem `.rspl`.
+It matches top-level declarations by circuit identity. Use `--spec FILE`
+for a contract located elsewhere, or `--theorem NAME` for a named theorem.
+Concrete child bindings are followed directly. At a shared contract cut,
+discovery tries the actual child's adjacent contract unless you supply
+`--child PATH FILE EXPORT` relative to the proof root. In either case the
+issuer must check the resulting evidence against the required contract.
+
+Listing reports discovered declarations as `available`, cycle-only specs without
+a proof plan as `unsupported`, and missing declarations as `unspecified`.
+These are not proof results. A proof exits 0 for `proved`, 2 for `conditional` with outstanding input requirements,
+and 1 for a failed, unsupported or unspecified target. A theorem proves only
+its declared cases; it is not an unrestricted seal. Proofs are shared only
+within a query for the same definition, spec and child choices.
+
+### Check every discovered goal
+
+```sh
+tools/rspecl-prove check --design examples/formal/queue-pair-series.rhdl --entry QueuePairSeries
+tools/rspecl-prove check --suite flow/formal.json --case queue
+tools/rspecl-prove check --suite socs/configs/formal.json --case simple-rv5stage-rva23 --json
+```
+
+`check` elaborates once per configuration and checks **all** discovered
+contracts and named theorems with one run-local proof cache. Unspecified
+definitions are gaps, not successes. An empty proof set, unresolved shared
+cut, unsupported goal, missing required declaration, proof failure, or
+unapproved assumption fails the check. The JSON result distinguishes
+occurrences with a spec from successful proofs. Goal times include dependencies
+that have not already been proved.
+
+A [suite](../flow/formal.json) provides configurations, not proof code.
+Each case has a unique `id`, a repository-relative `design`, optional
+`entry`, argument list `args`, and nonempty `required` list of
+`relative/file.rspl:export` names (or inherits `required` from the suite).
+Each argument is a CLI string or a
+nonempty array of alternatives. Arrays form a Cartesian product; use
+`String:TEXT` to pass a configuration key to an ordinary host factory.
+New adjacent declarations run automatically in every case that reaches
+them. Add them to the reviewed coverage floor to prevent silent removal.
+
+`allow` maps qualified goals to their exact reported condition lists.
+A case's map replaces the suite default. This admits a *conditional*
+result, never an unconditional proof. A suite can set `limits` for a
+specific goal by public integer parameter. For example, the
+[SoC inventory](../socs/configs/formal.json) explicitly defers large RAMs
+before proof expansion. A deferral cannot satisfy a required goal or
+supply child evidence. A parent still has to prove its dependencies.
+Standalone RAM cases do not inherit SoC limits.
+
 ### Prove one specialization
 
 Run `tools/rspecl-prove [options] RTL-FILE CONSTRUCTOR [arguments ...]` from the

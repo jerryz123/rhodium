@@ -634,7 +634,9 @@ for writes; response data is meaningful only for reads.
 
 [`sync-ram.rhdl`](sync-ram.rhdl) applies that interface to a word-indexed shared
 1RW physical memory. `SyncRam1RW(depth, T, n)` stores `n` lanes of `T` per
-word, and each mask bit controls the corresponding lane:
+word, and each mask bit controls the corresponding lane. The optional
+[RSPECL contract](sync-ram.rspl) specifies one-edge reads and preservation of
+masked-off lanes; it does not promise initial memory contents.
 
 ```rhombus
 import:

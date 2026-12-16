@@ -1,0 +1,21 @@
+#lang rhombus
+/* Select a production SoC for verification without instantiating a simulator harness. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "selection.rhm" open
+  "resolve.rhm".resolve_soc_config
+  "../single-core-soc/main.rhdl".SingleCoreSoC
+  "../tiled-soc/main.rhdl".TiledSoC
+
+/* Resolve the same complete shape, core and ISA key used by the simulator inventory. */
+fun configured_soc(key :: String):
+  def selection = named_soc_selection(key)
+  def config = resolve_soc_config(selection).configuration()
+  match selection.shape
+  | SoCShape.Simple: SingleCoreSoC(config)
+  | SoCShape.Tiled4Core: TiledSoC(config)
+  | SoCShape.Tiled8Core: TiledSoC(config)
+  | ~else: error("expected a single-core or tiled configuration")
+
+export configured_soc

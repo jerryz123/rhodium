@@ -29,7 +29,21 @@
           (recur (pin-cursor-requirement a) (pin-cursor-requirement b))))
    (define (hash-proc a recur) (recur (cons (pin-cursor-state a) (pin-cursor-requirement a))))
    (define (hash2-proc a recur) (recur (cons (pin-cursor-requirement a) (pin-cursor-state a))))])
-(provide transaction-pin-machine)
+(provide transaction-pin-machine proof-conditions)
+
+#| Report outstanding input obligations without exporting a seal's private fields or its constructor.
+   A trace theorem is a checked conclusion, not reusable transaction evidence. |#
+(define (proof-conditions evidence)
+  (if (seal? evidence)
+      (append (sort (hash-keys (seal-premises evidence)) string<?)
+              (cond
+                [(seal-requirement evidence)
+                 (define monitor (input-requirement-monitor (seal-requirement evidence)))
+                 (define labels (remove "allowed" (hash-keys (hash-ref monitor "outputs"))))
+                 (if (null? labels) '("requirement:allowed")
+                     (for/list ([label (sort labels string<?)]) (string-append "requirement:" label)))]
+                [else '()]))
+      '()))
 
 #| Open a sealed trace at reset for this exact implementation and view. Return the premise
    separately from all possible transitions; a client must establish it before relying on any

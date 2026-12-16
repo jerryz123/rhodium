@@ -176,11 +176,12 @@ execution report; the gate checks them against the tagged, selected graph and re
 missing or unexpected receipts. Local-only targets need neither tag.
 
 Declare each hosted check once. In `checks.yml`, give it both roles, tag it `ci-check`, assign one `pool-<key>`,
-and add the required `needs-dtc`, `needs-circt`,
+and add the required `needs-dtc`, `needs-circt`, `needs-rosette`,
 or `needs-verilator` tags. Worker timeout budgets live in `ci-checks.yml`, not task
-tags. The four pools are host, rsim, SystemVerilog, and CIRCT. Selected
+tags. The five pools are host, rsim, SystemVerilog, CIRCT, and formal. Selected
 members determine each pool's tool setup; rsim has a 60-minute budget for its wider
-pool. YAML declares two worker slots per pool. Each receives the same selected
+pool and formal has 90 minutes for the largest inductions. YAML declares
+two worker slots per pool. Each receives the same selected
 target list; Moon assigns targets to workers. An unaffected pool skips at job
 level. A singleton pool skips its second worker before allocating a runner.
 
@@ -191,6 +192,27 @@ paths and revision failures. Do not use `--force`, which would also disable cach
 or include downstream tasks outside the selected pool. Checks in the same pool
 must not depend on another pool member. Moon runs assigned tasks serially and
 continues after failures. Each check retains its logs and successful-task receipt.
+
+Keep formal proof inputs separate from simulator inputs. Adjacent `.rspl`
+files are discovered during elaboration of each enrolled design. To make a
+goal mandatory even if its declaration disappears, add its qualified name
+to the owning [suite](../../rspecl/README.md#check-every-discovered-goal).
+Use `formal.json` for specialization axes and reviewed assumptions, never
+for proof implementation. Only explicitly budgeted cases may be deferred.
+The [SoC suite](../../socs/configs/formal.json) limits SyncRam1RW depth
+to eight; smaller RAMs and the standalone RAM suite still run.
+
+Static engine, example, CHI regression and library checks live in
+[checks.yml](../../.moon/tasks/checks.yml). For additional SoC
+configurations, [the catalog](../ci/catalog.py) generates one endpoint
+per case. Use the model's hardware groups plus their companion spec groups
+when enrolling another configuration. For a new source owner, check both
+RTL and spec changes with `python3 -m tools.ci.actions --paths PATH`; spec
+edits must select their proof clients without rebuilding a simulator.
+The formal workers use an isolated, pinned Rosette dependency cache and a
+live Z3 probe. Production checks write `.rhodium-cache/formal/<case>.json`
+for the worker artifact. These coverage reports are diagnostics, not
+reusable proof evidence or substitutes for Moon execution receipts.
 
 Use two workers for pools with at least two selected targets and one otherwise.
 Moon 2.6.5 leaves the full target list in place when an automatic partition starts

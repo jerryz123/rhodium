@@ -1,6 +1,29 @@
 # Owns static CI checks and their file groups, fixtures, and executable prerequisites.
 # SPDX-License-Identifier: Apache-2.0
 fileGroups:
+  formal-runtime:
+    - ".github/workflows/ci-checks.yml"
+    - ".github/actions/setup-racket*/**/*"
+    - "tools/ci/setup-rosette.sh"
+    - "tools/run-racket*.sh"
+    - "tools/rspecl-prove"
+    - "tools/testing/check-formal.sh"
+    - "rspecl/**/*"
+    - "rhodium/formal/*.{rkt,rhm}"
+  formal-engine-tests:
+    - "rhodium/formal/tests/*-test.rhm"
+    - "rhodium/formal/tests/engine*.rkt"
+    - "rhodium/formal/tests/transition-*"
+    - "examples/rtl/async-read-memory.rhdl"
+    - "examples/rtl/multi-write-memory.rhdl"
+    - "rhodium/formal/tests/spec-*"
+    - "examples/formal/shift-queue.rspl"
+  formal-std:
+    - "rhodium/std/formal.json"
+    - "rhodium/std/**/*.rspl"
+  formal-flow:
+    - "flow/formal.json"
+    - "flow/**/*.rspl"
   circt-inventory:
     - "tools/testing/circt/run.sh"
     - "tools/testing/circt/fixtures.txt"
@@ -13,11 +36,17 @@ fileGroups:
     - "riscv/**/*"
     - "tools/write-riscv-udb-config.rhm"
   protocol-sources:
+    - "!**/*.rspl"
+    - "!**/formal.rhm"
+    - "!**/formal.json"
     - "chi/**/*"
     - "devices/**/*"
     - "noc/**/*"
 
   rsim-check-runner:
+    - "!**/*.rspl"
+    - "!**/formal.rhm"
+    - "!**/formal.json"
     - "tools/build/paths.*"
     - ".github/workflows/ci-checks.yml"
     - "rhodium/backend/**/*"
@@ -35,6 +64,9 @@ fileGroups:
     - "socs/**/*"
 
   hdl-check-runner:
+    - "!**/*.rspl"
+    - "!**/formal.rhm"
+    - "!**/formal.json"
     - "tools/build/paths.*"
     - ".github/workflows/ci-checks.yml"
     - "rhodium/backend/**/*"
@@ -64,6 +96,49 @@ fileGroups:
     - "socs/**/*"
 
 tasks:
+  # Independent endpoints: the runner, not Moon, shares evidence within a design.
+  check--formal-engine:
+    tags: &formal-tags [ci-check, ci-root, ci-receipt, pool-formal, needs-rosette]
+    command: "tools/run-racket-tests.sh rhodium/formal/tests/engine-suite.rkt"
+    inputs: ["@group(formal-runtime)", "@group(formal-engine-tests)", "@group(language)", "@group(library)"]
+    deps: ["racket-cache"]
+    options: &formal-options { cache: false, mutex: racket-cache, unixShell: bash }
+  check--formal-examples:
+    tags: *formal-tags
+    command: "tools/run-racket-tests.sh rhodium/formal/tests/examples-suite.rkt"
+    inputs:
+      - "@group(formal-runtime)"
+      - "@group(formal-example-tests)"
+      - "@group(language)"
+      - "@group(library)"
+      - "@group(formal-std)"
+      - "@group(formal-flow)"
+    deps: ["racket-cache"]
+    options: *formal-options
+  check--formal-chi-regressions:
+    tags: *formal-tags
+    command: "tools/run-racket-tests.sh rhodium/formal/tests/chi-ram-scheduler.rkt"
+    inputs:
+      - "@group(formal-runtime)"
+      - "@group(formal-chi-tests)"
+      - "@group(language)"
+      - "@group(library)"
+      - "@group(library-contracts)"
+      - "@group(soc-hardware)"
+    deps: ["racket-cache"]
+    options: *formal-options
+  check--formal-std:
+    tags: *formal-tags
+    command: "bash tools/testing/check-formal.sh std rhodium/std/formal.json"
+    inputs: ["@group(formal-runtime)", "@group(language)", "@group(library)", "@group(formal-std)"]
+    deps: ["racket-cache"]
+    options: *formal-options
+  check--formal-flow:
+    tags: *formal-tags
+    command: "bash tools/testing/check-formal.sh flow flow/formal.json"
+    inputs: ["@group(formal-runtime)", "@group(language)", "@group(library)", "@group(formal-std)", "@group(formal-flow)"]
+    deps: ["racket-cache"]
+    options: *formal-options
   check--host-foundation:
     tags: [ci-check, ci-root, ci-receipt, pool-host]
     command: noop

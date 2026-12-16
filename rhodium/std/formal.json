@@ -1,0 +1,33 @@
+{
+  "_purpose": "Check synchronous lane memories on power-of-two and uneven depths.",
+  "_license": "SPDX-License-Identifier: Apache-2.0",
+  "cases": [
+    {
+      "id": "sync-ram",
+      "design": "rhodium/std/sync-ram.rhdl",
+      "entry": "SyncRam1RW",
+      "args": [
+        [
+          "2",
+          "3"
+        ],
+        [
+          "Bits:5",
+          "Bits:8"
+        ],
+        [
+          "2",
+          "3"
+        ]
+      ],
+      "required": [
+        "rhodium/std/sync-ram.rspl:SyncRam1RW"
+      ],
+      "allow": {
+        "rhodium/std/sync-ram.rspl:SyncRam1RW": [
+          "requirement:in-range"
+        ]
+      }
+    }
+  ]
+}

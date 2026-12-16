@@ -63,6 +63,10 @@ tasks:
     command: noop
     tags: [ci-hash]
     inputs: ["@group(racket-installer)"]
+  hash--rosette:
+    command: noop
+    tags: [ci-hash]
+    inputs: ["tools/ci/setup-rosette.sh", ".github/actions/setup-racket-cache/**/*"]
   hash--bytecode:
     command: noop
     tags: [ci-hash]

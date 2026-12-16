@@ -180,6 +180,14 @@ def catalog_groups(paths=()):
     specs = {}
     for shape, core, _ in set(SELECTIONS.values()):
         specs.update(group_specs(shape, core))
+    # Resolve exclusions within their owner; a Moon negative glob can otherwise hide
+    # a shared positive input on a different edge of the same check.
+    chi_tests = ['examples/formal/chi-ram-scheduler.*', 'rhodium/formal/tests/chi-ram-scheduler.rkt',
+                 'rhodium/formal/tests/scheduler-*']
+    specs['formal-chi-tests'] = [*chi_tests, 'rhodium/formal/tests/exchange-replay.rkt',
+                                 'rhodium/formal/tests/stall-replay.rhm']
+    specs['formal-example-tests'] = ['examples/formal/**/*', 'rhodium/formal/tests/**/*',
+                                     *('!' + path for path in chi_tests)]
     groups = scoped_groups(specs, paths)
     groups.update(INSTRUMENTATION)
     for key, fixtures, cores in fixture_groups():
