@@ -17,13 +17,35 @@ struct Reference {
   std::array<Region, 16> table{};
   std::array<std::array<int, 17>, 4> scores{};
   std::array<int, 4> winners{};
-  unsigned samples = 0, base = 0, age = 64;
+  unsigned samples = 0;
+  struct Cursor {
+    unsigned base = 0, level = 0, age = 64;
+    std::array<unsigned, 64> history{};
+  };
+  std::array<Cursor, 2> cursors{};
+  unsigned victim = 0, turn = 0;
 
   static unsigned slot(unsigned page) { return (page ^ (page >> 4)) % 16; }
 
-  void step(Offer input) {
-    if (!input) { if (age < 64) ++age; return; }
-    base = *input; age = 0;
+  void step(Offer input, bool held) {
+    const auto selected = choose();
+    const bool armed = std::any_of(winners.begin(), winners.end(), [](int d) { return d != 0; });
+    unsigned slot_id = victim;
+    if (input) {
+      for (int i = 1; i >= 0; --i)
+        if (cursors[i].age == 64) slot_id = i;
+      for (unsigned i = 0; i < 2; ++i)
+        if (cursors[i].age < 64 && cursors[i].base / 64 == *input / 64) slot_id = i;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+      auto &c = cursors[i];
+      if (c.age == 64) continue;
+      if (!prediction(c) || (!held && selected == i)) c.level = (c.level + 1) % 4;
+      ++c.age;
+    }
+    if (!held && selected) turn = 1 - *selected;
+    if (!input) return;
+    const unsigned base = *input;
     const int n = base / 64, pos = base % 64;
     auto &r = table[slot(n)];
     if (r.number != n) { r = {}; r.number = n; }
@@ -36,6 +58,10 @@ struct Reference {
     }
     r.last[pos] = r.time;
     ++samples;
+    if (armed || samples == 32 || samples % 256 == 0) {
+      cursors[slot_id] = {base, 0, 0, r.last};
+      victim = 1 - slot_id;
+    }
     if (samples != 32 && samples % 256) return;
     for (unsigned l = 0; l < scores.size(); ++l) {
       int best = (samples == 32 ? 24 : 64) - 1;
@@ -48,13 +74,22 @@ struct Reference {
     }
     if (samples % 256 == 0) scores = {};
   }
-  Offer offer() const {
-    if (age >= 64) return {};
-    const unsigned l = age % winners.size();
-    const int d = winners[l], pos = int(base % 64) + d;
-    if (!d || pos < 0 || pos >= 64 || table[slot(base / 64)].last[pos]) return {};
+  Offer prediction(const Cursor &c) const {
+    if (c.age >= 64) return {};
+    const unsigned l = c.level;
+    const int d = winners[l], pos = int(c.base % 64) + d;
+    if (!d || pos < 0 || pos >= 64 || c.history[pos]) return {};
     if (std::find(winners.begin(), winners.begin() + l, d) != winners.begin() + l) return {};
-    return base + d;
+    return c.base + d;
+  }
+  Offer choose() const {
+    for (auto i : {turn, 1-turn})
+      if (prediction(cursors[i])) return i;
+    return {};
+  }
+  Offer offer() const {
+    auto i = choose();
+    return i ? prediction(cursors[*i]) : Offer{};
   }
 };
 struct Driver {
@@ -66,11 +101,12 @@ struct Driver {
   }
   Offer step(Offer input = {}, bool ready = true) {
     port_in.pcandidate.pready = ready;
+    const bool blocked = held.has_value();
+    if (!blocked) held = ref.offer();
     if (ready) held = {};
-    else if (!held) held = ref.offer();
     port_in.ptrain.pvalid = input.has_value();
     port_in.ptrain.pbits = input.value_or(0);
-    tick_model(); eval(); ref.step(input);
+    tick_model(); eval(); ref.step(input, blocked);
     const auto expected = held ? held : ref.offer();
     CHECK(bool(port_out.pcandidate.pvalid) == expected.has_value());
     if (expected) CHECK(port_out.pcandidate.pbits == *expected);
@@ -100,9 +136,33 @@ int main() {
         const Offer source = d.step(src+i);
         const Offer dest = d.step(dst+32+i);
         if (pair || i >= 16) CHECK(source == src+i+1);
-        if (pair || i >= 15) CHECK(dest == (i == 31 ? Offer{} : Offer(dst+33+i)));
+        if (i == 31) {
+          // The destination cannot cross its page. The source can still issue.
+          if (dest) CHECK(*dest > src+31 && *dest < src+64);
+        } else if (pair || i >= 15) CHECK(dest == dst+33+i);
       }
+      for (unsigned i = 0; i < 64; ++i) d.step();
     }
+    // Keep A's first line stalled while B trains. On release, B gets
+    // the next turn and A continues at +2, not +1 or the current clock phase.
+    d.clear();
+    for (unsigned i = 0; i < 256; ++i) d.step(i);
+    constexpr unsigned a = 16*64+16, b = 18*64+16;
+    CHECK(d.step(a) == a+1);
+    CHECK(d.step(b, false) == a+1);
+    for (unsigned i = 0; i < 5; ++i) CHECK(d.step({}, false) == a+1);
+    CHECK(d.step() == b+1);
+    CHECK(d.step() == a+2);
+    CHECK(d.step() == b+2);
+    CHECK(d.step() == a+4);
+    CHECK(d.step() == b+4);
+    CHECK(d.step() == a+8);
+    // Refresh B and replace A while its irrevocable address is still held.
+    constexpr unsigned c = 20*64+16;
+    CHECK(d.step(b+1, false) == a+8);
+    CHECK(d.step(c, false) == a+8);
+    CHECK(d.step() == b+2);
+    CHECK(d.step() == c+1);
     // These two distinct pages still collide *after* folding: 5^0 == 7^2.
     d.clear();
     for (unsigned i = 0; i < 256; ++i)
@@ -186,7 +246,7 @@ int main() {
     for (unsigned i = 0; i < 4096; ++i) {
       if (i % 7 == 0) d.step();
       const auto region = rng() % 4 + ((i/512) % 2) * 16;
-      d.step(region*64 + (i < 2048 ? rng()%64 : 63 - (i%64)));
+      d.step(region*64 + (i < 2048 ? rng()%64 : 63 - (i%64)), i % 5 != 0);
     }
     d.clear();
   });

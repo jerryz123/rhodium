@@ -57,8 +57,8 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
   def less_three = less_one & !(Bits(64)(1) << recent[1]) & !(Bits(64)(1) << recent[2])
   def older = for List (i in 3..7): Bits(64)(1) << recent[i]
   def less_seven = less_three & !tree_reduce(older, fun (a, b): a ||| b)
-  // Capture the pre-insertion windows together. Level zero also owns the
-  // observed-line veto for the new base; no later map read may replace it.
+  // Capture the pre-insertion windows together. Each refreshed cursor
+  // separately retains the unmasked window for its observed-line veto.
   reg windows(Vec(4, Bits(17)))
   when (port.train.valid):
     windows <== vec(for List (map in [seen, less_one, less_three, less_seven]): neighborhood(map, position))
@@ -105,31 +105,69 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
       winners[level] <== decision
 
 
-  /* New samples refresh the prediction window independently of the output.
-     The first unconsumed offer retains its address, not the training state. */
+  /* Regional prediction. Two recent physical pages share the learned offsets,
+     but retain their own base, seen window and place in the rotation. */
 
-  reg base(Bits(line_bits))
-  reg level_index(~init: Bits(2)(0))
-  reg remaining(~init: Bits(7)(0))
-  when (port.train.valid):
-    base <== sample
-    remaining <== Bits(7)(64)
-    level_index <== Bits(2)(0)
-  elsewhen (remaining.any()):
-    remaining <== remaining - Bits(7)(1)
-    level_index <== wrap_increment(level_index, 4)
+  reg bases(Vec(2, Bits(line_bits)))
+  reg observed(Vec(2, Bits(17)))
+  reg levels(Vec(2, Bits(2)))
+  reg remaining(~init: literal(Vec(2, Bits(7)), 0))
+  reg replace_second(~init: Bool(#false))
+  def active = for List (i in 0..2): remaining[i].any()
+  def matches = for List (i in 0..2):
+    active[i] & (bases[i][6..line_bits] === sample[6..line_bits])
 
-  def code = effective[level_index]
-  def earlier_matches = for List (i in 0..3): (level_index > Bits(2)(i)) & (code === effective[i])
-  def duplicate = vec(earlier_matches).any()
-  def target = base[0..6].zext(7) + code.zext(7) - Bits(7)(8)
-  def predicted = remaining.any() & (code =/= none) & !duplicate & !target[6].into(Bool) & !windows[0].as_vec(Bool)[code]
-  def line = base[6..line_bits] ++ target[0..6]
+  def use_second = priority_mux(~default: replace_second):
+    matches[0]: Bool(#false)
+    matches[1]: Bool(#true)
+    !active[0]: Bool(#false)
+    !active[1]: Bool(#true)
+
+  // The deciding sample may start predicting on its next cycle, but
+  // earlier samples with no learned offsets must not spring to life.
+  def enabled = vec(for List (l in 0..4): effective[l] =/= none).any()
+  def refresh = port.train.valid & (enabled ||| cold_decision ||| epoch_end)
+  when refresh:
+    replace_second <== !use_second
+
+  wire eligible: Vec(2, Bool)
+  wire predictions: Vec(2, Bits(line_bits))
+  for (i in 0..2):
+    def level = levels[i]
+    def code = effective[level]
+    def earlier_matches = for List (l in 0..3): (level > Bits(2)(l)) & (code === effective[l])
+    def target = bases[i][0..6].zext(7) + code.zext(7) - Bits(7)(8)
+    def unseen = !target[6].into(Bool) & !observed[i].as_vec(Bool)[code]
+    eligible[i] <== active[i] & (code =/= none) & !vec(earlier_matches).any() & unseen
+    predictions[i] <== bases[i][6..line_bits] ++ target[0..6]
+
+
+  /* Shared output. Advance a useful level only when it takes the port.
+     A stalled line owns the output independently of cursor replacement. */
+
+  reg prefer_second(~init: Bool(#false))
   reg holding(~init: Bool(#false))
   reg held_line(Bits(line_bits))
-  port.candidate.valid <== holding ||| predicted
+  def second = eligible[1] & (!eligible[0] ||| prefer_second)
+  def present = !holding & eligible.any()
+  def line = mux(second, predictions[1], predictions[0])
+  port.candidate.valid <== holding ||| present
   port.candidate.bits <== mux(holding, held_line, line)
   holding <== port.candidate.valid & !port.candidate.ready
-  when (!holding & predicted & !port.candidate.ready): held_line <== line
+  when present:
+    prefer_second <== !second
+    when (!port.candidate.ready): held_line <== line
+
+  for (i in 0..2):
+    def selected = present & (second === Bool(i == 1))
+    when (refresh & (use_second === Bool(i == 1))):
+      bases[i] <== sample
+      observed[i] <== neighborhood(seen, position)
+      levels[i] <== Bits(2)(0)
+      remaining[i] <== Bits(7)(64)
+    elsewhen (active[i]):
+      remaining[i] <== remaining[i] - Bits(7)(1)
+      when (!eligible[i] ||| selected):
+        levels[i] <== wrap_increment(levels[i], 4)
 
 export MLOPPrefetcher

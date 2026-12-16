@@ -72,7 +72,9 @@ These are properties of the banked cache, not configuration options on the
 
 RV3Wide always uses the address-only [MLOP predictor](mlop.rhdl). It learns
 signed line offsets from ordinary load and store misses and from the first
-load or store to a hardware-prefetched line. Both streams predict read fills;
+load or store to a hardware-prefetched line. Two active 4 KiB regions can
+take turns offering predictions without restarting each other's lookahead.
+Both loads and stores predict read fills;
 a store still needs ownership before it can modify the line. The predictor
 keeps its offered address stable through tag-bank or allocation contention
 while continuing to learn. The cache consumes the suggestion when it starts

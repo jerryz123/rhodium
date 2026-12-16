@@ -196,20 +196,24 @@ sample, include its vote, then select one offset per level with at least
 scores, not the access maps.
 
 Register each sample's four pre-insertion vote windows before counting.
-The level-one window also suppresses already-observed candidates. On a
+Save the unmasked neighborhood with its regional prediction cursor. On a
 decision, bypass the newly selected winners to the offer for that sample;
 the following edge retains them. A following sample must not lose its vote
 or inherit scores from a completed epoch.
 
-The latest sample replaces the prediction base, not a stalled output. Starting the
-following cycle, rotate through the four winners for up to 64 cycles,
-without reissuing duplicate levels or suggesting already-observed lines
-or lines outside the region. Latch the first stalled address on the predictor
-side; keep learning and rotating independently. On transfer, resume from the
-current prediction window without queuing intervening suggestions.
+Two cursors share the winners. A sample refreshes its physical region's
+base, seen window and 64-cycle lifetime, restarting only that cursor at
+level one. A new region uses a free cursor or replaces the least recently
+trained one. Match the full region, not the access-map hash. Each cursor
+skips duplicate offsets, observed lines and targets outside its region.
+Arbitrate eligible levels round-robin; a losing level waits. The selected
+cursor advances when it presents the line. If the cache stalls, the output
+holds that address through training, replacement or expiry. No further
+eligible level advances until the held offer transfers.
 
 Run `cache-mlop` for cycle-by-cycle comparison with a regional timestamp
-oracle, including an epoch change while the offered line is stalled.
+oracle, including interleaved regions, cursor replacement and an epoch
+change while the offered line is stalled.
 `cache-mlop-acquisition` makes a demand take the MSHR allocator and train
 MLOP on a prediction's probe-return edge. The same address must remain
 offered through a fresh probe and acquire before demand DAT arrives.
