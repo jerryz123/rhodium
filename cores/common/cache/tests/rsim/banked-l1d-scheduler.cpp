@@ -149,5 +149,54 @@ int main() {
     // A queued bypass alone doesn't borrow the install turn.
     demand_in.pvalid = 0; lookup(bypass_in, 0); publish_in.pvalid = 1;
     eval(); CHECK(publish_out.pready && !bypass_out.pready);
+    tick_model(); publish_in.pvalid = bypass_in.pvalid = 0;
+
+    // Read bank 0 while installing a different set in way 1. The next
+    // refill beat uses bank 1 alongside the physical bank 0 write.
+    demand_in.pbits.pspeculative = 0;
+    lookup(demand_in, 0);
+    fill_in.pbits.pway = 1;
+    fill(4, 0x504);
+    eval(); CHECK(demand_out.pready && fill_out.pready); tick_model();
+    demand_in.pvalid = 0; lookup(issue_in, 4); fill(5, 0x505);
+    eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x321);
+    CHECK(!issue_out.pready && fill_out.pready); tick_model();
+    fill_in.pvalid = 0;
+    eval(); CHECK(!service_result_out.pvalid && issue_out.pready); tick_model(); eval();
+    CHECK(service_result_out.pvalid && service_result_out.pbits.prows[1].words[0] == 0x504);
+    CHECK(service_result_out.pbits.prows[0].words[0] == 0x157);
+    lookup(issue_in, 5);
+    tick_model(); eval();
+    CHECK(service_result_out.pvalid && service_result_out.pbits.prows[1].words[0] == 0x505);
+
+    // Each drain can take a replacement write. Neither a snoop nor
+    // a victim may read before both byte masks have reached SRAM.
+    lookup(issue_in, 4);
+    drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 0;
+    drain_in.pbits.pmask = 1; drain_in.pbits.pdata.words[0] = 0x78;
+    eval(); CHECK(issue_out.pready && drain_out.pready); tick_model();
+    issue_in.pvalid = 0;
+    gather_in.pvalid = victim_in.pvalid = 1;
+    gather_in.pbits = 0; victim_in.pbits = 4;
+    drain_in.pbits.pmask = 2; drain_in.pbits.pdata.words[0] = 0x5600;
+    eval(); CHECK(!gather_out.pready && !victim_out.pready && drain_out.pready);
+    tick_model(); drain_in.pvalid = 0;
+    eval(); CHECK(!gather_out.pready && !victim_out.pready); tick_model();
+    eval(); CHECK(gather_out.pready && !victim_out.pready); tick_model(); eval();
+    CHECK(snoop_data_out.pvalid && snoop_data_out.pbits[0].words[0] == 0x5678);
+    gather_in.pvalid = 0;
+    eval(); CHECK(victim_out.pready); tick_model(); eval();
+    CHECK(victim_data_out.pvalid && victim_data_out.pbits[1].words[0] == 0x504);
+
+    // A victim read wins an exact-row collision. Once it leaves, a
+    // same-row demand waits for the write instead of seeing old bytes.
+    fill(4, 0x604);
+    eval(); CHECK(victim_out.pready && !fill_out.pready); tick_model();
+    victim_in.pvalid = 0; lookup(demand_in, 4);
+    eval(); CHECK(fill_out.pready && !demand_out.pready);
+    CHECK(victim_data_out.pvalid && victim_data_out.pbits[1].words[0] == 0x504);
+    tick_model(); fill_in.pvalid = 0;
+    eval(); CHECK(demand_out.pready && !spec_result_out.pvalid); tick_model(); eval();
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[1].words[0] == 0x604);
   });
 }

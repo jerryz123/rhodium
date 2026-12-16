@@ -86,7 +86,9 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   interface mutation(Decoupled(Write), ~role: consumer)
   interface store(Decoupled(Write), ~role: consumer)
   interface drain(Decoupled(Write), ~role: consumer)
+  output writes_pending: Bool
   inst banks(BankedL1DArrays(xlen, cache, tag_width, beat_bytes))
+  writes_pending <== banks.draining.any()
 
   /* Compare only addresses on the same physical resource. In particular the
      row grant for incoming DAT is independent of the MSHR publication port. */
@@ -101,17 +103,25 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   update.ready <== !(probe.valid & same_meta(probe.bits, update.bits.set))
   def publish_turn = !update.valid & !(probe.valid & same_meta(probe.bits, publish.bits.set))
 
-  gather.ready <== Bool(#true)
-  victim.ready <== !(gather.valid & same_row_bank(gather.bits, victim.bits))
-  /* A denied read occupies nothing: a lower-priority write in a different
-     bank may proceed even while the reader waits. */
-  fun reader_busy(row :: Bits) :~ Bool:
-    (gather.fire() & same_row_bank(gather.bits, row)) ||| (victim.fire() & same_row_bank(victim.bits, row))
+  /* The bank must spend the next physical turn on its deferred write. */
+  fun draining(row :: Bits) :~ Bool:
+    banks.draining[row[0..2]]
 
-  fill.ready <== !reader_busy(fill.bits.row_number)
-  /* Only accepted refill and gather actions reserve a bank. */
+  gather.ready <== !draining(gather.bits)
+  victim.ready <== !draining(victim.bits) & !(gather.fire() & same_row_bank(gather.bits, victim.bits))
+
+  /* Snoop and victim reads reserve a read port, not the write lane. */
+  fun reader_busy(row :: Bits) :~ Bool:
+    draining(row) ||| (gather.fire() & same_row_bank(gather.bits, row)) ||| (victim.fire() & same_row_bank(victim.bits, row))
+
+  /* Never sample a row concurrently with its replacement or mutation. */
+  fun reading_row(row :: Bits) :~ Bool:
+    (gather.fire() & (gather.bits === row)) ||| (victim.fire() & (victim.bits === row))
+
+  fill.ready <== !reading_row(fill.bits.row_number)
+  /* A different row of the filling bank can still be read this cycle. */
   fun line_traffic(row :: Bits) :~ Bool:
-    reader_busy(row) ||| (fill.fire() & same_row_bank(fill.bits.row_number, row))
+    reader_busy(row) ||| (fill.fire() & (fill.bits.row_number === row))
 
   /* Only the scalar speculative lookup would replay the pipeline on denial.
      Give it one opportunity; an authorized request waits behind the install. */
@@ -135,7 +145,8 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
     // Only a lookup may borrow the publication turn. Store-drain credit,
     // which feeds scalar WB, must not depend on this cycle's lookup offer.
     def mark_conflict = (update.fire() & same_meta(update.bits.set, set)) ||| (publish.valid & publish_turn & same_meta(publish.bits.set, set))
-    !line_traffic(command.row_number) & !(command.mark_dirty & mark_conflict)
+    def fill_conflict = fill.fire() & same_row_bank(fill.bits.row_number, command.row_number)
+    !reading_row(command.row_number) & !fill_conflict & !(command.mark_dirty & mark_conflict)
 
   mutation.ready <== write_fits(mutation.bits)
   store.ready <== !mutation.fire() & write_fits(store.bits)
@@ -150,7 +161,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
     def row = command.row
     def set = row[row_offset..row_bits]
     def meta_busy = replacing(set) ||| (probe.fire() & same_meta(probe.bits, set))
-    def row_busy = line_traffic(row) ||| (writing & same_row_bank(write.row_number, row))
+    def row_busy = line_traffic(row) ||| (writing & (write.row_number === row))
     (command.skip_tags ||| !meta_busy) & !(command.with_data & row_busy)
 
   issue.ready <== lookup_fits(issue.bits)
@@ -258,23 +269,14 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   read_row(gather, banks.gather, snoop_data, "dcache/snoop.data")
   read_row(victim, banks.victim, victim_data, "dcache/victim.data")
 
-  /* Expand the selected way and byte mask only at the SRAM boundary. */
-  fun row_write(command :: CacheStoreBufferEntry(row_bits, way_bits, beat_bytes)):
-    def bytes = command.data.as_vec(Bits(8))
-    ReadWriteRequest(row_bits, Bits(8), ways * beat_bytes):
-      address: command.row_number
-      write: Bool(#true)
-      data: vec(for List (i in 0..(ways * beat_bytes)): bytes[i % beat_bytes])
-      mask: cache_lane_mask(cache, command.way, beat_bytes, command.mask.into(Mask(beat_bytes)))
-
-  (inject_interface(Valid(Data), ~valid: writing, ~bits: row_write(write))
+  (inject_interface(Valid(Write), ~valid: writing, ~bits: write)
     |> trace_valid_event("dcache/store.data", ~fields: r):
-         index: r.address
+         index: r.row_number
          drain: drain.fire()
          mutation: mutation.fire()
-  ) |> banks.writer.request
-  banks.fill.request.valid <== fill.fire()
-  banks.fill.request.bits <== row_write(fill.bits)
+  ) |> banks.writer
+  banks.fill.valid <== fill.fire()
+  banks.fill.bits <== fill.bits
   banks.dirty_set <== write.row_number[row_offset..row_bits]
   banks.dirty_ways <== mux(writing & write.mark_dirty, cache_way_mask(cache, write.way), Mask(ways)(0))
 

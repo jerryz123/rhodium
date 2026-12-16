@@ -33,15 +33,21 @@ CHI port width. Only admitted fills may write a shortened tag. Speculative
 lookups, snoops and predictor probes compare against a zero-extended bank
 tag; permission and prefetch feedback still use the original physical address.
 
-Snoop gather and victim read can issue together on different row banks;
-the snoop wins a collision. Refill writes can also use a third bank that
-cycle. The window issues both new lookups and retries through the same
-service port; speculative demand can use disjoint banks alongside it. A
-masked store write takes its dirty-mark resource on the same edge. Run
+Each [data bank](arrays.rhdl) accepts a read and a write together only
+at different row indices. Snoop gather wins a read collision with the
+victim reader; refill wins a write collision with a store. The read uses
+the 1RW SRAM immediately. The bank saves the write's local index, way,
+bytes and mask and drains them unconditionally next cycle. Block every
+reader of that bank during drain, including snoops. A new write can replace
+the draining one. With no read or pending write, write directly to SRAM.
+
+Dirty marks, acknowledgements and refill forwarding use the write grant,
+not the later SRAM drain. No reader can observe stale bytes in between.
+Include pending writes in quiescence and maintenance drain. Run
 `cache-banked-l1d-scheduler` for grants, collisions and returned bytes.
 
 A background fill yields its first eligible tag-publication opportunity to
-a speculative scalar pipeline lookup in the same metadata bank, unless refill or victim/snoop
+a speculative scalar pipeline lookup in the same metadata bank, unless
 row traffic already excludes that lookup. One owed-turn bit prevents repeated
 deferral under sustained demand. Snoop/update priority and demand-fill
 publication are unchanged. Fresh authorized accesses, including vector rows,

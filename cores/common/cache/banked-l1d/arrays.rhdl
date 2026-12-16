@@ -3,28 +3,56 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
-  lib("flow/main.rhdl").ValidPipe
+  lib("flow/main.rhdl") open
   "../config.rhm" open
+  "../l1d/store-buffer.rhdl".CacheStoreBufferEntry
   "../../../../riscv/isa/xlen.rhm" open
   lib("chi/protocol/coherence.rhdl").CHICacheState
   lib("rhodium/std/bits.rhdl") open
   lib("rhodium/std/read-write.rhdl") open
   lib("rhodium/std/sync-ram.rhdl") open
 
-/* Reads all ways in parallel; only the selected, byte-enabled way receives a write.
-   Each SyncRam occurrence describes exactly one row per address, not a ways-wide macro. */
-sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, ways :: PosInt):
+/* A deferred write retains only the local index and the selected way's bytes. */
+bundle BankWrite(address_width :: PosInt, way_width :: PosInt, beat_bytes :: Pow2Int):
+  address: Bits(address_width)
+  way: Bits(way_width)
+  data: Bits(8 * beat_bytes)
+  mask: Bits(beat_bytes)
+
+/* One logical row bank, one 1RW SRAM per way. A concurrent read borrows
+   the write cycle. Repay it unconditionally next cycle, accepting a new
+   write into the vacated slot but no read until the slot is empty. */
+sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: CacheConfig):
+  def ways = cache.ways
   def address_width = index_width(depth)
+  def Write = BankWrite(address_width, cache.way_width, beat_bytes)
   interface port(ReadWritePort(address_width, Bits(8), ways * beat_bytes), ~role: responder)
+  interface incoming(Valid(Write), ~role: consumer)
+  output busy: Bool
+  reg pending(~init: Bool(#false))
+  reg saved(Write)
+  def reading = port.request.valid
+  busy <== pending
+  when reading:
+    assert(!pending & !port.request.bits.write, "l1d_bank_read_available")
+    assert(!incoming.valid ||| (port.request.bits.address =/= incoming.bits.address), "l1d_bank_disjoint_read_write")
+
+  def defer = incoming.valid & (reading ||| pending)
+  pending <== defer
+  when defer:
+    saved <== incoming.bits
+
+  def writing = pending ||| (incoming.valid & !reading)
+  def write = mux(pending, saved, incoming.bits)
+  def address = mux(reading, port.request.bits.address, write.address)
   def rows = for List (way in 0..ways):
     inst bank(SyncRam1RW(depth, Bits(8), beat_bytes))
-    def mask = port.request.bits.mask.as_bits()[(way * beat_bytes)..((way + 1) * beat_bytes)]
-    bank.port.request.valid <== port.request.valid & (!port.request.bits.write ||| mask.any())
+    bank.port.request.valid <== reading ||| (writing & (write.way === Bits(cache.way_width)(way)))
     bank.port.request.bits <== ReadWriteRequest(address_width, Bits(8), beat_bytes):
-      address: port.request.bits.address
-      write: port.request.bits.write
-      data: vec(for List (byte in 0..beat_bytes): port.request.bits.data[way * beat_bytes + byte])
-      mask: mask.into(Mask(beat_bytes))
+      address: address
+      write: writing
+      data: write.data.as_vec(Bits(8))
+      mask: write.mask.into(Mask(beat_bytes))
 
     if way == 0 | port.response.valid <== bank.port.response.valid | #void
     for List (byte in 0..beat_bytes): bank.port.response.bits[byte]
@@ -139,9 +167,11 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
   interface publish_tags(tags_type, ~role: responder)
   interface change_state(states_type, ~role: responder)
   interface gather(data_type, ~role: responder)
-  interface writer(data_type, ~role: responder)
+  def Write = CacheStoreBufferEntry(index_width(depth), cache.way_width, word_bytes)
+  interface writer(Valid(Write), ~role: consumer)
   interface victim(data_type, ~role: responder)
-  interface fill(data_type, ~role: responder)
+  interface fill(Valid(Write), ~role: consumer)
+  output draining: Vec(4, Bool)
   input dirty_set: Bits(cache.set_width)
   input dirty_ways: Mask(cache.ways)
   def tag_ports = for List (_bank in 0..tag_banks):
@@ -161,12 +191,30 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
     state_bank.dirty_set <== (dirty_set >> index_width(tag_banks))[0..index_width(sets_per_bank)]
     state_bank.dirty_ways <== mux(dirty_set[0..index_width(tag_banks)] === Bits(index_width(tag_banks))(b), dirty_ways, Mask(cache.ways)(0))
     state_bank.port
-  def data_ports = for List (_bank in 0..4):
-    inst row_bank(CacheWayDataRam(depth div 4, word_bytes, cache.ways))
+
+
+  /* Route the two already-granted write lanes independently of the
+     read routes. Dirty marks are consumed at grant, not at SRAM drain. */
+
+  def local_width = index_width(depth div 4)
+  def data_ports = for List (b in 0..4):
+    inst row_bank(CacheWayDataRam(depth div 4, word_bytes, cache))
+    def filling = fill.valid & (fill.bits.row_number[0..2] === Bits(2)(b))
+    def storing = writer.valid & (writer.bits.row_number[0..2] === Bits(2)(b))
+    assert(!(filling & storing), "l1d_one_write_per_bank")
+    def command = mux(filling, fill.bits, writer.bits)
+    row_bank.incoming.valid <== filling ||| storing
+    row_bank.incoming.bits <== BankWrite(local_width, cache.way_width, word_bytes):
+      address: command.row_number[2..index_width(depth)]
+      way: command.way
+      data: command.data
+      mask: command.mask
+    draining[b] <== row_bank.busy
     row_bank.port
+
   route_banks([tags, demand_tags, probe_tags, publish_tags, prefetch_tags], tag_ports, cache.sets, Bits(tag_width), cache.ways)
   route_banks([states, demand_states, probe_states, change_state, prefetch_states], state_ports, cache.sets, CHICacheState, cache.ways)
-  route_banks([data, demand_data, victim, fill, gather, writer], data_ports, depth, Bits(8), cache.ways * word_bytes)
+  route_banks([data, demand_data, victim, gather], data_ports, depth, Bits(8), cache.ways * word_bytes)
 
 export:
   BankedL1DArrays

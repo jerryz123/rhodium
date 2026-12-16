@@ -617,7 +617,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Admission checked the full address; the CHI retry record needs only mapped line bits.
   def management_address = management_requests.bits.address.align_down(CacheLineBytes).zext(p.request_address_width)
   def management_home = config.home_map.lookup(management_address)
-  def maintenance_engines_drained = !miss_busy & !pending_mutation_valid & !snoop_reading
+  def maintenance_engines_drained = !miss_busy & !pending_mutation_valid & !snoop_reading & !scheduler.writes_pending
   def maintenance_lookups_drained = !store_candidate.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & replies_empty
   (
     management_requests |> gate_flow(stores.empty & maintenance_engines_drained & maintenance_lookups_drained)
@@ -772,7 +772,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def completed = misses.complete.bits
   def install_set = completed.context.address[offset_width..(offset_width + set_width)]
   // The live row belongs to the captured packet, even on a packet handoff.
-  // Do not expose that set's tag until the row has reached the data array.
+  // Publish only after the bank accepts the row. A deferred SRAM write
+  // excludes every reader of that bank on the publication edge.
   def writing_install_set = refill_packet_live & (packet_set === install_set)
   def background_done = completed.context.prefetch
   def publish_line = completed.context.install
@@ -1586,7 +1587,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // request can cross the reported quiescent boundary.
   def store_buffer_quiet = stores.empty & !stores.enqueue.fire()
   def service_drained = !outstanding.any() & !ingress_busy & !service_requests.egress.valid & !read_tag.egress.valid & !resolution_slot.egress.valid & replies_empty
-  def backing_work_drained = retained_array_work_idle & !miss_active & !miss_busy & !background_reservation & !cleaner.reserving
+  def backing_work_drained = retained_array_work_idle & !miss_active & !miss_busy & !background_reservation & !cleaner.reserving & !scheduler.writes_pending
   core.drained <== store_buffer_quiet & !service_request_accept & service_drained & backing_work_drained
 
 

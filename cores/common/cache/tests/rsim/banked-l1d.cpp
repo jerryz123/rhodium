@@ -1719,17 +1719,14 @@ static void check_victim_refill(const Line& a, const Line& b, int first_row) {
   if (first_row >= 0) {
     refill_packet(ta, first_row, 2, a[first_row]);
     // Accept victim row 0, launching its SRAM read for row 1 on this edge.
-    // There is room for a second refill beat only if the first can install.
+    // Even if both use bank 1, the replacement is in another set: the
+    // bank buffers its write and accepts the next DAT without a bubble.
     offer_packet(ta, 3, 2, a[3]);
     chi_in.prequest_udata.pready = 1;
     eval();
     CHECK(chi_out.prequest_udata.pvalid && chi_out.prequest_udata.pbits.pdata == b[0]);
-    CHECK(bool(chi_out.presponse_udata.pready) == (first_row != 1));
+    CHECK(chi_out.presponse_udata.pready);
     tick_model(); chi_in.prequest_udata.pready = 0;
-    if (first_row == 1) {
-      until([] { return chi_out.presponse_udata.pready; });
-      tick_model();
-    }
     chi_in.presponse_udata.pvalid = 0;
     sent = (1u << first_row) | (1u << 3);
   }

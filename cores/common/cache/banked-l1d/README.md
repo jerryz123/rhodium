@@ -11,7 +11,10 @@ two scalar loads at once.
 
 Four single-ported data banks per way are interleaved by **row**, not by
 line or way. On RV64, consecutive 16-byte rows of one line occupy banks
-0, 1, 2, and 3. Tags and permissions are banked by set instead, since a
+0, 1, 2, and 3. A bank can accept a read and a write to different rows
+together by buffering the write. The following cycle drains that write
+and can accept another write, but not a read in that bank.
+Tags and permissions are banked by set instead, since a
 cache line has just one tag. Each lookup needs all its required banks in
 the same cycle.
 
