@@ -1698,28 +1698,26 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      Compose publication and invalidation independently. A victim stays
      visible until its entire data handoff finishes. */
 
-  // The allocator selects at most one of prefetch and discovery. Apply its
-  // clean-victim removal before disjoint completion or release updates.
   def evict_clean = background_admit & replacing_clean
   def drop_early = early_miss.fire() & !early_dirty
-  def evict_set = mux(drop_early, early_set, candidate_command.target.address[offset_width..(offset_width + set_width)])
-  def evict_way = mux(drop_early, early_way, candidate_command.target.way)
-  def remaining = mux(evict_clean ||| drop_early, valid_lines.updated(evict_set, valid_lines[evict_set].updated(evict_way, Bool(#false))), valid_lines)
-  def installed_valids = remaining.updated(install_set, remaining[install_set].updated(install_way, Bool(#true)))
-  def published = mux(install_line, installed_valids, remaining)
-  def snooped_set_valids = published[snoop_update_set].updated(snoop_way, Bool(#false))
-  def snooped_valid_lines = mux(snoop_invalidates, published.updated(snoop_update_set, snooped_set_valids), published)
-  // Only one acquisition wins allocation. Its invalidation and a copyback
-  // release must preserve every validity update to a different set or way.
+  def prefetch_set = candidate_command.target.address[offset_width..tag_start]
   def drop_head = head_acquisition.fire() & !resolved_dirty_victim & !resolved_bypass_refill
   def drop_younger = younger & !younger_dirty
   def head_way = mux(resolved_hit, resolution_slot.egress.bits.hit_way, resolution_slot.egress.bits.allocation_way)
-  def allocation_set = mux(drop_head, retained_set, lookup_set)
-  def allocation_way = mux(drop_head, head_way, lookup_allocation_way)
-  def allocated = snooped_valid_lines.updated(allocation_set, snooped_valid_lines[allocation_set].updated(allocation_way, Bool(#false)))
-  def after_allocation = mux(drop_head ||| drop_younger, allocated, snooped_valid_lines)
-  def released = after_allocation.updated(copyback_set, after_allocation[copyback_set].updated(copyback_request.bits.way, Bool(#false)))
-  valid_lines <== mux(writeback_complete & !clean_release, released, after_allocation)
+  for (s in 0..sets):
+    /* Decode each writer independently so distinct ways can change together. */
+    fun line_mask(enable :: Bool, set :: Bits(set_width), way :: Bits(way_width)) :~ Mask(ways):
+      Mask(ways).from_index(way, ~valid: enable & (set === Bits(set_width)(s)))
+
+    def evict = line_mask(evict_clean, prefetch_set, candidate_command.target.way) ||| line_mask(drop_early, early_set, early_way)
+    def install = line_mask(install_line, install_set, install_way)
+    def invalidate = line_mask(snoop_invalidates, snoop_update_set, snoop_way)
+    def allocate = line_mask(drop_head, retained_set, head_way) ||| line_mask(drop_younger, lookup_set, lookup_allocation_way)
+    def release = line_mask(writeback_complete & !clean_release, copyback_set, copyback_request.bits.way)
+
+    // On the same way, installation beats early eviction but not a later clear.
+    def published = (valid_lines[s].into(Mask(ways)) & !evict) ||| install
+    valid_lines[s] <== (published & !(invalidate ||| allocate ||| release)).as_bits().as_vec(Bool)
 
   def pipeline_replacement_touch = pipeline.request.valid & spec_outcome.is_one_of(CachePipelineOutcome.LoadHit, CachePipelineOutcome.StoreHit)
   // A first-read window hit uses the demand banks too; it may reach the

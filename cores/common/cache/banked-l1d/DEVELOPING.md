@@ -327,8 +327,11 @@ can allocate after foreground clients, leaving one MSHR free for ordered
 progress. Recheck set ownership, victim state and outstanding mutations
 before allocating. The outgoing MSHR still reserves its set on the CompAck,
 tag-publication and copyback-release edges. Discovery may allocate in a
-different set on those edges: compose its clean-victim invalidation with
-the other set's valid-bit update. Bank arbitration still applies to the
+different set on those edges. Decode each validity writer into a per-set
+way mask. On the same line, publication wins over discovery or prefetch
+eviction; snoop invalidation, demand allocation and eviction copyback
+release win over publication. Cleaner release preserves the line.
+Bank arbitration still applies to the
 probe read itself. A rejected probe falls back to ordinary service; it
 cannot mark a descriptor classified, consume data, write bytes or issue an
 acknowledgement. The eager-writeback fixture pins the head's set and tests
