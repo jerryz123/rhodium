@@ -1115,13 +1115,13 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def early_miss = early |> trace_event("dcache/discover.acquire", ~fields: command):
     address: command.target.address
 
-  /* The last requester alone needs the cleaner's fixed slot. Carry its
-     grant alongside the payload so capacity never waits for opcode decode. */
+  /* All clients ahead of the cleaner use rotating slots. Their combined
+     offer is independent of the cleaner's probe and the payload mux. */
 
   def clients = if prefetcher && line_allowed | 5 | 4
   inst allocator(Arbiter(L1DMissAllocation(width, ways), clients))
   allocator.egress |> misses.allocate
-  misses.cleaner_selected <== allocator.chosen === Bits(index_width(clients))(clients - 1)
+  misses.rotating_request <== head_acquisition.valid ||| next_miss.valid ||| early_miss.valid ||| candidate_valid
   def background_admit = if prefetcher && line_allowed
   | block:
       wire ready: Bool

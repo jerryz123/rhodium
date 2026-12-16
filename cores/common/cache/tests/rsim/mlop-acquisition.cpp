@@ -3,30 +3,55 @@
 #include "test-sites.h"
 #include "../../../../../rheg/runtime/rheg.h"
 
+std::vector<std::uint64_t> training_addresses() {
+  std::vector<std::uint64_t> samples;
+  const auto &graph = rheg::graph();
+  for (const auto &[ref, node] : graph.nodes)
+    if (ref.site == TrainSite) samples.push_back(graph.field(ref, "address").unsigned_value());
+  return samples;
+}
+
 void cleaner_contention() {
   constexpr unsigned sibling = base + 4 * 64;
   Line dirty{}, other{};
   dirty[0].words[0] = 0xa1;
   other[0].words[0] = 0xb2;
-  for (unsigned delay : {1u, 2u, 3u}) {
+  for (auto [delay, last] : {std::pair{1u, false}, {2u, false}, {3u, false}, {2u, true}}) {
     reset = 1; tick_model(); reset = 0;
     quiesce_prefetch = 1;
-    // Rotate through all three slots, then nominate the dirty way without
-    // allowing the cleaner to probe until the disjoint demand is in flight.
-    request(base + 128, load); refill(base + 128, 2, other); response(other[0]);
+    // Start the race with rotation pointing at either slot zero or the
+    // cleaner's slot. Hold the probe until the disjoint demand is in flight.
+    if (!last) {
+      request(base + 128, load); refill(base + 128, 2, other); response(other[0]);
+    }
     request(base, store, dirty[0]); refill(base, 7, dirty); response({});
     request(sibling, load); refill(sibling, 2, other); response(other[0]);
     until([] { return core_out.pdrained; });
     hit(sibling, load, other[0]);
+    auto expected = training_addresses();
+    expected.push_back(base + 64);
     request(base + 64, load);
     for (unsigned i = 0; i < delay; ++i) tick_model();
     quiesce_prefetch = 0;
 
-    // Hold CHI REQ until both candidates have reached allocation. The
-    // demand always takes slot zero, even when the cleaner also qualifies.
+    // Hold CHI REQ until both candidates have reached allocation.
     for (unsigned i = 0; i < 6; ++i) tick_model();
     const auto demand = accept_request(base + 64, 2);
-    CHECK(demand == 0);
+    CHECK(demand == (last ? 4 : 0));
+    CHECK(training_addresses() == expected);
+    if (last) {
+      // The same-edge cleaner must lose even though its slot was free.
+      // Once demand completes, the next acquisition wraps to slot zero.
+      for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, other[i]);
+      response(other[0]);
+      until([] { return core_out.pdrained; });
+      request(base + 128, load);
+      const auto next = accept_request(base + 128, 2);
+      CHECK(next == 0);
+      for (unsigned i = 0; i < 4; ++i) refill_packet(next, i, 1, other[i]);
+      response(other[0]);
+      continue;
+    }
     if (delay == 2) {
       // Same-edge loss drops the hint, not the dirty line. A new hit
       // nominates it again while demand still owns its slot.
@@ -37,6 +62,7 @@ void cleaner_contention() {
     }
     const auto clean = accept_request(base, 0x17);
     CHECK(clean == 6); // Last slot's copyback ID.
+    CHECK(training_addresses() == expected); // Only demand trains, never WriteCleanFull.
     for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, other[i]);
     response(other[0]);
     auto &rsp = chi_in.presponses;

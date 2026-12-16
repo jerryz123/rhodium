@@ -214,7 +214,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   interface reader(L1DVictimReader(width, ways, p.data_bytes), ~role: copyback)
   interface copy_data(Decoupled(CHIDatFlit(p)), ~role: producer)
   interface allocate(Decoupled(Allocation), ~role: consumer)
-  input cleaner_selected: Bool
+  input rotating_request: Bool
   interface complete(Decoupled(Result), ~role: producer)
   interface packet(Valid(CacheLineChunk(p.data_bytes)), ~role: producer)
   output packet_target: Target
@@ -238,14 +238,26 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   reg next_slot(~init: Bits(index_width(count))(0))
   def chosen :: CircularPriorityChoice(count, index_width(count)) = circular_priority_onehot(free, next_slot)
   def last_slot = Bits(index_width(count))(count - 1)
-  def selected = mux(cleaner_selected, last_slot, chosen.index)
+  def cleaner_selected = allocate.valid & !rotating_request
   allocate.ready <== mux(cleaner_selected, free[count - 1], chosen.valid)
-  def commands = observe_transfer(allocate) |> to_decoupled() |> demux_flow(count, _request => selected)
+  assert(!rotating_request ||| allocate.valid, "rotating_request_has_allocation")
   when (allocate.valid):
     assert(cleaner_selected === (allocate.bits.opcode === CHIReqOpcode.WriteCleanFull), "l1d_cleaner_owns_write_clean")
 
+  /* The circular grant already proves the slot is free. Only the last
+     slot needs to merge a cleaner transfer into its ordinary grant. */
+
+  def clean = allocate.fire() & !rotating_request
+  def grants = for List (i in 0..count):
+    def ordinary = rotating_request & chosen.grant[i]
+    if i == count - 1 | ordinary ||| clean | ordinary
+
+  def commands :: Array.later_of(Endpoint) = for Array (grant in grants):
+    inject_interface(Valid(Allocation), ~valid: grant, ~bits: allocate.bits)
+
+  describe_interface_contract(allocate, commands, "slot-allocation", ~trace_model: interface_trace_routing(grants))
   when (allocate.fire()):
-    next_slot <== wrap_increment(selected, count)
+    next_slot <== mux(cleaner_selected, Bits(index_width(count))(0), wrap_increment(chosen.index, count))
 
   def returns = data |> demux_flow(count, dat => priority_encoder(vec(for List (i in 0..count): dat.txn_id === Bits(12)(cache_mshr_txn_id(i)))))
   // Only the SRAM reader is serialized. Once selected, its slot owns
@@ -331,7 +343,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
     slot.revoke_prefetch <== probe.valid & !slot.free & slot.target.prefetch & (probe.bits === slot.target.address)
     snoop_updates[i] |> slot.snoop_update
     protected_victims[i] <== slot.protected_line.valid & (slot.protected_line.bits === probe_address)
-    commands[i] |> slot.command
+    commands[i] |> to_decoupled() |> slot.command
     free[i] <== slot.free
     pinned[i] <== slot.pinned
     targets[i] <== slot.target
