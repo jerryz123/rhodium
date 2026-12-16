@@ -1114,18 +1114,27 @@ sync_circuit BankedL1DCache(xlen :: XLen,
         install: Bool(#true)
   def early_miss = early |> trace_event("dcache/discover.acquire", ~fields: command):
     address: command.target.address
+
+  /* The last requester alone needs the cleaner's fixed slot. Carry its
+     grant alongside the payload so capacity never waits for opcode decode. */
+
+  def clients = if prefetcher && line_allowed | 5 | 4
+  inst allocator(Arbiter(L1DMissAllocation(width, ways), clients))
+  allocator.egress |> misses.allocate
+  misses.cleaner_selected <== allocator.chosen === Bits(index_width(clients))(clients - 1)
   def background_admit = if prefetcher && line_allowed
   | block:
       wire ready: Bool
       def background = inject_interface(Decoupled(L1DMissAllocation(width, ways)), ~valid: candidate_valid, ~bits: candidate_command, ~ready: ready)
-      Array(head_acquisition, next_miss, early_miss, background, cleaner.allocate) |> arbiter() |> misses.allocate
+      Array(head_acquisition, next_miss, early_miss, background, cleaner.allocate) <=> allocator.ingress
       observe_transfer(background) |> trace_valid_event("dcache/prefetch.acquire", ~fields: miss):
         address: miss.target.address
         clean_victim: replacing_clean
       background.fire()
   | block:
-      Array(head_acquisition, next_miss, early_miss, cleaner.allocate) |> arbiter() |> misses.allocate
+      Array(head_acquisition, next_miss, early_miss, cleaner.allocate) <=> allocator.ingress
       Bool(#false)
+
   resolved_refill_accepted <== head_acquisition.fire() & !resolved_dirty_victim
   resolved_refill_opcode <== head_acquisition.bits.opcode
   def younger = next_miss.fire()

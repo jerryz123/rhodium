@@ -227,6 +227,13 @@ cache supplies live set hazards and arbitrates the shared tag port: a
 predictor probe wins over a cleaner probe.
 A clean uses the last MSHR only when a second slot is available; foreground
 allocations win. Once started, it reserves its set against demand mutation.
+The cleaner is the allocation arbiter's last input, with or without a
+prefetcher. Pass that selection to the MSHR bank alongside the command.
+Only slot capacity and the selected requester determine readiness. A free
+slot has both engines idle and no pending replacement; the checked transfer
+must reach that slot on the same edge. Use the opcode to check ownership,
+not to select the slot.
+
 Loads may probe the set and return a valid hit in any way except the pinned
 way. The scheduler still arbitrates the actual metadata and data banks.
 Same-set replacement waits for release. The victim reader chooses a waiting eviction
@@ -240,6 +247,8 @@ release neither invalidates the way nor starts a refill. The
 store, a pre-grant invalidation, and revalidation after another set's clean.
 It also holds one clean in flight while five more sets nominate victims: all
 five accesses retire, but only the first four sets can later trigger a clean.
+The three-slot `cache-mlop-acquisition` fixture times the cleaner's return
+before, on and after a demand allocation and checks the CHI IDs and residency.
 
 ## Miss ownership and ordered replay
 

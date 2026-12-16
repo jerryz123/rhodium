@@ -214,6 +214,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   interface reader(L1DVictimReader(width, ways, p.data_bytes), ~role: copyback)
   interface copy_data(Decoupled(CHIDatFlit(p)), ~role: producer)
   interface allocate(Decoupled(Allocation), ~role: consumer)
+  input cleaner_selected: Bool
   interface complete(Decoupled(Result), ~role: producer)
   interface packet(Valid(CacheLineChunk(p.data_bytes)), ~role: producer)
   output packet_target: Target
@@ -228,16 +229,24 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   interface responses(Decoupled(CHIRspFlit(p)), ~role: consumer)
   interface data(Decoupled(CHIDatFlit(p)), ~role: consumer)
 
+
+  /* Admission uses slot capacity and arbitration ownership only. A free
+     slot can accept either a direct refill or a victim on this edge. */
+
   wire free: Vec(count, Bool)
   occupied <== (!free.as_bits()).as_vec(Bool)
   reg next_slot(~init: Bits(index_width(count))(0))
   def chosen :: CircularPriorityChoice(count, index_width(count)) = circular_priority_onehot(free, next_slot)
-  def retain = allocate.bits.opcode === CHIReqOpcode.WriteCleanFull
   def last_slot = Bits(index_width(count))(count - 1)
-  def selected = mux(retain, last_slot, chosen.index)
-  def commands = allocate |> gate_flow(mux(retain, free[count - 1], chosen.valid)) |> demux_flow(count, _request => selected)
+  def selected = mux(cleaner_selected, last_slot, chosen.index)
+  allocate.ready <== mux(cleaner_selected, free[count - 1], chosen.valid)
+  def commands = observe_transfer(allocate) |> to_decoupled() |> demux_flow(count, _request => selected)
+  when (allocate.valid):
+    assert(cleaner_selected === (allocate.bits.opcode === CHIReqOpcode.WriteCleanFull), "l1d_cleaner_owns_write_clean")
+
   when (allocate.fire()):
     next_slot <== wrap_increment(selected, count)
+
   def returns = data |> demux_flow(count, dat => priority_encoder(vec(for List (i in 0..count): dat.txn_id === Bits(12)(cache_mshr_txn_id(i)))))
   // Only the SRAM reader is serialized. Once selected, its slot owns
   // the row cursor, including stalled DAT, through victim invalidation.

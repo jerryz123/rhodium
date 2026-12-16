@@ -3,6 +3,59 @@
 #include "test-sites.h"
 #include "../../../../../rheg/runtime/rheg.h"
 
+void cleaner_contention() {
+  constexpr unsigned sibling = base + 4 * 64;
+  Line dirty{}, other{};
+  dirty[0].words[0] = 0xa1;
+  other[0].words[0] = 0xb2;
+  for (unsigned delay : {1u, 2u, 3u}) {
+    reset = 1; tick_model(); reset = 0;
+    quiesce_prefetch = 1;
+    // Rotate through all three slots, then nominate the dirty way without
+    // allowing the cleaner to probe until the disjoint demand is in flight.
+    request(base + 128, load); refill(base + 128, 2, other); response(other[0]);
+    request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+    request(sibling, load); refill(sibling, 2, other); response(other[0]);
+    until([] { return core_out.pdrained; });
+    hit(sibling, load, other[0]);
+    request(base + 64, load);
+    for (unsigned i = 0; i < delay; ++i) tick_model();
+    quiesce_prefetch = 0;
+
+    // Hold CHI REQ until both candidates have reached allocation. The
+    // demand always takes slot zero, even when the cleaner also qualifies.
+    for (unsigned i = 0; i < 6; ++i) tick_model();
+    const auto demand = accept_request(base + 64, 2);
+    CHECK(demand == 0);
+    if (delay == 2) {
+      // Same-edge loss drops the hint, not the dirty line. A new hit
+      // nominates it again while demand still owns its slot.
+      for (unsigned i = 0; i < 4; ++i) {
+        eval(); CHECK(!chi_out.prequests.pvalid); tick_model();
+      }
+      hit(sibling, load, other[0]);
+    }
+    const auto clean = accept_request(base, 0x17);
+    CHECK(clean == 6); // Last slot's copyback ID.
+    for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 1, other[i]);
+    response(other[0]);
+    auto &rsp = chi_in.presponses;
+    rsp.pbits = {}; rsp.pbits.popcode = 5; rsp.pbits.psrc_uid = 1;
+    rsp.pbits.ptgt_uid = node_id; rsp.pbits.ptxn_uid = clean; rsp.pbits.pdbid_uor_ugroup_uid = 0x56;
+    rsp.pvalid = 1; until([] { return chi_out.presponses.pready; }); tick_model(); rsp.pvalid = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+      until([] { return chi_out.prequest_udata.pvalid; });
+      const auto &dat = chi_out.prequest_udata.pbits;
+      CHECK(dat.pdata_uid == i && dat.pdata == dirty[i]);
+      chi_in.prequest_udata.pready = 1; tick_model(); chi_in.prequest_udata.pready = 0;
+    }
+    until([] { return core_out.pdrained; });
+    hit(base, load, dirty[0]);
+    hit(sibling, load, other[0]);
+    hit(base + 64, load, other[0]);
+  }
+}
+
 int main() {
   rheg::graph().bind_manifest(rheg_generated::manifest());
   return run_test([] {
@@ -99,5 +152,6 @@ int main() {
     until([] { return core_out.pdrained; });
     hit(high + candidate + 16, load, high_data[1]);
     hit(candidate + 16, load, speculative[1]);
+    cleaner_contention();
   });
 }
