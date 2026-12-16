@@ -60,6 +60,14 @@ reverse-dependency restrictions, and inventory coverage.
 
 ## Changing a component
 
+`multi-queue.rhdl` separates the count-based handshake from the compacting
+bank. The superscalar issue window uses the bank inline so it can compute
+full-group admission directly from a contiguous issue mask and retain its
+own trace bindings. Keep the shift predicate equivalent to a nonzero
+accepted removal count. `shared-queues.rhdl` instead composes a free list
+and per-queue links around a single payload bank; it does not move payloads
+between rows.
+
 `queue.rhdl` owns pointer-based FIFOs; `shift-queue.rhdl` owns shallow
 fixed-head FIFOs. Keep their handshake options equivalent without changing
 the storage architecture of existing `Queue` consumers. The `shift-queue`

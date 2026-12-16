@@ -1,0 +1,9 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("riscv/isa/xlen.rhm").XLen
+  "../../distributed/backend/instructions.rhdl".DistributedVectorInstructions
+
+def program = elaborate(DistributedVectorInstructions(XLen.X64, 128, 4))
+export program

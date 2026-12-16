@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "test.hpp"
+#ifndef SCALAR_BEATS
+#define SCALAR_BEATS 1
+#endif
 
 int main() {
   return run_test([] {
@@ -61,7 +64,7 @@ int main() {
       CHECK(!pipeline_vector && pipeline_out.prequest.pbits.pmemory.paddress == 0x100);
       if (accepted)
         CHECK(vector_pipeline_out.presponse.pvalid && vector_pipeline_out.presponse.pbits.poutcome == 0);
-      CHECK(memory_out.prequest.pvalid && request_vector == (accepted % 2));
+      CHECK(memory_out.prequest.pvalid && request_vector == (accepted % (SCALAR_BEATS + 1) == SCALAR_BEATS));
       CHECK(scalar_memory_out.prequest.pready != vector_memory_out.prequest.pready);
       tick_model();
     }

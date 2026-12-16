@@ -84,6 +84,12 @@ RV32 uses the low 32 boot-address bits. Bare mode has no TLB or walker: PMA
 permissions, ordered IO, and independently checked misaligned fragments remain
 active. CSR `satp` reads zero and ignores mode writes in this specialization.
 
+The standalone `SuperscalarMemoryPorts` uses equal round-robin service for
+accepted scalar and vector memory requests by default. Pass
+`~request_weights: [2, 1]` for two scalar beats per vector beat under
+continuous contention. This does not affect fixed-cycle lookup priority,
+split-transaction ownership, or the default core configuration.
+
 The core-facing `SuperscalarMemory(xlen, Context)` carries `GuestMemoryReq(PhysicalMemoryReq(xlen, Context))`.
 Its `memory` field holds the native access with an XLEN virtual address, and
 `translation` carries guest access intent. Both translation specializations produce

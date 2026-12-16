@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("rhodium/std/selection.rhdl").compact
   lib("riscv/isa/xlen.rhm").XLen
   "bundles.rhdl".SuperscalarBranchTraining
   lib("flow/main.rhdl") open
@@ -24,15 +25,8 @@ sync_circuit SuperscalarBranchTrainingBuffer(xlen :: XLen = XLen.X64, ~group_wid
 
   def offers :: List.of(Bool) = [count > Bits(2)(0), count > Bits(2)(1)] ++ (for List (lane in 0..group_width): incoming[lane].valid)
   def payloads :: List.of(SuperscalarBranchTraining(xlen)) = [entries[0], entries[1]] ++ (for List (lane in 0..group_width): incoming[lane].bits)
-  def mutable total :: Bits(3) = Bits(3)(0)
-  def ranks :: List.of(Bits(3)) = for List (offer :: Bool in offers):
-    def rank = total
-    total := total + offer.as_bits().zext(3)
-    rank
-
+  def (total :: Bits(3), compacted :: Vec(3, SuperscalarBranchTraining(xlen))) = compact(offers, payloads, 3)
   def next_count = total - total.any().as_bits().zext(3)
-  def compacted = for List (rank in 0..3):
-    priority_mux((for List (index in 0..offers.length()): [offers[index] & (ranks[index] === Bits(3)(rank)), payloads[index]]), ~default: entries[0])
 
   pending <== count
   training.valid <== total.any() & !clear.valid

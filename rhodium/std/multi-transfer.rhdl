@@ -1,0 +1,18 @@
+#lang rhodium
+/* Describes an ordered prefix exchange with independent producer and consumer counts. */
+// SPDX-License-Identifier: Apache-2.0
+
+/* Exactly min(sendable, receivable) leading lanes transfer per cycle.
+   Unaccepted payloads have no stability guarantee. Both counts are in 0..=n. */
+interface MultiTransfer(T :: DataType, n :: PosInt):
+  role producer
+  role consumer
+  provider producer
+
+  producer -> consumer:
+    bits: Vec(n, T)
+    sendable: Bits(index_width(n + 1))
+  consumer -> producer:
+    receivable: Bits(index_width(n + 1))
+
+export MultiTransfer

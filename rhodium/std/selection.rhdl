@@ -1,0 +1,99 @@
+#lang rhodium
+/* Builds ordered grants and stable compaction from one shared prefix scan. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "reduction.rhdl" open
+
+/* Grants occupy a dense prefix of ordered; mask is their union in input order. */
+bundle MultiSelection(n :: PosInt, k :: PosInt):
+  ordered: Vec(k, MaybeOneHot(n))
+  mask: Mask(n)
+  count: Bits(index_width(k + 1))
+
+/* Validate lane shape before choosing a specialized or general implementation. */
+fun request_count(requests :: Hardware.packable, k :: PosInt) :: PosInt:
+  def T = hardware_value_type(requests)
+  unless T is_a VectorType && bool_type(T.element_type) && k <= T.length
+  | error(~who: #'request_count, "expected a Bool vector with at least k lanes")
+  T.length
+
+/* Keep the full population for clients that must detect overflow. Circular
+   ranks subtract the population below start, wrapping just the lower lanes. */
+fun ranked_grants(requests :: Hardware.packable, k :: PosInt, start :: maybe(Bits)):
+  def n = request_count(requests, k)
+  def Count = Bits(index_width(n + 1))
+  def lanes = requests.into(Vec(n, Bool))
+  def prefixes :: List.of(Bits) = prefix_scan(
+    for List (i in 0..n): mux(lanes[i], Count(1), Count(0)),
+    fun (a :: Bits, b :: Bits): a + b
+  )
+  def total = prefixes[n - 1]
+  def ranks = if start
+  | block:
+      unless hardware_value_type(start).packed_width() == index_width(n)
+      | error(~who: #'select_circular, "start must have request index width")
+      assert(start <= Bits(index_width(n))(n - 1), "circular_start_in_range")
+      def upper = Mask(n).range(start, n).into(Vec(n, Bool))
+      def below = popcount(lanes.as_bits() & !upper.as_bits())
+      for List (i in 0..n):
+        (prefixes[i] - below) + mux(upper[i], Count(0), total)
+  | prefixes
+  def ordered = for List (j in 0..k):
+    vec(for List (i in 0..n): lanes[i] & (ranks[i] === Count(j + 1))).into(MaybeOneHot(n))
+  values(total, ordered)
+
+/* Clamp the grant count, leaving unused slots zero-hot. */
+fun select_impl(requests :: Hardware.packable, k :: PosInt, start :: maybe(Bits)) :~ Hardware.packable:
+  def (population :: Bits, grants :: List) = ranked_grants(requests, k, start)
+  def n = hardware_value_type(requests).length
+  def width = index_width(k + 1)
+  def ordered = vec(grants)
+  def mask = tree_reduce(for List (g :: MaybeOneHot(n) in grants): g.into(Mask(n)),
+                         fun (a :: Mask(n), b :: Mask(n)): a ||| b)
+  MultiSelection(n, k):
+    ordered: ordered
+    mask: mask
+    count: mux(population > Bits(index_width(n + 1))(k), Bits(width)(k), population[0..width])
+
+/* Select up to k asserted lanes, lowest index first. */
+fun select_first(requests :: Hardware.packable, k :: PosInt) :~ MultiSelection(hardware_value_type(requests).length, k):
+  if k == 1
+  | block:
+      def n = request_count(requests, k)
+      def grant = priority_encoder_oh(requests)
+      MultiSelection(n, 1):
+        ordered: vec([grant])
+        mask: grant.into(Mask(n))
+        count: grant.valid.as_bits()
+  | select_impl(requests, k, #false)
+
+/* Select from start inclusive, wrapping at the end of the request vector. */
+fun select_circular(requests :: Hardware.packable, k :: PosInt, start :: Bits) :~ MultiSelection(hardware_value_type(requests).length, k):
+  if k == 1
+  | block:
+      def n = request_count(requests, k)
+      unless hardware_value_type(start).packed_width() == index_width(n)
+      | error(~who: #'select_circular, "start must have request index width")
+      def eligible = requests.into(Mask(n)) & Mask(n).range(start, n)
+      def grant = mux(eligible.any(), priority_encoder_oh(eligible), priority_encoder_oh(requests))
+      MultiSelection(n, 1):
+        ordered: vec([grant])
+        mask: grant.into(Mask(n))
+        count: grant.valid.as_bits()
+  | select_impl(requests, k, start)
+
+/* Return the untruncated population and a stable packed prefix. Unused
+   payload lanes take payload zero; only lanes below the population are live. */
+fun compact(offers :: List.of(Bool), payloads :: List, k :: PosInt):
+  unless offers.length() == payloads.length()
+  | error(~who: #'compact, "expected one payload per offer")
+  def (total, grants) = ranked_grants(vec(offers), k, #false)
+  def packed = vec(for List (grant :: MaybeOneHot(offers.length()) in grants): grant.mux(payloads, ~default: payloads[0]))
+  values(total, packed)
+
+export:
+  MultiSelection
+  select_first
+  select_circular
+  compact

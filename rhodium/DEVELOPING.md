@@ -940,6 +940,12 @@ The RV2Wide assembler and fresh-S2 `direction.rhdl` consume local
 predecode; direction also uses Bits alignment helpers. No RV5Stage fetch module
 is imported. Frontend history and core recovery remain RV2Wide-owned.
 
+CHI Home and subordinate transaction slots consume `std/free-list.rhdl`.
+Distributed vector instruction lifetimes use `std/reorder.rhdl`; branch training
+uses `std/selection.rhdl`. Superscalar issue-window storage and memory
+arbitration consume the Flow facade. Domain clients retain their own payloads,
+admission conditions, tracing, and fault handling.
+
 ### Standard-library dependencies
 
 Standard-library modules depend only on the public authoring surface and
@@ -953,6 +959,11 @@ other standard modules. Paths beginning with `std/` are relative to `rhodium/`.
 | `std/counter.rhdl` | Enabled bounded `Counter` | `std/bits.rhdl` |
 | `std/shift-register.rhdl` | Generic named ambient-clock delay line with optional initialization and enable | None |
 | `std/reduction.rhdl` | Generic ordered balanced reduction and parallel prefix scan with caller-supplied binary functions | None |
+| `std/selection.rhdl` | Stable rank compaction and bounded first or circular grants | `std/reduction.rhdl` |
+| `std/free-list.rhdl` | Prefix ID allocation with independent returns | `std/selection.rhdl`, `std/reduction.rhdl`, `std/ready-valid.rhdl` |
+| `std/linked-list.rhdl` | Ordered lists of externally allocated IDs | None |
+| `std/reorder.rhdl` | Circular allocation, completion and ordered retirement | `std/bits.rhdl` |
+| `std/multi-transfer.rhdl` | Count-based prefix transfers | None |
 | `std/cdc/level.rhdl` | Resetless two-stage stable one-bit `SyncLevel` synchronizer | None |
 | `std/cdc.rhdl` | Public CDC circuit facade | `std/cdc/level.rhdl` |
 | `std/bits.rhdl` | Host `Pow2Int` refinement plus bit reversal, leading-zero count, circular/saturating steps, alignment, transfer-byte-mask, lane-mask expansion, and masked merge for `Bits` | None |
@@ -986,11 +997,15 @@ relative to `rhodium/`. The public facade only aggregates existing bindings.
 | `flow/event.rhdl` | Transparent ready-valid/Valid checkpoints and explicit ready-valid ancestry cuts | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/pipe.rhdl` | Registered fixed-latency `ValidPipe`, elastic `Pipe`/`CtrlPipe`, and configured unary stages | `std/ready-valid.rhdl`, `std/shift-register.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/queue.rhdl` | Configurable FIFO `Queue`/`CtrlQueue` and configured unary stages | `std/ready-valid.rhdl`, `std/counter.rhdl`, `flow/ready-valid-support.rhdl` |
+| `flow/multi-queue.rhdl` | Count-based FIFO, register and compacting bank | `std/multi-transfer.rhdl` |
+| `flow/shared-queues.rhdl` | Logical FIFOs sharing a payload bank | `std/ready-valid.rhdl`, `std/free-list.rhdl`, `std/linked-list.rhdl` |
+| `flow/multi-rr-arbiter.rhdl` | Prefix-accepted circular arbitration | `std/bits.rhdl`, `std/selection.rhdl` |
+| `flow/weighted-rr-arbiter.rhdl` | Transfer-weighted stream arbitration | `std/bits.rhdl`, `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl`, `flow/circular-priority.rhdl` |
 | `flow/shift-queue.rhdl` | Fixed-head shift FIFO with registered occupancy mask and configured unary stage | `std/ready-valid.rhdl`, `std/reduction.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/completion-queue.rhdl` | Reserved response buffering between ready-valid requests and nonstallable issues/completions | `std/ready-valid.rhdl`, `flow/queue.rhdl`, `flow/gate.rhdl`, `flow/to-valid.rhdl`, `flow/to-decoupled.rhdl` |
 | `flow/credit.rhdl` | Credited sender and receiver adapters, bounded accounting, and configured unary stages | `std/ready-valid.rhdl`, `std/credited.rhdl`, `flow/ready-valid-support.rhdl`, `flow/queue.rhdl` |
 | `flow/arbiter.rhdl` | Fixed-priority `Arbiter`/`CtrlArbiter` | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
-| `flow/circular-priority.rhdl` | Combinational circular-priority optional-one-hot selection with a shared valid, grant, and index result | None |
+| `flow/circular-priority.rhdl` | Combinational circular-priority optional-one-hot selection with a shared valid, grant, and index result | `std/selection.rhdl` |
 | `flow/rr-arbiter.rhdl` | Direct-state round-robin `RRArbiter`/`CtrlRRArbiter` plus configured Array-to-endpoint arbitration | `std/bits.rhdl`, `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl`, `flow/circular-priority.rhdl` |
 | `flow/packet-rr-arbiter.rhdl` | Packet-locked round-robin arbitration and inline final-flit predicate syntax | `std/bits.rhdl`, `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl`, `flow/circular-priority.rhdl`, `flow/retained-selection.rhdl` |
 | `flow/retained-selection.rhdl` | Policy-neutral encoded owner retention with combinational selection and registered-only ownership views | None |
@@ -1017,7 +1032,7 @@ relative to `rhodium/`. The public facade only aggregates existing bindings.
 | `flow/filter.rhdl` | Configured inline predicate filtering for ready-valid flows | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/gate.rhdl` | Configured combinational enable gating for ready-valid flows | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/parallel.rhdl` | Configured parallel composition over generic interface handles and terminated sinks | `flow/ready-valid-support.rhdl` |
-| `flow/main.rhdl` | Protocol re-exports and flow-control convenience aggregate; no component semantics | `std/ready-valid.rhdl`, `std/credited.rhdl`, `std/flit.rhdl`, `flow/ready-valid-support.rhdl`, `flow/pipe.rhdl`, `flow/offer-register.rhdl`, `flow/queue.rhdl`, `flow/shift-queue.rhdl`, `flow/completion-queue.rhdl`, `flow/credit.rhdl`, `flow/arbiter.rhdl`, `flow/circular-priority.rhdl`, `flow/retained-selection.rhdl`, `flow/rr-arbiter.rhdl`, `flow/packet-rr-arbiter.rhdl`, `flow/vc.rhdl`, `flow/state.rhdl`, `flow/demux.rhdl`, `flow/matcher.rhdl`, `flow/grant.rhdl`, `flow/crossbar.rhdl`, `flow/join.rhdl`, `flow/zip.rhdl`, `flow/broadcast.rhdl`, `flow/atomic-fork.rhdl`, `flow/reduction.rhdl`, `flow/map.rhdl`, `flow/map-valid.rhdl`, `flow/flit.rhdl`, `flow/fork-valid.rhdl`, `flow/filter-valid.rhdl`, `flow/to-valid.rhdl`, `flow/to-decoupled.rhdl`, `flow/offer-decoupled.rhdl`, `flow/filter.rhdl`, `flow/gate.rhdl`, `flow/parallel.rhdl`, `flow/event.rhdl` |
+| `flow/main.rhdl` | Protocol re-exports and flow-control convenience aggregate; no component semantics | `std/multi-transfer.rhdl`, `flow/multi-queue.rhdl`, `flow/shared-queues.rhdl`, `flow/multi-rr-arbiter.rhdl`, `flow/weighted-rr-arbiter.rhdl`, `std/ready-valid.rhdl`, `std/credited.rhdl`, `std/flit.rhdl`, `flow/ready-valid-support.rhdl`, `flow/pipe.rhdl`, `flow/offer-register.rhdl`, `flow/queue.rhdl`, `flow/shift-queue.rhdl`, `flow/completion-queue.rhdl`, `flow/credit.rhdl`, `flow/arbiter.rhdl`, `flow/circular-priority.rhdl`, `flow/retained-selection.rhdl`, `flow/rr-arbiter.rhdl`, `flow/packet-rr-arbiter.rhdl`, `flow/vc.rhdl`, `flow/state.rhdl`, `flow/demux.rhdl`, `flow/matcher.rhdl`, `flow/grant.rhdl`, `flow/crossbar.rhdl`, `flow/join.rhdl`, `flow/zip.rhdl`, `flow/broadcast.rhdl`, `flow/atomic-fork.rhdl`, `flow/reduction.rhdl`, `flow/map.rhdl`, `flow/map-valid.rhdl`, `flow/flit.rhdl`, `flow/fork-valid.rhdl`, `flow/filter-valid.rhdl`, `flow/to-valid.rhdl`, `flow/to-decoupled.rhdl`, `flow/offer-decoupled.rhdl`, `flow/filter.rhdl`, `flow/gate.rhdl`, `flow/parallel.rhdl`, `flow/event.rhdl` |
 
 </details>
 

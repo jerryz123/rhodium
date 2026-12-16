@@ -55,17 +55,22 @@ fun arbitrate_memory_lookups(Request :: DataType, Result :: DataType,
 
   values(selected_vector, mem_vector)
 
-/* Arbitrates client offers in priority order or round-robin. The live grant can tag the
-   outgoing request and steer admission sidebands. Only returned context selects a reply
-   lane. Optional credits cover the interval between request and response transfer. */
+/* Arbitrates client offers in priority order or round-robin with optional per-client
+   beat weights. The grant tags outgoing requests and steers admission sidebands.
+   Only returned context selects a reply lane. Optional credits bound outstanding work. */
 fun arbitrate_memory_clients(inputs :: Array, memory :: Endpoint,
                              ~response_client: response_client :: Function,
                              ~tag_request: tag_request :: maybe(Function) = #false,
                              ~round_robin: round_robin :: Boolean = #false,
+                             ~weights: weights :: maybe(NonemptyList.of(PosInt)) = #false,
                              ~capacity: capacity :: maybe(PosInt) = #false):
   def clients :: PosInt = inputs.length()
   def Request = decoupled_payload_type(inputs[0])
-  inst requests(if round_robin | RRArbiter(Request, clients) | Arbiter(Request, clients))
+  unless weights == #false || (round_robin && weights.length() == clients)
+  | error(~who: #'arbitrate_memory_clients, "weights require round-robin and one weight per client")
+  inst requests(if weights
+                | WeightedRRArbiter(Request, weights)
+                | (if round_robin | RRArbiter(Request, clients) | Arbiter(Request, clients)))
   inputs <=> requests.ingress
   def request :: Endpoint.supports(DecoupledCtrl()) = memory.field("request")
   def response :: Endpoint.supports(DecoupledCtrl()) = memory.field("response")
@@ -92,10 +97,11 @@ fun arbitrate_memory_clients(inputs :: Array, memory :: Endpoint,
 fun arbitrate_memory_transactions(scalar :: Endpoint, vector :: Endpoint, memory :: Endpoint,
                                   ~vector_response: vector_response :: Function,
                                   ~round_robin: round_robin :: Boolean = #false,
+                                  ~weights: weights :: maybe(NonemptyList.of(PosInt)) = #false,
                                   ~capacity: capacity :: maybe(PosInt) = #false):
   def inputs = if round_robin | Array(scalar.field("request"), vector.field("request")) | Array(vector.field("request"), scalar.field("request"))
   def (chosen, Array(scalar_reply, vector_reply), drained) = arbitrate_memory_clients(
-    inputs, memory, ~response_client: vector_response, ~round_robin: round_robin, ~capacity: capacity
+    inputs, memory, ~response_client: vector_response, ~round_robin: round_robin, ~weights: weights, ~capacity: capacity
   )
   scalar_reply |> scalar.field("response")
   vector_reply |> vector.field("response")

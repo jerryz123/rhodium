@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("rhodium/std/free-list.rhdl").FreeList
   lib("rhodium/std/bits.rhdl") open
   lib("flow/main.rhdl") open
   "trace.rhdl".ram_data_event
@@ -47,15 +48,14 @@ sync_circuit CHISNTransactionSlots(p :: CHIFlitParams, limit :: PosInt, ~trace: 
   interface write_completed(Valid(Bits(slot_width)), ~role: consumer)
 
   inst awaiting_write_data(Scoreboard(limit))
-  reg occupancy(~init: Mask(limit)(0))
-  def occupied = occupancy.into(Vec(limit, Bool))
+  inst occupancy(FreeList(limit, ~returns: 2))
+  def occupied = occupancy.busy.into(Vec(limit, Bool))
   def awaiting_write_data_slots = awaiting_write_data.busy.into(Vec(limit, Bool))
   reg received_write_data_ids(~init: vec(for List (_index in 0..limit): Mask(4)(0)))
   mem write_requests(limit, CHIReqFlit(p))
 
-  def free_slots = vec(for List (index in 0..limit): !occupied[index])
-  def allocation_available = free_slots.any()
-  def selected_allocation_slot = priority_encoder(free_slots)
+  def allocation_available = occupancy.offered.any()
+  def selected_allocation_slot = occupancy.ids[0]
   (
     allocation
       |> gate_flow(allocation_available)
@@ -141,24 +141,9 @@ sync_circuit CHISNTransactionSlots(p :: CHIFlitParams, limit :: PosInt, ~trace: 
   def allocate = allocated.fire()
   def accept_write_data = matched_write.fire()
 
-  def allocation_mask = Mask(limit).from_index(allocated.bits.slot, ~valid: allocate)
-  def read_completion_mask = Mask(limit).from_index(read_completed.bits, ~valid: read_completed.valid)
-  def write_completion_mask = Mask(limit).from_index(write_completed.bits, ~valid: write_completed.valid)
-  def completion_mask = read_completion_mask ||| write_completion_mask
-  when (read_completed.valid):
-    assert(any(occupancy & read_completion_mask),
-           "chi_sn_read_completion_slot_occupied")
-
-  when (write_completed.valid):
-    assert(any(occupancy & write_completion_mask),
-           "chi_sn_write_completion_slot_occupied")
-
-  when (read_completed.valid & write_completed.valid):
-    assert(read_completed.bits =/= write_completed.bits,
-           "chi_sn_simultaneous_completions_distinct")
-
-  when (allocate ||| read_completed.valid ||| write_completed.valid):
-    occupancy <== (occupancy ||| allocation_mask) & !completion_mask
+  occupancy.take <== allocate.as_bits()
+  occupancy.release[0] <=> read_completed
+  occupancy.release[1] <=> write_completed
 
   awaiting_write_data.set <=> dbid_sent
   awaiting_write_data.clear.valid <== accept_write_data & matched_write.bits.last

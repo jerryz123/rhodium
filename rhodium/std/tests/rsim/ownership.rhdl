@@ -1,0 +1,15 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("rhodium/std/free-list.rhdl") open
+  lib("rhodium/std/reorder.rhdl") open
+  lib("rhodium/std/linked-list.rhdl") open
+
+def pool = elaborate(FreeList(5, ~allocations: 3, ~returns: 2, ~bypass: #true))
+def reorder = elaborate(ReorderTracker(3))
+def lists = elaborate(LinkedListTracker(5, 2, ~ports: 2))
+
+export:
+  pool
+  reorder
+  lists

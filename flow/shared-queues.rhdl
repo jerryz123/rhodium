@@ -1,0 +1,34 @@
+#lang rhodium
+/* Shares a payload bank across independently drained logical FIFOs. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/std/ready-valid.rhdl") open
+  lib("rhodium/std/free-list.rhdl").FreeList
+  lib("rhodium/std/linked-list.rhdl").LinkedListTracker
+
+/* Destination accompanies each ingress offer. Every nonempty output can
+   drain independently. Released slots return to the allocator next cycle. */
+sync_circuit SharedQueues(T :: DataType, depth :: PosInt, queues :: PosInt):
+  interface ingress(Decoupled(T), ~role: consumer)
+  input destination: Bits(index_width(queues))
+  interface egress[queues](Decoupled(T), ~role: producer)
+
+  inst pool(FreeList(depth, ~returns: queues))
+  inst lists(LinkedListTracker(depth, queues))
+  reg data(Vec(depth, T))
+  ingress.ready <== pool.offered.any()
+  pool.take <== ingress.fire().as_bits()
+  lists.append <== vec([ingress.fire()])
+  lists.ids <== pool.ids
+  lists.destinations <== vec([destination])
+  when (ingress.fire()):
+    data[pool.ids[0]] <== ingress.bits
+  for (q in 0..queues):
+    egress[q].valid <== lists.count[q].any()
+    egress[q].bits <== data[lists.head[q]]
+    pool.release[q].valid <== egress[q].fire()
+    pool.release[q].bits <== lists.head[q]
+  lists.pop <== vec(for List (q in 0..queues): egress[q].fire())
+
+export SharedQueues

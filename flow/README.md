@@ -69,8 +69,13 @@ in this library:
 | `Pipe(T, stages)` | `CtrlPipe(stages)` | Registered elastic pipeline with stable output under backpressure |
 | `Queue(T, depth)` | `CtrlQueue(depth)` | Configurable FIFO with occupancy count |
 | `ShiftQueue(T, depth)` | -- | Shallow fixed-head FIFO with occupancy count and valid mask |
+| `MultiQueue(T, depth, pushes, pops)` | -- | Variable-size FIFO transfers via `MultiTransfer` |
+| `MultiRegister(T, n)` | -- | One vector of prefix-transfer storage |
+| `SharedQueues(T, depth, queues)` | -- | One input and independent FIFO outputs sharing a pool |
 | `Arbiter(T, n)` | `CtrlArbiter(n)` | Fixed-priority, index-zero-first arbitration |
 | `RRArbiter(T, n)` | `CtrlRRArbiter(n)` | Fair round-robin arbitration |
+| `MultiRRArbiter(n, k)` | -- | Circular selection of up to k interchangeable requests |
+| `WeightedRRArbiter(T, weights)` | -- | Round-robin turns measured in accepted beats |
 | `PacketRRArbiter(T, n)` | -- | Round-robin arbitration that retains an input through its final transferred beat |
 | `VcMux(T, n)` | -- | Fairly tags and multiplexes `n` independently backpressured virtual channels |
 | `VcDemux(T, n)` | -- | Validates and distributes tagged traffic while exposing per-channel readiness |
@@ -563,6 +568,19 @@ priority selection and one wraparound selection instead of replicating a full
 arbiter for every possible start. `RRArbiter` and `CtrlRRArbiter` own their
 priority registers directly and advance them only after successful transfers.
 
+### Multiple grants and weighted turns
+
+`MultiRRArbiter(n, k)` accepts a vector of requests and returns an ordered
+selection. Drive `accepted` with the number of leading grants consumed,
+from zero through `offers.count`. Priority rotates past the last accepted
+lane. Use a matcher instead when different outputs have different eligible
+inputs.
+
+`Array(a, b) |> weighted_rr_arbiter([2, 1])` gives a saturated pair the
+sequence A, A, B. Weights are positive host integers. An idle input is
+skipped and loses unused quota when another input transfers. Like
+`RRArbiter`, a stall preserves state but does not lock the live selection.
+
 ### Retained arbitration selection
 
 `RetainedSelection(n)` accepts a `MaybeOneHot(n)` `candidate` plus Bool
@@ -755,6 +773,18 @@ deliberately binary; homogeneous multi-input rendezvous remains the role of
 `Join(T, n)`.
 
 ## Stateful flows and completion tracking
+
+`MultiTransfer(T, n)` transfers the first `min(sendable, receivable)`
+elements of `bits` each cycle. Both counts are between zero and n. Like
+Decoupled, it makes no promise about unaccepted data across cycles.
+`MultiQueue` supports independent positive push and pop widths up to its
+depth. A pop frees space for a simultaneous push; new data is not visible
+until the next cycle. Clear suppresses both transfers and empties the FIFO.
+`MultiRegister(T, n)` uses the same semantics with depth and widths all n.
+
+`SharedQueues` routes each accepted input to `destination`. Each nonempty
+output may transfer independently, preserving FIFO order per destination.
+Released slots are available next cycle; there is no per-output reservation.
 
 `valid_pipe(stages)` infers its eventual input payload, instantiates in the
 ambient `sync_circuit` domain, and delays every asserted cycle by exactly the

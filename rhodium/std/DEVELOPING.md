@@ -132,6 +132,11 @@ expected-type handling remains explicit in `normalize_pattern_component`.
 
 ## Test organization
 
+The `free-list`, `reorder-tracker` and `linked-list` rsim fixtures use
+[`ownership.rhdl`](tests/rsim/ownership.rhdl). Keep allocation policy,
+ordered reclamation and linked ID sequencing separate. The shared-queue
+composition and prefix arbitration tests belong to Flow.
+
 The standard library is covered at three levels:
 
 | Coverage | Location | What it should prove |

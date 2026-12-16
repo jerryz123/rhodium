@@ -1,0 +1,8 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  "../../branch-training.rhdl".SuperscalarBranchTrainingBuffer
+
+def program = elaborate(SuperscalarBranchTrainingBuffer(~group_width: 3))
+export program

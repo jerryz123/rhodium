@@ -1,0 +1,48 @@
+#lang rhodium
+/* Tracks circular in-order ownership with independent out-of-order completions. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "bits.rhdl".wrap_increment
+
+/* Allocation and retirement each take at most one entry. Completion is
+   registered; a retiring ID becomes available next cycle. Payloads and
+   fault policy stay with the caller. Closed is meaningful only while live. */
+sync_circuit ReorderTracker(entries :: PosInt):
+  def Id = Bits(index_width(entries))
+  input(allocate, precompleted, retire_ready): Bool
+  input completed: Vec(entries, Bool)
+  output(available, retire_valid): Bool
+  output(allocate_id, oldest_id): Id
+  output(live, closed): Vec(entries, Bool)
+
+  reg occupied(~init: Bits(entries)(0).as_vec(Bool))
+  reg done(~init: Bits(entries)(0).as_vec(Bool))
+  reg tail(~init: Id(0))
+  reg head(~init: Id(0))
+  allocate_id <== tail
+  oldest_id <== head
+  available <== !occupied[tail]
+  retire_valid <== occupied[head] & done[head]
+  live <== occupied
+  closed <== done
+  def retiring = retire_valid & retire_ready
+
+  when allocate:
+    assert(available, "reorder_allocate_free")
+    tail <== wrap_increment(tail, entries)
+  when retiring:
+    head <== wrap_increment(head, entries)
+
+  for (i in 0..entries):
+    when (completed[i]):
+      assert(occupied[i] & !done[i], "reorder_pending_" ++ to_string(i))
+    when (allocate & (tail === Id(i))):
+      occupied[i] <== Bool(#true)
+      done[i] <== precompleted
+    elsewhen (retiring & (head === Id(i))):
+      occupied[i] <== Bool(#false)
+    elsewhen (completed[i]):
+      done[i] <== Bool(#true)
+
+export ReorderTracker

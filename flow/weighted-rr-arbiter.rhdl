@@ -1,0 +1,63 @@
+#lang rhodium
+/* Implements work-conserving weighted round-robin arbitration for Decoupled streams. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/std/bits.rhdl").wrap_increment
+  lib("rhodium/std/ready-valid.rhdl") open
+  lib("flow/ready-valid-support.rhdl") open
+  lib("flow/circular-priority.rhdl") open
+
+/* A turn lasts at most weight accepted beats. Skipping an idle lane forfeits
+   its remaining quota on transfer. Stalls change neither quota nor priority. */
+sync_circuit WeightedRRArbiter(T :: DataType, weights :: NonemptyList.of(PosInt)):
+  def n = weights.length()
+  def width = index_width(n)
+  def mutable maximum = 1
+  for (weight in weights): maximum := math.max(maximum, weight)
+  def Quota = Bits(index_width(maximum + 1))
+  interface ingress[n](Decoupled(T), ~role: consumer)
+  interface egress(Decoupled(T), ~role: producer)
+  output chosen: Bits(width)
+
+  reg start(~init: Bits(width)(0))
+  reg spent(~init: Quota(0))
+  def requests = vec(for List (i in 0..n): ingress[i].valid)
+  def choice :: CircularPriorityChoice(n, width) = circular_priority_onehot(requests, start)
+  def grant = choice.grant
+  for (i in 0..n):
+    ingress[i].ready <== egress.ready & grant[i]
+  egress.valid <== choice.valid
+  egress.bits <== grant.mux(for List (i in 0..n): ingress[i].bits, ~default: ingress[0].bits)
+  chosen <== choice.index
+  describe_interface_selection(for List (i in 0..n): grant[i])
+  describe_interface_contract(ingress, egress, "data", ~kind: "weighted-rr-arbiter", ~trace_model: interface_trace_selection())
+
+  def allowance = grant.mux(for List (weight in weights): Quota(weight), ~default: Quota(1))
+  def used = mux(choice.index === start, spent, Quota(0)) + Quota(1)
+  when (egress.fire()):
+    when (used === allowance):
+      start <== wrap_increment(choice.index, n)
+      spent <== Quota(0)
+    otherwise:
+      start <== choice.index
+      spent <== used
+
+/* Infer the payload from connected lanes or accept a disconnected payload type. */
+fun weighted_rr_arbiter(weights :: NonemptyList.of(PosInt))
+  :: ((source :: FlowSource || Array) -> InterfaceTransformResult(source, Endpoint)):
+  fun (source :: FlowSource || Array) :~ InterfaceTransformResult(source, Endpoint):
+    def inputs = if source is_a Handle | source.right | source
+    unless (!(inputs is_a Array)) || inputs.length() == weights.length()
+    | error(~who: #'weighted_rr_arbiter, "expected one weight per input")
+    def T = if inputs is_a Array | flow_payload_type(inputs[0]) | source
+    inst stage(WeightedRRArbiter(T, weights))
+    finish_interface_transform(
+      source,
+      describe_interface_transform(InterfaceHandle(stage.ingress, stage.egress),
+                                   "weighted-rr-arbiter", {"inputs": weights.length()}, stage)
+    )
+
+export:
+  WeightedRRArbiter
+  weighted_rr_arbiter

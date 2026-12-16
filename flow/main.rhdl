@@ -3,6 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("rhodium/std/multi-transfer.rhdl") open
+  lib("flow/multi-queue.rhdl") open
+  lib("flow/multi-rr-arbiter.rhdl") open
+  lib("flow/weighted-rr-arbiter.rhdl") open
+  lib("flow/shared-queues.rhdl") open
   lib("rhodium/std/ready-valid.rhdl") open
   lib("rhodium/std/credited.rhdl") open
   lib("rhodium/std/flit.rhdl") open
@@ -43,6 +48,14 @@ import:
   lib("flow/event.rhdl") open
 
 export:
+  MultiTransfer
+  MultiQueue
+  MultiRegister
+  multi_queue_storage
+  SharedQueues
+  MultiRRArbiter
+  WeightedRRArbiter
+  weighted_rr_arbiter
   Pulse
   Valid
   DecoupledCtrl

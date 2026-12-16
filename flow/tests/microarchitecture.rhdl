@@ -1,0 +1,20 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("flow/multi-queue.rhdl") open
+  lib("flow/multi-rr-arbiter.rhdl") open
+  lib("flow/weighted-rr-arbiter.rhdl") open
+  lib("flow/shared-queues.rhdl") open
+
+def bank = elaborate(MultiQueue(Bits(8), 5, 3, 2))
+def stage = elaborate(MultiRegister(Bits(8), 2))
+def grants = elaborate(MultiRRArbiter(5, 3))
+def weighted = elaborate(WeightedRRArbiter(Bits(8), [2, 1, 3]))
+def shared = elaborate(SharedQueues(Bits(8), 5, 2))
+
+export:
+  bank
+  stage
+  grants
+  weighted
+  shared

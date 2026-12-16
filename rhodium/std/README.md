@@ -25,6 +25,8 @@ the facade modules only when a circuit composes several members of that family.
 | Interconnect parameters and register beats | [`interconnect.rhdl`](interconnect.rhdl) | Address/ID sets, validation, and protocol-neutral register projection |
 | Bit operations and bounded counting | [`bits.rhdl`](bits.rhdl), [`counter.rhdl`](counter.rhdl) | Layout helpers and a synchronous counter |
 | Occupancy and fixed-latency storage | [`scoreboard.rhdl`](scoreboard.rhdl), [`sync-ram.rhdl`](sync-ram.rhdl) | Scoreboarding and a shared 1RW RAM wrapper |
+| Selection and ID ownership | [Selection](selection.rhdl), [Free list](free-list.rhdl), [Reorder tracker](reorder.rhdl), [Linked lists](linked-list.rhdl) | Ordered grants, stable compaction and bounded ID lifetimes |
+| Prefix transfers | [MultiTransfer](multi-transfer.rhdl) | A producer and consumer exchange an ordered prefix |
 | Streaming composition | [Flow library](../../flow/README.md) | Pipes, queues, routing, arbitration, transforms, and boundaries |
 
 The rest of this guide states the behavior that callers may rely on. Executable
@@ -123,6 +125,35 @@ the preceding stage. Callers choose arithmetic widths before scanning:
 fixed-width addition wraps at that width, and full population counts need
 enough bits to represent `n`. Floating-point addition and other nonassociative
 operations cannot generally substitute for an ordered recurrence.
+
+### Ordered selection and ID ownership
+
+`select_first(requests, k)` and `select_circular(requests, k, start)` take a
+`Vec(n, Bool)` and select up to `k` distinct lanes (1 through `n`). Priority
+starts at zero or at the supplied in-range index, wrapping once.
+`MultiSelection(n, k)` gives the input-order `mask`, a dense prefix of
+`ordered` optional one-hot grants, and the number granted in `count`.
+`compact(offers, payloads, k)` takes parallel host lists of hardware values
+and returns **the full population** and a vector of the first `k` live
+payloads in source order. Ignore unused lanes. The full count lets a consumer
+detect overflow even when its data path only needs the first few results.
+
+Choose the owner based on how IDs are released. All three start empty:
+
+- `FreeList(entries, ~allocations: 1, ~returns: 1, ~bypass: #false)`
+  offers the lowest available IDs. Set `take` to any prefix length up to
+  `offered`; IDs beyond that prefix are not reserved. Each valid `release`
+  must name a distinct, currently busy ID. Enabling bypass includes those
+  IDs in this cycle's offers; a retaken ID remains busy.
+- `ReorderTracker(entries)` allocates at `allocate_id` when `available`.
+  Mark an allocation `precompleted` or assert the matching `completed` lane
+  once later. Only a previously completed oldest entry may retire, on
+  `retire_valid & retire_ready`. A retired ID is free next cycle. Consult
+  `closed` only for live entries; data and fault handling stay with the client.
+- `LinkedListTracker(entries, queues, ~ports: 1)` tracks head, tail and count
+  for each queue over a shared ID pool. A pop removes a resident head before
+  appends in ascending port order. Append IDs must be distinct and free at
+  cycle start. Head and tail are meaningful only for nonempty queues.
 
 ### Clock-domain crossings
 

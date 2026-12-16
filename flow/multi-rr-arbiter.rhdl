@@ -1,0 +1,25 @@
+#lang rhodium
+/* Arbitrates multiple interchangeable grants with transfer-based rotation. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/std/bits.rhdl").wrap_increment
+  lib("rhodium/std/selection.rhdl") open
+
+/* The consumer takes a prefix of the ordered offers. Rotate past the last
+   accepted lane, never past a declined grant. Offers may change on a stall. */
+sync_circuit MultiRRArbiter(n :: PosInt, k :: Int.in(1 ..= n)):
+  input requests: Vec(n, Bool)
+  input accepted: Bits(index_width(k + 1))
+  output offers: MultiSelection(n, k)
+
+  reg start(~init: Bits(index_width(n))(0))
+  def choices = select_circular(requests, k, start)
+  offers <== choices
+  assert(accepted <= choices.count, "multi_rr_accepted_prefix")
+  def lanes = for List (i in 0..k): [i + 1, choices.ordered[i].index]
+  def last = mux_lookup(accepted, ~default: start, lanes)
+  when (accepted.any()):
+    start <== wrap_increment(last, n)
+
+export MultiRRArbiter

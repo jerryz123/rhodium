@@ -17,7 +17,8 @@ import:
 
 /* Gives fixed scalar EX attempts priority and fairly arbitrates irrevocable WB requests.
    Neither speculative redirects nor live requester changes affect accepted reply routing. */
-sync_circuit SuperscalarMemoryPorts(xlen :: XLen, slots :: Pow2Int):
+sync_circuit SuperscalarMemoryPorts(xlen :: XLen, slots :: Pow2Int,
+                                    ~request_weights: request_weights :: maybe(NonemptyList.of(PosInt)) = #false):
   def Context = SuperscalarMemoryContext(xlen, slots)
   interface scalar_pipeline(SuperscalarPipelineAccess(xlen), ~role: responder)
   interface vector_pipeline(SuperscalarPipelineAccess(xlen), ~role: responder)
@@ -53,7 +54,7 @@ sync_circuit SuperscalarMemoryPorts(xlen :: XLen, slots :: Pow2Int):
      Registered credits preserve the previous sixteen-entry admission bound. */
 
   request_vector <== arbitrate_memory_transactions(
-    scalar_memory, vector_memory, memory, ~round_robin: #true, ~capacity: 16,
+    scalar_memory, vector_memory, memory, ~round_robin: #true, ~weights: request_weights, ~capacity: 16,
     ~vector_response: fun (reply :: MemoryResponse(Bits(xlen.width), Context)): reply.context.is(Context.Vector)
   )
   memory.fault |> filter_valid(_fault => !request_vector) |> scalar_memory.fault

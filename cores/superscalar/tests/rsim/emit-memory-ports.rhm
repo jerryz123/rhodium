@@ -7,4 +7,5 @@ import:
   "../../memory/ports.rhdl".SuperscalarMemoryPorts
 
 def program = elaborate(SuperscalarMemoryPorts(XLen.X64, 4))
-export program
+def weighted = elaborate(SuperscalarMemoryPorts(XLen.X64, 4, ~request_weights: [2, 1]))
+export program weighted

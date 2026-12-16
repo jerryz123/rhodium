@@ -2,6 +2,9 @@
 /* Selects one request from a hardware-supplied circular starting priority. */
 // SPDX-License-Identifier: Apache-2.0
 
+import:
+  lib("rhodium/std/selection.rhdl").select_circular
+
 /* Carries a circular selector's optional one-hot grant and encoded index;
    the index is meaningful only when valid is asserted. */
 bundle CircularPriorityChoice(n :: PosInt, index_width :: PosInt):
@@ -26,12 +29,7 @@ fun circular_priority_onehot(requests :: Hardware.packable,
   | error(~who: #'circular_priority_onehot,
           "start width must equal the request index width")
 
-  def eligible = requests.into(Mask(n)) & Mask(n).range(start, n)
-
-  def eligible_grant = priority_encoder_oh(eligible)
-  def wrapped_grant = priority_encoder_oh(requests)
-  def use_eligible = eligible.any()
-  def grant = mux(use_eligible, eligible_grant, wrapped_grant)
+  def grant :: MaybeOneHot(n) = select_circular(requests, 1, start).ordered[0]
   CircularPriorityChoice(n, width):
     valid: grant.valid
     grant: grant

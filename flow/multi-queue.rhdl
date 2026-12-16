@@ -1,0 +1,83 @@
+#lang rhodium
+/* Buffers variable-size ordered transfers with same-edge dequeue capacity. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/std/multi-transfer.rhdl").MultiTransfer
+
+/* Inline the compacting bank so protocol adapters can keep their own fast
+   admission and trace logic. Added and removed count accepted entries, not
+   offers. Empty rows can prewrite; the count alone makes a row live. */
+fun multi_queue_storage(T :: DataType, depth :: PosInt, pushes :: Int.in(1 ..= depth), pops :: Int.in(1 ..= depth),
+                        incoming :: Vec(pushes, T), added :: Bits(index_width(depth + 1)),
+                        removed :: Bits(index_width(pops + 1)), shift :: Bool, clear :: Bool):
+  def width = index_width(depth + 1)
+  def Count = Bits(width)
+  reg occupancy(~init: Count(0))
+  reg entries(Vec(depth, T))
+  def remaining = occupancy - (if removed.type.packed_width() == width | removed | removed.zext(width))
+  occupancy <== mux(clear, Count(0), remaining + added)
+
+  for (index in 0..depth):
+    def position = Count(index)
+    def packet_lane = (position - remaining)[0..index_width(pushes)]
+    def lanes = for List (lane in 1..pushes): [lane, incoming[lane]]
+    def appended = if pushes == 1 | incoming[0] | mux_lookup(packet_lane, ~default: incoming[0], lanes)
+    def reach = math.min(pops, depth - 1 - index)
+    when (shift ||| (position >= occupancy)):
+      if reach == 0
+      | entries[index] <== appended
+      | block:
+          def others = for List (distance in 2 .. (reach + 1)): [distance, entries[index + distance]]
+          def shifted = if reach == 1 | entries[index + 1] | mux_lookup(removed, ~default: entries[index + 1], others)
+          entries[index] <== mux(position < remaining, shifted, appended)
+  values(occupancy, entries)
+
+/* Adapt the compacting bank to count handshakes. Clear cancels both sides;
+   simultaneous pops make room for pushes without bypassing an empty bank. */
+fun connect_bank(T :: DataType, depth :: PosInt, pushes :: PosInt, pops :: PosInt,
+                 ingress :: Endpoint.supports(MultiTransfer(T, pushes)),
+                 egress :: Endpoint.supports(MultiTransfer(T, pops)), clear :: Bool) :~ Bits(index_width(depth + 1)):
+  def width = index_width(depth + 1)
+  def Count = Bits(width)
+  def Push = Bits(index_width(pushes + 1))
+  def Pop = Bits(index_width(pops + 1))
+  wire added: Count
+  wire removed: Pop
+  def (count :: Bits(width), entries :: Vec(depth, T)) = multi_queue_storage(
+    T, depth, pushes, pops, ingress.bits, added, removed, removed.any(), clear
+  )
+  def visible = mux(count >= Count(pops), Pop(pops), count[0..index_width(pops + 1)])
+  egress.sendable <== mux(clear, Pop(0), visible)
+  egress.bits <== vec(for List (i in 0..pops): entries[i])
+  removed <== mux(egress.receivable < egress.sendable, egress.receivable, egress.sendable)
+  def room = (Count(depth) - count) + (if index_width(pops + 1) == width | removed | removed.zext(width))
+  def capacity = mux(room >= Count(pushes), Push(pushes), room[0..index_width(pushes + 1)])
+  ingress.receivable <== mux(clear, Push(0), capacity)
+  def accepted = mux(ingress.sendable < ingress.receivable, ingress.sendable, ingress.receivable)
+  added <== (if index_width(pushes + 1) == width | accepted | accepted.zext(width))
+  assert(ingress.sendable <= Push(pushes), "multi_queue_sendable")
+  assert(egress.receivable <= Pop(pops), "multi_queue_receivable")
+  assert(count <= Count(depth), "multi_queue_occupancy")
+  count
+
+/* Independently size the enqueue and dequeue prefixes of a bounded FIFO. */
+sync_circuit MultiQueue(T :: DataType, depth :: PosInt, pushes :: Int.in(1 ..= depth), pops :: Int.in(1 ..= depth)):
+  interface ingress(MultiTransfer(T, pushes), ~role: consumer)
+  interface egress(MultiTransfer(T, pops), ~role: producer)
+  input clear: Bool
+  output count: Bits(index_width(depth + 1))
+  count <== connect_bank(T, depth, pushes, pops, ingress, egress, clear)
+
+/* A single vector of storage permits full replacement or partial transfer. */
+sync_circuit MultiRegister(T :: DataType, n :: PosInt):
+  interface ingress(MultiTransfer(T, n), ~role: consumer)
+  interface egress(MultiTransfer(T, n), ~role: producer)
+  input clear: Bool
+  output count: Bits(index_width(n + 1))
+  count <== connect_bank(T, n, n, n, ingress, egress, clear)
+
+export:
+  multi_queue_storage
+  MultiQueue
+  MultiRegister

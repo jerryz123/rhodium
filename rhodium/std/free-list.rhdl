@@ -1,0 +1,46 @@
+#lang rhodium
+/* Allocates an accepted prefix of free IDs and reclaims independent returns. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "ready-valid.rhdl".Valid
+  "reduction.rhdl".tree_reduce
+  "selection.rhdl".select_first
+
+/* Busy reports pre-edge ownership. Bypass permits immediate reallocation of
+   returned IDs; allocation then wins. Offers do not reserve IDs on a stall. */
+sync_circuit FreeList(entries :: PosInt, ~allocations: allocations :: Int.in(1 ..= entries) = 1,
+                      ~returns: returns :: PosInt = 1, ~bypass: bypass :: Boolean = #false):
+  def Id = Bits(index_width(entries))
+  def Count = Bits(index_width(allocations + 1))
+  interface release[returns](Valid(Id), ~role: consumer)
+  input take: Count
+  output offered: Count
+  output ids: Vec(allocations, Id)
+  output busy: Mask(entries)
+
+  reg owned(~init: Mask(entries)(0))
+  busy <== owned
+  def returned = for List (i in 0..returns):
+    def port = release[i]
+    def lane = Mask(entries).from_index(port.bits, ~valid: port.valid)
+    when (port.valid):
+      assert((port.bits <= Id(entries - 1)) & (owned & lane).any(), "free_list_owned_" ++ to_string(i))
+      for (j in 0..i):
+        assert(!release[j].valid ||| (port.bits =/= release[j].bits), "free_list_distinct_" ++ to_string(i) ++ "_" ++ to_string(j))
+    lane
+
+  /* Union independent per-port masks without re-encoding IDs. */
+  fun merge(a :: Mask(entries), b :: Mask(entries)): a ||| b
+  def released = tree_reduce(returned, merge)
+  def retained = owned & !released
+  def unavailable = if bypass | retained | owned
+  def selected = select_first((!unavailable).into(Vec(entries, Bool)), allocations)
+  offered <== selected.count
+  ids <== vec(for List (i in 0..allocations): selected.ordered[i].index)
+  assert(take <= offered, "free_list_take_offered")
+  def allocations_taken = for List (i in 0..allocations):
+    mux(take > Count(i), selected.ordered[i].into(Mask(entries)), Mask(entries)(0))
+  owned <== retained ||| tree_reduce(allocations_taken, merge)
+
+export FreeList

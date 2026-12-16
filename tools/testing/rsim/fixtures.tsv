@@ -14,6 +14,14 @@ queue-options	std	examples/std/flow-control.rhdl	queue_options_program	flow/test
 arbiter	std	examples/std/flow-control.rhdl	arbiter_program	flow/tests/rsim/arbiter.cpp
 flow-chain	std	examples/std/flow-control.rhdl	chain_program	flow/tests/rsim/flow-chain.cpp
 rr-arbiter	std	examples/std/flow-topology.rhdl	rr_arbiter_program	flow/tests/rsim/rr-arbiter.cpp
+free-list	std	rhodium/std/tests/rsim/ownership.rhdl	pool	rhodium/std/tests/rsim/free-list.cpp
+reorder-tracker	std	rhodium/std/tests/rsim/ownership.rhdl	reorder	rhodium/std/tests/rsim/reorder-tracker.cpp
+linked-list	std	rhodium/std/tests/rsim/ownership.rhdl	lists	rhodium/std/tests/rsim/linked-list.cpp
+multi-queue	std	flow/tests/microarchitecture.rhdl	bank	flow/tests/rsim/multi-queue.cpp
+multi-register	std	flow/tests/microarchitecture.rhdl	stage	flow/tests/rsim/multi-queue.cpp
+multi-rr-arbiter	std	flow/tests/microarchitecture.rhdl	grants	flow/tests/rsim/multi-rr-arbiter.cpp
+weighted-rr-arbiter	std	flow/tests/microarchitecture.rhdl	weighted	flow/tests/rsim/weighted-rr-arbiter.cpp
+shared-queues	std	flow/tests/microarchitecture.rhdl	shared	flow/tests/rsim/shared-queues.cpp
 packet-rr-arbiter	std	examples/std/packet-arbitration.rhdl	program	flow/tests/rsim/packet-rr-arbiter.cpp
 retained-selection	std	flow/tests/retained-selection-fixture.rhdl	program	flow/tests/rsim/retained-selection.cpp
 valid-owner-mux	std	flow/tests/std-flow-chain.rhdl	owner_program	flow/tests/rsim/valid-owner-mux.cpp
@@ -282,6 +290,9 @@ rv2wide-core-vector	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-c
 rv2wide-core-vector-rv32	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-core-vector.rhm	rv32_program	cores/superscalar/tests/rsim/rv2wide-core-vector.cpp	target	rheg/runtime/rheg.cc
 superscalar-memory-completion	cores-components	cores/superscalar/tests/rsim/emit-memory-completion.rhdl	program	cores/superscalar/tests/rsim/memory-completion.cpp
 superscalar-memory-ports	cores-components	cores/superscalar/tests/rsim/emit-memory-ports.rhm	program	cores/superscalar/tests/rsim/memory-ports.cpp
+superscalar-weighted-memory-ports	cores-components	cores/superscalar/tests/rsim/emit-memory-ports.rhm	weighted	cores/superscalar/tests/rsim/weighted-memory-ports.cpp
+superscalar-branch-training	cores-components	cores/superscalar/tests/rsim/emit-branch-training.rhm	program	cores/superscalar/tests/rsim/branch-training.cpp
+distributed-instructions	cores-components	cores/common/vector/tests/rsim/emit-distributed-instructions.rhm	program	cores/common/vector/tests/rsim/distributed-instructions.cpp
 rv2wide-vector-memory	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-vector-memory.rhm	program	cores/superscalar/tests/rsim/rv2wide-vector-memory.cpp
 rv2wide-vector-memory-rv32	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-vector-memory-rv32.rhm	program	cores/superscalar/tests/rsim/rv2wide-vector-memory.cpp
 rv2wide-vector	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-vector.rhm	program	cores/superscalar/tests/rsim/rv2wide-vector.cpp

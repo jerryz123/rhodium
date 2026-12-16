@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
-  lib("flow/map-valid.rhdl").map_valid
+  lib("rhodium/std/free-list.rhdl").FreeList
   lib("rhodium/std/bits.rhdl") open
   lib("rhodium/std/ready-valid.rhdl") open
   lib("rhodium/std/scoreboard.rhdl") open
@@ -25,22 +25,20 @@ sync_circuit CHIHomeCompAckTable(p :: CHIFlitParams,
   output available: Bool
   output allocation_slot: Slot
 
-  inst occupancy(Scoreboard(entries))
+  inst occupancy(FreeList(entries))
   inst published(Scoreboard(entries))
-  def occupied = occupancy.busy.into(Vec(entries, Bool))
-  def free_entries = vec(for List (index in 0..entries): !occupied[index])
-  def next_slot = priority_encoder(free_entries)
+  def next_slot = occupancy.ids[0]
   reg requester_ids(~init: vec(
     for List (_index in 0..entries): Bits(p.node_id_width)(0)
   ))
 
-  available <== free_entries.any()
+  available <== occupancy.offered.any()
   allocation_slot <== next_slot
-  reserve |> map_valid(_requester => next_slot) |> occupancy.set
+  occupancy.take <== reserve.valid.as_bits()
   publish |> published.set
 
   when (reserve.valid):
-    assert(free_entries.any(), "chi_home_comp_ack_table_available")
+    assert(available, "chi_home_comp_ack_table_available")
     requester_ids <== requester_ids.updated(next_slot, reserve.bits)
 
   when (publish.valid):
@@ -75,8 +73,8 @@ sync_circuit CHIHomeCompAckTable(p :: CHIFlitParams,
     assert(response.src_id === expected_requester,
            "chi_home_comp_ack_table_source")
 
-  occupancy.clear.valid <== acknowledgement_fire
-  occupancy.clear.bits <== response_slot
+  occupancy.release[0].valid <== acknowledgement_fire
+  occupancy.release[0].bits <== response_slot
   published.clear.valid <== acknowledgement_fire
   published.clear.bits <== response_slot
 
