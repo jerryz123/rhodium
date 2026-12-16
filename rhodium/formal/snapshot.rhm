@@ -120,6 +120,11 @@ fun operation_attributes_snapshot(operation :: Operation):
       rkt.hash("index", operation.attribute("index"))
   | "rtl.register" || "rtl.register_reset":
       rkt.hash("name", operation.attribute("name"))
+  | "rtl.sync_memory":
+      rkt.hash("memory", operation.attribute("name"), "depth", operation.attribute("depth"),
+               "element", type_snapshot(operation.attribute("element_type")),
+               "read", operation.attribute("has_read"), "write", operation.attribute("has_write"),
+               "rw", operation.attribute("has_read_write"), "granule", operation.attribute("mask_granularity"))
   | "rtl.memory" || "rtl.memory_read_async" || "rtl.memory_write":
       def mem = operation.attribute("memory")
       rkt.hash("memory", mem.name, "depth", mem.depth, "element", type_snapshot(mem.element_type))

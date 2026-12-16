@@ -158,8 +158,15 @@ Single-writer asynchronous-read memories follow the same pre-edge sampling rule:
 expose one unconstrained state word per address; commit an enabled write only
 in the successor. Reset does not initialize RAM. An out-of-range read yields
 a fresh unconstrained word, and an enabled out-of-range write leaves the bank
-unconstrained. Reject multiple writers, non-aliasing write clocks and synchronous
-RAM primitives. This is not a macro-specific read-during-write timing model.
+unconstrained. For a synchronous shared 1RW port, the stepper also allocates
+one resetless sampled read word. An enabled read captures the pre-edge cell;
+a write or disabled edge makes that sample unconstrained. Mask bit zero controls
+the least-significant granule. Reject separate synchronous read/write ports and
+non-aliasing clocks. The [transition regression](tests/sync-ram.rkt) checks masked writes with five-bit granules.
+For relational checks, `step_transition` accepts `#:unknowns` with one
+exact-width value per unspecified sample. Allocate these independently on the
+implementation side before coupling corresponding model choices; setting them
+all to zero is appropriate only for a concrete replay.
 
 The step also returns obligations for partial operations and clocked assertions,
 including in outputless children. Each assertion must use the selected clock;

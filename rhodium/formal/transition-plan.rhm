@@ -52,7 +52,7 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
     occurrences.add(occ)
     for (op in mod["operations"]):
       def code :: ReadableString.to_string = op["opcode"]
-      unless supported_opcode(code) || code in {"rtl.register", "rtl.register_reset", "verif.assert", "rtl.memory", "rtl.memory_write", "rtl.memory_read_async"}
+      unless supported_opcode(code) || code in {"rtl.register", "rtl.register_reset", "verif.assert", "rtl.memory", "rtl.memory_write", "rtl.memory_read_async", "rtl.sync_memory", "rtl.vector_index", "rtl.vector_write_set", "rtl.vector_inject"}
       | fail(occ, op, "register transitions do not support operation " ++ code)
       when code == "rtl.instance"
       | block:
@@ -128,6 +128,7 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
       "module_path": occ.path, "operation_id": op["id"], "location": op["location"], "origin": op["origin"]}
   def cells = MutableList[]
   def banks = MutableMap{}
+  def readbacks = MutableMap{}
   def unknowns = MutableList[]
   /* Allocate an independent unconstrained sample for unspecified memory behavior on this edge. */
   fun unknown(occ :: Occurrence, t :: Map):
@@ -144,12 +145,13 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
     id
   for (occ in occurrences):
     for (op in occ.mod["operations"]):
-      keep_when op["opcode"] is_now "rtl.memory"
+      keep_when op["opcode"] is_now "rtl.memory" || op["opcode"] is_now "rtl.sync_memory"
       def attrs = op["attributes"]
       def t = attrs["element"]
       def key = [occ.path, attrs["memory"]]
-      def words = for PairList (i in 0..(attrs["depth"])):
-        def name = occ.path ++ "." ++ attrs["memory"] ++ "[" ++ to_string(i) ++ "]"
+      /* Allocate resetless storage, including the sampled one-edge read result. */
+      fun cell(suffix :: String):
+        def name = occ.path ++ "." ++ attrs["memory"] ++ suffix
         when name in seen | error("duplicate memory cell occurrence identity")
         seen.add(name)
         def idx = to_string(flops.length() + cells.length())
@@ -158,7 +160,14 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
           "module_path": occ.path, "operation_id": op["id"], "location": op["location"], "origin": op["origin"]}
         cells.add(slot)
         [slot, add_input(occ, "s" ++ idx, t)]
-      banks[key] := words
+      banks[key] := for PairList (i in 0..(attrs["depth"])): cell("[" ++ to_string(i) ++ "]")
+      when op["opcode"] is_now "rtl.sync_memory"
+      | block:
+          unless attrs["rw"] && !attrs["read"] && !attrs["write"]
+          | fail(occ, op, "synchronous memory requires a single shared read/write port")
+          def r = cell(".read_write.read_data")
+          readbacks[key] := r[0]
+          memo[[occ.path, op["results"][0]]] := r[1]
   /* Follow only the demanded driver; preallocated Q values break legal inter-instance feedback. */
   fun resolve(occ :: Occurrence, id :: Int):
     def key = [occ.path, id]
@@ -176,6 +185,55 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
               let [parent, source] = occ.bindings[id]
               resolve(parent, source)
           | "rtl.wire": resolve(occ, driver(occ, op["places"][0]))
+          | "rtl.vector_index" || "rtl.vector_write_set" || "rtl.vector_inject":
+              def args = for List (arg in op["operands"]): resolve(occ, arg)
+              def vt = row(occ, "values", op["operands"][0])["type"]
+              def et = vt["element_type"]
+              def n = vt["length"]
+              def bool = Map.by(is_now){"kind": "flat", "width": 1, "text": "Bool"}
+              /* Emit an occurrence-attributed combinational node. */
+              fun emit(code :: String, t :: Map, inputs :: PairList, attrs :: Map = Map.by(is_now){}):
+                def out = fresh()
+                def oid = fresh()
+                add_value(out, oid, #false, t)
+                ops.add(source_op(occ, op, oid, code, inputs, PairList[out], PairList[], attrs))
+                out
+              /* Project a static lane, with lane zero least significant. */
+              fun get(word :: Int, i :: Nat, t :: Map):
+                emit("rtl.vector_get", t, PairList[word], Map.by(is_now){"index": i})
+              def lanes = for PairList (i in 0..n): get(args[0], i, et)
+              def keys = for PairList (i in 0..n): i
+              if code == "rtl.vector_index"
+              | lookup(occ, op, et, args[1], unknown(occ, et), lanes, keys)
+              | block:
+                  def zero = emit("rtl.constant", bool, PairList[], Map.by(is_now){"value": 0})
+                  def one = emit("rtl.constant", bool, PairList[], Map.by(is_now){"value": 1})
+                  def ports:
+                    if code == "rtl.vector_inject"
+                    | [[one, args[1], args[2]]]
+                    | block:
+                        def enables = row(occ, "values", op["operands"][1])["type"]
+                        def indices = row(occ, "values", op["operands"][2])["type"]
+                        for List (j in 0..(enables["length"])):
+                          [get(args[1], j, bool), get(args[2], j, indices["element_type"]), get(args[3], j, et)]
+                  def mutable legal = one
+                  for ([en, idx, _] in ports, j in 0..):
+                    def valid = lookup(occ, op, bool, idx, zero, (for PairList (i in 0..n): one), keys)
+                    def covered = lookup(occ, op, bool, en, one, PairList[valid], PairList[1])
+                    legal := emit("rtl.and", bool, PairList[legal, covered])
+                    for ([other_en, other_idx, _] in ports.take(j)):
+                      def same = emit("rtl.eq", bool, PairList[idx, other_idx])
+                      def both = emit("rtl.and", bool, PairList[en, other_en])
+                      def clash = emit("rtl.and", bool, PairList[both, same])
+                      legal := emit("rtl.and", bool, PairList[legal, emit("rtl.not", bool, PairList[clash])])
+                  def result = for PairList (old in lanes, i in 0..):
+                    def mutable updated = old
+                    for ([en, idx, data] in ports):
+                      def hit = lookup(occ, op, bool, idx, zero, PairList[en], PairList[i])
+                      updated := lookup(occ, op, et, hit, updated, PairList[data], PairList[1])
+                    updated
+                  def packed_result = emit("rtl.vector_create", vt, result)
+                  lookup(occ, op, vt, legal, unknown(occ, vt), PairList[packed_result], PairList[1])
           | "rtl.memory_read_async":
               def a = op["attributes"]
               def words = banks[[occ.path, a["memory"]]]
@@ -215,6 +273,50 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
       assertions.add(Map.by(is_now){
         "taps": taps, "label": op["attributes"]["label"],
         "diagnostic": diagnostic(occ.mod, op, "active clocked assertion must hold", occ.path)})
+  for (occ in occurrences):
+    for (op in occ.mod["operations"]):
+      keep_when op["opcode"] is_now "rtl.sync_memory"
+      def a = op["attributes"]
+      def key = [occ.path, a["memory"]]
+      def t = a["element"]
+      def width = t["width"]
+      def g = a["granule"] || width
+      def words = banks[key]
+      def keys = for PairList (i in 0..(a["depth"])): i
+      unless resolve(occ, op["operands"][0]) == clk | fail(occ, op, "synchronous memory clock does not alias the selected clock")
+      def ports = for List (place in op["places"]): resolve(occ, driver(occ, place))
+      let [address, enable, write, data, & mask] = ports
+      def invalid = unknown(occ, t)
+      /* A one-bit control selects data without constraining undriven payloads. */
+      fun choose(control :: Int, yes :: Int, no :: Int, sort :: Map = t):
+        lookup(occ, op, sort, control, no, PairList[yes], PairList[1])
+      def read = lookup(occ, op, t, address, invalid, (for PairList (w in words): w[1]), keys)
+      add_output(occ, op, readbacks[key]["next"], t, choose(enable, choose(write, invalid, read), invalid))
+      /* Emit one packed bit slice or concat, retaining the memory's source attribution. */
+      fun emit(code :: String, sort :: Map, args :: PairList, attrs :: Map):
+        def out = fresh()
+        def oid = fresh()
+        add_value(out, oid, #false, sort)
+        ops.add(source_op(occ, op, oid, code, args, PairList[out], PairList[], attrs))
+        out
+      /* Mask bit zero controls the least significant granule regardless of the element's type. */
+      fun slice(value :: Int, low :: Nat, size :: PosInt):
+        def sort = Map.by(is_now){"kind": "flat", "width": size, "text": "packed granule"}
+        values(sort, emit("rtl.extract", sort, PairList[value], Map.by(is_now){"low": low, "high": low + size - 1}))
+      for ([slot, q] in words, i in 0..):
+        def merged:
+          if mask.length() == 0
+          | data
+          | block:
+              def lanes = for List (j in 0..(width div g)):
+                def (_, enabled) = slice(mask[0], j, 1)
+                def (sort, before) = slice(q, j * g, g)
+                def (_, after) = slice(data, j * g, g)
+                choose(enabled, after, before, sort)
+              if lanes.length() == 1 | lanes[0] | emit("rtl.concat", t, PairList[& lanes.reverse()], Map.by(is_now){})
+        def updated = lookup(occ, op, t, address, unknown(occ, t),
+                             (for PairList (j in keys): if i == j | merged | q), keys)
+        add_output(occ, op, slot["next"], t, choose(enable, choose(write, updated, q), q))
   for (occ in occurrences):
     for (op in occ.mod["operations"]):
       keep_when op["opcode"] is_now "rtl.memory"

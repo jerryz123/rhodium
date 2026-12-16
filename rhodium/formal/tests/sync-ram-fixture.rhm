@@ -1,0 +1,9 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import lib("rhodium/frontend/foundation.rhm").Bits
+import lib("rhodium/frontend/foundation.rhm").elaborate
+import lib("rhodium/std/sync-ram.rhdl").SyncRam1RW
+
+fun lane_ram(depth :: PosInt, width :: PosInt, lanes :: PosInt):
+  elaborate(SyncRam1RW(depth, Bits(width), lanes)).top
+export lane_ram

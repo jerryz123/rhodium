@@ -613,12 +613,16 @@
   (define outputs (interpret-top-bv snapshot pins collected))
   (transition-step outputs (hash) (domain-obligations collected)))
 
-#| Observe pre-edge outputs and compute all next-state values simultaneously. |#
-(define (step_transition plan state inputs)
+#| Observe pre-edge outputs and compute next state. A relational caller may couple
+   unspecified samples across designs; ordinary steps allocate independent fresh values. |#
+(define (step_transition plan state inputs #:unknowns [choices #f])
   (define state-inputs (packed-bindings (transition_registers plan) state "state"))
   (define data-inputs (packed-bindings (hash-ref plan "inputs") inputs "inputs"))
+  (define unknowns (hash-ref plan "unknowns" '()))
+  (define samples (if choices (packed-bindings unknowns choices "unspecified samples" "name")
+                      (symbolic-transition-bindings unknowns)))
   (define all-inputs
-    (for/fold ([result (for/fold ([r state-inputs]) ([(k v) (symbolic-transition-bindings (hash-ref plan "unknowns" '()))])
+    (for/fold ([result (for/fold ([r state-inputs]) ([(k v) (in-hash samples)])
                          (hash-set r k v))]) ([(key value) (in-hash data-inputs)])
       (hash-set result key value)))
   (define obligations (box '()))

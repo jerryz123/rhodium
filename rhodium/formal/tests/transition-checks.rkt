@@ -2,7 +2,20 @@
 ;; Checks concrete and symbolic register transitions against independent packed-state oracles.
 ;; SPDX-License-Identifier: Apache-2.0
 (require rackunit racket/list racket/string "../engine.rkt")
-(provide check-transitions check-memory transition-trace-lines)
+(provide check-transitions check-memory check-vectors transition-trace-lines)
+
+(define (check-vectors snapshot)
+  (define plan (prepare_transition_snapshot snapshot "clock"))
+  (define (out i en ix)
+    (transition_step_outputs (step_transition plan (hash) (hash "v" #b111001 "i" i "en" en "ix" ix "w" #b0001))))
+  (define ok (out 2 3 #b1001))
+  (check-equal? (hash-ref ok "picked") (bv 3 2))
+  (check-equal? (hash-ref ok "put") (bv #b011001 6))
+  (check-equal? (hash-ref ok "writes") (bv #b000101 6))
+  (check-equal? (hash-ref (out 0 1 #b1101) "writes") (bv #b110101 6))
+  (for ([v (list (hash-ref (out 3 0 0) "picked") (hash-ref (out 3 0 0) "put")
+                 (hash-ref (out 0 3 0) "writes") (hash-ref (out 0 2 #b1100) "writes"))])
+    (for ([x '(0 -1)]) (check-true (sat? (solve (assert (bveq v (bv x (bitvector-size (type-of v)))))))))))
 
 ;; Exercise the memory edge independently of FIFO semantics, including unspecified addresses.
 (define (check-memory snapshot multi)

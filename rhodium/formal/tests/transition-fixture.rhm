@@ -5,7 +5,22 @@ import:
   "../../core/main.rhm" open
   "../snapshot.rhm".formal_snapshot
 
-export program snapshot partial_snapshot two_clock_snapshot
+export program snapshot partial_snapshot two_clock_snapshot vector_snapshot
+
+def vector_snapshot:
+  def b = Builder(Design())
+  def m = b.module("DynamicBank")
+  b.input(m, "clock", Clock)
+  def v = b.input(m, "v", VectorType(3, Bits(2)))
+  def i = b.input(m, "i", Bits(2))
+  def e = b.input(m, "en", VectorType(2, Bits(1)))
+  def ix = b.input(m, "ix", VectorType(2, Bits(2)))
+  def w = b.input(m, "w", VectorType(2, Bits(2)))
+  for (name in ["picked", "put", "writes"],
+       value in [b.vector_index(m, v, i), b.vector_inject(m, v, i, b.vector_get(m, w, 0)), b.vector_write_set(m, v, e, ix, w)]):
+    b.drive(b.output(m, name, value.type), value)
+  b.finish(m)
+  formal_snapshot(m)
 
 def design = Design()
 def b = Builder(design)

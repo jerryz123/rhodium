@@ -924,7 +924,14 @@ before the requested query.
 | Schema coverage | Any operation not listed in the supported-semantics table |
 
 An internal single-clock stepper also executes registers and single-writer,
-asynchronous-read RAM for concrete replay and symbolic next-state calculations. It reports clocked RTL
+asynchronous-read RAM for concrete replay and symbolic next-state calculations.
+It also executes a synchronous, single shared read/write port with optional
+lane masking. An enabled read samples the addressed word for the next edge;
+disabled cycles and writes do not promise a read value. Reset does not clear
+storage. Separate synchronous read and write ports are not supported.
+The stepper also supports dynamic vector reads, injection, and unordered enabled
+writes. Out-of-range accesses and colliding enabled writes produce fresh
+unconstrained results; a disabled write never changes a lane. It reports clocked RTL
 assertions as obligations on the sampled edge, not assumptions. It is not a public
 sequential proof or refinement API. See the [transition boundary](DEVELOPING.md#register-transition-foundation).
 
