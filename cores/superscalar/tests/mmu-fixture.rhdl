@@ -24,7 +24,10 @@ import:
   lib("riscv/isa/xlen.rhm") open
   lib("cores/common/mmu/vector.rhdl") open
 
-sync_circuit SuperscalarMmuFixture(~bare: bare :: Boolean = #false, ~hypervisor: hypervisor :: Boolean = #true, ~element_checks: element_checks :: Boolean = #true):
+sync_circuit SuperscalarMmuFixture(~bare: bare :: Boolean = #false, ~hypervisor: hypervisor :: Boolean = #true, ~element_checks: element_checks :: Boolean = #true,
+                                   ~root_epoch: root_epoch :: Boolean = #false):
+  output integrated_epoch: Bool
+  integrated_epoch <== Bool(root_epoch)
   input privilege: Bits(2)
   input(satp, mstatus): Bits(64)
   input prefetch_kill: Bool
@@ -82,7 +85,7 @@ sync_circuit SuperscalarMmuFixture(~bare: bare :: Boolean = #false, ~hypervisor:
   output memory_drained: Bool
   output completed: Bool
   output completed_data: Bits(64)
-  def translation = if bare | SuperscalarIdentitySpecialization(XLen.X64, test_fetch_chi, element_checks) | SuperscalarSv39Specialization(test_prefetch_chi, #true, hypervisor, element_checks)
+  def translation = if bare | SuperscalarIdentitySpecialization(XLen.X64, test_fetch_chi, element_checks) | SuperscalarSv39Specialization(test_prefetch_chi, #true, hypervisor, element_checks, root_epoch)
   inst mmu(SuperscalarMemoryAdapter(translation))
   if element_checks
   | block:

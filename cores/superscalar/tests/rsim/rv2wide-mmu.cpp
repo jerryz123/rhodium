@@ -294,11 +294,11 @@ void hint(std::uint64_t va, int operation, bool accepted, std::uint64_t pa = 0,
 constexpr uint64_t epoch_va = 0x16008, paged = UINT64_C(1) << 63;
 enum class Root { Satp, Vsatp, Hgatp };
 
-void map_epoch_page(unsigned root, unsigned page, unsigned flags) {
-  offer_wb(epoch_va);
+void map_epoch_page(unsigned root, unsigned page, unsigned flags, uint64_t va = epoch_va) {
+  offer_wb(va);
   reply(uint64_t(root) << 12, (17u << 10) | 1);
   reply(0x11000, (18u << 10) | 1);
-  reply(0x120b0, (page << 10) | flags);
+  reply(0x12000 + ((va >> 12) & 511) * 8, (page << 10) | flags);
   for (unsigned i = 0; i < 5; ++i) tick_model();
 }
 
@@ -329,9 +329,20 @@ void check_root_write(Root root) {
   physical_ready = 1;
   tick_model();
   physical_ready = fetch_valid = 0;
-  vector_fast_in.prequest = {1, {va, va + 7, 0}};
+  vector_fast_in.prequest = {1, {va, va + 4096, 0}};
   eval();
   CHECK(vector_fast_out.presponse.pvalid && vector_fast_out.presponse.pbits.pppn == 22);
+  CHECK(vector_fast_out.pneeds_ulast);
+  const auto proof = vector_fast_out.presponse.pbits;
+  CHECK(proof.pcontext.pvs_uroot_uppn == (!integrated_epoch && root != Root::Hgatp ? 16 : 0));
+  CHECK(proof.pcontext.pg_uroot_uppn == (!integrated_epoch && root == Root::Hgatp ? 16 : 0));
+  vector_fast_in.pcandidate = proof;
+  eval();
+  CHECK(vector_fast_out.pcandidate_ucurrent);
+  mstatus ^= UINT64_C(1) << 19; // MXR changes permissions without changing roots.
+  eval();
+  CHECK(!vector_fast_out.pcandidate_ucurrent);
+  mstatus ^= UINT64_C(1) << 19;
   invalidate = 1;
   eval();
   CHECK(!vector_fast_out.presponse.pvalid); // No old proof on the invalidate edge.
@@ -348,11 +359,70 @@ void check_root_write(Root root) {
   hint(va, 1, false);
   map_epoch_page(20, 23, leaf);
   hint(va, 2, true, 0x17000);
+  // Even a successful second-page probe cannot complete the old first page.
+  map_epoch_page(20, 24, leaf, va + 4096);
+  vector_fast_in.pfinish = 1;
+  eval();
+  CHECK(!vector_fast_out.pcandidate_ucurrent && !vector_fast_out.plast_upage.pvalid);
+  vector_fast_in.pfinish = 0;
+  crossing_probe(va, false, 23, 24, true);
   address = va;
   wb_valid = 1;
   eval();
   CHECK(!wb_fault && physical_valid && physical_address == 0x17008);
   wb_valid = 0;
+}
+
+// An implicit VS PTE read faults at the VS root GPA; a G-only walk faults
+// at the original address. A root write must discard both ports' failures.
+void check_fault_epoch(Root root) {
+  constexpr uint64_t pc = 0x400008, va = 0x500038;
+  guest_state = {};
+  satp = 0;
+  const bool guest = root != Root::Satp, implicit = root == Root::Vsatp;
+  guest_state.pvirtualized = guest;
+  if (guest) guest_state.phgatp = paged | 16;
+  else satp = paged | 16;
+  if (implicit) guest_state.pvsatp = paged | 32;
+  fence();
+  fetch_address = pc;
+  fetch_valid = 1;
+  wait_request(0x10000);
+  fetch_valid = 0;
+  offer_wb(va); // Queue behind the fetch. The pending walk must still own both roots.
+  reply(0x10000, 0);
+  reply(0x10000, 0);
+  for (unsigned i = 0; i < 8; ++i) tick_model();
+  fetch_valid = wb_valid = 1;
+  for (unsigned i = 0; i < 3; ++i) {
+    eval();
+    CHECK(fetch_resolution.pdisposition == 1 && fetch_resolution.pvalue == pc &&
+          fetch_resolution.pcause == (guest ? 20 : 12));
+    CHECK(wb_fault && wb_fault_bits.pvalue == va && wb_fault_bits.pcause == (guest ? 21 : 13));
+    CHECK(!physical_valid);
+    if (guest) {
+      CHECK(fetch_resolution.pguest.pguest_uvirtual_uaddress && wb_fault_bits.pguest.pguest_uvirtual_uaddress);
+      CHECK(fetch_resolution.pguest.pguest_uphysical_uaddress == (implicit ? 0x20000 : pc));
+      CHECK(wb_fault_bits.pguest.pguest_uphysical_uaddress == (implicit ? 0x20000 : va));
+      CHECK(fetch_resolution.pguest.paccess == implicit && wb_fault_bits.pguest.paccess == implicit);
+    }
+    tick_model();
+  }
+  mstatus ^= UINT64_C(1) << 19;
+  eval();
+  CHECK(fetch_resolution.pdisposition == 2 && !wb_fault);
+  mstatus ^= UINT64_C(1) << 19;
+  fetch_valid = wb_valid = 0;
+  invalidate = 1;
+  tick_model();
+  invalidate = 0;
+  if (!guest) satp = paged | 20;
+  else if (implicit) guest_state.pvsatp = paged | 36;
+  else guest_state.phgatp = paged | 20;
+  fetch_valid = wb_valid = 1;
+  eval();
+  CHECK(fetch_resolution.pdisposition == 2 && !wb_fault && !physical_valid);
+  fetch_valid = wb_valid = 0;
 }
 
 int main() {
@@ -386,6 +456,10 @@ int main() {
     falling();
     reset = 0;
     for (auto root : {Root::Satp, Root::Vsatp, Root::Hgatp}) check_root_write(root);
+    if (integrated_epoch) {
+      for (auto root : {Root::Satp, Root::Vsatp, Root::Hgatp}) check_fault_epoch(root);
+      return;
+    }
     // Identical VA and paging modes, different host and guest roots in one epoch.
     satp = paged | 16;
     guest_state = {};

@@ -108,11 +108,13 @@ its own details.
 `route_tlb_fill` pairs a qualified walker completion with that lookup
 and sends it to the selected instruction or data bank in the same cycle.
 The caller selects the owner, controls completion acceptance, and can use the
-returned fill payload to retain a failed walk for replay. Both cores use
-`RiscvTlbLookup.retained_key` to capture and match an instruction failure.
-The superscalar MMU also uses it for data failures and queued data misses.
-Host-only harts invalidate these owners on every SATP write, so a queued miss
-can take its root from SATP at launch. H-enabled harts retain both root PPNs.
+returned fill payload to retain a failed walk for replay. Both MMUs use
+`RiscvTlbLookup.retained_key` to capture and match instruction failures;
+the superscalar MMU also retains data failures. Integrated replay keys and
+vector certificates rely on invalidation on every SATP, VSATP and HGATP write
+instead of storing the roots. Standalone guest keys compare both root PPNs.
+Queued guest walks still capture both roots. Only host-only queued walks
+can take their root from SATP at launch.
 The walker always accepts a full lookup. By default it checks the request VA
 itself. With `~prechecked_va: #true`, the caller also supplies
 `request_va_canonical`: on request transfer it must equal the Sv39 canonicality

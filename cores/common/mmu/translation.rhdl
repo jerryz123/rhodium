@@ -39,11 +39,11 @@ bundle RiscvTlbLookup():
   method same_request(request, other :: RiscvTlbLookup()) :: Bool:
     request.as_bits() === other.as_bits()
 
-  /* Drops the host root only for owners invalidated on every SATP write.
-     Hypervisor builds retain exact VS and G roots, even for host accesses. */
-  method retained_key(request, ~host_root_epoch: host_root_epoch :: Boolean) :: RiscvTlbLookup():
-    if host_root_epoch
-    | request.updated(~context: request.context.updated(~vs_root_ppn: Bits(44)(0)))
+  /* Omit roots only when every applicable root write invalidates the owner.
+     Keep the remaining context so a privilege or permission change still misses. */
+  method retained_key(request, ~root_epoch: root_epoch :: Boolean) :: RiscvTlbLookup():
+    if root_epoch
+    | request.updated(~context: request.context.updated(~vs_root_ppn: Bits(44)(0), ~g_root_ppn: Bits(44)(0)))
     | request
 
 /* Retains independent stage permissions, PBMT, and fault provenance. Bare stages have

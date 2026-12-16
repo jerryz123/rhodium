@@ -420,8 +420,9 @@ Explicit guest accesses use SPVP permissions independently of live V/MPRV.
 HLVX checks X at both stages and physical R+X, but keeps load faults and ordinary
 PTE-read permission checks. Warm entries recheck the current access intent.
 Data faults publish paired request/MEM metadata for the core to retain through
-WB. Vector certificates include the complete VS/G context and invalidation
-epoch. Page-wise guest authorization uses composed 4 KiB mappings; failed
+WB. Vector certificates validate the VS/G context and invalidation epoch.
+In the integrated hart, any translation-root write revokes outstanding proofs.
+Page-wise guest authorization uses composed 4 KiB mappings; failed
 prechecks fall back to element-owned precise faults rather than raising a
 speculative exception. Accepted vector ownership holds context stable until
 its effects drain. ASID/VMID tagging, selective HFENCE, and page-walk caches

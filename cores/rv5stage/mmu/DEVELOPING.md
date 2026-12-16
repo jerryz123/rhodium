@@ -91,9 +91,10 @@ invalidate translations or cancel accepted page-table response ownership.
    grant, not from the already-multiplexed DTLB or walker request. It is used
    only at admission; the retained lookup remains the source of the full VA.
    Keep the cached instruction page-fault key separate: it can outlive later walks.
-   In host-only builds the key omits the SATP root PPN: as with the host ITLB,
-   every SATP write must invalidate the entry, even on a fault-completion edge.
-   Keep the full root in walker requests and both roots in H-enabled fault keys.
+   Host-only builds omit SATP from the key. With retirement-owned invalidation,
+   omit both roots even with H: SATP, VSATP and HGATP writes clear the entry,
+   including on a fault-completion edge. Standalone H keys and walker requests
+   still retain both roots.
    The instruction attempt is captured into S1 after S0 admission; the frontend may change its
    payload immediately. An unresolved attempt produces S2 replay, never a
    retained request or local reread. A request transferred with instruction
@@ -177,8 +178,9 @@ invalidate translations or cancel accepted page-table response ownership.
    owner; they must never bypass translation for scalar traffic. Check context
    equality and the invalidation epoch at WB. A mismatch before WB rejects the speculative
    certificate; admitted vector ownership keeps the context stable thereafter.
-   Certificates include virtualization and the complete shared translation
-   context: both modes/root PPNs, effective privilege, SUM/MXR and PBMTE controls.
+   Certificates include virtualization, both modes, effective privilege,
+   SUM/MXR and PBMTE controls. Standalone proofs also compare both root PPNs;
+   retirement-owned proofs rely on the invalidation epoch for root changes.
    A host SATP tag alone cannot authorize a guest mapping. Construct the context
    for normal data access, independently of concurrent scalar explicit-guest
    intent. Guest entries are composed 4 KiB mappings, so a two-page window must

@@ -129,7 +129,7 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   inst certificate(VectorCertificate(xlen, physical_map, ~retirement_owned: retirement_owned))
   vector_fast <=> certificate.check
   certificate.invalidate <== invalidate_all
-  certificate.current <== tlb.data_lookup(Bits(64)(0), Sv39Access.Load)
+  certificate.current <== tlb.data_lookup(Bits(64)(0), Sv39Access.Load).retained_key(~root_epoch: retirement_owned)
 
 
   /* Instruction S0 admission and S1 ownership */
@@ -301,7 +301,8 @@ sync_circuit RV5StageMmu(xlen :: XLen,
      Page probes precede instruction misses, then authorized data misses. */
 
   def can_start_walk = !walk_active & !fault_valid
-  def instruction_fault_cache_hit = instruction_fault_cached & instruction_failure.request.same_request(itlb.lookup.retained_key(~host_root_epoch: !hypervisor))
+  def fault_root_epoch = retirement_owned || (!hypervisor)
+  def instruction_fault_cache_hit = instruction_fault_cached & instruction_failure.request.same_request(itlb.lookup.retained_key(~root_epoch: fault_root_epoch))
   // A replaying older instruction may need its own fetch (including a
   // straddling word), but speculative successors must not repeatedly occupy
   // the shared walker before that instruction resolves.
@@ -353,7 +354,7 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   elsewhen cache_instruction_page_fault:
     def failure = fill.failure()
     instruction_fault_cached <== Bool(#true)
-    instruction_failure <== failure.updated(~request: failure.request.retained_key(~host_root_epoch: !hypervisor))
+    instruction_failure <== failure.updated(~request: failure.request.retained_key(~root_epoch: fault_root_epoch))
 
 
   /* Fault selection and instruction PMA checks */

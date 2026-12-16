@@ -125,6 +125,10 @@ Preserve these invariants when extending the components:
   all mapped regions, including devices. Only successful mappings consume
   the page; fault and guest provenance do not come from this compact PPN.
 - `VectorCertificate` owns only the epoch register and combinational proof.
+  The integrated MMUs pass a root-free replay key as `current`: every committed
+  SATP, VSATP or HGATP write advances the epoch and squashes younger work.
+  Standalone callers retain the roots for contexts that can change independently.
+  Never use the compact key to launch a guest walk.
   Bound its PPN payloads by the cacheable map only after checking the full
   addresses. A translated crossing keeps the full last VA until WB supplies
   the independently checked second PPN; never treat its VPN as a physical page.

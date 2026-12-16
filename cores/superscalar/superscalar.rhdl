@@ -71,7 +71,10 @@ sync_circuit Superscalar(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boolea
   inst frontend(SuperscalarFrontend(config, profile, ~group_width: issue_width))
   inst instruction(L1ICache(XLen.X64, instruction_cache, ~chi: config, ~fetch_bits: 64))
   def MemoryContext = SuperscalarMemoryContext(xlen, profile.vector_completion_slots)
-  def translation = if profile.mmu_type == RiscvMmuType.Bare | SuperscalarIdentitySpecialization(xlen, config, distributed_rows) | SuperscalarSv39Specialization(config, profile.svnapot, hypervisor, distributed_rows)
+  // Committed SATP, VSATP and HGATP writes invalidate replay and certificate state.
+  def translation = if profile.mmu_type == RiscvMmuType.Bare
+  | SuperscalarIdentitySpecialization(xlen, config, distributed_rows)
+  | SuperscalarSv39Specialization(config, profile.svnapot, hypervisor, distributed_rows, #true)
   inst mmu(SuperscalarMemoryAdapter(translation, ~context: MemoryContext))
   inst data(SuperscalarL1D(cache, ~banked_l1d: banked_l1d, ~chi: config, ~context: mmu.physical_memory.request.bits.memory.context.type, ~xlen: xlen, ~beat_bytes: data_beat_bytes, ~row_bits: (if distributed_rows | vector_dlen(profile.vector_length) | #false)))
   if distributed_rows

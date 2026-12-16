@@ -1103,10 +1103,12 @@ key keeps the full effective address. The instruction key stores the signed
 its sign extension to the full replay PC: a positive boundary fault must not
 match a canonical upper-half fetch with the same low 39 bits. Fetch has fixed
 access class and execute-read intent; both ports retain the applicable context.
-Replay matches the address, access class and permission controls. In host-only
-builds every SATP write invalidates pending work and both failures, so these
-owners omit the root PPN and a pending walk uses live SATP at launch. H-enabled
-builds retain and compare both roots.
+Replay matches the address, access class and permission controls. In the integrated
+hart every SATP, VSATP or HGATP write invalidates both failures and advances the
+vector proof epoch, so neither key stores roots. Standalone H replay and standalone
+proofs compare both roots. Always capture the full queued guest lookup independently
+of replay; only host-only pending walks reconstruct SATP at launch. Exercise the
+two contracts with `rv2wide-mmu-epoch` and `rv2wide-mmu`, respectively.
 The lookup supplies the original access for cause selection; a matched failure
 projects a zero physical address and zero leaves onto the common result path.
 Successful completions invalidate that port's cached failure, while architectural

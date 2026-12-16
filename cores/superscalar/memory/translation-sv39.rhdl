@@ -28,7 +28,7 @@ import:
   lib("cores/common/mmu/vector-certificate.rhdl").VectorCertificate
 
 /* Fetch-only replay has fixed Fetch access and no HLVX override. The signed cursor
-   preserves the positive sequential boundary; VS/G context and fault details stay exact. */
+   preserves the positive sequential boundary; root invalidation never narrows fault details. */
 bundle SuperscalarFetchFailure():
   cursor: Bits(fetch_cursor_width(XLen.X64))
   virtualized: Bool
@@ -42,7 +42,8 @@ bundle SuperscalarFetchFailure():
 
 /* Resolves RV64 instruction/data queries using TLBs, retained failures, and a shared walker.
    Queries are combinational; only authorized misses and registered vector probes may allocate walks. */
-sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: svnapot :: Boolean = #false, ~hypervisor: hypervisor :: Boolean = #true, ~element_checks: element_checks :: Boolean = #false):
+sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: svnapot :: Boolean = #false, ~hypervisor: hypervisor :: Boolean = #true,
+                                        ~element_checks: element_checks :: Boolean = #false, ~root_epoch: root_epoch :: Boolean = #false):
   input state: RiscvTranslationState(XLen.X64)
   input invalidate: Bool
   input query: SuperscalarTranslationQuery(XLen.X64)
@@ -134,7 +135,7 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   dtlb.lookup <== data_lookup
   vector_fast <=> certificate.check
   certificate.invalidate <== invalidate
-  certificate.current <== tlb.data_lookup(Bits(64)(0), Sv39Access.Load)
+  certificate.current <== tlb.data_lookup(Bits(64)(0), Sv39Access.Load).retained_key(~root_epoch: root_epoch)
   // The independent probe certifies MEM while the demand port serves older work.
   // Certification checks real A/D permissions; only optional data hints may drop.
   // Use the pre-edge bank at WB: architectural invalidation itself is a retirement
@@ -170,15 +171,16 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   physical_prefetch_pipe.egress |> filter_valid(_request => !prefetch_flush) |> physical_prefetch
 
 
-  /* Faults are not TLB entries. Retain each port's exact failed request until
-     its replay observes it; context matching prevents reuse after CSR changes. */
+  /* Faults are not TLB entries. Integrated root writes invalidate both ports;
+     standalone guest requests can change roots without an invalidation. */
 
   reg instruction_fault_valid(~init: Bool(#false))
   reg data_fault_valid(~init: Bool(#false))
   reg instruction_fault(SuperscalarFetchFailure())
   reg data_fault(RiscvTranslationFailure())
-  def instruction_key = instruction_lookup.retained_key(~host_root_epoch: !hypervisor)
-  def data_key = data_lookup.retained_key(~host_root_epoch: !hypervisor)
+  def fault_root_epoch = root_epoch || (!hypervisor)
+  def instruction_key = instruction_lookup.retained_key(~root_epoch: fault_root_epoch)
+  def data_key = data_lookup.retained_key(~root_epoch: fault_root_epoch)
   def instruction_failed = instruction_fault_valid & instruction_fault.matches(instruction_key)
   def data_failed = data_fault_valid & data_fault.request.same_request(data_key)
   def instruction_known = itlb.hit ||| instruction_failed
@@ -269,7 +271,8 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   // Prewrite the candidate while empty. Only pending_data claims the key;
   // a claimed lookup must survive changes on the live DTLB port.
   when (!pending_data):
-    pending_lookup <== data_key
+    // Pending guest work must launch from its original roots, not a replay key.
+    pending_lookup <== data_lookup.retained_key(~root_epoch: !hypervisor)
 
   when (invalidate ||| (walker.request.fire() & choose_data)):
     pending_data <== Bool(#false)
@@ -277,7 +280,7 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
     pending_data <== Bool(#true)
 
   def failure = fill.failure()
-  def retained_failure = failure.updated(~request: failure.request.retained_key(~host_root_epoch: !hypervisor))
+  def retained_failure = failure.updated(~request: failure.request.retained_key(~root_epoch: fault_root_epoch))
 
   when invalidate:
     instruction_fault_valid <== Bool(#false)
@@ -304,7 +307,8 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
 
 
 /* Configures the RV64 resolver and its page-walk client. */
-class SuperscalarSv39Specialization(config :: RiscvHartCHIConfig, svnapot :: Boolean = #false, hypervisor :: Boolean = #true, element_checks :: Boolean = #false):
+class SuperscalarSv39Specialization(config :: RiscvHartCHIConfig, svnapot :: Boolean = #false, hypervisor :: Boolean = #true,
+                                    element_checks :: Boolean = #false, root_epoch :: Boolean = #false):
   implements SuperscalarTranslationSpecialization
 
   /* Exposes exact element probes only for the distributed memory client. */
@@ -312,7 +316,7 @@ class SuperscalarSv39Specialization(config :: RiscvHartCHIConfig, svnapot :: Boo
 
   /* Builds the configured TLB/walker implementation without changing its query timing. */
   override method circuit() :: CircuitDefinition:
-    SuperscalarSv39Translation(config, ~svnapot: svnapot, ~hypervisor: hypervisor, ~element_checks: element_checks)
+    SuperscalarSv39Translation(config, ~svnapot: svnapot, ~hypervisor: hypervisor, ~element_checks: element_checks, ~root_epoch: root_epoch)
 
   /* Sv39 resolution and its architectural adapter interfaces are always RV64. */
   override method architectural_xlen() :: XLen:
