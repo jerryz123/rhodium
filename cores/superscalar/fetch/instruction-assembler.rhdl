@@ -417,21 +417,31 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
   describe_interface_contract(blocks, instructions, "instruction-assembly", ~trace_model: interface_trace_window())
 
 
-  /* Retained-block compaction and parcel cursor updates.
-     Discard wins over compaction; ordinary acceptance keeps an unfinished suffix. */
+  /* Retained-block compaction. Select a one- or two-block shift before
+     acceptance, substituting the incoming block beyond the resident prefix.
+     Empty rows may prewrite; only the count makes their data visible. */
+
+  def shift = advance & exhausted.any()
+  def shift_two = exhausted === Bits(2)(2)
+  def third_block = mux(count === Bits(2)(3), retained[2], incoming)
+  def compacted = vec([
+    mux(shift_two, third_block, second_block),
+    mux(shift_two, incoming, third_block),
+    incoming
+  ])
+  for (index in 0..3):
+    when (shift ||| (Bits(2)(index) >= count)):
+      retained[index] <== compacted[index]
+
+
+  /* Discard invalidates every row. Otherwise, advance the parcel cursor
+     only with the accepted prefix and keep any unfinished suffix. */
 
   when discard:
     count <== Bits(2)(0)
     consumed <== Bits(3)(0)
   otherwise:
     count <== remaining + enqueue.as_bits().zext(2)
-    for (index in 0..3):
-      def position = Bits(2)(index)
-      when (enqueue & (position === remaining)):
-        retained[index] <== incoming
-      elsewhen (position < remaining):
-        retained[index] <== retained[(position + resident_release)[0..2]]
-
     when (advance & !repair.valid):
       def next_consumed :: Bits(3) = priority_mux(~default: consumed + used[0..3]):
         cut ||| packet_fault: Bits(3)(0)

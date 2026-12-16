@@ -859,14 +859,22 @@ int main() {
     CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 2 &&
           instructions_out.pbits.pentries[1].pprediction.pvalid &&
           !repair_out.pvalid);
+    // Both resident rows leave as the target arrives. The new head must
+    // survive a stall and must not inherit the old fallthrough cursor.
+    blocks_in = {};
+    blocks_in.pvalid = true;
+    blocks_in.pbits.ppc = 0x1134e;
+    blocks_in.pbits.pdata = UINT64_C(0x1000100010001);
     instructions_in.pready = 1;
     settle();
-    CHECK(available == 3);
+    CHECK(available == 3 && blocks_out.pready);
     rising();
     falling();
     instructions_in.pready = 0;
+    blocks_in = {};
     expected_pc.push_back(UINT64_C(0x1134e));
-    offer(UINT64_C(0x1134e), UINT64_C(0x1000100010001));
+    settle();
+    CHECK(available == 2 && instructions_out.pvalid && instructions_out.pbits.pentries[0].ppc == 0x1134e);
     offer(UINT64_C(0x12000), UINT64_C(0x1000100010001));
     CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 1);
     instructions_in.pready = 1;

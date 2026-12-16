@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "driver.hpp"
+#include <algorithm>
 
 using Block = std::remove_cvref_t<decltype(blocks_in.pbits)>;
 using Instruction = std::remove_cvref_t<decltype(instructions_out.pbits.pentries[0])>;
@@ -124,6 +125,72 @@ void parcel_streams() {
     }
   }
   CHECK(triples > 100);
+}
+
+void compaction_handoff() {
+  constexpr std::uint64_t base = 0x9000;
+  constexpr std::uint64_t nops = 0x0001000100010001;
+  for (bool release_two : {false, true}) {
+    for (bool discard : {false, true}) {
+      clear_assembly();
+      enqueue(block(base + 6, UINT64_C(0x0013) << 48));
+      CHECK(!instructions_out.pvalid); // Missing the high parcel of ADDI.
+      enqueue(block(base + 8, release_two ? UINT64_C(0x0000001300010000)
+                                          : UINT64_C(0x0001000100010000)));
+      for (unsigned stall = 0; stall < 3; ++stall) {
+        blocks_in.pbits = block(base + 32 + 8 * stall, ~nops);
+        eval();
+        CHECK(available == 1 && instructions_out.pvalid && instructions_out.pbits.pcount == 3);
+        const auto &lanes = instructions_out.pbits.pentries;
+        check_token(lanes[0], {base + 6, 4, 0x13});
+        check_token(lanes[1], {base + 10, 2, 1});
+        check_token(lanes[2], {base + 12, release_two ? 4u : 2u, release_two ? 0x13u : 1u});
+        tick_model();
+      }
+
+      // Accept the packet and a new block together, unless WB discards both.
+      instructions_in.pready = true;
+      blocks_in.pvalid = true;
+      blocks_in.pbits = block(base + 16, nops);
+      clear_in.pvalid = discard;
+      eval();
+      CHECK(blocks_out.pready && bool(instructions_out.pvalid) == !discard);
+      CHECK(available == (discard ? 1 : release_two ? 3 : 2));
+      CHECK(!repair_out.pvalid && !speculate_out.pvalid && !discover_out.pvalid);
+      tick_model();
+      blocks_in = {};
+      clear_in.pvalid = false;
+      instructions_in.pready = false;
+      eval();
+      if (discard) {
+        CHECK(!instructions_out.pvalid && available == 3);
+        enqueue(block(base + 64, nops));
+        CHECK(instructions_out.pvalid);
+        check_token(instructions_out.pbits.pentries[0], {base + 64, 2, 1});
+        continue;
+      }
+
+      CHECK(available == (release_two ? 2 : 1));
+      unsigned offset = release_two ? 16 : 14;
+      while (offset < 24) {
+        const unsigned count = std::min(3u, (24 - offset) / 2);
+        for (unsigned stall = 0; stall < 2; ++stall) {
+          blocks_in.pbits = block(base + 80 + 8 * stall, 0);
+          eval();
+          CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == count);
+          for (unsigned lane = 0; lane < count; ++lane)
+            check_token(instructions_out.pbits.pentries[lane], {base + offset + 2 * lane, 2, 1});
+          tick_model();
+        }
+        instructions_in.pready = true;
+        tick_model();
+        instructions_in.pready = false;
+        offset += 2 * count;
+      }
+      eval();
+      CHECK(!instructions_out.pvalid && available == 3);
+    }
+  }
 }
 
 void third_lane_control() {
@@ -283,6 +350,7 @@ int main() {
     tick_model();
     reset = false;
     parcel_streams();
+    compaction_handoff();
     stalled_history_bypass();
     third_lane_control();
     continuation_faults();

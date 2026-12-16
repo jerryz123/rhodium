@@ -961,9 +961,10 @@ in their original block, including incomplete 32-bit instructions. Decode the
 second instruction across a sequential block boundary whenever bytes are available;
 do not wait for it when the first instruction is already complete. Advance the
 cursor and release zero/one/two blocks only with packet acceptance. Credit only
-resident releases, not a consumed live input, and keep block admission independent
-of packet readiness. Never depend on current
-issue readiness to accept a cache result. Replay kills younger lookup stages only
+resident releases, not a consumed live input. Select the shift distance from
+the candidate packet before acceptance. An occupied row holds until a block
+is released; empty rows may prewrite because only the count exposes them.
+Keep block admission independent of packet readiness. Replay kills younger lookup stages only
 and preserves buffered blocks and unfinished bytes; MEM/WB recovery clears assembly and
 the instruction buffer. Start is
 quiescent-only and the buffer is already empty. Accepted refills belong to L1I
