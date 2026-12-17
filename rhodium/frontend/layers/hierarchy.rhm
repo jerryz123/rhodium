@@ -13,7 +13,7 @@ import:
 
 export:
   inst
-  InstanceArray
+  InstancePorts
 
 annot.macro 'InstancePorts':
   annot_meta.pack_predicate(
@@ -115,32 +115,3 @@ expr.macro 'inst $(name :: Identifier)($argument, ...)':
         "expected (child), (child, ~reset_when: condition), or (child, ~clock: clock, ~reset: reset)",
         '($argument, ...)'
       )
-
-// Builds an ordinary host Array whose indexed elements retain the static
-// instance-port provider used by concise child-port dot access.
-reducer.macro 'InstanceArray':
-  let (_, _, array_statinfo):
-    let '$(annotation :: annot_meta.Parsed)' = 'Array.later_of(InstancePorts)'
-    annot_meta.unpack_converter(annotation)
-
-  reducer_meta.pack(
-    '()',
-    'finish_instance_array',
-    '(instances = [])',
-    #false,
-    'add_instance_array_element',
-    #false,
-    #false,
-    'use_instance_array_element',
-    array_statinfo,
-    '[instances, next_instances]'
-  )
-
-expr.macro 'finish_instance_array $_ $instances':
-  '(Array(& $instances) :: Array.later_of(InstancePorts))'
-
-defn.macro 'add_instance_array_element [$instances, $next_instances] $element':
-  'def $next_instances = List.add($instances, $element :: InstancePorts)'
-
-expr.macro 'use_instance_array_element [$_, $next_instances]':
-  next_instances

@@ -136,6 +136,14 @@ sync_circuit FlowThroughQueueStrongerDestination():
   def forwarded = ingress |> queue(2, ~flow: #true)
   forwarded |> egress
 
+sync_circuit ReusableParallelPaths():
+  interface ingress[2](Decoupled(Bits(8)), ~role: consumer)
+  interface egress[2](Irrevocable(Bits(8)), ~role: producer)
+  def buffered = parallel(Bits(8) |> pipe(1), Bits(8) |> pipe(1))
+  def mapped = parallel(map_flow(x => x), map_flow(x => x))
+  def path = Array(Bits(8), Bits(8)) |> mapped |> buffered |> mapped |> buffered
+  egress <=> (ingress |> path)
+
 circuit ParallelMapFlowMixedPaths():
   interface ingress(Decoupled(MapFlowInput()), ~role: consumer)
   def forked = ingress |> atomic_fork(2)
@@ -330,6 +338,7 @@ export:
   ZipFlowWrongProtocol
   ZipFlowHostValue
   FlowThroughQueueStrongerDestination
+  ReusableParallelPaths
   ParallelMapFlowMixedPaths
   ParallelMapFlowLengthMismatch
   ParallelMapFlowHostValue

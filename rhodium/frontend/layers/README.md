@@ -969,9 +969,15 @@ Different stable parameters create distinct definitions. Binding the result
 once remains valid but is not required for reuse.
 
 An `inst` binding supplies a suggested name; collisions receive deterministic
-suffixes. `InstanceArray` is a host collection reducer that retains checked
-static information for concise child-port access. Child inputs are places,
-child outputs are values, and all communication uses ports.
+suffixes. Child inputs are places, child outputs are values, and all
+communication uses ports. Collect generated children in a host list with
+`List.of(InstancePorts)` to check every element and retain indexed port access:
+
+```rhombus
+def adders :: List.of(InstancePorts) = for List (_ in 0..n):
+  inst adder(FullAdder())
+adders[0].a <== A[0].into(Bool)
+```
 
 A marked sync child instantiated inside a sync parent receives the ambient
 clock and reset. Ordinary children never participate implicitly. Outside a
@@ -1332,18 +1338,16 @@ without core or backend interface cases.
 
 ### Endpoint arrays
 
-Declared endpoint arrays bulk-connect directly. A parenthesized sequence on
-the right connects individual endpoints positionally to an array on the left:
+Declared endpoint arrays bulk-connect directly. Use an ordinary host `Array`
+to group individual endpoints on either side:
 
 ```rhombus
-egress <=> (first_ingress, second_ingress)
+egress <=> Array(first_ingress, second_ingress)
 ```
 
-The sequence must have the same length as the array, and every pair receives
-the ordinary protocol, type, and direction checks. This parenthesized form is
-connection-only syntax, not a general host tuple, and cannot appear on the
-left of `<=>`. Scalar endpoint connections keep using the same syntax for
-interface refinement merge and split.
+The arrays must have the same length. Each pair receives the ordinary
+protocol, type, and direction checks. Extra positional or named bindings on
+the right of `<=>` are for scalar interface refinement merge and split only.
 
 ### Links, transforms, and pipelines
 

@@ -628,9 +628,9 @@ fun packed_priority_encoder_oh(packed :: Value,
  * Returns a native optional-one-hot value selecting the lowest asserted packed
  * bit. The all-zero input maps to the distinguished absent representation.
  */
-fun build_priority_encoder_oh(entity :: HardwareEntity,
-                              name :: maybe(String) = #false,
-                              location :: Location = Location()) :~ HardwareFields:
+fun priority_encoder_oh(entity :: HardwareEntity,
+                        name :: maybe(String) = #false,
+                        location :: Location = Location()) :: MaybeOneHotValue:
   when entity is_a List
   | error(~who: #'priority_encoder_oh,
           location.describe() ++ ": priority_encoder_oh operand must be one packable DataType")
@@ -652,17 +652,6 @@ fun build_priority_encoder_oh(entity :: HardwareEntity,
               build_maybe_one_hot_type(width),
               name,
               location)
-
-expr.macro
-| 'priority_encoder_oh($(entity :: expr_meta.Parsed))':
-    'build_priority_encoder_oh($entity) :: MaybeOneHotValue'
-| 'priority_encoder_oh($(entity :: expr_meta.Parsed),
-                       $(name :: expr_meta.Parsed))':
-    'build_priority_encoder_oh($entity, $name) :: MaybeOneHotValue'
-| 'priority_encoder_oh($(entity :: expr_meta.Parsed),
-                       $(name :: expr_meta.Parsed),
-                       $(location :: expr_meta.Parsed))':
-    'build_priority_encoder_oh($entity, $name, $location) :: MaybeOneHotValue'
 
 /* Materializes the selector and requires the optional-one-hot descriptor family. */
 fun require_maybe_one_hot(selector :: HardwareEntity,

@@ -1,5 +1,5 @@
 #lang rhodium
-/* Builds an n-bit ripple-carry adder from a host Array of FullAdder instances. */
+/* Builds an n-bit ripple-carry adder from a host list of FullAdder instances. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -14,8 +14,8 @@ circuit Adder(n :: PosInt):
 
   def FullAdderModule = FullAdder()
 
-  // FAs is an ordinary host Array used only while elaborating the circuit.
-  def FAs = for InstanceArray (_ in 0..n): inst adder(FullAdderModule)
+  def FAs :: List.of(InstancePorts) = for List (_ in 0..n):
+    inst adder(FullAdderModule)
 
   // carry and sum are runtime hardware vectors with driveable elements.
   wire carry: Vec(n + 1, Bool)

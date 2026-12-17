@@ -151,9 +151,9 @@ expr.macro 'OneHot($(width :: expr_meta.Parsed))':
  * Converts every encoding of Bits(n) into one of the 2^n lanes, so the result
  * preserves the exactly-one invariant without an out-of-range case.
  */
-fun build_one_hot(index :: HardwareEntity,
-                  name :: maybe(AsciiIdentifier) = #false,
-                  location :: Location = Location()) :~ HardwareFields:
+fun one_hot(index :: HardwareEntity,
+            name :: maybe(AsciiIdentifier) = #false,
+            location :: Location = Location()) :: OneHotValue:
   def index_value = kernel.read(index, location)
   unless bits_type(index_value.type)
   | error(~who: #'one_hot,
@@ -167,13 +167,3 @@ fun build_one_hot(index :: HardwareEntity,
     location
   )
   kernel.cast(encoded_bits, build_one_hot_type(result_width), name, location)
-
-expr.macro
-| 'one_hot($(index :: expr_meta.Parsed))':
-    'build_one_hot($index) :: OneHotValue'
-| 'one_hot($(index :: expr_meta.Parsed), $(name :: expr_meta.Parsed))':
-    'build_one_hot($index, $name) :: OneHotValue'
-| 'one_hot($(index :: expr_meta.Parsed),
-           $(name :: expr_meta.Parsed),
-           $(location :: expr_meta.Parsed))':
-    'build_one_hot($index, $name, $location) :: OneHotValue'

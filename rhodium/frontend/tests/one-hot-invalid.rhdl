@@ -52,10 +52,12 @@ circuit DynamicOneHot():
   result <== one_hot(index)
 
 circuit DynamicOneHotMux():
+  use_static
   input index: Bits(2)
   input(a, b, c, d): Bits(8)
   output result: Bits(8)
-  result <== one_hot(index).mux([a, b, c, d])
+  def encode = one_hot
+  result <== encode(index).mux([a, b, c, d])
 
 circuit NonBitsOneHot():
   input index: Bool

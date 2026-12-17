@@ -893,18 +893,13 @@ fun connect_interface_fields(left :: InterfaceHandle || InterfaceEndpoint || Arr
               "handle termination requires exactly one endpoint shape")
 
       terminate_interface_handle(left, right)
-  | left is_a Array:
-      when extra_fields.length() > 0
-      | error(~who: #'connect_interfaces,
-              "an endpoint-array sequence cannot use named refinement members")
-
-      def items:
-        if extra_values.length() == 0 && right is_a Array
-        | right
-        | Array(& ([right] ++ extra_values))
-
-      connect_interfaces(left, items)
+  | extra_values.length() == 0 && extra_fields.length() == 0:
+      connect_interfaces(left, right)
   | ~else:
+      unless left is_a InterfaceEndpoint && right is_a InterfaceEndpoint
+      | error(~who: #'connect_interfaces,
+              "refinement bindings require scalar endpoints")
+
       def pairs = interface_connection_pairs(left,
                                              right,
                                              extra_values,

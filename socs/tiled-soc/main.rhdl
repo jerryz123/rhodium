@@ -87,13 +87,13 @@ sync_circuit TiledSoC(config :: TiledSoCConfig,
   interface memory(CHISNChannels(p), ~role: icn)
   interface uart(SoCUartInterface(), ~role: soc)
 
-  def harts = for InstanceArray (entry in implementation.harts):
+  def harts :: List.of(InstancePorts) = for List (entry in implementation.harts):
     inst hart(HartTile(entry.tile_params, ~reset_address: config.boot.reset_address))
 
-  def llcs = for InstanceArray (entry in implementation.llcs):
+  def llcs :: List.of(InstancePorts) = for List (entry in implementation.llcs):
     inst llc(LLCTile(entry.tile_params))
 
-  def transits = for InstanceArray (entry in implementation.transits):
+  def transits :: List.of(InstancePorts) = for List (entry in implementation.transits):
     inst transit(TransitTile(entry.tile_params))
 
   inst host_tile(HostTile(implementation.host.tile_params))

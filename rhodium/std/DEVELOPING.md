@@ -152,7 +152,7 @@ Prefer a focused test and its fixture. Representative ownership is:
 - `std-ready-valid-test.rhm`, `std-credited-test.rhm`, and
   `std-flit-test.rhm` for transport contracts;
 - the focused `std-bits`, `std-cdc`, `std-counter`, `std-interconnect`,
-  `std-reduction`, `cache-replacement`, `std-scoreboard`, `std-shift-register`, and `std-sync-ram`
+  `std-reduction`, `cache-replacement`, `std-scoreboard`, and `std-sync-ram`
   tests for their owning modules.
 
 Keep host checks distinct from backend evidence. Exact IR is appropriate when

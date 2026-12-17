@@ -26,13 +26,13 @@ circuit GrantCrossbar(T :: DataType,
   input grants: Vec(input_count, Vec(output_count, Bool))
   interface egress[output_count](Decoupled(T), ~role: producer)
 
-  def input_stages = for InstanceArray (input_index in 0..input_count):
+  def input_stages :: List.of(InstancePorts) = for List (input_index in 0..input_count):
     inst input_stage(GrantDemux(T, output_count))
     ingress[input_index] |> input_stage.ingress
     input_stage.grants <== grants[input_index].into(MaybeOneHot(output_count))
     input_stage
 
-  def output_stages = for InstanceArray (output_index in 0..output_count):
+  for (output_index in 0..output_count):
     inst output_stage(GrantMerge(T, input_count))
     output_stage.grants <== vec(
       for List (input_index in 0..input_count):
@@ -44,7 +44,6 @@ circuit GrantCrossbar(T :: DataType,
         |> output_stage.ingress[input_index]
 
     output_stage.egress |> egress[output_index]
-    output_stage
 
 /* Configures a grant-controlled crossbar for an eventual endpoint or type
    array. Grants remain an explicit sideband because they control, rather than

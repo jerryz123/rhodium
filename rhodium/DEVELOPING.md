@@ -961,7 +961,6 @@ other standard modules. Paths beginning with `std/` are relative to `rhodium/`.
 | Module | Provides | Direct Rhodium dependencies |
 |---|---|---|
 | `std/counter.rhdl` | Enabled bounded `Counter` | `std/bits.rhdl` |
-| `std/shift-register.rhdl` | Generic named ambient-clock delay line with optional initialization and enable | None |
 | `std/reduction.rhdl` | Generic ordered balanced reduction and parallel prefix scan with caller-supplied binary functions | None |
 | `std/selection.rhdl` | Stable rank compaction and bounded first or circular grants | `std/reduction.rhdl` |
 | `std/free-list.rhdl` | Prefix ID allocation with independent returns | `std/selection.rhdl`, `std/reduction.rhdl`, `std/ready-valid.rhdl` |
@@ -999,7 +998,7 @@ relative to `rhodium/`. The public facade only aggregates existing bindings.
 |---|---|---|
 | `flow/ready-valid-support.rhdl` | Ready-valid protocol normalization, payload inference, and contract-preserving payload replacement for flow stages | `std/ready-valid.rhdl` |
 | `flow/event.rhdl` | Transparent ready-valid/Valid checkpoints and explicit ready-valid ancestry cuts | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
-| `flow/pipe.rhdl` | Registered fixed-latency `ValidPipe`, elastic `Pipe`/`CtrlPipe`, and configured unary stages | `std/ready-valid.rhdl`, `std/shift-register.rhdl`, `flow/ready-valid-support.rhdl` |
+| `flow/pipe.rhdl` | Fixed-latency `ValidPipe` and `ValidPipeAlwaysCapture`, elastic `Pipe`/`CtrlPipe`, and configured unary stages | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/queue.rhdl` | Configurable FIFO `Queue`/`CtrlQueue` and configured unary stages | `std/ready-valid.rhdl`, `std/counter.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/multi-queue.rhdl` | Count-based FIFO, register and compacting bank | `std/multi-transfer.rhdl` |
 | `flow/shared-queues.rhdl` | Logical FIFOs sharing a payload bank | `std/ready-valid.rhdl`, `std/free-list.rhdl`, `std/linked-list.rhdl` |

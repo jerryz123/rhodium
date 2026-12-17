@@ -29,7 +29,7 @@ flowchart TD
   protocol conversion. `ready-valid-support.rhdl` owns shared source
   normalization and configured-stage type information.
 - `rhodium/std` retains the nominal ready-valid, credited, and flit definitions,
-  counters, shift registers, and generic reductions. Re-export existing types;
+  counters and generic reductions. Re-export existing types;
   do not duplicate their declarations. Standard-library modules must not import
   `flow/`, including its facade.
 - Use the public language and approved `rhodium/std` modules only. Do not import

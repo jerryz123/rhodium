@@ -4,7 +4,6 @@
 
 import:
   lib("rhodium/std/ready-valid.rhdl") open
-  lib("rhodium/std/shift-register.rhdl").shift_register
   lib("flow/ready-valid-support.rhdl") open
 
 /* Each stage stores one item, contributes one cycle of unloaded latency, and
@@ -63,24 +62,19 @@ sync_circuit ValidPipe(T :: DataType, stages :: PosInt, ~flushable: flushable ::
         flush
     | Bool(#false)
 
-  reg stage_valid(~init: vec(for List (_ in 0..stages): Bool(#false)))
-  stage_valid <== mux(clear, vec(for List (_ in 0..stages): Bool(#false)), vec([ingress.valid] ++ (for List (index in 0..(stages - 1)): stage_valid[index])))
+  def empty = vec(for List (_ in 0..stages): Bool(#false))
+  reg stage_valid(~init: empty)
   reg stage_bits(Vec(stages, T))
 
-  def valid_sources = [ingress.valid] ++ (
-    for List (index in 0..(stages - 1)): stage_valid[index]
-  )
-
-  def bits_sources = [ingress.bits] ++ (
-    for List (index in 0..(stages - 1)): stage_bits[index]
-  )
-
-  egress.valid <== stage_valid[stages - 1]
-  egress.bits <== stage_bits[stages - 1]
-
+  def valid_sources = [ingress.valid] ++ (for List (i in 0..(stages - 1)): stage_valid[i])
+  def bits_sources = [ingress.bits] ++ (for List (i in 0..(stages - 1)): stage_bits[i])
+  stage_valid <== mux(clear, empty, vec(valid_sources))
   for (index in 0..stages):
     when (valid_sources[index]):
       stage_bits[index] <== bits_sources[index]
+
+  egress.valid <== stage_valid[stages - 1]
+  egress.bits <== stage_bits[stages - 1]
 
   describe_interface_contract(ingress, egress, "data", ~kind: "valid-pipe", ~trace_model: interface_trace_fixed_latency(stages, ~flush: if flushable | clear | #false))
 
@@ -98,9 +92,14 @@ sync_circuit ValidPipeAlwaysCapture(T :: DataType, stages :: PosInt, ~flushable:
         flush
     | Bool(#false)
 
-  reg stage_valid(~init: vec(for List (_ in 0..stages): Bool(#false)))
-  stage_valid <== mux(clear, vec(for List (_ in 0..stages): Bool(#false)), vec([ingress.valid] ++ (for List (index in 0..(stages - 1)): stage_valid[index])))
-  shift_register stage_bits(ingress.bits, stages)
+  def empty = vec(for List (_ in 0..stages): Bool(#false))
+  reg stage_valid(~init: empty)
+  reg stage_bits(Vec(stages, T))
+
+  def valid_sources = [ingress.valid] ++ (for List (i in 0..(stages - 1)): stage_valid[i])
+  def bits_sources = [ingress.bits] ++ (for List (i in 0..(stages - 1)): stage_bits[i])
+  stage_valid <== mux(clear, empty, vec(valid_sources))
+  stage_bits <== vec(bits_sources)
 
   egress.valid <== stage_valid[stages - 1]
   egress.bits <== stage_bits[stages - 1]

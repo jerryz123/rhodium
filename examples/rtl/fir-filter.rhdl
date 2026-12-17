@@ -3,10 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
-  lib("rhodium/std/shift-register.rhdl").shift_register
   lib("rhodium/std/reduction.rhdl").tree_reduce
 
-/* Exposes filtered for this fir filter example. */
+/* Multiply the current and delayed samples by their coefficients and sum the full products. */
 sync_circuit FirFilter(sample_width :: PosInt,
                        coefficient_width :: PosInt,
                        coefficients :: List.of(Int)):
@@ -21,12 +20,12 @@ sync_circuit FirFilter(sample_width :: PosInt,
   input sample: SInt(sample_width)
   output filtered: SInt(accumulator_width)
 
-  // The registers hold x[n - 1] through x[n - (tap_count - 1)].
-  shift_register delays(sample, delay_count, ~init: sint(0, sample_width))
+  reg delays(~init: vec(for List (_ in 0..delay_count): sint(0, sample_width)))
+  def samples = [sample] ++ (for List (index in 0..delay_count): delays[index])
+  delays <== vec(samples.take(delay_count))
 
   // Expanding multiplication retains each complete signed product; the final
   // extension adds enough accumulator guard bits for the sum of all taps.
-  def samples = [sample] ++ (for List (index in 0..delay_count): delays[index])
   def products = for List (tap in samples, coefficient in coefficients):
     (tap *& sint(coefficient, coefficient_width)).sext(accumulator_width)
 

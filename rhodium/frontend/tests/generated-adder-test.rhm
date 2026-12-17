@@ -1,12 +1,12 @@
 #lang rhombus
-// Checks host-Array instance generation and vector-wire carry chaining in the n-bit adder.
+// Checks host-list instance generation and vector-wire carry chaining in the n-bit adder.
 // SPDX-License-Identifier: Apache-2.0
 
 import:
   lib("rhodium/compile/program.rhm").compile_program
   lib("rhodium/compile/rtl.rhm").rtl_target
   "../../../rhodium/core/main.rhm" open
-  "../../../rhodium/frontend/layers/hierarchy.rhm".InstanceArray
+  "../../../rhodium/frontend/layers/hierarchy.rhm".InstancePorts
   "../../../examples/rtl/generated-adder.rhdl" as fixture
 
 def fixture_design = compile_program(fixture.program, rtl_target).report.design
@@ -54,4 +54,4 @@ check:
   carry_assembly.opcode ~is "rtl.vector_create"
   carry_assembly.operands[8] === instances[7].results[1] ~is #true
   verify_design(design) ~is #void
-  (for InstanceArray (value in [#false]): value) ~throws "InstancePorts"
+  ([#false] :: List.of(InstancePorts)) ~throws "InstancePorts"

@@ -148,7 +148,7 @@ These examples use built-in language features under [`rtl/`](rtl/).
 | [`rtl/counter.rhdl`](rtl/counter.rhdl) | Host helper functions accepting and returning hardware |
 | [`rtl/sync-counter.rhdl`](rtl/sync-counter.rhdl) | Ambient clock/reset policy and explicit override |
 | [`rtl/enable-shift-register.rhdl`](rtl/enable-shift-register.rhdl) | Hardware conditionals, register hold, and synchronous reset |
-| [`rtl/reset-shift-register.rhdl`](rtl/reset-shift-register.rhdl) | Generic enabled shift register with ambient synchronous reset |
+| [`rtl/reset-shift-register.rhdl`](rtl/reset-shift-register.rhdl) | Four vector stages with a shared enable and synchronous reset |
 | [`rtl/register-forms.rhdl`](rtl/register-forms.rhdl) | Inferred register types, immediate next values, reset values, and direct drives |
 | [`rtl/stack.rhdl`](rtl/stack.rhdl) | Memory, guarded writes, nested hardware control, and bounds checks |
 | [`rtl/async-read-memory.rhdl`](rtl/async-read-memory.rhdl) | Asynchronous reads and synchronous writes |
@@ -168,7 +168,7 @@ These examples use built-in language features under [`rtl/`](rtl/).
 | Example | Primary lesson |
 |---|---|
 | [`rtl/add-pair.rhm`](rtl/add-pair.rhm) | Ordinary Rhombus library composition without a reader or macro |
-| [`rtl/generated-adder.rhdl`](rtl/generated-adder.rhdl) | Host `InstanceArray` generation plus runtime vector wiring |
+| [`rtl/generated-adder.rhdl`](rtl/generated-adder.rhdl) | A typed host list of child instances and runtime vector wiring |
 | [`rtl/hierarchy.rhdl`](rtl/hierarchy.rhdl) | Reused module definitions and child-port access |
 | [`rtl/nested-circuit.rhdl`](rtl/nested-circuit.rhdl) | Lexically private child generators with explicit hardware boundaries |
 | [`rtl/layered-adder.rhdl`](rtl/layered-adder.rhdl) | Ordinary imported library plus generated structure |

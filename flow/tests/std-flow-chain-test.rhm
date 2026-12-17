@@ -165,6 +165,7 @@ check:
   elaborate(fixture.GateFlowWrongProtocol()) ~throws "flow-control chaining requires a Decoupled or Irrevocable endpoint"
   elaborate(fixture.ZipFlowWrongProtocol()) ~throws "flow-control chaining requires a Decoupled or Irrevocable endpoint"
   elaborate(fixture.ZipFlowHostValue()) ~throws "expected hardware data"
+  compile_program(elaborate(fixture.ReusableParallelPaths()), rtl_target).has_errors ~is #false
   elaborate(fixture.ParallelMapFlowMixedPaths()) ~throws "parallel flow composition requires all configured stages, all handles, or all sinks"
   elaborate(fixture.ParallelMapFlowLengthMismatch()) ~throws "must have the same length"
   elaborate(fixture.ParallelMapFlowHostValue()) ~throws "expected hardware data"

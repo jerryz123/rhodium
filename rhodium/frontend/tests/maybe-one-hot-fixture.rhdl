@@ -5,6 +5,7 @@
 def Maybe3 = MaybeOneHot(3)
 
 circuit MaybeOneHotFixture():
+  use_static
   input requests: Bits(3)
   input supplied: MaybeOneHot(3)
   input exact: OneHot(3)
@@ -21,7 +22,8 @@ circuit MaybeOneHotFixture():
   output result: Bits(8)
   output exact_result: Bits(8)
 
-  def selected = priority_encoder_oh(requests)
+  def encode = priority_encoder_oh
+  def selected = encode(requests)
   selection <== selected
   masked <== selected.mask(mask)
   valid <== selected.valid

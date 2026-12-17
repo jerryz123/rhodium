@@ -76,7 +76,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   reg independent_load(Bool)
   inst vlaq(VectorAddressQueue(xlen, vlen, slots, ~store: #false, ~ppn_width: ppn_width))
   inst vsaq(VectorAddressQueue(xlen, vlen, slots, ~store: #true, ~ppn_width: ppn_width))
-  def queues = for InstanceArray (q in [vlaq, vsaq]): q
+  def queues :: List.of(InstancePorts) = [vlaq, vsaq]
   def start :: Array.later_of(Endpoint) = for Array (i in MemoryPaths): queues[i].issue
   for (i in MemoryPaths):
     enqueue[i] |> queues[i].enqueue

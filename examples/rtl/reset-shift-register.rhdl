@@ -1,17 +1,17 @@
 #lang rhodium
-/* Mirrors a Chisel ResetShiftRegister with ambient reset registers and conditional shifting. */
+/* Demonstrates a four-stage vector register with synchronous reset and a shared enable. */
 // SPDX-License-Identifier: Apache-2.0
 
-import:
-  lib("rhodium/std/shift-register.rhdl").shift_register
-
-/* Exposes data_out for this reset shift register example. */
+/* Advance all four stages together or hold the entire delay line. */
 sync_circuit ResetShiftRegister():
   input data_in: Bits(4)
   input shift: Bool
   output data_out: Bits(4)
 
-  shift_register stages(data_in, 4, ~init: Bits(4)(0), ~enable: shift)
+  reg stages(~init: vec(for List (_ in 0..4): Bits(4)(0)))
+  when shift:
+    stages <== vec(data_in, stages[0], stages[1], stages[2])
+
   data_out <== stages[3]
 
 def program = elaborate(ResetShiftRegister())

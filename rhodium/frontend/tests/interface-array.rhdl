@@ -22,15 +22,15 @@ circuit IndexedInterfaceArrayAdapter(n):
   for (index in 0..n):
     ingress[index] |> egress[index]
 
-circuit ParenthesizedInterfaceArrayLengthMismatch():
+circuit InterfaceArrayLengthMismatch():
   interface ingress0(Decoupled(Bits(8)), ~role: consumer)
   interface ingress1(Decoupled(Bits(8)), ~role: consumer)
   interface ingress2(Decoupled(Bits(8)), ~role: consumer)
   interface egress[2](Decoupled(Bits(8)), ~role: producer)
 
-  egress <=> (ingress0, ingress1, ingress2)
+  egress <=> Array(ingress0, ingress1, ingress2)
 
-circuit ParenthesizedInterfaceArrayNamedMember():
+circuit InterfaceArrayNamedMember():
   interface ingress0(Decoupled(Bits(8)), ~role: consumer)
   interface ingress1(Decoupled(Bits(8)), ~role: consumer)
   interface egress[2](Decoupled(Bits(8)), ~role: producer)
@@ -138,8 +138,8 @@ circuit InterfaceSinkTypeMismatch():
 export:
   BidirectionalByte
   IndexedInterfaceArrayAdapter
-  ParenthesizedInterfaceArrayLengthMismatch
-  ParenthesizedInterfaceArrayNamedMember
+  InterfaceArrayLengthMismatch
+  InterfaceArrayNamedMember
   InterfaceArrayTypeOnce
   InterfaceHandleEnds
   InterfaceTopologyMethods

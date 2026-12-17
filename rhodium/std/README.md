@@ -16,7 +16,7 @@ the facade modules only when a circuit composes several members of that family.
 
 | Need | Start with | What it owns |
 |---|---|---|
-| Delays, reductions, and cache replacement | [`shift-register.rhdl`](shift-register.rhdl), [`reduction.rhdl`](reduction.rhdl), [`plru.rhdl`](plru.rhdl) | Generic reusable generators and policy |
+| Reductions and cache replacement | [`reduction.rhdl`](reduction.rhdl), [`plru.rhdl`](plru.rhdl) | Generic reusable generators and policy |
 | Safe stable-level clock crossing | [`cdc.rhdl`](cdc.rhdl) | `SyncLevel` and its CDC evidence |
 | Typed sparse decode | [`decode.rhdl`](decode.rhdl) | Patterns, pattern sets, decode tables, and generators |
 | Ready-valid protocol declarations | [`ready-valid.rhdl`](ready-valid.rhdl) | `Pulse`, `Valid`, `Decoupled`, `Irrevocable`, and transfer detection |
@@ -51,30 +51,6 @@ used, or next to replace with `~cold: Bool(#true)`; the way must be less than
 `ways`. Callers own state storage, reset, and the
 policy for which accesses count as touches. This keeps the reusable policy
 independent of cache protocols, pipelines, fill success, and maintenance rules.
-
-### Shift registers
-
-[`shift-register.rhdl`](shift-register.rhdl) exports the `shift_register`
-definition form, a generic ambient-clock delay line over any Rhodium `DataType`.
-The declared name binds every stored stage as `Vec(stages, T)`, with the newest
-value at index zero. Callers can therefore select only the final delayed value
-or reuse all taps for filters and windows. Explicit naming makes multiple shift
-registers in one circuit collision-free and preserves useful RTL names.
-
-The register is resetless when `~init` is omitted. An initializer may be one
-literal of `T`, replicated across every stage, or a `Vec(stages, T)` literal
-that initializes stages independently. Optional `~enable` must be hardware
-`Bool`; when omitted, the generated register advances directly without enable
-muxing. The helper uses the ambient synchronous domain and therefore belongs
-inside a `sync_circuit` or another ambient-clock scope:
-
-```rhombus
-import:
-  lib("rhodium/std/shift-register.rhdl").shift_register
-
-shift_register taps(sample, 4, ~init: Bits(8)(0), ~enable: advance)
-filtered <== taps[3]
-```
 
 ### Reduction trees
 

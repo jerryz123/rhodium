@@ -207,17 +207,14 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
      Backward recovery links do not add pipeline storage. */
 
   inst rr_window(SuperscalarIssueWindow(xlen, ~hypervisor: profile.hypervisor, ~group_width: issue_width))
-  def ex_pipe = for InstanceArray (lane in 0..issue_width):
+  def ex_pipe :: List.of(InstancePorts) = for List (lane in 0..issue_width):
     inst stage(SuperscalarExecutePipe(xlen, ~hypervisor: hypervisor, ~completion_slot: lane == return_port))
-    stage
 
-  def mem_pipe = for InstanceArray (lane in 0..issue_width):
+  def mem_pipe :: List.of(InstancePorts) = for List (lane in 0..issue_width):
     inst stage(SuperscalarResultPipe(xlen, ~hypervisor: hypervisor, ~completion_slot: lane == return_port))
-    stage
 
-  def wb_pipe = for InstanceArray (lane in 0..issue_width):
+  def wb_pipe :: List.of(InstancePorts) = for List (lane in 0..issue_width):
     inst stage(SuperscalarResultPipe(xlen, ~hypervisor: hypervisor, ~completion_slot: lane == return_port))
-    stage
 
   def mem_older = mem_pipe[0]
   def wb_older = wb_pipe[0]
@@ -871,9 +868,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
           mem_claim: mem_config_state
           wb_claim: wb_config_state
 
-  def ex_alus = for InstanceArray (lane in 0..issue_width):
+  def ex_alus :: List.of(InstancePorts) = for List (lane in 0..issue_width):
     inst alu(ALU(xlen))
-    alu
 
   wire ex_lookup_addresses: Vec(issue_width, Bits(xlen.width))
   def ex_alu_older = ex_alus[0]

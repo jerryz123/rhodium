@@ -92,7 +92,7 @@ sync_circuit TiledDistributionNetwork(plan :: TiledDistributionPlan):
   interface interrupt_egress[hart_count](Decoupled(TiledHartInterrupts()), ~role: producer)
   interface external_interrupt_egress[hart_count](Decoupled(TiledExternalInterrupts()), ~role: producer)
 
-  def routers = for InstanceArray (_ in plan.family.members):
+  def routers :: List.of(InstancePorts) = for List (_ in plan.family.members):
     inst router(TiledDistributionRouter(config))
 
   inst time_injector(RoutedFlowInjector(TiledTimeBeat(hart_count), TiledDistributionMessage, route_width))

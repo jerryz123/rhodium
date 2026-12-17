@@ -731,10 +731,11 @@ interface layer, not a flow-specific graph. Inline adapters use local
 linear; configured unary functions are reusable and construct a fresh stage on
 each application.
 
-`parallel` combines independent handles into one array-shaped handle, or
-independent terminated sinks into one array-shaped sink. This lets fan-in,
-buffering, fanout, heterogeneous projections, and their destinations form one
-path. A call cannot mix handles and sinks:
+`parallel` accepts all configured stages, all handles, or all terminated
+sinks. It evaluates the path expressions each time the stage is applied.
+Inline constructors therefore create fresh paths, but a previously bound
+handle or sink still permits only one use. The following path combines
+fan-in, buffering, fanout, and independent destinations:
 
 ```rhombus
 def request_path:
