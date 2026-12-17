@@ -82,6 +82,12 @@ A waiting store can enqueue alongside a captured hit, but cannot pass
 an older spill. If a new load replaces that spill, preserve the waiting
 store's priority over the new load.
 
+Registered demand-window occupancy selects the service lookup payload
+before the issue decision. An occupied window owns the port even when
+the head is blocked. Software hints can only issue from an empty window;
+drop an ineligible hint rather than holding it across an ownership change.
+The selected address alone never grants a bank read.
+
 For service reads, pair the one-cycle SRAM result with its
 physical window entry ID, or the address of a prefetch. Never hold a bank
 return for a downstream client. Only act on a demand result if its ID still

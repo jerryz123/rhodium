@@ -1208,11 +1208,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     prefetch: Bool(#false)
     prefetch_write: Bool(#false)
 
-  // Drop a best-effort hint before the checked conversion unless it can win
-  // issue a bank read now. Never retain it or feed its ready path into core admission.
+  // A hint has no retry slot. Drop it before the checked conversion
+  // unless the empty window and the service turn allow it to issue.
   def hint_lookup = (
     prefetch
-      |> filter_valid(_hint => hint_eligible & issue_turn & !ordinary_requests.valid)
+      |> filter_valid(_hint => hint_eligible & issue_turn)
       |> map_valid(payload):
         def hint = payload.into(CachePrefetchReq(width))
         L1DLookup(xlen, Context, beat_bytes, retained_width):
@@ -1221,7 +1221,14 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           prefetch_write: hint.operation === CachePrefetchOperation.Write
   ) |> to_decoupled() |> trace_event("dcache/prefetch")
 
-  def candidate_lookup = Array(demand_lookup, hint_lookup) |> arbiter() |> gate_flow(issue_turn)
+  /* Registered occupancy selects the bank address before issue eligibility.
+     A blocked demand owns the window even when it cannot offer a lookup. */
+
+  def lookup_owner = vec([window_nonempty, !window_nonempty]).into(MaybeOneHot(2))
+  def candidate_lookup = grant_merge(lookup_owner, Array(demand_lookup, hint_lookup)) |> gate_flow(issue_turn)
+  assert(!demand_lookup.valid ||| window_nonempty, "l1d_demand_requires_window")
+  assert(!hint_lookup.valid ||| !window_nonempty, "l1d_hint_requires_empty_window")
+
   def issue_access :: CacheOperation = candidate_lookup.bits.request.access
   def fits_reply = select_discovery ||| mux(issue_access === CacheOperation.Store, next_ack_free, (issue_access =/= CacheOperation.Load) ||| next_reply_free)
   def service_read = read_command(candidate_lookup.bits.request.address.zext(width), !select_discovery & !issue_access.is_store())

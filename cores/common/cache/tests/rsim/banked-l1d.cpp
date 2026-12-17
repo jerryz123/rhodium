@@ -152,6 +152,37 @@ std::vector<std::uint64_t> cycles(unsigned site, const char *field, std::uint64_
   return result;
 }
 
+void check_hint_handoff(const Line &a, const Line &b) {
+  constexpr unsigned hint = base + 64, demand = base + 16;
+  request(base, load); refill(base, 2, a); response(a[0]);
+  request(hint, load); refill(hint, 2, b); response(b[0]);
+  until([] { return core_out.pdrained; });
+
+  // Issue a resident software hint, then route a non-default-locality
+  // load through the demand window while the hint result is returning.
+  const auto before = cycles(TagSite, "index", 1).size();
+  prefetch_in.pbits.poperation = 2;
+  prefetch_in.pbits.paddress = hint;
+  prefetch_in.pvalid = 1;
+  tick_model();
+  CHECK(cycles(TagSite, "index", 1).size() == before + 1);
+  request(demand, load, {}, 0xffff, true, 0x39, doubleword, atomic_swap, 1);
+
+  // A fresh hint every cycle must not steal the last demand's turn.
+  // The very next cycle sees an empty window and may use the hint address.
+  until([] { return !cycles(LookupSite, "address", demand).empty(); });
+  CHECK(cycles(TagSite, "index", 1).size() == before + 1);
+  tick_model();
+  prefetch_in.pvalid = 0;
+  const auto hints = cycles(TagSite, "index", 1);
+  CHECK(hints.size() == before + 2);
+  CHECK(hints.back() == cycles(LookupSite, "address", demand).front() + 1);
+  response(a[1], 0x39);
+  until([] { return core_out.pdrained; });
+  CHECK(cycles(LookupSite, "prefetch", 1).size() == 2);
+  CHECK(!core_out.presponse.pvalid);
+}
+
 void check_prefetch_probe_filters(const Line &a, const Line &b) {
   constexpr std::uint64_t trigger = 0x1cc0, first = 0x1000010c0, next = 0x1180;
   request(trigger, load); refill(trigger, 2, a); response(a[0]);
@@ -1345,12 +1376,19 @@ void check_store_ack_credits(const Line &a, const Line &b) {
   const auto before = samples(ResolveSite, "address").size();
   for (unsigned i = 0; i < stores; ++i)
     request(base+16*(i%4), store, b[i%4], 0xffff, true, 0x40+i);
+  // A full ACK queue suppresses the next ordered offer. The nonempty
+  // window still owns service; changing software hints cannot use a bubble.
+  prefetch_in.pbits.poperation = 2;
+  prefetch_in.pvalid = 1;
   for (unsigned i = 0; i < 6; ++i) {
+    prefetch_in.pbits.paddress = base + (1 + i % 2) * 64;
     eval();
     CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0x40);
     CHECK(samples(ResolveSite, "address").size() == before+2);
     tick_model();
   }
+  prefetch_in.pvalid = 0;
+  CHECK(cycles(TagSite, "index", 1).empty() && cycles(TagSite, "index", 2).empty());
   // Two ACKs are buffered and one store is held in resolution. Allow one
   // lookup cycle to restart the window, then require one ACK per cycle.
   core_in.presponse.pready = 1;
@@ -1362,6 +1400,7 @@ void check_store_ack_credits(const Line &a, const Line &b) {
   }
   core_in.presponse.pready = 0;
   eval(); CHECK(core_out.pdrained && !core_out.presponse.pvalid);
+  CHECK(cycles(LookupSite, "prefetch", 1).empty());
   CHECK(samples(ResolveSite, "address").size() == before+stores);
   for (unsigned i = 0; i < 4; ++i) hit(base+16*i, load, b[i]);
 }
@@ -2273,6 +2312,8 @@ int main() {
     check_victim_tag_retry_and_snoop(a, b);
     quiesce_prefetch = 0;
     check_high_resident_tag(b);
+    reset = 1; tick_model(); reset = 0;
+    check_hint_handoff(a, b);
     reset = 1; tick_model(); reset = 0;
     check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;
