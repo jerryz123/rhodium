@@ -88,6 +88,10 @@ signed line offsets from ordinary load and store misses and from the first
 load or store to a hardware-prefetched line. Two active 4 KiB regions can
 each hold one prediction. If one targets a set reserved by a miss or
 writeback, the other can still use the shared tag probe.
+For a learned unit stride, acquiring a line lets the nearest prediction
+advance up to four lines ahead of the latest demand sample, in either
+direction within the page. Other learned offsets keep their own lookaheads.
+Acquisition alone never trains the predictor.
 Both loads and stores predict read fills;
 a store still needs ownership before it can modify the line. The predictor
 keeps each offered address stable through tag-bank or allocation contention

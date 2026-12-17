@@ -21,6 +21,7 @@ struct Reference {
   struct Cursor {
     unsigned base = 0, level = 0, age = 64;
     std::array<unsigned, 64> history{};
+    std::array<bool, 64> acquired{};
   };
   std::array<Cursor, 2> cursors{};
   unsigned victim = 0;
@@ -36,6 +37,7 @@ struct Reference {
       for (unsigned i = 0; i < 2; ++i)
         if (cursors[i].age < 64 && cursors[i].base / 64 == *input / 64) slot_id = i;
     }
+    const bool replacing = cursors[slot_id].age == 64;
     for (unsigned i = 0; i < 2; ++i) {
       auto &c = cursors[i];
       if (c.age == 64) continue;
@@ -57,7 +59,9 @@ struct Reference {
     r.last[pos] = r.time;
     ++samples;
     if (armed || samples == 32 || samples % 256 == 0) {
-      cursors[slot_id] = {base, 0, 0, r.last};
+      auto &c = cursors[slot_id];
+      if (replacing || c.base/64 != base/64) c.acquired = {};
+      c.base = base; c.level = c.age = 0; c.history = r.last;
       victim = 1 - slot_id;
     }
     if (samples != 32 && samples % 256) return;
@@ -75,27 +79,42 @@ struct Reference {
   Offer prediction(const Cursor &c) const {
     if (c.age >= 64) return {};
     const unsigned l = c.level;
-    const int d = winners[l], pos = int(c.base % 64) + d;
-    if (!d || pos < 0 || pos >= 64 || c.history[pos]) return {};
+    const int d = winners[l];
     if (std::find(winners.begin(), winners.begin() + l, d) != winners.begin() + l) return {};
-    return c.base + d;
+    const int limit = l == 0 && (d == 1 || d == -1) ? 4 : 1;
+    for (int n = 1; n <= limit; ++n) {
+      const int pos = int(c.base % 64) + n*d;
+      if (!d || pos < 0 || pos >= 64) break;
+      if (c.acquired[pos]) continue;
+      if (c.history[pos]) break;
+      return c.base + n*d;
+    }
+    return {};
   }
 };
 struct Driver {
   Reference ref;
   std::array<Offer, 2> held{}, offers{};
   void clear() {
-    port_in.ptrain.pvalid = 0; reset = 1; tick_model(); reset = 0;
+    port_in.ptrain.pvalid = port_in.pacquired.pvalid = 0;
+    reset = 1; tick_model(); reset = 0;
     ref = {}; held = {}; offers = {};
     port_in.pcandidate0.pready = port_in.pcandidate1.pready = 1;
     eval(); CHECK(!port_out.pcandidate0.pvalid && !port_out.pcandidate1.pvalid);
   }
-  Offer step(Offer input = {}, bool ready0 = true, bool ready1 = true) {
+  Offer step(Offer input = {}, bool ready0 = true, bool ready1 = true, Offer acquired = {}) {
     port_in.pcandidate0.pready = ready0;
     port_in.pcandidate1.pready = ready1;
     port_in.ptrain.pvalid = input.has_value();
     port_in.ptrain.pbits = input.value_or(0);
+    port_in.pacquired.pvalid = acquired.has_value();
+    port_in.pacquired.pbits = acquired.value_or(0);
     tick_model(); eval(); ref.step(input, held);
+    if (acquired) {
+      CHECK((ready0 && offers[0] == acquired) || (ready1 && offers[1] == acquired));
+      for (auto &c : ref.cursors)
+        if (c.age < 64 && c.base/64 == *acquired/64) c.acquired[*acquired%64] = true;
+    }
     held = {ready0 ? Offer{} : offers[0], ready1 ? Offer{} : offers[1]};
     for (unsigned i = 0; i < 2; ++i) {
       offers[i] = held[i] ? held[i] : ref.prediction(ref.cursors[i]);
@@ -204,6 +223,18 @@ int main() {
       CHECK(!d.step()); // No repeated offers after the bounded window.
       const unsigned edge = backwards ? 2048 : 2048+63;
       CHECK(!d.step(edge)); CHECK(!d.step()); CHECK(!d.step()); CHECK(!d.step());
+
+      // Acquire +1, +2, +4 and +8 without another sample. Level zero
+      // must fill the gap at +3, then wait for first use to open +5.
+      const unsigned seed = 4096+32;
+      CHECK(d.step(seed) == seed+sign);
+      for (int n : {1, 2, 4, 8, 3}) {
+        const auto line = seed+n*sign;
+        CHECK(d.offers[0] == line || d.offers[1] == line);
+        d.step({}, true, true, line);
+      }
+      for (unsigned i=0; i<10; ++i) CHECK(!d.step());
+      CHECK(d.step(seed+sign) == seed+5*sign);
     }
     // Exactly one score lies on the 25% boundary; the epoch's last sample decides.
     for (unsigned pairs : {63u, 64u}) {
@@ -239,7 +270,9 @@ int main() {
     for (unsigned i = 0; i < 4096; ++i) {
       if (i % 7 == 0) d.step();
       const auto region = rng() % 4 + ((i/512) % 2) * 16;
-      d.step(region*64 + (i < 2048 ? rng()%64 : 63 - (i%64)), i % 5 != 0, i % 3 != 0);
+      const auto grant = i%2 ? d.offers[0] : d.offers[1];
+      d.step(region*64 + (i < 2048 ? rng()%64 : 63 - (i%64)), i % 5 != 0, i % 3 != 0,
+             i%5 && i%3 ? grant : Offer{});
     }
     d.clear();
   });

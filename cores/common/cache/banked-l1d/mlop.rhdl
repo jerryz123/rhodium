@@ -1,5 +1,5 @@
 #lang rhodium
-/* Learns region-local line offsets at four lookaheads and reoffers recent predictions. */
+/* Learns regional offsets from demand and advances bounded streams on acquisition. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -26,7 +26,7 @@ fun neighborhood(seen :: Bits(64), position :: Bits(6)) :~ Bits(17):
 fun best_offset(left :: OffsetScore(), right :: OffsetScore()) :~ OffsetScore():
   mux(left.score >= right.score, left, right)
 
-/* Trains at one physical line per cycle; no cache readiness or fill state is visible here. */
+/* Only demand trains the access maps. Acquisitions advance prediction without voting. */
 sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
   interface port(L1DPrefetch(line_bits), ~role: predictor)
 
@@ -136,12 +136,35 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
 
   reg holding(~init: literal(Vec(2, Bool), 0))
   reg held_line(Vec(2, Bits(line_bits)))
+  reg acquired(Vec(2, Bits(64)))
+  def acquired_line = port.acquired.bits
+  def acquired_bit = Bits(64)(1) << acquired_line[0..6]
   for (i in 0..2, candidate :: Endpoint in Array(port.candidate0, port.candidate1)):
+    // A held offer can outlive its cursor. Match the page that will own
+    // this lane after the edge, including a simultaneous training sample.
+    def updating = refresh & (use_second === Bool(i == 1))
+    def next_base = mux(updating, sample, bases[i])
+    def accepted = port.acquired.valid & (acquired_line[6..line_bits] === next_base[6..line_bits])
+    def replace = updating & !matches[i]
+    when (replace ||| accepted):
+      acquired[i] <== mux(replace, Bits(64)(0), acquired[i]) ||| mux(accepted, acquired_bit, Bits(64)(0))
+
+    // Extend a learned unit stride only through a contiguous prefix of
+    // acquisitions. Keep the other three learned lookaheads independent.
+    def fetched = neighborhood(acquired[i], bases[i][0..6]).as_vec(Bool)
+    def stride = effective[0]
+    def backwards = stride === Bits(5)(7)
+    def streaming = (levels[i] === Bits(2)(0)) & (backwards ||| (stride === Bits(5)(9)))
+    def advance = priority_mux(~default: Bits(5)(3)):
+      !mux(backwards, fetched[7], fetched[9]): Bits(5)(0)
+      !mux(backwards, fetched[6], fetched[10]): Bits(5)(1)
+      !mux(backwards, fetched[5], fetched[11]): Bits(5)(2)
+
     def level = levels[i]
-    def code = effective[level]
+    def code = mux(streaming, mux(backwards, stride - advance, stride + advance), effective[level])
     def earlier_matches = for List (l in 0..3): (level > Bits(2)(l)) & (code === effective[l])
     def target = bases[i][0..6].zext(7) + code.zext(7) - Bits(7)(8)
-    def unseen = !target[6].into(Bool) & !observed[i].as_vec(Bool)[code]
+    def unseen = !target[6].into(Bool) & !observed[i].as_vec(Bool)[code] & !fetched[code]
     def eligible = active[i] & (code =/= none) & !vec(earlier_matches).any() & unseen
     def line = bases[i][6..line_bits] ++ target[0..6]
     candidate.valid <== holding[i] ||| eligible
@@ -150,7 +173,7 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
     when (!holding[i] & eligible & !candidate.ready):
       held_line[i] <== line
 
-    when (refresh & (use_second === Bool(i == 1))):
+    when updating:
       bases[i] <== sample
       observed[i] <== neighborhood(seen, position)
       levels[i] <== Bits(2)(0)

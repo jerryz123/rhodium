@@ -1244,6 +1244,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       def line_bits = physical_width - offset_width
       inst predictor(prefetcher(line_bits))
       def port :: Endpoint.of(L1DPrefetch(line_bits)) = predictor.port
+      port.acquired.valid <== background_admit
+      port.acquired.bits <== candidate_command.target.address[offset_width..physical_width]
 
       /* Prepare the demand line in allocation priority order. Discovery
          is the last possible training source, so its eligibility need not

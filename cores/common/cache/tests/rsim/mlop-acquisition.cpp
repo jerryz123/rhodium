@@ -154,10 +154,20 @@ int main() {
     for (unsigned i = 0; i < 4; ++i) refill_packet(older, i, 2, data[i]);
     response(data[0]);
     until([] { return core_out.pdrained; });
+    // A successful acquisition, not just an offer or a lost allocation,
+    // lets the +1 stream advance before demand touches this line.
+    bool ran_ahead = false;
+    for (const auto &[ref, node] : graph.nodes) {
+      if (ref.site != OfferSite || graph.field(ref, "address").unsigned_value() != candidate+64) continue;
+      CHECK(node.cycle > acquire);
+      ran_ahead = true;
+    }
+    CHECK(ran_ahead);
+    auto expected = training_addresses();
+    CHECK(std::find(expected.begin(), expected.end(), candidate) == expected.end());
     hit(candidate + 16, store, speculative[1], 0xffff, true, false);
     for (unsigned i = 0; i < 5; ++i) tick_model();
-    for (const auto &[ref, node] : graph.nodes)
-      CHECK(ref.site != OfferSite || graph.field(ref, "address").unsigned_value() != candidate + 64);
+    CHECK(training_addresses() == expected);
     hit(candidate + 16, store, speculative[1]);
     eval(); CHECK(!chi_out.prequests.pvalid);
     unsigned acquisitions = 0;
@@ -168,13 +178,10 @@ int main() {
     }
     CHECK(acquisitions == 1);
 
-    // The next +1 offer proves first use trained the low candidate as seen.
-    // Its history must not suppress a +1 at the same offset in high RAM.
-    until([&] {
-      for (const auto &[ref, node] : graph.nodes)
-        if (ref.site == OfferSite && graph.field(ref, "address").unsigned_value() == candidate + 64) return true;
-      return false;
-    });
+    // First use still trains once. Its history must not suppress a +1 at
+    // the same offset in high RAM.
+    expected.push_back(candidate);
+    until([&] { return training_addresses() == expected; });
     constexpr auto high = UINT64_C(1) << 32;
     request(high + trigger, load);
     const auto high_demand = accept_request(high + trigger, 2);

@@ -107,7 +107,8 @@ across the entire stalled run.
 
 `BankedL1DCache` takes an optional host factory, `~prefetcher`. Given the
 physical **line-number** width, it returns a circuit with `port` in the
-predictor role of `L1DPrefetch`. Training is Valid; `candidate0` and
+predictor role of `L1DPrefetch`. Training and acquisition feedback are
+independent Valid pulses; `candidate0` and
 `candidate1` are independent Irrevocable physical line numbers.
 RV3Wide's superscalar memory attachment selects MLOP on every
 profile and imposes no restriction beyond the cache's whole-line PMA check.
@@ -131,6 +132,10 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
   not generate extra samples.
   The port does not identify the instruction or distinguish load origins
   that the cache request itself does not distinguish.
+- **Acquired (cache → predictor):** report the physical line on the
+  background allocator transfer, not a probe, a candidate dismissal, or
+  a CHI retry. This is speculative progress, not evidence of first use
+  or a guarantee that the line will remain resident.
 - **Candidate (predictor → cache):** offer a metadata read to the resource
   scheduler. If the set is full, request its state bank atomically with tags;
   otherwise read only tags. All foreground clients have first claim on the
@@ -237,6 +242,15 @@ Each cursor advances when it first presents a line on its own lane. A
 stalled lane holds that address through training, replacement or expiry.
 The other lane can continue advancing. Only the cache knows which sets
 are reserved; the predictor receives no cache geometry or hazard state.
+
+Each live cursor remembers acquired positions in a separate 64-bit bitmap.
+On a simultaneous refresh, match feedback against the resulting physical
+page. Carry the bitmap across refreshes of the same live page; discard it
+on replacement or reuse after expiry. Suppress already acquired positions
+at all levels. For a level-zero winner of +1 or -1, skip the contiguous
+acquired prefix and offer the first missing line within four steps of
+the demand base. Higher levels retain their learned offsets, including
+longer ones. Feedback does not update scores, history or the 64-cycle timer.
 
 Run `cache-mlop` for cycle-by-cycle comparison with a regional timestamp
 oracle, including interleaved regions, cursor replacement and an epoch
