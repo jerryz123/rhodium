@@ -170,15 +170,24 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   // A queued bypass uses the spare demand port but cannot defer publication:
   // its eligibility already depends on responses retiring on this edge.
   def reader = mux(demand.valid, demand.bits, bypass.bits)
-  def meta_collision = !service.skip_tags & !reader.skip_tags & same_meta(service.row[row_offset..row_bits], reader.row[row_offset..row_bits])
+  def service_set = service.row[row_offset..row_bits]
+  def reader_set = reader.row[row_offset..row_bits]
+  def reader_fits = lookup_fits(reader)
+  def meta_collision = !service.skip_tags & !reader.skip_tags & same_meta(service_set, reader_set)
   def row_collision = service.with_data & reader.with_data & same_row_bank(service.row, reader.row)
-  def read_ready = lookup_fits(reader) & !(servicing & (meta_collision ||| row_collision))
+  def read_ready = reader_fits & !(servicing & (meta_collision ||| row_collision))
   demand.ready <== read_ready
   bypass.ready <== !demand.valid & read_ready
   def read_grant = demand.fire() ||| bypass.fire()
-  // Observe grants, not offers. A denied compound lookup uses no tag bank.
+
+  /* Check the prefetch bank in parallel with the reader grant. If service
+     denies the reader on tags, it already owns that same bank. Only a row
+     collision can free the reader's tag bank for prefetch. */
+
   def prefetch_set = prefetch.bits.set
-  def foreground_tag = (servicing & !service.skip_tags & same_meta(service.row[row_offset..row_bits], prefetch_set)) ||| (read_grant & !reader.skip_tags & same_meta(reader.row[row_offset..row_bits], prefetch_set))
+  def service_tag = !service.skip_tags & same_meta(service_set, prefetch_set)
+  def reader_tag = (demand.valid ||| bypass.valid) & reader_fits & !reader.skip_tags & same_meta(reader_set, prefetch_set)
+  def foreground_tag = mux(servicing, service_tag ||| (reader_tag & !row_collision), reader_tag)
   def coherence_tag = (probe.fire() & same_meta(probe.bits, prefetch_set)) ||| (publish.fire() & same_meta(publish.bits.set, prefetch_set))
   def state_conflict = prefetch.bits.with_state & update.fire() & same_meta(update.bits.set, prefetch_set)
   prefetch.ready <== !(foreground_tag ||| coherence_tag ||| state_conflict)

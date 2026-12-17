@@ -120,20 +120,43 @@ int main() {
     CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0x456);
     CHECK(spec_result_out.pbits.prows[0].words[0] == 0x100);
     CHECK(prefetch_result_out.pvalid && prefetch_result_out.pbits.ptags[0] == 0x123);
+
+    // Service steals demand's row bank, leaving demand's tag bank free.
+    // A queued bypass must not take the denied demand's place.
+    lookup(issue_in, 4); lookup(bypass_in, 1);
+    prefetch_in.pbits.pset = 0;
+    eval(); CHECK(issue_out.pready && !demand_out.pready && !bypass_out.pready && prefetch_out.pready);
+    tick_model(); eval();
+    CHECK(service_result_out.pvalid && service_result_out.pbits.ptags[0] == 0x123);
+    CHECK(!spec_result_out.pvalid && prefetch_result_out.pvalid && prefetch_result_out.pbits.ptags[0] == 0x456);
+
+    // Set 4 aliases set 0's tag bank. A tagless service can free it
+    // only if it still blocks the selected bypass on the row bank.
+    demand_in.pvalid = 0;
+    lookup(issue_in, 16);
+    eval(); CHECK(issue_out.pready && !bypass_out.pready && !prefetch_out.pready);
+    lookup(issue_in, 17);
+    eval(); CHECK(issue_out.pready && !bypass_out.pready && !prefetch_out.pready);
+    issue_in.pbits.pskip_utags = 1;
+    eval(); CHECK(issue_out.pready && !bypass_out.pready && prefetch_out.pready);
+    lookup(issue_in, 16);
+    eval(); CHECK(issue_out.pready && bypass_out.pready && !prefetch_out.pready);
+    issue_in.pvalid = issue_in.pbits.pskip_utags = bypass_in.pvalid = 0;
+
     // A same-bank collision grants demand alone. Retrying the candidate on
     // a permission-only update can still use the independent tag SRAM.
-    prefetch_in.pbits.pset = 0;
+    lookup(demand_in, 0);
     eval(); CHECK(demand_out.pready && !prefetch_out.pready);
     tick_model(); eval(); CHECK(spec_result_out.pvalid && !prefetch_result_out.pvalid);
-    demand_in.pvalid = 0; update_in.pvalid = 1; update_in.pbits.pset = 0; update_in.pbits.pstate = 2;
+    update_in.pvalid = 1; update_in.pbits.pset = 0; update_in.pbits.pstate = 2;
     prefetch_in.pbits.pwith_ustate = 1;
     eval(); CHECK(update_out.pready && !prefetch_out.pready);
     prefetch_in.pbits.pwith_ustate = 0;
-    eval(); CHECK(update_out.pready && prefetch_out.pready);
+    eval(); CHECK(update_out.pready && !demand_out.pready && prefetch_out.pready);
     tick_model(); eval();
     CHECK(!spec_result_out.pvalid && prefetch_result_out.pvalid && prefetch_result_out.pbits.ptags[0] == 0x456);
     CHECK(prefetch_result_out.pbits.pclean == 0);
-    update_in.pvalid = 0; prefetch_in.pbits.pwith_ustate = 1;
+    update_in.pvalid = demand_in.pvalid = 0; prefetch_in.pbits.pwith_ustate = 1;
     tick_model(); eval();
     CHECK(prefetch_result_out.pvalid && (prefetch_result_out.pbits.pclean & 1));
     // A store mark on the read edge must defeat the SRAM's old clean bit.
