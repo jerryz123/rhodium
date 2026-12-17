@@ -2,9 +2,11 @@
 /* Models registered admission and proves that the gate forwards the queue's complete transfer batch. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import "gated-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
-import lib("rspecl/contracts/fifo.rspl").fifo_monitor
+import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
+import "contracts/fifo.rspl".fifo_order
 
 /* Record accepted external words, oldest first. A full queue cannot accept on its retirement edge. */
 spec for rtl.GatedArbiterQueue:
@@ -24,7 +26,7 @@ spec for rtl.GatedArbiterQueue:
 
   observe egress.valid = valid when !reset
   observe egress.bits = front(pending) when !reset && valid
-  events transfers = ready_valid_events(reset, ingress, egress)
+  events transfers = fifo_events(reset, ingress, egress)
   transactions fifo_monitor(depth, ingress[0].bits.type.width, transfers)
 
   // This edge samples enable for the next cycle.
@@ -34,3 +36,6 @@ spec for rtl.GatedArbiterQueue:
   refinement:
     // To reuse the child's ordering promise, the proof must show that parent and child see the same transfers.
     forward queue: ArbiterQueue
+
+theorem ordered_gate from GatedArbiterQueue:
+  induction: fifo_order(depth)

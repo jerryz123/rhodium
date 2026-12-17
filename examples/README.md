@@ -307,6 +307,11 @@ with the RTL file, constructor, and arguments. For example,
 `tools/rspecl-prove examples/formal/queue-pair.rhdl QueuePair 2` from the
 repository root uses the sibling spec.
 
+The examples share [FIFO, broadcast, and distribution contracts](formal/contracts/).
+Use `event accepted = ingress.bits when ingress.fire()` to sample a handshake.
+[AtomicFork](formal/atomic-fork.rspl) and [Broadcast](formal/broadcast.rspl)
+share the same indexed delivery events. Only Broadcast suppresses them during reset.
+
 Payload-bearing specs specialize to the elaborated bit width. Arbiter and its queue wrappers also vary the number of inputs; the fork, broadcast, and receipt examples vary the number of recipients. The two-tag and A/B selector examples keep their named protocol roles. Each proof checks one concrete specialization, not all parameter values at once.
 
 | Example | RTL | Executable spec |
@@ -321,7 +326,7 @@ Payload-bearing specs specialize to the elaborated bit width. Arbiter and its qu
 | CompletionSystem | [Immediate or delayed producer feeding a configurable CompletionQueue](formal/completion-system.rhdl) | [Example composition](formal/completion-system.rspl) uses [bridge accounting](../flow/completion-queue.rspl) and [Queue's public FIFO history](../flow/queue.rspl); prove both pipe modes with independent request and response widths. |
 | CHIRamOperationScheduler | [Production CHI memory scheduler](../chi/subordinate/memory-controller.rhdl) | [Independent read/write credits and complete return records](formal/chi-ram-scheduler.rspl), from the two CompletionQueue contracts. Run `tools/rspecl-prove --view CHIRamOperationScheduler examples/formal/chi-ram-scheduler.rhdl scheduler 1 3`. |
 | CHIRamScheduledBackend | [SRAM/DPI scheduled return path](../chi/subordinate/memory-controller.rhdl) | [Issue-to-retirement order and data](formal/chi-ram-scheduler.rspl) from the scheduler and one-cycle feedback contracts. Run `tools/rspecl-prove --view CHIRamScheduledBackend examples/formal/chi-ram-scheduler.rhdl scheduled_backend 2 2`. |
-| GrantedSelector / RoutedSelector / RegisteredRoutedSelector | [Direct or routed grants with same-cycle or registered selection](formal/granted-selector.rhdl) | [Ordered input contracts, reset, capture, and hold](formal/granted-selector.rspl); prove the conditional RegisteredLaneSelector leaf |
+| GrantedSelector / RoutedSelector / RegisteredRoutedSelector | [Direct or routed grants with same-cycle or registered selection](formal/granted-selector.rhdl) | [Ordered input contracts, reset, capture, and hold](formal/granted-selector.rspl); prove all three parents at widths 1, 2 and 8, discharging each leaf’s exclusivity assumption |
 | GatedCapture / ArbitratedCapture | [Gated capture behind an arbiter](formal/gated-capture.rhdl) | [Capture specs](formal/gated-capture.rspl); prove conditional forwarding, then prove exact-word and one-bit readback with arbiter grants |
 | BufferedStallConsumer | [A one-word queue feeding a wrapped recorder](formal/stalled-offer.rhdl) | [The spec declares the queue as the stable-offer supplier](formal/stalled-offer.rspl); prove first-stalled-word readback |
 | OfferRegister | [Rewritable one-word Flow offer](../flow/offer-register.rhdl) | [Cycle and transaction spec](formal/offer-register.rspl); prove old-word delivery with simultaneous replacement |
@@ -330,7 +335,7 @@ Payload-bearing specs specialize to the elaborated bit width. Arbiter and its qu
 | QueuePair | [Two ShiftQueues in series](formal/queue-pair.rhdl) | [Direct handoff and ordered public history](formal/queue-pair.rspl); run the four-word proof |
 | QueuePairSeries | [Two independently sized QueuePairs in series](formal/queue-pair-series.rhdl) | [FIFO bound and order from the two public child histories](formal/queue-pair-series.rspl); prove depths (1,1), (1,2), and (2,1) |
 | TwoTagROB | [Two-tag reorder buffer](formal/two-tag-rob.rhdl) | [Cycle behavior and retirement contract](formal/two-tag-rob.rspl); prove retirement order and payload from ArbiterQueue’s public history |
-| LoggedTwoTagROB | [Last-commit recorder](formal/logged-two-tag-rob.rhdl) | [Prove the recorder spec from the sealed ROB](formal/logged-two-tag-rob.rspl); the [ordinal observer](../rhodium/formal/tests/logged-ordinal.rkt) then uses only the recorder seal |
+| LoggedTwoTagROB | [Last-commit recorder](formal/logged-two-tag-rob.rhdl) | [Prove the recorder spec from the sealed ROB](formal/logged-two-tag-rob.rspl); the `ordered_commit` theorem then uses only the recorder seal |
 | GatedArbiterQueue | [Registered admission wrapper](formal/gated-arbiter-queue.rhdl) | [Admission and ordered drain](formal/gated-arbiter-queue.rspl); prove transfer preservation at depths 1–3 |
 | ArbiterQueue | [Selectable arbiter feeding one FIFO](formal/arbiter-queue.rhdl) | [Default cycle model and policy-independent ordering contract](formal/arbiter-queue.rspl); prove the same FIFO bound at depths 1–3 with default, eager-ready, and round-robin arbitration |
 

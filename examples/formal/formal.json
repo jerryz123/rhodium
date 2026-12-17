@@ -1,0 +1,555 @@
+{
+  "_purpose": "Check parameterized example contracts and theorems on concrete RTL specializations.",
+  "_license": "SPDX-License-Identifier: Apache-2.0",
+  "cases": [
+    {
+      "id": "arbiter",
+      "design": "flow/arbiter.rhdl",
+      "entry": "Arbiter",
+      "rows": [
+        ["Bits:1", "1"],
+        ["Bits:2", "2"],
+        ["Bits:8", "3"]
+      ],
+      "goals": ["examples/formal/arbiter.rspl:arbitrated_transfers"]
+    },
+    {
+      "id": "atomic-fork",
+      "design": "flow/atomic-fork.rhdl",
+      "entry": "AtomicFork",
+      "rows": [
+        ["Bits:1", "1"],
+        ["Bits:2", "2"],
+        ["Bits:8", "3"]
+      ],
+      "goals": ["examples/formal/atomic-fork.rspl:AtomicFork"]
+    },
+    {
+      "id": "broadcast",
+      "design": "flow/broadcast.rhdl",
+      "entry": "Broadcast",
+      "rows": [
+        ["Bits:1", "1"],
+        ["Bits:2", "2"],
+        ["Bits:8", "3"]
+      ],
+      "goals": ["examples/formal/broadcast.rspl:Broadcast"]
+    },
+    {
+      "id": "queued-fork",
+      "design": "examples/formal/queued-fork.rhdl",
+      "entry": "QueuedFork",
+      "rows": [
+        ["1", "1"],
+        ["2", "2"],
+        ["3", "8"]
+      ],
+      "goals": ["examples/formal/queued-fork.rspl:QueuedFork"]
+    },
+    {
+      "id": "receipt-queued",
+      "design": "examples/formal/broadcast-receipt.rhdl",
+      "entry": "BroadcastReceipt",
+      "rows": [
+        ["1", "1", "queued=true"],
+        ["2", "2", "queued=true"],
+        ["3", "8", "queued=true"]
+      ],
+      "children": {
+        "fanout": "examples/formal/queued-fork.rspl:QueuedFork"
+      },
+      "goals": ["examples/formal/broadcast-receipt.rspl:BroadcastReceipt"]
+    },
+    {
+      "id": "receipt-direct",
+      "design": "examples/formal/broadcast-receipt.rhdl",
+      "entry": "BroadcastReceipt",
+      "rows": [
+        ["1", "1", "queued=false"],
+        ["2", "2", "queued=false"],
+        ["3", "8", "queued=false"]
+      ],
+      "children": {
+        "fanout": "examples/formal/broadcast.rspl:Broadcast"
+      },
+      "goals": ["examples/formal/broadcast-receipt.rspl:BroadcastReceipt"]
+    },
+    {
+      "id": "arbitrated-capture",
+      "design": "examples/formal/gated-capture.rhdl",
+      "entry": "ArbitratedCapture",
+      "args": [
+        ["1", "2", "8"]
+      ],
+      "goals": [
+        "examples/formal/gated-capture.rspl:ArbitratedCapture",
+        "examples/formal/gated-capture.rspl:arbitrated_capture_zero",
+        "examples/formal/gated-capture.rspl:arbitrated_capture_from_bit"
+      ]
+    },
+    {
+      "id": "two-tag-rob",
+      "design": "examples/formal/two-tag-rob.rhdl",
+      "entry": "TwoTagROB",
+      "args": [
+        ["1", "2", "8"]
+      ],
+      "goals": [
+        "examples/formal/two-tag-rob.rspl:TwoTagROB",
+        "examples/formal/two-tag-rob.rspl:ordered_retirement_payload"
+      ]
+    },
+    {
+      "id": "logged-two-tag-rob",
+      "design": "examples/formal/logged-two-tag-rob.rhdl",
+      "entry": "LoggedTwoTagROB",
+      "args": [
+        ["1", "2", "8"]
+      ],
+      "goals": [
+        "examples/formal/logged-two-tag-rob.rspl:LoggedTwoTagROB",
+        "examples/formal/logged-two-tag-rob.rspl:ordered_commit"
+      ]
+    },
+    {
+      "id": "stalled-offer",
+      "design": "examples/formal/stalled-offer.rhdl",
+      "entry": "BufferedStallConsumer",
+      "args": [
+        ["1", "2", "8"]
+      ],
+      "goals": ["examples/formal/stalled-offer.rspl:BufferedStallConsumer"]
+    },
+    {
+      "id": "offer-register",
+      "design": "flow/offer-register.rhdl",
+      "entry": "OfferRegister",
+      "args": [
+        ["Bits:1", "Bits:2", "Bits:8"]
+      ],
+      "goals": ["examples/formal/offer-register.rspl:OfferRegister", "examples/formal/offer-register.rspl:replacement_order"]
+    },
+    {
+      "id": "offer-queue",
+      "design": "examples/formal/offer-queue.rhdl",
+      "entry": "OfferQueue",
+      "args": [
+        ["1", "2", "8"]
+      ],
+      "goals": ["examples/formal/offer-queue.rspl:OfferQueue", "examples/formal/offer-queue.rspl:handoff_order"]
+    },
+    {
+      "id": "buffered-arbiter-queue",
+      "design": "examples/formal/buffered-arbiter-queue.rhdl",
+      "entry": "BufferedArbiterQueue",
+      "rows": [
+        [
+          "2",
+          ["depth=1", "depth=2", "depth=3"],
+          "lanes=2"
+        ],
+        ["1", "depth=1", "lanes=1"],
+        ["8", "depth=2", "lanes=3"]
+      ],
+      "goals": [
+        "examples/formal/buffered-arbiter-queue.rspl:BufferedArbiterQueue",
+        "examples/formal/buffered-arbiter-queue.rspl:ordered_buffer"
+      ]
+    },
+    {
+      "id": "gated-arbiter-queue",
+      "design": "examples/formal/gated-arbiter-queue.rhdl",
+      "entry": "GatedArbiterQueue",
+      "rows": [
+        [
+          "2",
+          ["depth=1", "depth=2", "depth=3"],
+          "lanes=2"
+        ],
+        ["1", "depth=1", "lanes=1"],
+        ["8", "depth=2", "lanes=3"]
+      ],
+      "goals": [
+        "examples/formal/gated-arbiter-queue.rspl:GatedArbiterQueue",
+        "examples/formal/gated-arbiter-queue.rspl:ordered_gate"
+      ]
+    },
+    {
+      "id": "completion-system",
+      "design": "examples/formal/completion-system.rhdl",
+      "entry": "CompletionSystem",
+      "args": [
+        "2",
+        ["false", "true"],
+        ["depth=1", "depth=2", "depth=3"],
+        "response_width=3"
+      ],
+      "goals": ["examples/formal/completion-system.rspl:CompletionSystem"]
+    },
+    {
+      "id": "granted-selector",
+      "design": "examples/formal/granted-selector.rhdl",
+      "entry": "GrantedSelector",
+      "rows": [["1"], ["2"], ["8"]],
+      "goals": ["examples/formal/granted-selector.rspl:GrantedSelector"]
+    },
+    {
+      "id": "routed-selector",
+      "design": "examples/formal/granted-selector.rhdl",
+      "entry": "RoutedSelector",
+      "rows": [["1"], ["2"], ["8"]],
+      "goals": ["examples/formal/granted-selector.rspl:RoutedSelector"]
+    },
+    {
+      "id": "registered-routed-selector",
+      "design": "examples/formal/granted-selector.rhdl",
+      "entry": "RegisteredRoutedSelector",
+      "rows": [["1"], ["2"], ["8"]],
+      "goals": ["examples/formal/granted-selector.rspl:RegisteredRoutedSelector"]
+    },
+    {
+      "id": "registered-lane-selector",
+      "design": "examples/formal/granted-selector.rhdl",
+      "entry": "RegisteredLaneSelector",
+      "goals": ["examples/formal/granted-selector.rspl:RegisteredLaneSelector"]
+    },
+    {
+      "id": "gated-capture",
+      "design": "examples/formal/gated-capture.rhdl",
+      "entry": "GatedCapture",
+      "goals": ["examples/formal/gated-capture.rspl:GatedCapture", "examples/formal/gated-capture.rspl:zero_gate"]
+    },
+    {
+      "id": "queue-pair",
+      "design": "examples/formal/queue-pair.rhdl",
+      "entry": "QueuePair",
+      "args": [
+        ["1", "2"]
+      ],
+      "goals": ["examples/formal/queue-pair.rspl:QueuePair", "examples/formal/queue-pair.rspl:ordered_pair"]
+    },
+    {
+      "id": "queue-pair-series",
+      "design": "examples/formal/queue-pair-series.rhdl",
+      "entry": "QueuePairSeries",
+      "rows": [
+        ["1", "1", "1"],
+        ["1", "2", "2"],
+        ["2", "1", "8"]
+      ],
+      "children": {
+        "front": "examples/formal/queue-pair.rspl:QueuePair",
+        "back": "examples/formal/queue-pair.rspl:QueuePair"
+      },
+      "goals": [
+        "examples/formal/queue-pair-series.rspl:QueuePairSeries",
+        "examples/formal/queue-pair-series.rspl:ordered_series"
+      ]
+    },
+    {
+      "id": "shift-queue",
+      "design": "flow/shift-queue.rhdl",
+      "entry": "ShiftQueue",
+      "args": [
+        ["Bits:1", "Bits:2", "Bits:8"],
+        ["1", "2", "3"]
+      ],
+      "goals": ["examples/formal/shift-queue.rspl:ShiftQueue", "examples/formal/shift-queue.rspl:ordered_shift"]
+    },
+    {
+      "id": "arbiter-queue-fixed",
+      "design": "examples/formal/arbiter-queue.rhdl",
+      "entry": "ArbiterQueue",
+      "rows": [
+        [
+          "1",
+          "lanes=1",
+          ["depth=1", "depth=2", "depth=3"],
+          ["eager_ready=false", "eager_ready=true"]
+        ],
+        [
+          "2",
+          "lanes=2",
+          ["depth=1", "depth=2", "depth=3"],
+          ["eager_ready=false", "eager_ready=true"]
+        ],
+        [
+          "8",
+          "lanes=3",
+          ["depth=1", "depth=2", "depth=3"],
+          ["eager_ready=false", "eager_ready=true"]
+        ]
+      ],
+      "children": {
+        "arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers"
+      },
+      "goals": ["examples/formal/arbiter-queue.rspl:queue_order", "examples/formal/arbiter-queue.rspl:ordered_winners"]
+    },
+    {
+      "id": "arbitrated-broadcast-fixed-direct",
+      "design": "examples/formal/arbitrated-broadcast.rhdl",
+      "entry": "ArbitratedBroadcast",
+      "rows": [
+        [
+          "1",
+          "1",
+          "1",
+          "1",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=false"
+        ],
+        [
+          "2",
+          "2",
+          "2",
+          "2",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=false"
+        ],
+        [
+          "2",
+          "3",
+          "8",
+          "3",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=false"
+        ]
+      ],
+      "children": {
+        "queue/arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers",
+        "fanout": "examples/formal/broadcast.rspl:Broadcast"
+      },
+      "goals": [
+        "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+        "examples/formal/arbitrated-broadcast.rspl:ordered_delivery"
+      ]
+    },
+    {
+      "id": "distribution-receipt-fixed-direct",
+      "design": "examples/formal/distribution-receipt.rhdl",
+      "entry": "DistributionReceipt",
+      "rows": [
+        [
+          "1",
+          "1",
+          "1",
+          "1",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=false"
+        ],
+        [
+          "2",
+          "2",
+          "2",
+          "2",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=false"
+        ],
+        [
+          "2",
+          "3",
+          "8",
+          "3",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=false"
+        ]
+      ],
+      "children": {
+        "distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+        "distribution/queue/arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers",
+        "distribution/fanout": "examples/formal/broadcast.rspl:Broadcast"
+      },
+      "goals": [
+        "examples/formal/distribution-receipt.rspl:DistributionReceipt",
+        "examples/formal/distribution-receipt.rspl:ordered_receipt"
+      ]
+    },
+    {
+      "id": "arbitrated-broadcast-fixed-queued",
+      "design": "examples/formal/arbitrated-broadcast.rhdl",
+      "entry": "ArbitratedBroadcast",
+      "rows": [
+        [
+          "1",
+          "1",
+          "1",
+          "1",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=true"
+        ],
+        [
+          "2",
+          "2",
+          "2",
+          "2",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=true"
+        ],
+        [
+          "2",
+          "3",
+          "8",
+          "3",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=true"
+        ]
+      ],
+      "children": {
+        "queue/arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers",
+        "fanout": "examples/formal/queued-fork.rspl:QueuedFork"
+      },
+      "goals": [
+        "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+        "examples/formal/arbitrated-broadcast.rspl:ordered_delivery"
+      ]
+    },
+    {
+      "id": "distribution-receipt-fixed-queued",
+      "design": "examples/formal/distribution-receipt.rhdl",
+      "entry": "DistributionReceipt",
+      "rows": [
+        [
+          "1",
+          "1",
+          "1",
+          "1",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=true"
+        ],
+        [
+          "2",
+          "2",
+          "2",
+          "2",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=true"
+        ],
+        [
+          "2",
+          "3",
+          "8",
+          "3",
+          ["eager_ready=false", "eager_ready=true"],
+          "queued=true"
+        ]
+      ],
+      "children": {
+        "distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+        "distribution/queue/arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers",
+        "distribution/fanout": "examples/formal/queued-fork.rspl:QueuedFork"
+      },
+      "goals": [
+        "examples/formal/distribution-receipt.rspl:DistributionReceipt",
+        "examples/formal/distribution-receipt.rspl:ordered_receipt"
+      ]
+    },
+    {
+      "id": "arbiter-queue-rr",
+      "design": "examples/formal/arbiter-queue.rhdl",
+      "entry": "ArbiterQueue",
+      "rows": [
+        [
+          "1",
+          "lanes=1",
+          ["depth=1", "depth=2", "depth=3"],
+          "round_robin=true"
+        ],
+        [
+          "2",
+          "lanes=2",
+          ["depth=1", "depth=2", "depth=3"],
+          "round_robin=true"
+        ],
+        [
+          "8",
+          "lanes=3",
+          ["depth=1", "depth=2", "depth=3"],
+          "round_robin=true"
+        ]
+      ],
+      "children": {
+        "arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter"
+      },
+      "goals": ["examples/formal/arbiter-queue.rspl:queue_order", "examples/formal/arbiter-queue.rspl:ordered_winners"]
+    },
+    {
+      "id": "arbitrated-broadcast-rr-direct",
+      "design": "examples/formal/arbitrated-broadcast.rhdl",
+      "entry": "ArbitratedBroadcast",
+      "rows": [
+        ["1", "1", "1", "1", "round_robin=true", "queued=false"],
+        ["2", "2", "2", "2", "round_robin=true", "queued=false"],
+        ["2", "3", "8", "3", "round_robin=true", "queued=false"]
+      ],
+      "children": {
+        "queue/arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter",
+        "fanout": "examples/formal/broadcast.rspl:Broadcast"
+      },
+      "goals": [
+        "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+        "examples/formal/arbitrated-broadcast.rspl:ordered_delivery"
+      ]
+    },
+    {
+      "id": "distribution-receipt-rr-direct",
+      "design": "examples/formal/distribution-receipt.rhdl",
+      "entry": "DistributionReceipt",
+      "rows": [
+        ["1", "1", "1", "1", "round_robin=true", "queued=false"],
+        ["2", "2", "2", "2", "round_robin=true", "queued=false"],
+        ["2", "3", "8", "3", "round_robin=true", "queued=false"]
+      ],
+      "children": {
+        "distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+        "distribution/queue/arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter",
+        "distribution/fanout": "examples/formal/broadcast.rspl:Broadcast"
+      },
+      "goals": [
+        "examples/formal/distribution-receipt.rspl:DistributionReceipt",
+        "examples/formal/distribution-receipt.rspl:ordered_receipt"
+      ]
+    },
+    {
+      "id": "arbitrated-broadcast-rr-queued",
+      "design": "examples/formal/arbitrated-broadcast.rhdl",
+      "entry": "ArbitratedBroadcast",
+      "rows": [
+        ["1", "1", "1", "1", "round_robin=true", "queued=true"],
+        ["2", "2", "2", "2", "round_robin=true", "queued=true"],
+        ["2", "3", "8", "3", "round_robin=true", "queued=true"]
+      ],
+      "children": {
+        "queue/arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter",
+        "fanout": "examples/formal/queued-fork.rspl:QueuedFork"
+      },
+      "goals": [
+        "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+        "examples/formal/arbitrated-broadcast.rspl:ordered_delivery"
+      ]
+    },
+    {
+      "id": "distribution-receipt-rr-queued",
+      "design": "examples/formal/distribution-receipt.rhdl",
+      "entry": "DistributionReceipt",
+      "rows": [
+        ["1", "1", "1", "1", "round_robin=true", "queued=true"],
+        ["2", "2", "2", "2", "round_robin=true", "queued=true"],
+        ["2", "3", "8", "3", "round_robin=true", "queued=true"]
+      ],
+      "children": {
+        "distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+        "distribution/queue/arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter",
+        "distribution/fanout": "examples/formal/queued-fork.rspl:QueuedFork"
+      },
+      "goals": [
+        "examples/formal/distribution-receipt.rspl:DistributionReceipt",
+        "examples/formal/distribution-receipt.rspl:ordered_receipt"
+      ]
+    }
+  ],
+  "allow": {
+    "examples/formal/granted-selector.rspl:RegisteredLaneSelector": ["exclusive"],
+    "examples/formal/gated-capture.rspl:GatedCapture": ["capture_exclusive"],
+    "examples/formal/gated-capture.rspl:zero_gate": ["capture_exclusive"]
+  }
+}

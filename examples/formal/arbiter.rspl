@@ -4,8 +4,9 @@
 
 import lib("rhodium/frontend/layers/memory.rhm").index_width
 import lib("flow/arbiter.rhdl") as rtl
-import lib("rspecl/contracts/arbitration.rspl").arbitration_monitor
-import lib("rspecl/contracts/arbitration.rspl").arbitration_contract
+import lib("flow/arbitration.rspl").arbitration_events
+import lib("flow/arbitration.rspl").arbitration_monitor
+import lib("flow/arbitration.rspl").arbitration_contract
 
 /* Raw ready pins matter to capture logic even when a lane has no valid word. */
 fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
@@ -62,7 +63,7 @@ fun fixed_policy(only_transfers :: Boolean):
     observe chosen = winner when valid
     event out = data when egress.ready && valid
     events samples = (if only_transfers
-                      | rv_transfers(~lane: ingress, ~sent: egress)
+                      | arbitration_events(ingress, egress)
                       | fun (top): raw_view(top, ~event_view: #true))
     transactions (if only_transfers
                   | arbitration_monitor(count, ingress[0].bits.type.width, samples)

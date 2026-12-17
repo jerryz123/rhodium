@@ -3,10 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "arbitrated-broadcast.rhdl" as rtl
-import lib("rspecl/contracts/distribution.rspl").distribution_events
+import "contracts/distribution.rspl".distribution_order
+import lib("examples/formal/contracts/distribution.rspl").distribution_events
 import "arbiter-queue.rspl".queue_order
-import lib("rspecl/contracts/broadcast.rspl").broadcast_contract
-import lib("rspecl/contracts/distribution.rspl").distribution_monitor
+import lib("examples/formal/contracts/broadcast.rspl").broadcast_contract
+import lib("examples/formal/contracts/distribution.rspl").distribution_monitor
 
 spec for rtl.ArbitratedBroadcast:
   events transfers:
@@ -18,3 +19,6 @@ spec for rtl.ArbitratedBroadcast:
     // An older copy may still be in the fanout after another recipient has already taken it.
     for (i in 0..recipients):
       relate owed[i] = seq_concat(fanout.owed[i], queue.q)
+
+theorem ordered_delivery from ArbitratedBroadcast:
+  induction: distribution_order(lanes, recipients, width, depth + 1)

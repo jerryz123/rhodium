@@ -93,3 +93,6 @@ spec for rtl.TwoTagROB:
                      mux(!finished_a && response_a, result_a, value_a))
   next value_b = mux(reset || !has_b || (pop && head_b), unused,
                      mux(!finished_b && response_b, result_b, value_b))
+
+theorem ordered_retirement_payload from TwoTagROB:
+  induction: retirement_order(width)

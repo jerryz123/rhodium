@@ -32,7 +32,8 @@ export:
     rename: record_dot as .
   rename: boundary.payload_type as payload_type
   port_ref
-  rv_ports
+  port_path
+  rename: boundary.checked_events as checked_events
   events
   extend_leaf_transactions
   project_transactions
@@ -45,9 +46,6 @@ export:
     rename: boundary.SampledReadyValid as SampledReadyValid
   rename: boundary.sampler_from_signature as sampler_from_signature
   SampledPorts
-  rename: boundary.ready_valid_events as ready_valid_events
-  rename: boundary.rv_transfers as rv_transfers
-  rename: boundary.rv_pins as rv_pins
   rename: boundary.transaction_view as transaction_view
 
 /* Each circuit-bound declaration owns its cycle construction, including nested calls. */
@@ -1095,9 +1093,9 @@ expr.macro '$left record_dot $(field :: Identifier) $tail ...':
 expr.macro 'port_ref($ports ..., $path ...)':
   '($ports ...)[$(iterated_path('$path ...'))]'
 
-/* Declare a relocatable scalar handshake; binding checks the three pins on the actual boundary. */
-expr.macro 'rv_ports($valid ..., $ready ..., $payload ...)':
-  'boundary.rv_pins($(iterated_path('$valid ...')), $(iterated_path('$ready ...')), $(iterated_path('$payload ...')))'
+/* Resolve a lexical pin path for adapters that bind it to an elaborated signature later. */
+expr.macro 'port_path($path ...)':
+  iterated_path('$path ...')
 
 /* Lift host Boolean payloads and presence conditions when an observation enters spec IR. */
 fun observed(value :: Boolean || SpecExpr, care :: Boolean || SpecExpr = #true) :: ir.Observed:
@@ -1178,6 +1176,10 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
     | block:
         shared_observations := #true
         named_reader(Syntax.make_temp_id("pins"), 'bound.pin_events(fun (_): {})', site)
+  /* Event helper arguments see passive pin values, including DUT outputs; cycle expressions do not. */
+  fun sampled_rhs(rhs :: Syntax):
+    'bound.pin_events(fun (get):
+                        with_sampled_ports(bound, get) ($pin, ..., $out, ...) ($ep, ...) ($arr, ...): $rhs)'
   /* Evaluate factory arguments in the passive pin scope, not in the input-only cycle scope. */
   fun factory(expr :: Syntax):
     def scope = Syntax.make_temp_id("factory_scope")
@@ -1256,11 +1258,11 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
         for (line in [entry, ...]): collect(line)
         named_reader(reader, 'bound.pin_events(physical_sampler(bound) ($pin, ..., $out, ...) ($ep, ...) ($arr, ...): $entry; ...)', clause, labels.snapshot().to_list())
     | 'events $(reader :: Identifier) = $rhs ...':
-        named_reader(reader, 'boundary.bind_event_source(($rhs ...), top)', clause)
+        named_reader(reader, sampled_rhs('($rhs ...)'), clause)
     | 'events $rhs ...':
         when event_source | syntax_meta.error("duplicate sampled event source", clause)
         event_source := Syntax.make_temp_id("event_source")
-        model_clause('def $event_source = $rhs ...')
+        model_clause('def $event_source = $(sampled_rhs('($rhs ...)'))')
     | 'monitor $(id :: Identifier)($(param :: Group), ...): $entry; ...':
         ensure_reader(clause)
         def explicit = [entry, ...].find(fun (c): has_head(c, {"sample"}))

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("flow/broadcast.rhdl") as rtl
-import lib("rspecl/contracts/broadcast.rspl") open
+import lib("examples/formal/contracts/broadcast.rspl") open
 
 spec for rtl.Broadcast:
   def word = ingress.bits.type

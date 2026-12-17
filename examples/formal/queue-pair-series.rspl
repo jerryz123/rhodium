@@ -3,18 +3,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "queue-pair-series.rhdl" as rtl
-import lib("rspecl/contracts/fifo.rspl") open
+import lib("examples/formal/contracts/fifo.rspl") open
 
 spec for rtl.QueuePairSeries:
   // Each QueuePair contains two queues of its declared depth.
   def front_capacity = 2 * front_depth
   def back_capacity = 2 * back_depth
-  def handshakes = ready_valid_events(reset, rv_ports(offer, ready, data), rv_ports(valid, consume, head))
-  events transfers = handshakes
+  events transfers = fifo_events(reset, ingress, egress)
   // Only the two outer handshakes count here. Moving a word between the pairs neither adds nor removes a word.
-  transactions fifo_monitor(front_capacity + back_capacity, data.type.width, transfers)
+  transactions fifo_monitor(front_capacity + back_capacity, width, transfers)
   refinement:
-    child front: fifo_contract(front_capacity, data.type.width, handshakes)
-    child back: fifo_contract(back_capacity, data.type.width, handshakes)
+    child front: fifo_contract(front_capacity, width)
+    child back: fifo_contract(back_capacity, width)
     // Words already downstream leave first, regardless of the relative sizes.
     relate q = seq_concat(back.q, front.q)
+
+theorem ordered_series from QueuePairSeries:
+  induction: fifo_order(2 * (front_depth + back_depth))

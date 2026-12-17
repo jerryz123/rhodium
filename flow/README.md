@@ -36,7 +36,9 @@ or protocol can be inferred.
 For formal clients, [Queue](queue.rspl) specifies the oldest-first contents
 with or without empty-queue bypass, [CompletionQueue](completion-queue.rspl) specifies
 reservation and response accounting, and [RRArbiter](rr-arbiter.rspl)
-specifies rotating-priority transfers. These optional RSPECL contracts are
+specifies rotating-priority transfers. Clients that need only one winner and
+payload conservation can use the [policy-independent arbitration contract](arbitration.rspl).
+These optional RSPECL contracts are
 separate imports; normal RTL elaboration does not load them.
 
 [`main.rhdl`](main.rhdl) re-exports the independently importable generators

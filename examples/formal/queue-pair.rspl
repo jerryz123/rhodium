@@ -2,21 +2,22 @@
 /* Specifies external FIFO transactions and checks their refinement across two ShiftQueue occurrences. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import "queue-pair.rhdl" as rtl
 import "shift-queue.rspl".ShiftQueue
-import lib("rspecl/contracts/fifo.rspl").fifo_monitor
-
-/* Bind the public handshake to its scalar pins; no child timing guarantee escapes. */
-fun pair_events(reset :: SpecExpr):
-  ready_valid_events(reset, rv_ports(offer, ready, data), rv_ports(valid, consume, head))
+import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
+import "contracts/fifo.rspl".fifo_order
 
 spec for rtl.QueuePair:
-  events transfers = pair_events(reset)
+  events transfers = fifo_events(reset, ingress, egress)
   // Count accepted words until they leave. The capacity bound does not require ready to be high whenever space remains.
-  transactions fifo_monitor(2 * depth, data.type.width, transfers)
+  transactions fifo_monitor(2 * depth, width, transfers)
   refinement:
     // The runner follows the RTL wiring between these children; only their FIFO histories are public.
     child a: ShiftQueue
     child b: ShiftQueue
     // Read the two queues as one oldest-first list: b drains before any word still waiting in a.
     relate q = seq_concat(b.q, a.q)
+
+theorem ordered_pair from QueuePair:
+  induction: fifo_order(2 * depth)

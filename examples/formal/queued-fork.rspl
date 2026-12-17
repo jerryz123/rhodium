@@ -5,7 +5,7 @@
 import "queued-fork.rhdl" as rtl
 import "atomic-fork.rspl".AtomicFork
 import "shift-queue.rspl".ShiftQueue
-import lib("rspecl/contracts/broadcast.rspl") open
+import lib("examples/formal/contracts/broadcast.rspl") open
 
 spec for rtl.QueuedFork:
   events transfers:

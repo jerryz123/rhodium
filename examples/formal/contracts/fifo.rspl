@@ -1,0 +1,93 @@
+#lang rspecl
+/* Builds bounded FIFO monitors and shared child contracts over reset, accepted, and retired events. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("rspecl/rtl-boundary.rhm").check_pin_roles
+export fifo_monitor fifo_events fifo_contract fifo_order marked_word
+
+/* A mark follows an arbitrary accepted word. Skip inactive slots, including stale payloads. */
+fun marked_word(markers :: SpecExpr, words :: SpecExpr, saved :: SpecExpr, capacity :: PosInt):
+  def mutable marks = markers
+  def mutable data = words
+  def mutable holds = seq_count(markers) === seq_count(words)
+  for (i in 0..capacity):
+    holds := holds && mux(at_least(markers, i + 1) && front(marks), front(data) === saved, #true)
+    marks := tail(marks)
+    data := tail(data)
+  holds
+
+/* A free choice may skip any number of arrivals before marking one. The marks count
+   outstanding transfers independently; popping an empty sequence or overflowing fails. */
+fun fifo_order(capacity :: PosInt):
+  observer (history, ev):
+    state marks: Seq(Bool, capacity) initially [] as cleared
+    state saved: ev.accepted.data.type initially 0
+    choice watch: Bool
+    let push = ev.accepted.present
+    let pop = ev.retired.present
+    let take = push && watch && !contains(marks, #true)
+    let deliver = pop && front(marks)
+    invariant position = marked_word(marks, history.q, saved, capacity)
+    guarantee "bounded" = !full(marks) || pop when push
+    guarantee "ordered" = ev.retired.data === saved when deliver
+    cover marked_retirement = deliver
+    next marks = mux(ev.reset.present, cleared, seq_update(marks, ~pop: pop, ~push: push, ~item: take))
+    next saved = mux(take, ev.accepted.data, saved)
+
+/* All ingress lanes carry the retired word type. Check the external directions
+   and reject repeated lanes. */
+fun check_fifo_roles(rst :: SpecExpr, lanes :: List, out :: SampledReadyValid):
+  def inputs = for List (p :: SampledReadyValid in lanes):
+    unless p.bits.type is_a Bits && out.bits.type is_a Bits && p.bits.type.width == out.bits.type.width
+    | error("expected equal-width FIFO payload pins")
+    [p.valid, p.bits]
+  def ready = for List (p :: SampledReadyValid in lanes): p.ready
+  check_pin_roles(List.append(& inputs) ++ [out.ready], ready ++ [out.valid, out.bits], ~reset: rst)
+
+/* Emit only external transfers; a multi-lane FIFO must prove at most one ingress fires off reset. */
+fun fifo_events(rst :: SpecExpr, incoming :: (List || SampledReadyValid), out :: SampledReadyValid):
+  def lanes = if incoming is_a List | incoming | [incoming]
+  when lanes.length() == 0 | error("expected at least one FIFO ingress lane")
+  check_fifo_roles(rst, lanes, out)
+  def first :: SampledReadyValid = lanes[0]
+  def mutable push = first.fire()
+  def mutable word = first.bits
+  def mutable exclusive = #true
+  for (lane :: SampledReadyValid in lanes.drop(1)):
+    let fire = lane.fire()
+    exclusive := exclusive && !(push && fire)
+    word := mux(push, word, lane.bits)
+    push := !(!push && !fire)
+  def transfers = events:
+    event reset when rst
+    event accepted = word when !rst && push
+    event retired = out.bits when !rst && out.fire()
+  if lanes.length() == 1
+  | transfers
+  | checked_events(transfers, {"exclusive-ingress": mux(!rst, exclusive, #true)})
+
+/* Judge one joint batch against the old queue. A retirement frees space for a simultaneous
+   acceptance, but cannot consume an arrival from the same batch when the queue was empty. */
+fun fifo_monitor(capacity :: PosInt, width :: PosInt, sampler :: Function.of_arity(2)):
+  def word = Bits(width)
+  monitor:
+    sample sampler as ev
+    publish [reset, accepted, retired]
+    let reset = ev.reset.present
+    let push = ev.accepted.present
+    let in = ev.accepted.data
+    let pop = ev.retired.present
+    let out = ev.retired.data
+    state q: Seq(word, capacity) initially [] as cleared
+
+    guarantee "reset-without-transfer" = !(push || pop) when reset
+    guarantee "retire-oldest" = !empty(q) && (front(q) === out) when pop
+    guarantee "space-for-accept" = pop || !full(q) when push
+    let remaining = mux(pop, tail(q), q)
+    next q = mux(reset, cleared, mux(push, append(remaining, in), remaining))
+
+/* Bind this public FIFO promise to the child's own grouped ports, independent of its implementation. */
+fun fifo_contract(capacity :: PosInt, width :: PosInt):
+  shared_contract(fun (ports, sample):
+                    def transfers = fifo_events(port_ref(ports, reset), port_ref(ports, ingress), port_ref(ports, egress))
+                    fifo_monitor(capacity, width, sample(transfers)))

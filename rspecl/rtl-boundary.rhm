@@ -13,7 +13,6 @@ import:
   lib("rhodium/frontend/layers/interface.rhm") as iface
   lib("rhodium/formal/port-types.rhm") open
   lib("rhodium/formal/spec.rhm") open
-  lib("rhodium/formal/fifo-view.rhm").make_fifo_view
 
 export describe_definition register_declaration declaration_info
 
@@ -36,10 +35,11 @@ fun declaration_info(value :~ matching(_)):
   declarations.get(value, #false)
 
 export declared_ports interface_prefixes Endpoint sampling_endpoint sampler_from_signature SampledPorts
-export rv_transfers ready_valid_events bind_event_source event_reader read_physical
+export check_pin_roles
+export PinEvents endpoint_name bind_event_source event_reader read_physical
 export indexed_key
-export monitor_choice
 export capture_events attach_monitor event_value RefinementEventScope SharedObservations
+export monitor_choice
 export:
   only_space annot: EventNamespace
 export step_events event_successors transaction_view check_transaction_ports transaction_parts event_projection_model
@@ -54,7 +54,8 @@ export clocked_pin_schema
 export config_field
 export:
   only_space annot: Boundary TransactionView ConfigFields
-  rename: ScalarPins as rv_pins
+  only_space annot:
+    rename: Group as PhysicalEndpoint
 
 /* A read-only group in a detached parameter snapshot; keep its path for binding diagnostics. */
 class ConfigFields(path :: String, fields :: Map)
@@ -76,9 +77,66 @@ class Boundary(ports :: SampledPorts, endpoints :: Map, arrays :: Map, parameter
 
   /* Bind a custom event sampler to this occurrence, using only the physical pins it reads. */
   method pin_events(build :: Function.of_arity(1)):
-    def reads = MutableMap{}
-    def events = build(fun (key :: String): read_physical(reads, ports, key))
-    PinEvents(top, make_spec(reads.snapshot(), {}, {}, {}, events, {}))
+    with_pin_sample(this, fun (read, reads):
+                            def fields = build(read)
+                            cond
+                            | fields is_a Function: bind_event_source(fields, top)
+                            | fields is_a CheckedEvents:
+                                PinEvents(top, make_spec(reads.snapshot(), {}, {}, {}, fields.events, {}, ~assumptions: fields.checks))
+                            | ~else: PinEvents(top, make_spec(reads.snapshot(), {}, {}, {}, fields, {})))
+
+/* Resolve physical pin roles against the current occurrence, never by matching another top's pin name. */
+class PinSample(bound :: Boundary, refs :: MutableMap)
+Parameter.def current_pin_sample = #false
+
+/* Give event helpers provenance for the exact IR references issued while sampling this boundary. */
+fun with_pin_sample(bound :: Boundary, build :: Function.of_arity(2)):
+  def refs = MutableMap.by(===){}
+  def reads = MutableMap{}
+  /* Record direction before returning the ordinary, solver-neutral input expression. */
+  fun read(key :: String):
+    def pin = read_physical(reads, bound.ports, key)
+    refs[pin] := bound.ports.inputs.has_key(key)
+    pin
+  parameterize {current_pin_sample: PinSample(bound, refs)}:
+    build(read, reads)
+
+/* Reject literals, computed values and pins captured from a different sampler. */
+fun origin(pin :: SpecExpr):
+  def scope = current_pin_sample()
+  unless scope && scope.refs.has_key(pin) | error("expected a physical pin of the sampled occurrence")
+  scope
+
+/* Report the elaboration owning a directly sampled physical pin. */
+fun sampled_top(pin :: SpecExpr): origin(pin).bound.top
+
+/* Return the checked physical direction, not the direction of the resulting spec IR input. */
+fun sampled_input_pin(pin :: SpecExpr): origin(pin).refs[pin]
+
+/* Check the declared roles of a sampled interface, optionally including its synchronous reset.
+   Pins must be distinct leaves issued by this occurrence; unrelated ports are irrelevant. */
+fun check_pin_roles(inputs :: List, outputs :: List, ~reset: reset :: maybe(SpecExpr) = #false):
+  def seen = MutableSet{}
+  /* Check provenance before interpreting a reference's local name. */
+  fun check(pin :: SpecExpr, input :: Boolean):
+    unless sampled_input_pin(pin) == input | error("wrong sampled pin direction: " ++ pin.datum)
+    when pin.datum in seen | error("expected distinct sampled pins: " ++ pin.datum)
+    seen.add(pin.datum)
+  when reset
+  | block:
+      check(reset, #true)
+      def top = sampled_top(reset)
+      def clk = top.find_input("clock")
+      def epoch = top.find_input("reset")
+      unless clk && hw.clock_type(clk.type) && epoch && hw.reset_type(epoch.type) && reset.datum == "reset"
+      | error("expected a sampled synchronous reset")
+  for (pin in inputs): check(pin, #true)
+  for (pin in outputs): check(pin, #false)
+
+/* Attach named definedness obligations to a passive event set, without changing its public events. */
+class CheckedEvents(events :: Map, checks :: Map)
+export:
+  rename: CheckedEvents as checked_events
 
 /* Share physical pin resolution between transaction sampling and RTL refinement hints. */
 fun read_physical(reads :: MutableMap, ports :: SampledPorts, key :: String):
@@ -139,11 +197,6 @@ fun member_type(group :: Group, member :: String):
 /* Give a monitor the sampled sort of a payload, including a DUT output unavailable as a cycle input. */
 fun payload_type(group :: Group): sampled_type(member_type(group, "bits"), Bool)
 export payload_type
-
-/* Explicit (valid, ready, payload) roles for three physical scalar ports, resolved at binding. */
-class ScalarPins(valid :: String, ready :: String, payload :: String)
-
-annot.macro 'ReadyValidEndpoint': 'Group || ScalarPins'
 
 /* Route member access through the active view, never through the group's metadata. */
 fun group_member(group :: Group || SignatureEndpoint, key :: String): group.read_member(key)
@@ -277,82 +330,16 @@ fun sampled_boundary(top :: Module, synchronous :: Boolean, parameters :: Map):
       | ~else: outs[p.name] := sampled_type(p.type, Bool)
   Boundary(SampledPorts(ins.snapshot(), outs.snapshot()), endpoints.snapshot(), arrays.snapshot(), parameters, top)
 
-/* Keep group provenance; explicit descriptors may name only real scalar pins, not flattened aliases. */
-fun endpoint_members(top :: Module, endpoint :: ReadyValidEndpoint):
-  match endpoint
-  | Group(owner, name, _, _, _, _):
-      unless owner === top | error("ready/valid endpoint belongs to a different elaboration")
-      [name ++ ".valid", name ++ ".ready", name ++ ".bits"]
-  | ScalarPins(v, r, w):
-      def names = [v, r, w]
-      for (name in names):
-        def port = top.find_input(name) || top.find_output(name)
-        unless port && !hw.record_type(port.type) && !hw.vector_type(port.type)
-        | error("expected a physical scalar port: " ++ name)
-      names
+/* Return the physical prefix only for an endpoint belonging to the supplied elaboration. */
+fun endpoint_name(top :: Module, group :: Group):
+  unless group.top === top | error("endpoint belongs to a different elaboration")
+  group.name
 
 /* A passive event source: binding it to a module checks the pins but proves no protocol. */
 class PinEvents(top :: Module, sampler :: LeafModel)
 
 /* Cycle, monitor, and hierarchy IR share the same external spelling for a lane. */
 fun indexed_key(base :: String, lane :: Nat): base ++ "[" ++ to_string(lane) ++ "]"
-
-/* Expand a list of endpoints under a keyword into independently sampled, ordered lanes. */
-fun rv_transfers(endpoints :: Map = {}, ~& extra :: Map):
-  def named = MutableMap{}
-  /* Check before insertion so a scalar map entry cannot hide an array lane. */
-  fun put(name :: String, port :: ReadyValidEndpoint):
-    when named.has_key(name) | error("duplicate transfer name: " ++ name)
-    named[name] := port
-  for ((name :: String, endpoint) in endpoints): put(name, endpoint)
-  for ((key, endpoint) in extra):
-    def base = to_string(key)
-    if endpoint is_a List
-    | for (port in endpoint, i in 0..endpoint.length()): put(indexed_key(base, i), port)
-    | put(base, endpoint)
-  transfer_source(named.snapshot())
-
-/* Sample each named endpoint independently on valid && ready. Infer physical direction and
-   payload type from the elaboration; do not suppress reset edges or merge concurrent transfers. */
-fun transfer_source(endpoints :: Map.of(String, ReadyValidEndpoint)):
-  unless endpoints.length() > 0 | error("rv_transfers requires at least one named endpoint")
-  fun (top :: Module):
-    def members = for Map ((name, endpoint) in endpoints):
-      when name == "" | error("expected a nonempty transfer name")
-      values(name, endpoint_members(top, endpoint))
-    def wanted = MutableSet{}
-    for ((_, pins) in members):
-      for (pin in pins): wanted.add(pin)
-    def prefixes = interface_prefixes(top)
-    /* Keep only the pins sampled by this source, including their physical directions. */
-    fun schema(ports :: List):
-      def fields = MutableMap{}
-      /* Disregard unrelated sideband pins even if the sampler does not support their sorts. */
-      fun visit(name :: String, t :: hw.HardwareType):
-        when name in wanted | fields[name] := sampled_type(t, Bool)
-      for (p in ports): port_leaves(p, prefixes, visit)
-      fields.snapshot()
-    def ins = schema(top.inputs)
-    def outs = schema(top.outputs)
-    def sorts = ins ++ outs
-    def events = for Map ((name, pins) in members):
-      let [v, r, w] = pins
-      unless v != r && r != w && v != w && sorts.has_key(w)
-             && sorts.get(v, #false) is_a SpecBool && sorts.get(r, #false) is_a SpecBool
-             && ins.has_key(v) == ins.has_key(w) && ins.has_key(v) != ins.has_key(r)
-      | error("invalid valid/ready/payload pins for transfer: " ++ name)
-      values(name, Observed(input_ref(w, sorts[w]), bool_and(input_ref(v, sorts[v]), input_ref(r, sorts[r]))))
-    PinEvents(top, make_spec(sorts, {}, {}, {}, events, {}))
-
-/* An ordinary function over lexical endpoints. Its result binds one checked sampler for both
-   cycle events and passive replay; it neither chooses a winner nor supplies proof evidence. */
-fun ready_valid_events(reset :: SpecExpr, incoming :: ReadyValidEndpoint || List.of(ReadyValidEndpoint),
-                       outgoing :: ReadyValidEndpoint):
-  unless reset.op == "input" | error("expected a sampled reset input")
-  def lanes = if incoming is_a List | incoming | [incoming]
-  fun (top :: Module):
-    make_fifo_view(top, reset.datum, lanes.map(fun (lane): endpoint_members(top, lane)),
-                   endpoint_members(top, outgoing), Bool, interface_prefixes(top))
 
 /* Expose only a named memory owned by this implementation, using its actual depth and cell layout. */
 fun local_memory(top :: Module, name :: String, bind :: Function.of_arity(2)):
@@ -367,8 +354,8 @@ fun local_memory(top :: Module, name :: String, bind :: Function.of_arity(2)):
   vector_from_cells(SpecVec(depth, element), cells)
 
 /* An ordinary helper may close over a view. Do not let it substitute a different elaborated top. */
-fun bind_event_source(source :: Function.of_arity(1), top :: Module):
-  def view = source(top)
+fun bind_event_source(source :: Function.of_arity(1) || PinEvents, top :: Module):
+  def view = if source is_a PinEvents | source | source(top)
   unless view.top === top | error("event view does not match the elaborated top")
   view
 
@@ -493,13 +480,14 @@ fun shared_contract(build :: Function.of_arity(2), ~synchronous: synchronous :: 
     /* Preserve checked pin directions and sampler domains when building public batches. */
     fun sample(source :: Function.of_arity(1) || Map):
       if source is_a Map | fields_reader(source, bound.ports) | event_reader(bind_event_source(source, top).sampler, bound.ports)
-    def sorts = bound.ports.inputs ++ bound.ports.outputs
-    /* Preserve each leaf’s sampled sort, including packed record layouts. */
-    fun ref(key :: String): input_ref(key, sorts[key])
-    def scalars = for Map (key in sorts.keys()): values(key, ref(key))
-    def groups = for Map ((key, port) in bound.endpoints): values(key, sampling_endpoint(port, ref))
-    def arrays = for Map ((key, lanes) in bound.arrays): values(key, lanes.map(fun (p): sampling_endpoint(p, ref)))
-    def public = check_transaction_ports(build(scalars ++ groups ++ arrays, sample), bound.ports)
+    /* Rebind scalar and grouped endpoint expressions at the actual child occurrence. */
+    fun build_public(ref :: Function.of_arity(1), _reads :: MutableMap):
+      def sorts = bound.ports.inputs ++ bound.ports.outputs
+      def scalars = for Map (key in sorts.keys()): values(key, ref(key))
+      def groups = for Map ((key, port) in bound.endpoints): values(key, sampling_endpoint(port, ref))
+      def arrays = for Map ((key, lanes) in bound.arrays): values(key, lanes.map(fun (p): sampling_endpoint(p, ref)))
+      check_transaction_ports(build(scalars ++ groups ++ arrays, sample), bound.ports)
+    def public = with_pin_sample(bound, build_public)
     unless !public.hints | error("expected a bound public monitor without refinement hints")
     SharedExpectation(top, public)
 

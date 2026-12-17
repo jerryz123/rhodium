@@ -2,8 +2,10 @@
 /* Describes a non-bypassing FIFO as a bounded sequence with cycle observations and transfer events. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import lib("flow/shift-queue.rhdl") as rtl
-import lib("rspecl/contracts/fifo.rspl").fifo_monitor
+import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
+import "contracts/fifo.rspl".fifo_order
 
 /* Occupied bit i qualifies payload word i; stale words do not enter the abstraction. */
 fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: PosInt):
@@ -36,7 +38,7 @@ spec for rtl.ShiftQueue:
   observe ingress.ready = ready when !reset
   observe egress.valid = valid when !reset
   observe egress.bits = front(q) when !reset && valid
-  events transfers = ready_valid_events(reset, ingress, egress)
+  events transfers = fifo_events(reset, ingress, egress)
   transactions fifo_monitor(depth, ingress.bits.type.width, transfers)
 
   // If both transfers happen, remove the old head and append the arriving word after the survivors.
@@ -55,3 +57,6 @@ spec for rtl.ShiftQueue:
     care egress.valid = !rst
     // There is no promised payload during reset or when valid is low.
     care egress.bits = !rst && offered
+
+theorem ordered_shift from ShiftQueue:
+  induction: fifo_order(depth)

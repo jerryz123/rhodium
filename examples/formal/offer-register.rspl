@@ -62,3 +62,20 @@ spec for rtl.OfferRegister:
     pin valid from egress.valid
     care egress.valid = !rst
     care egress.bits = !rst && valid
+
+// Check the delivery on the replacement edge, then check the new word independently.
+// Each terminal has a witness for every pair of words, including equal words and zero.
+theorem replacement_order from OfferRegister:
+  traces (a: payload_type(update), b: payload_type(update), seen: payload_type(update)):
+    def offer = fun (word): fields(~valid: #true, ~bits: word)
+    def start = trace_row(fields(~reset: #true), fields())
+    def idle = trace_row(fields(), fields())
+    def ready = fields(~ready: #true)
+    def put = trace_row(fields(~update_in: offer(a)), fields())
+    fun replace(word :: SpecExpr):
+      trace_row(fields(~update_in: offer(b), ~egress_in: ready), fields(~egress_out: offer(word)))
+    def drain = trace_row(fields(~egress_in: ready), fields(~egress_out: offer(seen)))
+    [trace_case(~start: start, ~idle_between: idle, ~steps: [put], ~terminal: replace(seen),
+                ~expect: seen === a, ~feasible_with: fields(~seen: a)),
+     trace_case(~start: start, ~idle_between: idle, ~steps: [put, replace(a)], ~terminal: drain,
+                ~expect: seen === b, ~feasible_with: fields(~seen: b))]

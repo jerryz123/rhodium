@@ -4,8 +4,8 @@
 
 import lib("flow/rr-arbiter.rhdl") as rtl
 import lib("rhodium/frontend/layers/memory.rhm").index_width
-import lib("rspecl/contracts/arbitration.rspl").arbitration_monitor
-import lib("rspecl/contracts/arbitration.rspl").arbitration_events
+import lib("flow/arbitration.rspl").arbitration_monitor
+import lib("flow/arbitration.rspl").arbitration_events
 
 /* Enumerate legal priority positions rather than copying the RTL's mask and encoder. */
 fun legal_position(p :: SpecExpr, n :: PosInt):

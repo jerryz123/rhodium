@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "distribution-receipt.rhdl" as rtl
-import lib("rspecl/contracts/distribution.rspl").distribution_contract
-import lib("rspecl/contracts/distribution.rspl").distribution_events
+import "contracts/distribution.rspl".distribution_order
+import lib("examples/formal/contracts/distribution.rspl").distribution_contract
+import lib("examples/formal/contracts/distribution.rspl").distribution_events
 
 /* Is there a word at this offset? Never inspect a tail past the live prefix. */
 fun has_word(q :: SpecExpr, offset :: Nat):
@@ -64,3 +65,6 @@ spec for rtl.DistributionReceipt:
       for (level in 0..capacity):
         local bit(rtl.backlog_site(i, level)): Bool
         invariant (rtl.backlog_site(i, level)) = bit === has_word(distribution.owed[i], level)
+
+theorem ordered_receipt from DistributionReceipt:
+  induction: distribution_order(lanes, recipients, width, depth + 1, ~receipt: #true)

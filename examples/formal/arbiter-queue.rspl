@@ -2,11 +2,13 @@
 /* Specifies the public priority, admission, and retirement behavior of a buffered fixed-priority interface. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import "arbiter-queue.rhdl" as rtl
 import "arbiter.rspl".arbitrated_transfers
 import "shift-queue.rspl".ShiftQueue
-import lib("rspecl/contracts/fifo.rspl").fifo_monitor
-import lib("rspecl/contracts/arbitration.rspl").arbitration_contract
+import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
+import "contracts/fifo.rspl".fifo_order
+import lib("flow/arbitration.rspl").arbitration_contract
 
 /* Record accepted external words, oldest first. A full queue cannot accept on its retirement edge. */
 spec for rtl.ArbiterQueue:
@@ -27,7 +29,7 @@ spec for rtl.ArbiterQueue:
   observe egress.valid = valid when !reset
   observe egress.bits = front(pending) when !reset && valid
   // The cycle model predicts the pins above. The FIFO monitor tracks only words that actually cross them.
-  events transfers = ready_valid_events(reset, ingress, egress)
+  events transfers = fifo_events(reset, ingress, egress)
   transactions fifo_monitor(depth, ingress[0].bits.type.width, transfers)
 
   next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
@@ -42,7 +44,7 @@ spec for rtl.ArbiterQueue:
    Its proof is identical for every arbiter: only the FIFO can own accepted words. */
 def queue_order:
   spec for rtl.ArbiterQueue:
-    events transfers = ready_valid_events(reset, ingress, egress)
+    events transfers = fifo_events(reset, ingress, egress)
     transactions fifo_monitor(depth, width, transfers)
     refinement:
       child arbiter_stage: arbitration_contract
@@ -50,3 +52,11 @@ def queue_order:
       relate q = shift_queue_stage.q
   ArbiterQueue
 export queue_order
+
+/* The policy-independent view and the cycle contract describe the same RTL boundary. */
+namespace queue_order:
+  export:
+    rename: ArbiterQueue.contract_boundary as contract_boundary
+
+theorem ordered_winners from queue_order:
+  induction: fifo_order(depth)

@@ -3,26 +3,52 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "granted-selector.rhdl" as rtl
+import "arbiter.rspl".Arbiter
 import "capture-history.rspl" open
 
 spec for rtl.LaneSelector:
   // This selector promises a result only for legal enables. A caller must establish that the two cannot overlap.
   assume exclusive = !(enable_a && enable_b)
   observe selected = mux(enable_a, word_a, mux(enable_b, word_b, 0))
+  monitor:
+    guarantee "selected-lane" = selected === mux(enable_a, word_a, mux(enable_b, word_b, 0))
+  rtl_refinement:
+    care selected = #true
 
 spec for rtl.GrantedSelector:
   observe selected = mux(accept && request_a, word_a,
                          mux(accept && request_b, word_b, 0))
+  monitor:
+    guarantee "grant-word" = selected === mux(accept && request_a, word_a, mux(accept && request_b, word_b, 0))
+  refinement:
+    child arb: Arbiter
+    child lanes: LaneSelector
 
 spec for rtl.LaneRouter:
   assume exclusive = !(grant_a && grant_b)
   observe route_a = mux(swap, grant_b, grant_a)
   observe route_b = mux(swap, grant_a, grant_b)
+  monitor:
+    // Export the consequence of the input assumption to downstream clients.
+    guarantee "exclusive-routes" = !(route_a && route_b)
+    guarantee "route-a" = route_a === mux(swap, grant_b, grant_a)
+    guarantee "route-b" = route_b === mux(swap, grant_a, grant_b)
+  rtl_refinement:
+    care route_a = #true
+    care route_b = #true
 
 spec for rtl.RoutedSelector:
   let active = accept && (request_a || request_b)
   let select_a = mux(swap, !request_a, request_a)
   observe selected = mux(active, mux(select_a, word_a, word_b), 0)
+  monitor:
+    let enabled = accept && (request_a || request_b)
+    let choose_a = mux(swap, !request_a, request_a)
+    guarantee "routed-word" = selected === mux(enabled, mux(choose_a, word_a, word_b), 0)
+  refinement:
+    child arb: Arbiter
+    child router: LaneRouter
+    child lanes: LaneSelector
 
 spec for rtl.RegisteredLaneSelector:
   def w = word_a.type.width
@@ -48,6 +74,25 @@ spec for rtl.RegisteredLaneSelector:
     pin rst from reset
     care selected = !rst
 
+// The routed parent observes the register even while idle. Prove this stronger
+// pin contract directly; the capture-only contract above is enough for GatedCapture.
+def continuous_readback:
+  spec for rtl.RegisteredLaneSelector:
+    assume exclusive = reset || !(enable_a && enable_b)
+    state previous: Bits(width) initially 0
+    observe selected = previous when !reset
+    next previous = mux(reset, 0, mux(enable_a, word_a, mux(enable_b, word_b, previous)))
+    monitor:
+      state previous: Bits(width) initially 0
+      guarantee "readback" = selected === previous when !reset
+      next previous = mux(reset, 0, mux(enable_a, word_a, mux(enable_b, word_b, previous)))
+    rtl_refinement:
+      register captured: Bits(width)
+      relate previous = captured
+      pin rst from reset
+      care selected = !rst
+  RegisteredLaneSelector
+
 spec for rtl.RegisteredRoutedSelector:
   state retained: word_a.type initially 0 as cleared
   let active = accept && (request_a || request_b)
@@ -57,3 +102,14 @@ spec for rtl.RegisteredRoutedSelector:
     next retained = cleared
   elsewhen (active):
     next retained = mux(select_a, word_a, word_b)
+  monitor:
+    state previous: Bits(width) initially 0
+    let enabled = accept && (request_a || request_b)
+    let choose_a = mux(swap, !request_a, request_a)
+    guarantee "retained-word" = selected === previous when !reset
+    next previous = mux(reset, 0, mux(enabled, mux(choose_a, word_a, word_b), previous))
+  refinement:
+    child arb: Arbiter
+    child router: LaneRouter
+    child lanes: continuous_readback
+    relate previous = lanes.previous

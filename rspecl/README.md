@@ -8,8 +8,8 @@ from a Rhodium circuit. A spec takes its ports and parameters from the RTL
 declaration but defines its own behavior. **Simulating** it tells you what
 the spec says about one input trace. **Proving** it checks the RTL against the
 contract and returns evidence another module can use. Only proof needs Rosette.
-Import reusable protocol monitors from [`rspecl/contracts/`](contracts/);
-the generic proof driver lives at [`rspecl/runner.rkt`](runner.rkt).
+Protocol monitors belong to their owners: see the [shared example contracts](../examples/formal/contracts/)
+and [Flow arbitration](../flow/arbitration.rspl). The generic proof driver lives at [`rspecl/runner.rkt`](runner.rkt).
 For contributors, see [Developing the formal engine](../rhodium/formal/DEVELOPING.md).
 
 ## Write and run a leaf
@@ -290,7 +290,7 @@ For sequences use `front`, `tail`, `append`,
 `seq_concat`, or `seq_count` (the live length, wide enough for capacity). Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `guarantee` example, and the
-[ordinary FIFO helper](contracts/fifo.rspl) for a sequence monitor that different modules reuse.
+[ordinary FIFO helper](../examples/formal/contracts/fifo.rspl) for a sequence monitor that different modules reuse.
 
 An inline `monitor:` in a `spec for` can read the circuit's pins directly,
 including DUT outputs. For example, [Queue](../flow/queue.rspl) checks
@@ -444,25 +444,31 @@ its own event only if a contract consumer needs it. Neither form implicitly
 suppresses transfers during reset. This logical view
 uses RTL interface metadata; a detached flat pin schema alone does not supply it.
 
-For independent ready/valid handshakes, name the endpoints directly:
+An ordinary helper can return a set of events. For example, the
+[broadcast helper](../examples/formal/contracts/broadcast.rspl) samples each
+recipient independently:
 
 ```rhombus
-events transfers = rv_transfers(~accepted: ingress, ~delivery: egress)
+fun delivery_events(outputs :: List):
+  events:
+    for (i in 0..outputs.length()):
+      def out :: SampledReadyValid = outputs[i]
+      event delivery[i] = out.bits when out.fire()
 ```
 
-Use `sample transfers` and `publish [accepted, delivery[0..n]]` inside the monitor.
-The keywords name events; the endpoint expressions use ordinary lexical bindings.
-A list of identifiers in `publish` names sampler fields, not local variables.
-Unknown or duplicate names are rejected when the monitor binds its sampler.
-Helpers can still pass a string-keyed map to `rv_transfers` or a computed list
-of strings to `publish`. Both forms produce the same public event names.
-A computed endpoint map and static endpoints can be combined in one call:
-`rv_transfers(outputs, ~accepted: ingress)`. Duplicate names are rejected.
+Use `include` to combine these deliveries with the input handshake, as in
+[AtomicFork](../examples/formal/atomic-fork.rspl):
 
-For a port list, the keyword is the family name: the three-output form above
-samples `delivery[0]`, `delivery[1]`, and `delivery[2]`. There are no special
-two-lane aliases. The publication range `0..n` is end-exclusive and preserves
-numeric lane order. Both events and state use the same zero-based spelling:
+```rhombus
+events transfers:
+  event accepted = ingress.bits when ingress.fire()
+  include delivery_events(egress)
+```
+
+Duplicate names are rejected even across included event sets. Inside a monitor,
+`publish [accepted, delivery[0..n]]` names sampler fields, not local variables.
+The range `0..n` is end-exclusive and preserves numeric lane order. Events and
+state use the same zero-based spelling:
 
 ```rhombus
 sample transfers as ev
@@ -479,16 +485,17 @@ All references are checked against the actual specialized schema.
 
 Each event carries its own endpoint's
 payload exactly when its valid and ready are both high. Pin direction and payload
-type come from the elaborated ports. For three scalar pins use
-`rv_ports(valid, ready, data)`, in that order. The descriptor is checked on
-each boundary where it is bound. There is no implicit reset or choice of winner. Even a
-one-sided transfer remains visible. The [atomic fork](../examples/formal/atomic-fork.rspl)
-uses `rv_transfers(~accepted: ingress, ~delivery: egress)` to bind these events, then checks
-that they occur together and carry the accepted word. This sampler reads no
-reset pin and tracks no outstanding copies. For FIFO-style reset, accepted and retired events use
-`ready_valid_events`; add [`fifo_monitor`](contracts/fifo.rspl) to promise ordering and a bound.
+type come from the elaborated ports. There is no implicit reset or choice of
+winner. Even a one-sided transfer remains visible. AtomicFork checks that
+all deliveries occur with acceptance and carry the accepted word. Its sampler
+reads no reset pin and tracks no outstanding copies. For FIFO-style reset, accepted and retired events use
+`fifo_events(reset, ingress, egress)` on the grouped endpoints. `events name = helper(...)`
+evaluates the helper in passive scope; ordinary cycle expressions remain input-only.
+A partial decoder can return `checked_events(fields, checks)` with named
+Boolean pin predicates. Replay rejects off-domain samples, and a transaction
+proof must establish each predicate. Add [`fifo_monitor`](../examples/formal/contracts/fifo.rspl) to promise ordering and a bound.
 For a buffered broadcast, pass the same reader and output count to
-[`broadcast_monitor(n, width, transfers)`](contracts/broadcast.rspl). It samples
+[`broadcast_monitor(n, width, transfers)`](../examples/formal/contracts/broadcast.rspl). It samples
 the reset input and tracks which recipients still need the old word.
 The last recipient may take that word on the edge accepting its replacement;
 the monitor promises neither when a recipient is ready nor that it ever retires.
@@ -529,7 +536,9 @@ an arbitrary word after any number of transfers without a wrapping counter.
 A cover checks satisfiability in the inductive domain, not reachability from
 reset. It cannot weaken the guarantees. A theorem is not a new child contract.
 
-An ordinary helper can return the observer. Use
+An ordinary helper can return the observer: see [FIFO ordering](../examples/formal/contracts/fifo.rspl),
+[delivery and receipt](../examples/formal/contracts/distribution.rspl), and
+[retirement payloads](../examples/formal/ordered-retirement.rspl). Use
 `prove-design` with `#:from` to reuse a matching seal. Without it the runner
 certifies the source automatically.
 
@@ -734,7 +743,7 @@ combine these choices with `#:children` or `#:from`.
 A parent can also name an implementation-independent contract, as in
 `child fanout: broadcast_contract` in [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).
 The caller supplies the seal for the RTL at `fanout`; the parent does not
-import the implementation's spec. [`shared_contract(build)`](contracts/broadcast.rspl)
+import the implementation's spec. [`shared_contract(build)`](../examples/formal/contracts/broadcast.rspl)
 calls `build(groups, sample)` with the occurrence's ready/valid groups
 (including indexed arrays) and a function that binds an event source to its
 directional pins. The builder returns a public monitor, not a proof recipe.
@@ -766,10 +775,10 @@ every field to public source history. Input and history requirements stay
 attached to the result: weakening a guarantee does not discharge its premises.
 
 The [series spec](../examples/formal/queue-pair-series.rspl) uses
-[`fifo_contract(capacity, width, source)`](contracts/fifo.rspl) to require capacities
-`2 * front_depth` and `2 * back_depth` (two and four words by default). It passes the ready/valid event
-*source*, not the parent's sampled events: the same pin names are read separately
-on each child. The parent joins the downstream history followed by the upstream
+[`fifo_contract(capacity, width)`](../examples/formal/contracts/fifo.rspl) to require capacities
+`2 * front_depth` and `2 * back_depth` (two and four words by default). The shared
+contract samples `reset`, `ingress`, and `egress` on each child using
+`fifo_events`. The parent joins the downstream history followed by the upstream
 history to describe a FIFO bounded by their sum. The runner checks
 this relation on the actual RTL handoff. A successful proof returns an opaque seal for that
 specialization and contract. It does **not** promise that `ready` is high

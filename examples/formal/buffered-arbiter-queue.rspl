@@ -2,14 +2,16 @@
 /* Relates external FIFO transfers to the ordered histories of an ArbiterQueue and its output buffer. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import "buffered-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
 import "shift-queue.rspl".ShiftQueue
-import lib("rspecl/contracts/fifo.rspl").fifo_monitor
+import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
+import "contracts/fifo.rspl".fifo_order
 
 spec for rtl.BufferedArbiterQueue:
   let word = ingress[0].bits.type
-  events transfers = ready_valid_events(reset, ingress, egress)
+  events transfers = fifo_events(reset, ingress, egress)
   // The front can hold depth words and the tail can hold one more. This bound does not promise when ready rises.
   transactions fifo_monitor(depth + 1, word.width, transfers)
   refinement:
@@ -17,3 +19,6 @@ spec for rtl.BufferedArbiterQueue:
     child tail_fifo: ShiftQueue
     // A word in the tail crossed the internal handoff earlier, so it comes before every word still in front.
     relate q = seq_concat(tail_fifo.q, front.q)
+
+theorem ordered_buffer from BufferedArbiterQueue:
+  induction: fifo_order(depth + 1)

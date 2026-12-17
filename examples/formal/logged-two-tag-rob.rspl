@@ -94,3 +94,6 @@ spec for rtl.LoggedTwoTagROB:
     // Look for stalls both before the first recorded retirement and after it, when there is a record to preserve.
     cover first_stall = offered && !ready && !has_record
     cover holding_stall = offered && !ready && has_record
+
+theorem ordered_commit from LoggedTwoTagROB:
+  induction: retirement_order(width, ~logged: #true)

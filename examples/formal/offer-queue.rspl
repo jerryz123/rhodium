@@ -42,3 +42,19 @@ spec for rtl.OfferQueue:
     relate committed = fifo.q
     // Ask for a reachable edge with different old and new words, so a mix-up between them would be observable.
     cover distinct_replacement = install.present && ready.present && !empty(latest) && (install.data =/= front(latest))
+
+// Handoff commits A while installing B. Check both retirements from the public seal,
+// including feasibility for arbitrary data, without assuming a fixed readiness schedule.
+theorem handoff_order from OfferQueue:
+  traces (a: Bits(width), b: Bits(width), seen: Bits(width)):
+    def start = trace_row(fields(~reset: #true), fields())
+    def idle = trace_row(fields(), fields())
+    def ready = fields(~handoff_ready: #true)
+    fun install(word :: SpecExpr): trace_row(fields(~update_in: fields(~valid: #true, ~bits: word)), ready)
+    fun retire(word :: SpecExpr):
+      trace_row(fields(~egress_in: fields(~ready: #true)), fields(~egress_out: fields(~valid: #true, ~bits: word)))
+    def handoff = [install(a), install(b)]
+    [trace_case(~start: start, ~idle_between: idle, ~steps: handoff, ~terminal: retire(seen),
+                ~expect: seen === a, ~feasible_with: fields(~seen: a)),
+     trace_case(~start: start, ~idle_between: idle, ~steps: handoff ++ [retire(a), trace_row(fields(), ready)],
+                ~terminal: retire(seen), ~expect: seen === b, ~feasible_with: fields(~seen: b))]

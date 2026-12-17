@@ -2,29 +2,19 @@
 /* Connects two independently sized QueuePairs through a single ready/valid handoff. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("flow/main.rhdl") open
 import "queue-pair.rhdl".QueuePair
 
 /* Front accepts external offers; back supplies retirements and controls the internal handoff. */
 sync_circuit QueuePairSeries(front_depth :: PosInt = 1, back_depth :: PosInt = 2, width :: PosInt = 2):
-  input offer: Bool
-  input data: Bits(width)
-  input consume: Bool
-  output ready: Bool
-  output valid: Bool
-  output head: Bits(width)
+  interface ingress(Decoupled(Bits(width)), ~role: consumer)
+  interface egress(Irrevocable(Bits(width)), ~role: producer)
 
   inst front(QueuePair(front_depth, width))
   inst back(QueuePair(back_depth, width))
-  front.offer <== offer
-  front.data <== data
-  ready <== front.ready
 
-  back.offer <== front.valid
-  back.data <== front.head
-  front.consume <== back.ready
-
-  back.consume <== consume
-  valid <== back.valid
-  head <== back.head
+  ingress |> front.ingress
+  front.egress |> back.ingress
+  back.egress |> egress
 
 export QueuePairSeries
