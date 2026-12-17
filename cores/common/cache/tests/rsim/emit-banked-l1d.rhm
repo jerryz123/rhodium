@@ -34,6 +34,14 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
   reg same_set_stream(~init: Bool(#false))
   def Line = Bits(line_bits)
   def trigger = port.train.bits
+
+  // Repeat a resident candidate on either MLOP lane while a sibling is cleaned.
+  reg repeat_first(~init: Bool(#false))
+  reg repeat_second(~init: Bool(#false))
+  when (port.train.valid):
+    when (trigger === Line(0x1d40 div 64)): repeat_first <== Bool(#true)
+    when (trigger === Line(0x1dc0 div 64)): repeat_second <== Bool(#true)
+
   when (port.train.valid & trigger.is_one_of(Line(0x1c00 div 64), Line(0x1c40 div 64), Line(0x1c80 div 64), Line(0x1cc0 div 64), Line(0x1d00 div 64))):
     delay <== Bits(6)(32)
     stream <== trigger === Line(0x1cc0 div 64)
@@ -44,7 +52,9 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
       0x1cc0 div 64: Line(0x1000010c0 div 64)
   elsewhen (delay.any()):
     delay <== delay - Bits(6)(1)
+
   def offered_line = priority_mux(~default: Line(0x10c0 div 64)):
+    repeat_first: Line(0x1180 div 64)
     delay === Bits(6)(1): selected
     stream & !delay.any(): Line(0x1180 div 64)
     same_set_stream & !delay.any(): Line(0x12c0 div 64)
@@ -52,12 +62,17 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
   def Array(observe, early) = offer |> fork_valid(2)
   reg stalled(~init: Bool(#false))
   reg held(Line)
-  port.candidate0.valid <== Bool(#true)
+  port.candidate0.valid <== !repeat_second ||| stalled
   port.candidate0.bits <== mux(stalled, held, offered_line)
-  when (!stalled & !port.candidate0.ready): held <== offered_line
-  stalled <== !port.candidate0.ready
-  port.candidate1.valid <== Bool(#false)
-  port.candidate1.bits <== Bits(line_bits)(0)
+  when (!stalled & port.candidate0.valid & !port.candidate0.ready): held <== offered_line
+  stalled <== port.candidate0.valid & !port.candidate0.ready
+  port.candidate1.valid <== repeat_second
+  port.candidate1.bits <== Line(0x1180 div 64)
+
+  for (i in 0..2, lane :: Endpoint in Array(port.candidate0, port.candidate1)):
+    observe_transfer(lane) |> filter_valid(_line => repeat_first ||| repeat_second) |> trace_valid_event("test/accepted" ++ to_string(i), ~fields: line):
+      address: line ++ Bits(6)(0)
+
   observe |> filter_valid(_line => delay === Bits(6)(1)) |> trace_valid_event("test/candidate", ~fields: line):
     line: line
   early |> filter_valid(_line => delay === Bits(6)(4)) |> trace_valid_event("test/before_candidate", ~fields: line):
@@ -102,6 +117,8 @@ fun site_header(manifest):
   def constants = for List (site in manifest.sites, i in 0..manifest.sites.length()):
     match site.label
     | "test/train": "constexpr unsigned TrainSite = " ++ to_string(i) ++ ";\n"
+    | "test/accepted0": "constexpr unsigned Accepted0Site = " ++ to_string(i) ++ ";\n"
+    | "test/accepted1": "constexpr unsigned Accepted1Site = " ++ to_string(i) ++ ";\n"
     | "test/candidate": "constexpr unsigned CandidateSite = " ++ to_string(i) ++ ";\n"
     | "test/before_candidate": "constexpr unsigned BeforeCandidateSite = " ++ to_string(i) ++ ";\n"
     | "test/reply": "constexpr unsigned ReplySite = " ++ to_string(i) ++ ";\n"

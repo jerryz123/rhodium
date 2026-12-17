@@ -271,6 +271,55 @@ void replace_dirty_sibling(unsigned demand, unsigned dirty, const Line &fill, co
 void grant_copyback(unsigned txn, unsigned dbid);
 void drain_copyback(unsigned dbid, const Line &line, bool valid, unsigned first);
 
+void check_resident_handoff(const Line &a, const Line &b, bool second) {
+  const unsigned trigger = second ? 0x1dc0 : 0x1d40;
+  const unsigned accepted = second ? Accepted1Site : Accepted0Site;
+  constexpr unsigned resident = 0x1180, dirty = 0x1280, disjoint = 0x1400;
+  request(trigger, load); refill(trigger, 2, a); response(a[0]);
+  refill(resident, 2, a);
+  until([] { return core_out.pdrained; });
+  quiesce_prefetch = 1;
+  hit(resident, load, a[0]);
+
+  // The allocation that trains a same-set miss must veto the residency
+  // shortcut on that edge, even before the new MSHR reserves the set.
+  request(dirty, store, b[0]); refill(dirty, 7, b); response({});
+  auto trains = cycles(TrainSite, "line", dirty / 64);
+  CHECK(trains.size() == 1);
+  auto receipts = cycles(accepted, "address", resident);
+  auto consumed = [&](auto cycle) {
+    return std::find(receipts.begin(), receipts.end(), cycle) != receipts.end();
+  };
+  CHECK(consumed(trains.front() - 1) && !consumed(trains.front()));
+
+  // Make the dirty sibling cold. Its clean loses to an unrelated demand
+  // on the probe return: the losing offer must not suppress the shortcut.
+  hit(resident, load, a[0]);
+  request(disjoint, load);
+  tick_model(); tick_model();
+  quiesce_prefetch = 0;
+  refill(disjoint, 2, b); response(b[0]);
+  until([] { return core_out.pdrained; });
+  trains = cycles(TrainSite, "line", disjoint / 64);
+  receipts = cycles(accepted, "address", resident);
+  CHECK(trains.size() == 1 && consumed(trains.front()));
+
+  // A fresh nomination gets the same port, then a non-installing clean
+  // allocation. Only the allocation edge blocks the resident receipt.
+  hit(resident, load, a[0]);
+  const auto before = cycles(accepted, "address", resident).size();
+  tick_model();
+  CHECK(cycles(accepted, "address", resident).size() == before + 1);
+  tick_model();
+  CHECK(cycles(accepted, "address", resident).size() == before + 1);
+  grant_copyback(accept_request(dirty, 0x17), 0x52);
+  drain_copyback(0x52, b, true, 0);
+  until([] { return core_out.pdrained; });
+  hit(resident, load, a[0]);
+  hit(dirty, load, b[0]);
+  CHECK(cycles(AcquireSite, "address", resident).size() == 1);
+}
+
 void check_clean_victim(const Line &a, const Line &b, VictimRace race) {
   constexpr unsigned dirty = 0x10c0, clean = 0x12c0, prediction = 0x11c0, trigger = 0x1c00;
   request(dirty, store, b[0]); refill(dirty, 7, a); response({});
@@ -2110,6 +2159,10 @@ int main() {
     reset = 1; tick_model(); reset = 0;
     check_prefetch_probe_filters(a, b);
     reset = 1; tick_model(); reset = 0;
+    for (bool second : {false, true}) {
+      check_resident_handoff(a, b, second);
+      reset = 1; tick_model(); reset = 0;
+    }
     for (bool bypass : {false, true}) {
       check_queued_prefetch_use(a, b, bypass);
       reset = 1; tick_model(); reset = 0;

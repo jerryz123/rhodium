@@ -161,7 +161,12 @@ current MSHR grants and completions when checking the demand reserve before a pr
 Reuse the first-use tracker even after first use: a matching physical tag
 and valid marked way prove residency unless the set is still filling or its
 metadata can change on this edge (allocation, publication, copyback release,
-or snoop invalidation). The tracker captures only the physical tag bits that vary across readable,
+or snoop invalidation). Compare each allocator input's target set with the
+selected candidate in parallel with arbitration. Only the input that fires
+counts, including a cleaner that reserves the set without installing a line.
+Keep the allocated payload mux off the probe decision path.
+
+The tracker captures only the physical tag bits that vary across readable,
 idempotent, data-cacheable PMA regions. Bits that distinguish two such regions
 are variable even if fixed within each region. Restore fixed bits for every
 comparison and deferred training sample; never project an incoming candidate
@@ -207,7 +212,9 @@ prefetch for both ordered hits and hits bypassing an older store.
 Warm-set cases also exercise clean replacement alongside a dirty resident,
 store commit on the probe-return edge, and an all-dirty set. A repeated
 candidate checks the exact probe cycle on background publication and on
-accepted snoop invalidation, including a stalled snoop response.
+accepted snoop invalidation, including a stalled snoop response. Repeat the
+resident offer on each lane to check its acceptance when demand wins over
+the cleaner and when the cleaner gets the next nomination.
 
 ### MLOP
 

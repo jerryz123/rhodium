@@ -1390,9 +1390,21 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           def allocated = misses.allocate.bits.target
           def allocated_set = allocated.address[offset_width..(offset_width + set_width)]
           def allocated_tag = allocated.address[(offset_width + set_width)..physical_width]
-          // The result arrives next cycle. Trust the feedback tag only for an
-          // installed way, and only if this edge cannot change its set.
-          def acquiring_set = (misses.allocate.fire() & (allocated_set === probe_set)) ||| (install_line & (install_set === probe_set))
+
+          /* Compare sets in parallel with allocation, before the payload mux.
+             Only a transfer counts, including a non-installing cleaner grant. */
+
+          def client_conflicts = for List (i in 0..clients):
+            def client = allocator.ingress[i]
+            def same_set = client.bits.target.address[offset_width..tag_start] === probe_set
+            same_set & client.fire()
+
+          def allocation_conflict = any(client_conflicts)
+          when (candidate.valid):
+            assert(allocation_conflict === (misses.allocate.fire() & (allocated_set === probe_set)), "prefetch_conflict_matches_allocation")
+
+          // Trust the feedback tag only when this edge cannot change its set.
+          def acquiring_set = allocation_conflict ||| (install_line & (install_set === probe_set))
           def invalidating_set = (snoop_invalidates & (snoop_update_set === probe_set)) ||| (writeback_complete & (copyback_set === probe_set))
           def known_resident = tracked[probe_set] & (expand_tag(feedback_tags[probe_set]) === candidate.bits[set_width..line_bits]) & valid_lines[probe_set][marked_way[probe_set]]
           def skip_resident = known_resident & !acquiring_set & !invalidating_set
