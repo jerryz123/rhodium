@@ -408,6 +408,18 @@ void check_issue_contract() {
 
     clear(); instructions[0] = fadd(1, 10, 11); instructions[1] = fadd(2, 12, 13); expect(1);
     clear(); instructions[0] = vadd(1); instructions[1] = vadd(2); expect(1);
+    CHECK(decision.powners.pvector == 0);
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      clear();
+      instructions[lane] = vadd(8);
+      instructions[(lane + 1) % lanes] = 0xc0027057; // vsetivli x0,4,e8,m1
+      expect(lanes);
+      CHECK(decision.powners.pvector == lane);
+      // A blocked suffix still has a probe owner, but cannot launch.
+      status[lane].pvector_ublocked = 1;
+      expect(lane);
+      CHECK(decision.powners.pvector == lane);
+    }
     clear(); instructions[0] = multiply(1); instructions[1] = fmv_x(2, 12); late_gpr[1] = 1;
     resources.pfixed_ureturns_ucollide = 1; expect(1);
     resources.pfixed_ureturns_ucollide = 0; expect(lanes);

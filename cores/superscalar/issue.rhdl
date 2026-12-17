@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("cores/common/vector/decode.rhdl").VectorControl
   lib("cores/common/instruction-hint.rhdl").InstructionHint
   lib("cores/common/vector/decode.rhdl").vector_writes_fpr
   lib("cores/common/vector/decode.rhdl").VectorDispatchKind
@@ -31,7 +32,7 @@ bundle SuperscalarIssueCandidate(xlen :: XLen):
   fetch_fault: Bool
   instruction: Bits(32)
   pc: Bits(xlen.width)
-  control: SuperscalarControl()
+  control: SuperscalarControl(VectorControl())
   rs1: Bits(5)
   rs2: Bits(5)
   rd: Bits(5)
@@ -64,6 +65,7 @@ bundle SuperscalarIssueResources():
 bundle SuperscalarServiceOwners():
   scalar: Bits(2)
   fp: Bits(2)
+  vector: Bits(2)
 
 /* Returns the oldest claimant; an empty selection names lane zero but never grants validity. */
 fun superscalar_service_lane(claims :: List.of(Bool)) :~ Bits(2):
@@ -74,6 +76,7 @@ fun superscalar_service_owners(xlen :: XLen, group_width :: matching(2) || match
   SuperscalarServiceOwners():
     scalar: superscalar_service_lane(for List (lane in 0..group_width): candidates[lane].present & traits[lane].scalar_service)
     fp: superscalar_service_lane(for List (lane in 0..group_width): candidates[lane].present & traits[lane].fpr_reads)
+    vector: superscalar_service_lane(for List (lane in 0..group_width): candidates[lane].present & traits[lane].vector)
 
 /* Reports issue grants separately from the unqualified service-probe owners. */
 bundle SuperscalarIssueDecision(group_width :: matching(2) || matching(3)):

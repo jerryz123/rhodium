@@ -340,6 +340,31 @@ int main() {
     const auto configured = send({0x13, 0xc0007057 | 2u << 15, vi(23, 0, 7, 3, 2)});
     drain(); CHECK(lanes.at(configured + 8) == 2);
     third(vi(16, 2, 0, 2, 15)); drain(); CHECK(gprs[15] == 7);
+    // Switching e8 -> e16 must preserve x1's high byte in the lane-two splat.
+    // The following group moves vector ownership to lane zero and changes operation.
+    const auto wide = send({addi(16, 0, 91), 0xc0007057 | (1u << 23) | (2u << 15), vi(23, 0, 1, 4, 3)});
+    const auto vector_sum = send({vi(0, 3, 3, 3, 3), addi(17, 0, 92), 0x13});
+    drain();
+    CHECK(lanes.at(wide + 4) == 1 && lanes.at(wide + 8) == 2 && gprs[16] == 91);
+    CHECK(lanes.at(vector_sum) == 0 && lanes.at(vector_sum + 4) == 1 && gprs[17] == 92);
+    third(vi(16, 3, 0, 2, 15)); drain(); CHECK(gprs[15] == 0x103);
+
+    // Replay an in-place add in lane zero after lane two was rejected. The
+    // younger splat must neither replace the rejected decode nor modify v3.
+    const auto increment = vi(0, 3, 1, 3, 3);
+    const auto before_replay = triples;
+    fault_pc = pc + 8; fault_disposition = 2;
+    const auto rejected = send({0x13, addi(16, 0, 93), increment});
+    const auto wrong_path = send({vi(23, 0, 9, 3, 3)});
+    drain();
+    CHECK(triples == before_replay + 1 && lanes.at(rejected + 4) == 1 && gprs[16] == 93);
+    CHECK(redirect_pc == fault_pc && redirect_target == fault_pc);
+    CHECK(!lanes.contains(fault_pc) && !lanes.contains(wrong_path));
+    pc = redirect_target; fault_pc = 0; fault_disposition = 1;
+    const auto retried = send({increment, 0xc0007057 | (2u << 15), 0x13});
+    drain();
+    CHECK(lanes.at(retried) == 0 && lanes.at(retried + 4) == 1);
+    third(vi(16, 3, 0, 2, 15)); drain(); CHECK(gprs[15] == 4);
     // Three-wide address forwarding and same-rd priority must agree with real RF
     // contents, not just retirement data. Preserve the older value when the
     // younger load does not write at this WB boundary.

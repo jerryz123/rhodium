@@ -43,10 +43,10 @@ bundle SuperscalarVectorPayload(xlen :: XLen):
       rounding_mode: vector.rounding_mode
       pointer_masking: vector.pointer_masking
 
-/* Retains lane-local RR operands and controls; the group owns FPR data and vector CSR snapshots. */
+/* The group owns the full vector decode and FPR data; vset and hazards stay lane-local. */
 bundle SuperscalarExecute(xlen :: XLen, hypervisor :: Boolean):
   fetched: SuperscalarLaneInstruction(xlen, FetchFault(xlen, hypervisor))
-  control: SuperscalarControl()
+  control: SuperscalarControl(SuperscalarVectorLane())
   operands: SuperscalarOperands(xlen)
   rd: Bits(5)
   illegal: Bool

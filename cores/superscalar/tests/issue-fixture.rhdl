@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("cores/common/vector/decode.rhdl").VectorControl
   lib("rhodium/core/ir.rhm").Module
   lib("rhodium/frontend/foundation.rhm").CircuitDefinition
   "../issue.rhdl" open
@@ -47,7 +48,7 @@ circuit SuperscalarIssueFixture(xlen :: XLen, group_width :: matching(2) || matc
   issue.candidates <== vec(
     for List (lane in 0..group_width):
       def normalized = superscalar_normalize_move(instructions[lane])
-      def decoded :: DecodeResult(SuperscalarControl()) = decode(normalized)
+      def decoded :: DecodeResult(SuperscalarControl(VectorControl())) = decode(normalized)
       SuperscalarIssueCandidate(xlen):
         present: present[lane]
         decodable: decoded.valid & !faults[lane] & !illegal[lane]

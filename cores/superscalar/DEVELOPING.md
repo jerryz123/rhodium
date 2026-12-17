@@ -238,13 +238,20 @@ this prefix invariant. RR admits only same-region or next-region groups; backwar
 and more distant regions remain separate issues. The relative bit advances with
 the shared prefix through EX/MEM/WB, not with a potentially killed younger lane.
 
+RR selects the oldest present vector execution candidate before readiness
+and captures one `VectorControl` for the whole EX group. Only its admitted
+owner may use that decode for legality, range certification, and dispatch.
+Each lane carries its own `SuperscalarVectorLane` summary through EX, MEM,
+and WB, so scalar hazards and same-group vset forwarding are independent of
+the shared decode. A younger fetch fault can carry a second vector encoding
+but cannot replace the older execution owner.
+
 MEM and WB each retain one `SuperscalarVectorPayload` for the group. Its lane
 tag advances with the surviving scalar token. Use that stage's tagged lane
 for the PC and instruction, including the vm bit: MEM needs the encoding for
 distributed memory routing, and WB supplies a complete descriptor to the
 independently buffered backend. Never use the merged retirement group as the
-source of this identity. A younger fetch fault can bypass normal pairing but
-cannot claim the payload. Each stage forwards one successful vset result
+source of this identity. Each stage forwards one successful vset result
 independently: a vset and a vector can pair, so their state snapshots are
 not interchangeable.
 

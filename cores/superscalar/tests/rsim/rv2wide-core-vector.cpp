@@ -1031,11 +1031,12 @@ void paired_vector_arithmetic() {
   run();
   const auto pair_pc = next_pc;
   const auto admissions = vector_trace::admissions;
-  stream({vi(23, 0, 6, 4, 19), vi(23, 0, 2, 4, 20)}, true, false, true, 1);
+  // Use different ALU and operand controls: vadd.vi v19,v20,3 versus vmv.v.x.
+  stream({vi(0, 20, 3, 3, 19), vi(23, 0, 2, 4, 20)}, true, false, true, 1);
   CHECK(memory_cycles.at(pair_pc) == memory_cycles.at(pair_pc + 4));
   CHECK(last_fault_pc == pair_pc + 4 && retired_pcs.contains(pair_pc));
   CHECK(!retired_pcs.contains(pair_pc + 4) && vector_trace::admissions == admissions + 1);
-  extract(19, 7, 57);
+  extract(19, 7, 60);
   extract(20, 7, 57);
 }
 void paired_scalar_configurations() {

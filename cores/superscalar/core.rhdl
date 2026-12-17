@@ -234,13 +234,14 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       assert(!stage[lane].egress.valid ||| stage[lane - 1].egress.valid, "superscalar_" ++ name ++ "_younger_has_older_" ++ to_string(lane))
 
 
-  /* One FPR read owner per group.
+  /* One FPR read owner and one vector execution owner per group.
      Scalar FP and vector .vf share the EX left operand. Vector rounding and
      pointer masking are group snapshots: a vector operation can pair with
      scalar FP using a different rounding mode. Lane validity gates all uses. */
 
   def FpRequest = FpExecutionRequest(xlen, fp_transport_profile(xlen), SuperscalarFpSchedule())
   reg ex_fp_request(FpRequest)
+  reg ex_vector_control(VectorControl())
   reg ex_vector_rounding(RoundingMode)
   reg ex_vector_masking(PointerMaskControl())
   reg mem_fp_request(SuperscalarFpRetirement(xlen))
@@ -431,8 +432,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def rr_decision :: SuperscalarIssueDecision(issue_width) = rr_issue.decision
   def rr_decode = ValidDecodeGen(superscalar_control_cases(profile))
   def rr_normalized = vec(for List (lane in 0..issue_width): superscalar_normalize_move(rr_head.entries[lane].instruction))
-  def rr_decoded :: Vec(issue_width, DecodeResult(SuperscalarControl())) = vec(for List (lane in 0..issue_width): rr_decode(rr_normalized[lane]))
-  def rr_controls :: Vec(issue_width, SuperscalarControl()) = vec(for List (lane in 0..issue_width): rr_decoded[lane].value)
+  def rr_decoded :: Vec(issue_width, DecodeResult(SuperscalarControl(VectorControl()))) = vec(for List (lane in 0..issue_width): rr_decode(rr_normalized[lane]))
+  def rr_controls :: Vec(issue_width, SuperscalarControl(VectorControl())) = vec(for List (lane in 0..issue_width): rr_decoded[lane].value)
   def rr_vector = for List (lane in 0..issue_width): rr_controls[lane].vector.dispatch_kind =/= VectorDispatchKind.None
 
   def rr_vector_illegal = for List (lane in 0..issue_width):
@@ -485,7 +486,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def rr_vector_frs1 = for List (lane in 0..issue_width): rr_controls[lane].vector.reads_frs1
   def rr_fp_lane = rr_decision.owners.fp
-  def rr_fp_owner :: SuperscalarControl() = rr_controls[service_index(rr_fp_lane)]
+  def rr_fp_owner :: SuperscalarControl(VectorControl()) = rr_controls[service_index(rr_fp_lane)]
   def rr_fp_control :: FloatingPointControl() = rr_fp_owner.fp.bits
   def rr_read_frs1 = rr_fp_owner.vector.reads_frs1 ||| rr_fp_control.registers.uses_frs1
   fp.read_addresses <== vec(rr_rs1[service_index(rr_fp_lane)], rr_rs2[service_index(rr_fp_lane)], rr_head.entries[service_index(rr_fp_lane)].instruction[27..32])
@@ -624,10 +625,10 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   )
   def rr_vector_updates_pending = vector.active ||| any(
     for List (lane in 0..issue_width):
-      def ex_control = ex_pipe[lane].egress.bits.control.vector
+      def ex_control :: SuperscalarVectorLane() = ex_pipe[lane].egress.bits.control.vector
       def mem_control :: SuperscalarVectorLane() = mem_pipe[lane].egress.bits.vector
       def wb_control :: SuperscalarVectorLane() = wb_pipe[lane].egress.bits.vector
-      def ex_vector = ex_pipe[lane].egress.valid & (ex_control.dispatch_kind =/= VectorDispatchKind.None)
+      def ex_vector = ex_pipe[lane].egress.valid & ex_control.operation
       def mem_vector = mem_pipe[lane].egress.valid & mem_control.operation
       def wb_vector = wb_pipe[lane].egress.valid & wb_control.operation
       ex_vector ||| mem_vector ||| wb_vector
@@ -635,7 +636,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def rr_csr_read_wait = for List (lane in 0..issue_width): csr_pure_read(rr_controls[lane].system.csr, rr_rs1[lane]) & csr_read_wait(rr_head.entries[lane].instruction[20..32], rr_fp_updates_pending, rr_vector_updates_pending)
   def rr_vector_blocked = for List (lane in 0..issue_width):
-    def control :: SuperscalarControl() = rr_controls[lane]
+    def control :: SuperscalarControl(VectorControl()) = rr_controls[lane]
     def floating_source_pending = rr_vector_frs1[lane] & rr_fp_busy(rr_rs1[lane])
     def floating_destination_blocked = vector_writes_fpr(control.vector) & (wb_vector_fpr_pending ||| rr_fp_busy(rr_rd[lane]))
     def integer_result_claim = vector_writes_gpr(control.vector) & control.writeback.enable & rr_rd[lane].any()
@@ -797,9 +798,26 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
      Each lane reports its actual blockers, but only the shared admitted
      prefix consumes instructions and enters the execution pipes. */
 
+  // Sample the oldest vector candidate without waiting for admission. A blocked
+  // suffix is sampled again; only a live EX lane can consume this snapshot.
+  def rr_vector_owner = service_index(rr_decision.owners.vector)
+  def rr_vector_control :: VectorControl() = rr_controls[rr_vector_owner].vector
+  when (rr_head.count.any() & (rr_vector_control.dispatch_kind =/= VectorDispatchKind.None)):
+    ex_vector_control <== rr_vector_control
+
   for (lane in 0..issue_width):
     def ex_ingress = ex_pipe[lane].ingress
-    def rr_access :: CacheOperation = rr_controls[lane].memory.access
+    def control :: SuperscalarControl(VectorControl()) = rr_instructions[lane].control
+    def rr_access :: CacheOperation = control.memory.access
+    def rr_vector_lane = SuperscalarVectorLane():
+      operation: rr_vector[lane]
+      floating_point: control.vector.floating_point
+      floating_scalar_destination: vector_writes_fpr(control.vector)
+      integer_destination: vector_writes_gpr(control.vector)
+      memory: control.vector.memory
+      store: control.vector.store
+      configure: control.vector.configure
+
     ex_pipe[lane].flush <== rr_squash
     def rr_observed = rr_window.candidates[lane] |> offer_decoupled() |> trace_event("core/s1.rr.slot" ++ to_string(lane), ~stalls: #true, ~fields: fetched):
       pc: rr_head.entries[lane].address()
@@ -811,9 +829,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       // Compact lane storage reconstructs raw upper bits from the original expanded word.
       // A normalized ADD copy needs a zero immediate, not those original rs2 bits.
       fetched: SuperscalarLaneInstruction.capture(xlen, hypervisor, FetchFault(xlen, hypervisor), rr_head.entries[lane], rr_head.entries[lane].fetch_fault())
-      control: rr_instructions[lane].control.updated(
-        ~operand: rr_instructions[lane].control.operand.updated(~immediate: mux(rr_normalized[lane] =/= fetched.instruction, OperandImmediate.Zero, rr_instructions[lane].control.operand.immediate)),
-        ~memory: rr_instructions[lane].control.memory.updated(~access: mux(rr_access.is_cache_management() & (wb_csrs.cbo_permission.operation === CboManagementOperation.Flush), CacheOperation.CacheBlockFlush, rr_access))
+      control: control.with_vector(SuperscalarVectorLane(), rr_vector_lane).updated(
+        ~operand: control.operand.updated(~immediate: mux(rr_normalized[lane] =/= fetched.instruction, OperandImmediate.Zero, control.operand.immediate)),
+        ~memory: control.memory.updated(~access: mux(rr_access.is_cache_management() & (wb_csrs.cbo_permission.operation === CboManagementOperation.Flush), CacheOperation.CacheBlockFlush, rr_access))
       )
 
       operands: rr_operands[lane]
@@ -901,10 +919,10 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     ex_config_states[lane] <== ex_configured_state
     inst ex_vector_legality(VectorOperationLegality(xlen, profile.vector_length, if vector_enabled | profile.vector | VectorProfile.Zve32x, profile.vector_extensions))
     ex_vector_legality.instruction <== ex.fetched.instruction
-    ex_vector_legality.control <== ex.control.vector
+    ex_vector_legality.control <== ex_vector_control
     ex_vector_legality.vtype <== ex_vector_state.vtype
     ex_vector_legality.vstart <== ex_vector_state.vstart
-    def ex_is_vector = ex.control.vector.dispatch_kind =/= VectorDispatchKind.None
+    def ex_is_vector = ex.control.vector.operation
     def ex_vector_illegal = (ex_is_vector & !ex_vector_legality.legal) ||| (ex_is_vector_config & ex_configuration.illegal)
     def ex_executable = !ex.illegal & !ex_vector_illegal & !ex.virtual_instruction & !ex_fetch_fault.valid
     def ex_pair_immediate = ex.operands.rewrite.immediate.sext(xlen.width)
@@ -931,9 +949,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def ex_address = apply_pointer_mask(xlen, ex_raw_address, ex_mask)
     ex_lookup_addresses[lane] <== ex_address
     // Only the proposed range is meaningful before MEM supplies a certificate.
-    def ex_vector_geometry = vector_fast_footprint_geometry(xlen, profile.vector_length, ex.control.vector, ex.fetched.instruction, ex_vector_state, ex.operands.rs2, ~indexed: distributed_rows)
+    def ex_vector_geometry = vector_fast_footprint_geometry(xlen, profile.vector_length, ex_vector_control, ex.fetched.instruction, ex_vector_state, ex.operands.rs2, ~indexed: distributed_rows)
     def ex_vector_start = vector_fast_start(xlen, ex.operands.rs1, ex_vector_geometry, ex_mask)
-    def ex_adjacent_page = vector_contiguous_crossing(ex.control.vector, !ex.fetched.instruction[25].into(Bool), ex_mask)
+    def ex_adjacent_page = vector_contiguous_crossing(ex_vector_control, !ex.fetched.instruction[25].into(Bool), ex_mask)
     def ex_vector_footprint = vector_fast_range(xlen, ex_vector_start, ex_vector_geometry, ex.control.vector.store, ~adjacent: ex_adjacent_page)
     def ex_data_guest:
       if profile.hypervisor
@@ -997,7 +1015,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       precertified: Bool(#false)
       certificate: ex_unproven.updated(~range: ex_vector_footprint.range)
       state: ex_vector_state
-      control: ex.control.vector
+      control: ex_vector_control
       scalar: mux(ex.operands.rewrite.vector_scalar, ex_alu_older.result, ex.operands.rs1)
       stride_or_fpr: mux(ex.control.vector.memory, ex.operands.rs2, ex_fp_request.left[0..xlen.width])
       rounding_mode: ex_vector_rounding
@@ -1033,16 +1051,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       muldiv: ex.control.muldiv
       right: ex_right
       fp: ex.control.fp
-      vector_fast_eligible: ex_vector_footprint.eligible & !ex_vector_footprint.empty
-      vector:
-        SuperscalarVectorLane():
-          operation: ex_is_vector
-          floating_point: ex.control.vector.floating_point
-          floating_scalar_destination: vector_writes_fpr(ex.control.vector)
-          integer_destination: vector_writes_gpr(ex.control.vector)
-          memory: ex.control.vector.memory
-          store: ex.control.vector.store
-          configure: ex.control.vector.configure
+      vector_fast_eligible: ex.control.vector.memory & ex_vector_footprint.eligible & !ex_vector_footprint.empty
+      vector: ex.control.vector
       resolution:
         SuperscalarResolution(xlen):
           disposition: mux(ex_fault, SuperscalarDisposition.Fault, SuperscalarDisposition.Continue)

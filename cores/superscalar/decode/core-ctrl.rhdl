@@ -64,8 +64,8 @@ bundle SuperscalarFpControl():
   valid: Bool
   bits: FloatingPointControl()
 
-/* Carries independently authored physical controls without an instruction-kind enum. */
-bundle SuperscalarControl():
+/* Decode supplies full vector control; EX stores only its lane-local projection. */
+bundle SuperscalarControl(Vector :: DataType):
   alu: AluControl()
   operand: OperandControl()
   branch: RiscvBranchControl()
@@ -77,7 +77,23 @@ bundle SuperscalarControl():
   system: SuperscalarSystemControl()
   muldiv: SuperscalarLongControl()
   fp: SuperscalarFpControl()
-  vector: VectorControl()
+  vector: Vector
+
+  /* Preserve the scalar columns while changing the vector payload at RR. */
+  method with_vector(control, To :: DataType, vector :: Hardware.of(To)) :: SuperscalarControl(To):
+    SuperscalarControl(To):
+      alu: control.alu
+      operand: control.operand
+      branch: control.branch
+      memory: control.memory
+      guest_access: control.guest_access
+      prefetch: control.prefetch
+      hint: control.hint
+      writeback: control.writeback
+      system: control.system
+      muldiv: control.muldiv
+      fp: control.fp
+      vector: vector
 
 /* Selects canonical vector rows; runtime legality checks enforce the selected ELEN and FP widths. */
 fun superscalar_vector_instructions(profile :: SuperscalarPipelineConfig) :: List.of(InstructionSpec):
@@ -89,7 +105,7 @@ fun superscalar_vector_cases(profile :: SuperscalarPipelineConfig) :: List.of(De
     def metadata = vector_scalar_metadata(instruction)
     def configuration = metadata.configuration
     def scalar_destination = metadata.scalar_destination
-    def output = pattern(SuperscalarControl()):
+    def output = pattern(SuperscalarControl(VectorControl())):
       alu: unused_alu
       operand:
         partial_pattern(OperandControl()):
@@ -167,7 +183,7 @@ fun compose_control_cases(xlen :: XLen) :: List.of(DecodeCase):
     def input = instruction_pattern(instruction)
     DecodeCase(
       input,
-      pattern(SuperscalarControl()):
+      pattern(SuperscalarControl(VectorControl())):
         guest_access: RiscvGuestMemoryAccess.Normal
         alu: component_output(alu ++ bit_alu ++ ZicondAluCases ++ addition_alu_cases ++ system_alu_cases, input)
         operand: component_output(operands, input)
@@ -196,7 +212,7 @@ def block_cases = cache_block_memory_cases(ScalarMemoryControl())
 def block_width = partial_pattern(ScalarMemoryControl()): width: MemoryWidth.Double
 def SuperscalarCboControlCases = for List (instruction in SuperscalarCboInstructions):
   def input = instruction_pattern(instruction)
-  def output = pattern(SuperscalarControl()):
+  def output = pattern(SuperscalarControl(VectorControl())):
     guest_access: RiscvGuestMemoryAccess.Normal
     alu: component_output(RV64ICompleteAluCases, instruction_pattern(ADDI))
     operand: load_reserved_operands
@@ -216,7 +232,7 @@ def SuperscalarCboControlCases = for List (instruction in SuperscalarCboInstruct
 /* Prefetch rows refine ORI-to-x0; overlay removes only those exact hint cubes. */
 
 def SuperscalarPrefetchCases = for List ([instruction, operation] in RiscvPrefetchHints):
-  def output = pattern(SuperscalarControl()):
+  def output = pattern(SuperscalarControl(VectorControl())):
     guest_access: RiscvGuestMemoryAccess.Normal
     alu: component_output(RV64ICompleteAluCases, instruction_pattern(ADDI))
     operand: prefetch_operands
@@ -246,7 +262,7 @@ fun superscalar_instructions(profile :: SuperscalarPipelineConfig) :: List.of(In
 /* WRS is operand-free and uses the core's retained WB owner, not a memory request. */
 
 def SuperscalarWaitCases = for List (entry in ReservationWaitCases):
-  def output = pattern(SuperscalarControl()):
+  def output = pattern(SuperscalarControl(VectorControl())):
     guest_access: RiscvGuestMemoryAccess.Normal
     alu: unused_alu
     operand: no_operands
@@ -271,7 +287,7 @@ def SuperscalarWaitCases = for List (entry in ReservationWaitCases):
 
 /* PAUSE refines FENCE into an operand-free hint with no ordering or CSR action. */
 
-def pause_control = pattern(SuperscalarControl()):
+def pause_control = pattern(SuperscalarControl(VectorControl())):
   guest_access: RiscvGuestMemoryAccess.Normal
   alu: unused_alu
   operand: no_operands
@@ -291,7 +307,7 @@ def SuperscalarPauseCases = [DecodeCase(instruction_pattern(PAUSE), pause_contro
 /* Locality hints refine exact ADD-to-x0 words; encoded rs2 is not an operand. */
 
 def SuperscalarLocalityCases = for List ([instruction, hint] in RiscvLocalityHints):
-  def output = pattern(SuperscalarControl()):
+  def output = pattern(SuperscalarControl(VectorControl())):
     guest_access: RiscvGuestMemoryAccess.Normal
     alu: unused_alu
     operand: no_operands
@@ -312,7 +328,7 @@ def SuperscalarLocalityCases = for List ([instruction, hint] in RiscvLocalityHin
 
 def SuperscalarInvalidationControlCases = for List (instruction in SvinvalInstructions):
   def input = instruction_pattern(instruction)
-  def output = pattern(SuperscalarControl()):
+  def output = pattern(SuperscalarControl(VectorControl())):
     guest_access: RiscvGuestMemoryAccess.Normal
     alu: unused_alu
     operand: no_operands
@@ -361,7 +377,7 @@ fun superscalar_control_cases(profile :: SuperscalarPipelineConfig) :: List.of(D
     def scalar = fp_scalar_metadata(instruction)
     def memory_control = if scalar.memory | scalar.memory_control(ScalarMemoryControl()) | inactive_core_memory
 
-    def output = pattern(SuperscalarControl()):
+    def output = pattern(SuperscalarControl(VectorControl())):
       guest_access: RiscvGuestMemoryAccess.Normal
       alu: if scalar.memory | component_output(RV64ICompleteAluCases, instruction_pattern(ADDI)) | unused_alu
       operand: scalar.operands()
@@ -391,7 +407,7 @@ fun superscalar_hypervisor_cases(svinval :: Boolean) :: List.of(DecodeCase):
   def memory_cases = for List ([instruction, ordinary, execute_read] in RiscvGuestMemoryInstructions):
     def store = ordinary in (RiscvWordStores ++ RiscvDoubleStores)
     def input = instruction_pattern(ordinary)
-    def output = pattern(SuperscalarControl()):
+    def output = pattern(SuperscalarControl(VectorControl())):
       alu: component_output(RV64ICompleteAluCases, instruction_pattern(ADDI))
       operand: if store | atomic_operands | load_reserved_operands
       branch: inactive_branch
@@ -412,7 +428,7 @@ fun superscalar_hypervisor_cases(svinval :: Boolean) :: List.of(DecodeCase):
 
   def fences = [HFENCE_VVMA, HFENCE_GVMA] ++ (if svinval | [HINVAL_VVMA, HINVAL_GVMA] | [])
   memory_cases ++ for List (instruction in fences):
-    def output = pattern(SuperscalarControl()):
+    def output = pattern(SuperscalarControl(VectorControl())):
       alu: unused_alu
       operand: no_operands
       branch: inactive_branch
