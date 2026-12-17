@@ -52,10 +52,12 @@ sync_circuit TestLinePredictor(line_bits :: PosInt):
   def Array(observe, early) = offer |> fork_valid(2)
   reg stalled(~init: Bool(#false))
   reg held(Line)
-  port.candidate.valid <== Bool(#true)
-  port.candidate.bits <== mux(stalled, held, offered_line)
-  when (!stalled & !port.candidate.ready): held <== offered_line
-  stalled <== !port.candidate.ready
+  port.candidate0.valid <== Bool(#true)
+  port.candidate0.bits <== mux(stalled, held, offered_line)
+  when (!stalled & !port.candidate0.ready): held <== offered_line
+  stalled <== !port.candidate0.ready
+  port.candidate1.valid <== Bool(#false)
+  port.candidate1.bits <== Bits(line_bits)(0)
   observe |> filter_valid(_line => delay === Bits(6)(1)) |> trace_valid_event("test/candidate", ~fields: line):
     line: line
   early |> filter_valid(_line => delay === Bits(6)(4)) |> trace_valid_event("test/before_candidate", ~fields: line):

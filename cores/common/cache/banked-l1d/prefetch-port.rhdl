@@ -5,7 +5,8 @@
 import:
   lib("flow/main.rhdl") open
 
-/* Training is a pulse. Keep an offered line stable until the cache acquires or dismisses it. */
+/* Training is a pulse. Each lane holds its line independently until the cache
+   acquires or dismisses it. Only one lane can consume a probe result. */
 interface L1DPrefetch(line_bits :: PosInt):
   role cache
   role predictor
@@ -13,6 +14,7 @@ interface L1DPrefetch(line_bits :: PosInt):
   cache -> predictor:
     train: Valid(Bits(line_bits))
   predictor -> cache:
-    candidate: Irrevocable(Bits(line_bits))
+    candidate0: Irrevocable(Bits(line_bits))
+    candidate1: Irrevocable(Bits(line_bits))
 
 export L1DPrefetch

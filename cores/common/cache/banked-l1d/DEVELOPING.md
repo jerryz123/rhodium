@@ -107,7 +107,8 @@ across the entire stalled run.
 
 `BankedL1DCache` takes an optional host factory, `~prefetcher`. Given the
 physical **line-number** width, it returns a circuit with `port` in the
-predictor role of `L1DPrefetch`. Training is Valid; the candidate is Irrevocable.
+predictor role of `L1DPrefetch`. Training is Valid; `candidate0` and
+`candidate1` are independent Irrevocable physical line numbers.
 RV3Wide's superscalar memory attachment selects MLOP on every
 profile and imposes no restriction beyond the cache's whole-line PMA check.
 Standalone cache users can leave the factory unset to omit predictor hardware.
@@ -139,10 +140,12 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
   predicate probes have no effect. Do not derive permission from a nearby
   training address or wire the predictor into the software hint port.
 
-The predictor holds the address until the cache consumes it. A probe grant
-sets a one-cycle result marker, not a candidate acknowledgement. If demand
-wins allocation or capacity is temporarily unavailable, probe again without
-reserving a way. Consume on allocation, an existing fill or resident hit, or
+The predictor holds each address until the cache consumes it. Select an
+unreserved set first, alternating attempts between equal-priority offers.
+A reserved set cannot launch a probe, but a redundant offer can still be
+dismissed. A grant holds the selected lane through the next cycle's tag
+result; it does not acknowledge the candidate. If the allocation loses,
+arbitrate again without reserving a way. Consume on allocation, an existing fill or resident hit, or
 a policy rejection (including no clean victim or the unused-line limit).
 Neither a held suggestion nor a lost grant owns a demand drain resource. Once allocated,
 the MSHR owns its prefetch bit, address, way and snoop revocation until
@@ -189,8 +192,10 @@ engine still drains DAT and acknowledges normally, and waiters retry.
 and same-line waiters. Its scripted acquisition case withholds every prefetch
 DAT while a same-set resident load and a distinct-set demand miss retire.
 It then checks ordered same-line waiters with and without an intervening snoop.
-`cache-concurrent-prefetch` holds three speculative fills, uses the reserved
-fourth slot for demand, snoops one partial fill and completes the three in reverse order.
+`cache-concurrent-prefetch` blocks one lane behind an occupied set while the
+other acquires two lines, uses the reserved fourth slot for demand, snoops
+one partial fill and completes the three in reverse order. The blocked
+offer must still acquire after release.
 The first-use regression admits two loads before their prefetch, holds the
 reply sink stalled, and checks that one sample unlocks the next same-set
 prefetch for both ordered hits and hits bypassing an older store.
@@ -228,17 +233,18 @@ base, seen window and 64-cycle lifetime, restarting only that cursor at
 level one. A new region uses a free cursor or replaces the least recently
 trained one. Match the full region, not the access-map hash. Each cursor
 skips duplicate offsets, observed lines and targets outside its region.
-Arbitrate eligible levels round-robin; a losing level waits. The selected
-cursor advances when it presents the line. If the cache stalls, the output
-holds that address through training, replacement or expiry. No further
-eligible level advances until the held offer transfers.
+Each cursor advances when it first presents a line on its own lane. A
+stalled lane holds that address through training, replacement or expiry.
+The other lane can continue advancing. Only the cache knows which sets
+are reserved; the predictor receives no cache geometry or hazard state.
 
 Run `cache-mlop` for cycle-by-cycle comparison with a regional timestamp
 oracle, including interleaved regions, cursor replacement and an epoch
 change while the offered line is stalled.
 `cache-mlop-acquisition` makes a demand take the MSHR allocator and train
 MLOP on a prediction's probe-return edge. The same address must remain
-offered through a fresh probe and acquire before demand DAT arrives.
+pending through a fresh probe and acquire before demand DAT arrives,
+even if the other lane is selected between attempts.
 A subsequent committed store, but not
 a speculative store probe, trains first use. Its two cacheable regions differ
 only in PA bit 32: first use in the low region must not suppress the prediction

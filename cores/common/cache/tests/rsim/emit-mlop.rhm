@@ -27,14 +27,20 @@ sync_circuit ObservedMLOP(line_bits :: PosInt):
   def train = port.train |> trace_valid_event("test/train", ~fields: line):
     address: line ++ Bits(6)(0)
   train |> predictor.port.train
-  predictor.port.candidate |> port.candidate
+  predictor.port.candidate0 |> port.candidate0
+  predictor.port.candidate1 |> port.candidate1
 def integrated = elaborate(BankedL1DCache(XLen.X64, CacheConfig(4, 2), ~chi: config, ~mshr_count: 3, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: ObservedMLOP, ~prefetch_line_allowed: allow_test_line))
 sync_circuit FourLines(line_bits :: PosInt):
   interface port(L1DPrefetch(line_bits), ~role: predictor)
-  reg phase(~init: Bits(5)(0))
-  port.candidate.valid <== Bool(#true)
-  port.candidate.bits <== Bits(line_bits)(0x1000 div 64) + phase[3..5].zext(line_bits)
-  when (port.candidate.fire()): phase <== phase + Bits(5)(1)
+  // After A, hold a different tag for A's set while the other lane requests B and C.
+  reg first(~init: Bits(2)(0))
+  reg second(~init: Bits(2)(0))
+  port.candidate0.valid <== first < Bits(2)(2)
+  port.candidate0.bits <== mux(first.any(), Bits(line_bits)(0x2100 div 64), Bits(line_bits)(0x1000 div 64))
+  when (port.candidate0.fire()): first <== first + Bits(2)(1)
+  port.candidate1.valid <== first.any() & (second < Bits(2)(3))
+  port.candidate1.bits <== Bits(line_bits)(0x1040 div 64) + second.zext(line_bits)
+  when (port.candidate1.fire()): second <== second + Bits(2)(1)
 def concurrent = elaborate(BankedL1DCache(XLen.X64, CacheConfig(4, 2), ~chi: config, ~mshr_count: 4, ~context: Bits(8), ~beat_bytes: 16, ~prefetcher: FourLines, ~prefetch_line_allowed: fun (_): Bool(#true)))
 fun binding(manifest):
   def offers = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.offer")

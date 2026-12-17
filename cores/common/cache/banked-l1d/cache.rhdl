@@ -1260,7 +1260,28 @@ sync_circuit BankedL1DCache(xlen :: XLen,
         assert(misses.allocate.fire() & misses.allocate.bits.target.install, "training_requires_install")
         assert(demand_line === misses.allocate.bits.target.address[offset_width..physical_width], "training_matches_allocation")
 
-      def candidate = inject_interface(Valid(Bits(line_bits)), ~valid: port.candidate.valid, ~bits: port.candidate.bits) |> trace_valid_event("dcache/prefetch.offer", ~fields: line):
+      /* Prefer an unreserved set, then alternate attempts. A granted probe
+         owns selection through its return edge, not through a retry. */
+
+      def lanes = Array(port.candidate0, port.candidate1)
+      def available = for List (lane :: Endpoint in lanes):
+        lane.valid & !reserved_set(lane.bits[0..set_width])
+      reg prefer_second(~init: Bool(#false))
+      reg probing(~init: Bool(#false))
+      reg probe_second(Bool)
+      def second = priority_mux(~default: prefer_second):
+        probing: probe_second
+        available[0] ^ available[1]: available[1]
+        !port.candidate0.valid: Bool(#true)
+        !port.candidate1.valid: Bool(#false)
+      def selected = grant_merge(vec([!second, second]).into(MaybeOneHot(2)), lanes)
+      probing <== probe_prediction
+      when probe_prediction:
+        probe_second <== second
+      when (selected.valid & !probing):
+        prefer_second <== !second
+
+      def candidate = inject_interface(Valid(Bits(line_bits)), ~valid: selected.valid, ~bits: selected.bits) |> trace_valid_event("dcache/prefetch.offer", ~fields: line):
         address: (line ++ Bits(offset_width)(0)).zext(width)
       def address = (candidate.bits ++ Bits(offset_width)(0)).zext(width)
       def probe_set = candidate.bits[0..set_width]
@@ -1274,8 +1295,6 @@ sync_circuit BankedL1DCache(xlen :: XLen,
       | block:
           // The predictor owns the address through disposition. Only the
           // identity of the bank-return client has to cross this edge.
-          reg probing(~init: Bool(#false))
-          probing <== probe_prediction
           def inspected_address = address
           def set = inspected_address[offset_width..(offset_width + set_width)]
           def tag = inspected_address[tag_start..physical_width]
@@ -1382,12 +1401,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           def probe_room = (after_grant & (after_grant - Bits(mshr_count)(1))).any() ||| (misses.complete.fire() & after_grant.any())
           def already_handled = same_fill ||| skip_resident
           def excluded = Bool(mshr_count < 2) ||| !line_allowed(address)
-          skip_probe <== probing ||| already_handled ||| excluded ||| !probe_room
+          skip_probe <== probing ||| already_handled ||| excluded ||| !probe_room ||| reserved_set(probe_set)
           // An unused resident prediction is the speculation limit for its
           // set. A pending first-use report or in-flight owner is transient.
           def set_limit = !feedback_free & !pending[set] & !reserved_set(set)
           def dismissed = returned & (!permitted ||| resident ||| !victim_available ||| set_limit)
-          port.candidate.ready <== background_admit ||| already_handled ||| dismissed ||| excluded
+          selected.ready <== background_admit ||| already_handled ||| dismissed ||| excluded
 
           def training_set = demand_line[0..set_width]
           def training_tag = demand_line[set_width..line_bits]
@@ -1428,7 +1447,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
             elsewhen (send_report & (report.index === index)):
               pending[s] <== Bool(#false)
       | block:
-          port.candidate.ready <== Bool(#true)
+          selected.ready <== Bool(#true)
           skip_probe <== Bool(#true)
           port.train.valid <== demand_fill
           port.train.bits <== demand_line

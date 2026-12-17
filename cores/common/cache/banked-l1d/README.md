@@ -86,10 +86,11 @@ These are properties of the banked cache, not configuration options on the
 RV3Wide always uses the address-only [MLOP predictor](mlop.rhdl). It learns
 signed line offsets from ordinary load and store misses and from the first
 load or store to a hardware-prefetched line. Two active 4 KiB regions can
-take turns offering predictions without restarting each other's lookahead.
+each hold one prediction. If one targets a set reserved by a miss or
+writeback, the other can still use the shared tag probe.
 Both loads and stores predict read fills;
 a store still needs ownership before it can modify the line. The predictor
-keeps its offered address stable through tag-bank or allocation contention
+keeps each offered address stable through tag-bank or allocation contention
 while continuing to learn. The cache consumes the suggestion when it starts
 the fill, finds it redundant, or rejects it by policy; it does not wait for DAT.
 For readable, idempotent, data-cacheable physical lines, the L1D can issue
@@ -111,7 +112,7 @@ is not changing. A granted probe uses tags alone when the set has a vacancy;
 a full set needs both tag
 and state banks. Demand wins conflicts on
 either resource. A background acquisition never initiates a dirty writeback. In a trace,
-`dcache/prefetch.offer` counts cycles presenting a candidate,
+`dcache/prefetch.offer` shows the selected candidate (at most one per cycle),
 `dcache/prefetch.probe` counts accepted tag lookups, and
 `dcache/prefetch.acquire` counts actual background miss-slot allocations;
 its `clean_victim` field distinguishes clean replacements from vacant-way fills.

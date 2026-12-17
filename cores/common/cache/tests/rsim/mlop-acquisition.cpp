@@ -128,21 +128,27 @@ int main() {
     const auto older = accept_request(competitor, 2);
     const auto background = accept_request(candidate, 2); // ReadClean, granted UniqueClean.
     std::uint64_t training = 0, acquire = 0;
-    std::vector<std::uint64_t> probe, held;
+    std::vector<std::uint64_t> probe, selected, other;
     for (const auto &[ref, node] : graph.nodes) {
       if (ref.site != TrainSite && ref.site != ProbeSite && ref.site != AcquireSite && ref.site != OfferSite) continue;
       auto address = graph.field(ref, "address").unsigned_value();
       if (ref.site == TrainSite && address == competitor) training = node.cycle;
+      if (ref.site == OfferSite)
+        (address == candidate ? selected : other).push_back(node.cycle);
       if (address != candidate) continue;
-      if (ref.site == OfferSite) held.push_back(node.cycle);
       if (ref.site == ProbeSite) probe.push_back(node.cycle);
       if (ref.site == AcquireSite) acquire = node.cycle;
     }
     CHECK(training && acquire > training);
     CHECK(std::find(probe.begin(), probe.end(), training-1) != probe.end());
     CHECK(std::find(probe.begin(), probe.end(), acquire-1) != probe.end());
-    for (auto cycle=training-1; cycle<=acquire; ++cycle)
-      CHECK(std::find(held.begin(), held.end(), cycle) != held.end());
+    // Each grant holds its lane through the result. Between attempts the
+    // competing region can use the port without displacing the lost offer.
+    for (auto cycle : {training-1, training, acquire-1, acquire})
+      CHECK(std::find(selected.begin(), selected.end(), cycle) != selected.end());
+    CHECK(std::any_of(other.begin(), other.end(), [&](auto cycle) {
+      return training < cycle && cycle < acquire-1;
+    }));
     for (unsigned i = 0; i < 4; ++i) refill_packet(background, i, 2, speculative[i]);
     eval(); CHECK(!core_out.presponse.pvalid && !core_out.pdrained);
     for (unsigned i = 0; i < 4; ++i) refill_packet(older, i, 2, data[i]);
