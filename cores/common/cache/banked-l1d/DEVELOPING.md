@@ -94,8 +94,10 @@ Book an ordinary head load's read against space in the two-entry reply FIFO
 **after this edge's actual enqueue and dequeue**. Never assume that the sink
 stays ready next cycle. The scalar speculative hit
 does not use this FIFO. Plain store hits and ordered store fills check the
-separate two-entry ACK FIFO before committing their write. It retains only
-the retained store context. Enqueue disjoint returning load data independently
+separate two-entry ACK FIFO before committing their write. It holds only
+store contexts. Admit store replays against the space left after actual
+ACK transfers on this edge, not the presence of a store in resolution.
+Enqueue disjoint returning load data independently
 on the same edge, with its own producer and context. Only the output arbiter
 prioritizes the ACK. Neither queue may be omitted from fence or management drain. In
 `cache-banked-l1d`, the four-row replay
@@ -451,9 +453,10 @@ load at the head can replay without waiting for the remaining refill rows.
 Stores still wait for release of the ordered transaction context. Replay
 the classified prefix only when the target way is available. A failed
 sibling lookup waits for set release before trying to allocate. Recheck
-the hit at lookup; a store needs unique permission. At resolution, installation has priority over
-the replacement update, and refill writes and gather/copyback reads have
-priority over the store's masked write. The write and ACK are one transfer.
+the hit at lookup; a store needs unique permission. An owned store hit can
+retire during an unordered installation in a different set. The scheduler
+must still grant the data write and any dirty mark. Same-set and ordered
+publications retain priority. The write and ACK are one transfer.
 If no response credit remains for the hit, leave the lookup replayable rather
 than blocking probes behind the resolution slot. Atomics and ownership upgrades cannot retire this way.
 Held refill packets retain their own install set/way. Compare that captured

@@ -302,6 +302,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // The ordered reply port books next-edge capacity against real transfers.
   // No SRAM reader assumes its downstream will still be ready next cycle.
   wire next_reply_free: Bool
+  wire next_ack_free: Bool
   wire replay_reply: Bool
   def draining_store :: CacheStoreBufferEntry(row_number_width, way_width, beat_bytes) = stores.drain.bits
   def snoop_pending = snoop.pending
@@ -518,7 +519,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def head_request = service_requests.egress.bits
   def ordinary_head = head_request.access.into(CacheOperation).is_load_or_store() & (head_request.locality === RiscvMemoryLocality.Default)
   def serial_owner = maintenance_active ||| pending_mutation_valid ||| ((miss_active ||| resolution_slot.egress.valid) & (!retained_request.access.is_load_or_store() ||| (retained_request.locality =/= RiscvMemoryLocality.Default)))
-  def head_reply_room = mux(head_load, next_reply_free, store_acks.ingress.ready)
+  def head_reply_room = mux(head_load, next_reply_free, next_ack_free)
   def head_available = !service_requests.head_waiting & mux(ordinary_head, leader_released & replayable_demand(head_request) & head_reply_room, !miss_active & !demand_busy)
   def select_discovery = service_requests.egress.valid & !head_available & ordinary_head & !serial_owner
   def discovery_result = read_tag.egress.bits.discovery
@@ -713,14 +714,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Each branch uses the resolved metadata and its matching retained request
   // until the consumer accepts the event.
   def Array(resolved_hit_path, resolved_transaction_path) = resolution |> demux_flow(2, _result => resolved_needs_refill.as_bits())
-  // Installation owns replacement state. A store also needs the data port
-  // on the actual write/ACK cycle, not merely on its earlier tag lookup.
+  // A store needs the data port on the actual write/ACK cycle.
   wire install_line: Bool
-  wire publication_turn: Bool
+  wire publication_blocks_resolution: Bool
   def retained_reply_room = mux(resolved_access.is_store(), store_acks.ingress.ready, service_responses.ingress.ready)
-  // Publication reserves resolution before its bank grant. Only a demand
-  // lookup may borrow that turn; WB store credit must not depend on EX.
-  def can_resolve = retained_reply_room & !publication_turn
+  def can_resolve = retained_reply_room & !publication_blocks_resolution
   def needs_store_write = resolved_store & resolved_owned_mutation
   scheduler.store.valid <== resolved_hit_path.valid & can_resolve & needs_store_write
   def resolved_local = resolved_hit_path |> gate_flow(can_resolve & (!needs_store_write ||| scheduler.store.ready)) |> to_valid()
@@ -779,7 +777,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def publish_line = completed.context.install
   def completion_turn = !writing_install_set & !snoop_pending & !snoop_reading & !pending_mutation_valid & !writeback_complete
   def publish_offer = misses.complete.valid & completion_turn & publish_line
-  publication_turn <== publish_offer
+  // An unordered install has its own context. A disjoint owned store can
+  // retire alongside it if the scheduler grants the data and dirty writes.
+  // Reserve on offer so store retirement never depends on the EX tag grant.
+  def independent_store = needs_store_write & !completed.context.ordered & (retained_set =/= install_set)
+  publication_blocks_resolution <== publish_offer & !independent_store
   scheduler.publish.valid <== publish_offer
   def Array(refill_data_parent, waiter_completion, refill_ack_parent) = misses.complete |> gate_flow(completion_turn & (!publish_line ||| scheduler.publish.ready)) |> to_valid() |> fork_valid(3)
   def complete_refill = misses.complete.fire() & completed.context.ordered
@@ -1000,9 +1002,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def wait_on_line = join_miss ||| covered ||| !can_park
   service_requests.wait_for_acquisition <== wait_on_line
   // An ordinary hit claims next-cycle capacity; a miss books no reply.
-  // Stores retain their existing write/ACK admission at the ordered head.
-  def store_slot_claimed = resolved_store & store_acks.count.any()
-  def store_wait = lookup_plain_store & (!store_acks.ingress.ready ||| store_slot_claimed)
+  def store_wait = lookup_plain_store & !next_ack_free
   def load_wait = plain_load & permitted_hit & !next_reply_free
   // An ordinary ordered hit already has its bytes and permission. Return
   // them here instead of occupying the slow transaction's context register.
@@ -1216,7 +1216,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   def candidate_lookup = Array(demand_lookup, hint_lookup) |> arbiter() |> gate_flow(issue_turn)
   def issue_access :: CacheOperation = candidate_lookup.bits.request.access
-  def fits_reply = select_discovery ||| mux(issue_access === CacheOperation.Store, store_acks.ingress.ready, (issue_access =/= CacheOperation.Load) ||| next_reply_free)
+  def fits_reply = select_discovery ||| mux(issue_access === CacheOperation.Store, next_ack_free, (issue_access =/= CacheOperation.Load) ||| next_reply_free)
   def service_read = read_command(candidate_lookup.bits.request.address.zext(width), !select_discovery & !issue_access.is_store())
   def service_offer = candidate_lookup.valid & fits_reply
   def probe_line = cache_chi_snoop_address(p, snoop_width, chi.snoops.bits.address).align_down(CacheLineBytes)
@@ -1609,10 +1609,14 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   queued_load_hit <== service_responses.ingress.fire() & (replay_reply ||| slow_row ||| (resolved_load_hit & (resolved_access === CacheOperation.Load)))
   queued_hit_line <== mux(slow_row, row_address, load_source.address.zext(width))[offset_width..physical_width]
   def reply_count = service_responses.count
+  // In the two-entry ACK FIFO a dequeue always leaves room, even on a
+  // simultaneous enqueue. Only an actual write or refill ACK spends credit.
+  next_ack_free <== store_acks.egress.fire() ||| (store_acks.ingress.ready & (!store_acks.count.any() ||| !store_acks.ingress.fire()))
   next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!(ordered_data ||| row_read.valid ||| fresh_load) ||| !reply_count.any()))
   when (data_reply.valid):
     assert(service_responses.ingress.ready, "l1d_data_reply_capacity")
   when (ack_reply.valid):
+    assert(!(store_hit_write & refill_ack), "l1d_single_store_ack")
     assert(store_acks.ingress.ready, "l1d_store_ack_capacity")
 
   // A fence observes accepted or queued requests, lookup work, active refills,

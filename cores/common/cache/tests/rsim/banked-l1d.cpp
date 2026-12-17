@@ -1247,6 +1247,62 @@ void check_store_head_under_refill(Line a, const Line &b, unsigned packet_delay)
   snoop_dirty_line(base, a, 0x58);
 }
 
+void check_store_during_publication(const Line &a, const Line &b) {
+  constexpr unsigned trigger = 0x1c00, predicted = 0x11c0;
+  request(trigger, load);
+  const auto warm = accept_request(trigger, 2);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(warm, i, 2, a[i]);
+  response(a[0]);
+  const auto bg = accept_request(predicted, 2);
+  chi_in.prequester_uresponses.pready = 0;
+  for (unsigned i = 0; i < 4; ++i) refill_packet(bg, i, 1, b[i]);
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+
+  // Release CompAck at store lookup. The next edge has both a clean-to-dirty
+  // transition and an unrelated tag install, with the response sink stalled.
+  request(trigger+16, store, b[1], 0xffff, true, 0x45);
+  chi_in.prequester_uresponses.pready = 1;
+  response({}, 0x45);
+  const auto installs = cycles(InstallSite, "index", (predicted/64)%4);
+  CHECK(installs.size() == 1 && cycles(ResolveSite, "address", trigger+16) == installs);
+  hit(predicted, load, b[0]);
+  hit(trigger+16, load, b[1]);
+  Line dirty = a;
+  dirty[1] = b[1];
+  snoop_dirty_line(trigger, dirty, 0x5a);
+}
+
+void check_store_ack_credits(const Line &a, const Line &b) {
+  request(base, load);
+  const auto warm = accept_request(base, 2);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(warm, i, 2, a[i]);
+  response(a[0]);
+  until([] { return core_out.pdrained; });
+  constexpr unsigned stores = 10;
+  const auto before = samples(ResolveSite, "address").size();
+  for (unsigned i = 0; i < stores; ++i)
+    request(base+16*(i%4), store, b[i%4], 0xffff, true, 0x40+i);
+  for (unsigned i = 0; i < 6; ++i) {
+    eval();
+    CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0x40);
+    CHECK(samples(ResolveSite, "address").size() == before+2);
+    tick_model();
+  }
+  // Two ACKs are buffered and one store is held in resolution. Allow one
+  // lookup cycle to restart the window, then require one ACK per cycle.
+  core_in.presponse.pready = 1;
+  for (unsigned i = 0; i < stores; ++i) {
+    eval();
+    if (i == 3 && !core_out.presponse.pvalid) { tick_model(); eval(); }
+    CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0x40+i);
+    tick_model();
+  }
+  core_in.presponse.pready = 0;
+  eval(); CHECK(core_out.pdrained && !core_out.presponse.pvalid);
+  CHECK(samples(ResolveSite, "address").size() == before+stores);
+  for (unsigned i = 0; i < 4; ++i) hit(base+16*i, load, b[i]);
+}
+
 void check_publication_with_disjoint_store_miss(const Line &a, const Line &b) {
   constexpr unsigned other = base + 64;
   chi_in.prequester_uresponses.pready = 0;
@@ -2133,6 +2189,8 @@ int main() {
     check_scalar_load_order(a, b);
     reset = 1; tick_model(); reset = 0;
     check_concurrent_data_and_ack(a, b);
+    reset = 1; tick_model(); reset = 0;
+    check_store_ack_credits(a, b);
     for (bool retry : {false, true}) {
       for (bool cold : {false, true}) {
         reset = 1; tick_model(); reset = 0;
@@ -2172,6 +2230,8 @@ int main() {
     check_captured_rows_survive_eviction(a, b);
     reset = 1; tick_model(); reset = 0;
     quiesce_prefetch = 0;
+    check_store_during_publication(a, b);
+    reset = 1; tick_model(); reset = 0;
     for (auto race : {LoadVictimRace::Selected, LoadVictimRace::NoVictim, LoadVictimRace::Returning}) {
       check_queued_load_victim(a, b, race);
       reset = 1; tick_model(); reset = 0;
