@@ -62,6 +62,7 @@
   (define family #f)
   (define theorem #f)
   (define spec #f)
+  (define goals '())
   (define choices (make-hash))
   (define json? #f)
   (unless (member action '("list" "prove" "check")) (raise-user-error 'rspecl-prove "expected list, prove or check"))
@@ -78,6 +79,8 @@
    [("--spec") path "Override the adjacent spec for the selected definition(s)" (set! spec path)]
    [("--json") "Emit structured results" (set! json? #t)]
    #:multi
+   [("--goal") path name "Check a specific root spec or theorem export"
+    (set! goals (cons (cons (path->complete-path path) name) goals))]
    [("--child") site path name "Choose a child implementation relative to each proof root"
     (add-choice! choices site path name)]
    #:args parameters
@@ -85,14 +88,17 @@
    (unless (or entry (null? parameters)) (raise-user-error 'rspecl-prove "parameters need --entry"))
    (when (and (not prove?) (or theorem (positive? (hash-count choices))))
      (raise-user-error 'rspecl-prove "--theorem and --child require prove"))
-   (when (and all? (or theorem instance family spec (positive? (hash-count choices))))
+   (when (and (pair? goals) (not all?))
+     (raise-user-error 'rspecl-prove "--goal requires check"))
+   (when (and all? (or theorem instance family spec (and (null? goals) (positive? (hash-count choices)))))
      (raise-user-error 'rspecl-prove "check uses all discovered declarations; use prove for a selector"))
    (define rows
      (parameterize ([current-output-port (current-error-port)])
        (define top (if entry
                        (construct design entry parameters)
                        (formal_subject_top (dynamic-require (path->complete-path design) 'program))))
-       (check-design top #:prove? prove? #:all? all? #:limits limits #:instance instance #:module family
+       (check-design top #:prove? prove? #:all? (and all? (null? goals)) #:goals (reverse goals)
+                     #:limits limits #:instance instance #:module family
                      #:theorem theorem #:spec spec #:implementations choices)))
    (when report (report rows json?))
    rows))

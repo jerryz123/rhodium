@@ -54,6 +54,7 @@
 #| Visit every real occurrence but inspect each definition's operations just once.
    The selected root is always proved standalone, never assuming that an ancestor drives its pins. |#
 (define (check-design top #:prove? [prove? #f] #:all? [all? #f] #:limits [limits (hasheq)]
+                      #:goals [requested '()]
                       #:instance [instance #f] #:module [family-name #f]
                       #:theorem [theorem #f] #:spec [spec #f] #:implementations [choices (hash)])
   (when (and instance family-name)
@@ -126,13 +127,13 @@
                          'target (or theorem family name)
                          'spec (and path (file-exists? path) (path->string path))))
     #| Keep a failed specialization visible without dropping the other independent results. |#
-    (define (problem e)
-      (hash-set* base 'status (cond [(exn:fail:formal:unsupported? e) "unsupported"]
+    (define (problem e [context base])
+      (hash-set* context 'status (cond [(exn:fail:formal:unsupported? e) "unsupported"]
                                     [(exn:fail:missing? e) "unspecified"]
                                     [else "failed"])
                       'message (exn-message e)))
     (with-handlers ([exn:fail? (compose list problem)])
-      (define ds (candidates m path))
+      (define ds (if (null? requested) (candidates m path) '()))
       (define contract (choose ds #f))
       (define row
         (hash-set* base 'contract (and contract (declaration-name contract))
@@ -142,27 +143,45 @@
         (if (and all? (pair? ds))
             (sort ds string<? #:key declaration-name)
             (list (if theorem (choose ds theorem) contract))))
-      (for/list ([d goals])
-        (define started (current-inexact-monotonic-milliseconds))
-        (define target (if d (declaration-name d) (hash-ref base 'target)))
-        (define goal (hash-set* row 'target target 'kind (and d (declaration-kind d))))
-        (define result
-          (with-handlers ([exn:fail? problem])
-            (cond
-              [(and (not d) (or theorem (and override (null? ds))))
-               (error 'rspecl-prove "no matching ~a for ~a in ~a" (or theorem "contract") name path)]
-              [(and (not d) (or prove? (null? ds))) (hash-set row 'status "unspecified")]
-              [(and d (not (proof-capable? d)))
-               (hash-set* row 'status "unsupported" 'message "executable spec has no proof plan")]
-              [(not prove?) (hash-set row 'status "available")]
-              [(budget-message goal limits)
-               => (lambda (reason) (hash-set* row 'status "deferred" 'message reason))]
-              [else
-               (when all? (eprintf "Proving ~a / ~a (~a occurrences)\n"
-                                   name target (length (hash-ref goal 'instances))))
-               (define evidence (certify m (declaration-value d) #:implementations choices))
-               (define conditions (proof-conditions evidence))
-               (hash-set* row 'status (if (null? conditions) "proved" "conditional")
-                          'conditions conditions)])))
-        (hash-set* result 'target target 'kind (and d (declaration-kind d))
-                   'milliseconds (inexact->exact (round (- (current-inexact-monotonic-milliseconds) started)))))))))
+      ;; Alternate exports may be ordinary spec factories. The proof plan still has
+      ;; to bind the real occurrence and pass the same certification as discovery.
+      (for/list ([selection (if (pair? requested) requested goals)])
+        (define source
+          (if (pair? selection)
+              (hash-set* row 'spec (path->string (car selection)) 'target (cdr selection))
+              row))
+        (with-handlers ([exn:fail? (lambda (e) (problem e source))])
+          (define d
+            (if (pair? selection)
+                (let* ([value (dynamic-require (car selection) (string->symbol (cdr selection)))]
+                       [info (declaration_info value)])
+                  (when (and info (not (eq? identity (car info))))
+                    (error 'check "wrong circuit for goal ~a" (cdr selection)))
+                  (declaration identity (if info (cadr info) "contract") (cdr selection) value))
+                selection))
+          (define started (current-inexact-monotonic-milliseconds))
+          (define target (if d (declaration-name d) (hash-ref base 'target)))
+          (define owner (if (pair? selection)
+                            (hash-set source 'contract (and (equal? (declaration-kind d) "contract") target))
+                            row))
+          (define goal (hash-set* owner 'target target 'kind (and d (declaration-kind d))))
+          (define result
+            (with-handlers ([exn:fail? (lambda (e) (problem e goal))])
+              (cond
+                [(and (not d) (or theorem (and override (null? ds))))
+                 (error 'rspecl-prove "no matching ~a for ~a in ~a" (or theorem "contract") name path)]
+                [(and (not d) (or prove? (null? ds))) (hash-set goal 'status "unspecified")]
+                [(and d (not (proof-capable? d)))
+                 (hash-set* goal 'status "unsupported" 'message "executable spec has no proof plan")]
+                [(not prove?) (hash-set goal 'status "available")]
+                [(budget-message goal limits)
+                 => (lambda (reason) (hash-set* goal 'status "deferred" 'message reason))]
+                [else
+                 (when all? (eprintf "Proving ~a / ~a (~a occurrences)\n"
+                                     name target (length (hash-ref goal 'instances))))
+                 (define evidence (certify m (declaration-value d) #:implementations choices))
+                 (define conditions (proof-conditions evidence))
+                 (hash-set* owner 'status (if (null? conditions) "proved" "conditional")
+                            'conditions conditions)])))
+          (hash-set* result 'target target 'kind (and d (declaration-kind d))
+                     'milliseconds (inexact->exact (round (- (current-inexact-monotonic-milliseconds) started))))))))))

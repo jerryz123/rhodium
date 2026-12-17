@@ -44,6 +44,35 @@
              (error 'check "expected nonempty argument axes of strings"))
            choices)))
 
+#| Each row is an independent product. Correlated parameters stay on the same row. |#
+(define (configurations c)
+  (define rows (hash-ref c 'rows (list (hash-ref c 'args '()))))
+  (when (or (and (hash-has-key? c 'args) (hash-has-key? c 'rows))
+            (not (and (list? rows) (pair? rows) (andmap list? rows))))
+    (error 'check "expected args or nonempty rows of arguments"))
+  (append-map expand-arguments rows))
+
+#| Explicit goals select root exports, including alternative views and non-adjacent specs.
+   Without goals the case retains exhaustive hierarchy discovery. |#
+(define (selection c)
+  (define goals (hash-ref c 'goals #f))
+  (define children (hash-ref c 'children (hasheq)))
+  (when (and (not goals) (not (hash-empty? children)))
+    (error 'check "child choices require explicit root goals"))
+  (define (reference name)
+    (unless (string? name) (error 'check "expected file.rspl:export"))
+    (or (regexp-match #px"^([^:]+[.]rspl):([^:]+)$" name)
+        (error 'check "expected file.rspl:export, got ~a" name)))
+  (if goals
+      (begin
+        (unless (and (list? goals) (pair? goals) (not (check-duplicates goals)))
+          (error 'check "expected unique, nonempty root goals"))
+        (append
+         (append-map (lambda (goal) (cons "--goal" (cdr (reference goal)))) goals)
+         (append* (for/list ([(site choice) children])
+                    (list* "--child" (symbol->string site) (cdr (reference choice)))))))
+      '()))
+
 #| Verify every case in one process, with fresh elaboration and a fresh proof cache per configuration. |#
 (define (run-matrix file selected check)
   (define suite (call-with-input-file file read-json))
@@ -52,14 +81,16 @@
   (when (or (null? cases) (check-duplicates ids) (and selected (not (member selected ids))))
     (error 'check "empty, duplicate, or unknown suite case: ~a" selected))
   (for*/list ([c cases] #:when (or (not selected) (equal? selected (hash-ref c 'id)))
-              [parameters (expand-arguments (hash-ref c 'args '()))])
+              [parameters (configurations c)])
     (define id (hash-ref c 'id))
-    (define required (hash-ref c 'required (lambda () (hash-ref suite 'required))))
+    (define required (append (hash-ref c 'goals '())
+                             (hash-ref c 'required (lambda () (hash-ref suite 'required '())))))
     (unless (and (pair? required) (andmap string? required))
       (error 'check "case ~a needs explicit required goals" id))
     (define argv
       (append (list "--design" (hash-ref c 'design))
               (if (hash-has-key? c 'entry) (list "--entry" (hash-ref c 'entry)) '())
+              (selection c)
               parameters))
     (eprintf "Checking ~a: ~a\n" id (string-join argv))
     (define result (evaluate-coverage (check argv (hash-ref suite 'limits (hasheq))) required (hash-ref c 'allow (hash-ref suite 'allow (hasheq)))))

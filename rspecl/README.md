@@ -111,12 +111,12 @@ that have not already been proved.
 
 A [suite](../flow/formal.json) provides configurations, not proof code.
 Each case has a unique `id`, a repository-relative `design`, optional
-`entry`, argument list `args`, and nonempty `required` list of
+`entry`, argument list `args`, and, for discovery, a nonempty `required` list of
 `relative/file.rspl:export` names (or inherits `required` from the suite).
 Each argument is a CLI string or a
 nonempty array of alternatives. Arrays form a Cartesian product; use
 `String:TEXT` to pass a configuration key to an ordinary host factory.
-New adjacent declarations run automatically in every case that reaches
+In discovery mode new adjacent declarations run automatically in every case that reaches
 them. Add them to the reviewed coverage floor to prevent silent removal.
 
 `allow` maps qualified goals to their exact reported condition lists.
@@ -127,6 +127,30 @@ specific goal by public integer parameter. For example, the
 before proof expansion. A deferral cannot satisfy a required goal or
 supply child evidence. A parent still has to prove its dependencies.
 Standalone RAM cases do not inherit SoC limits.
+
+### Select alternatives and correlated parameters
+
+When a design needs non-adjacent specs, alternate views, or explicit shared
+child choices, use `goals` in a suite case. Each `file.rspl:export` is a
+required proof on the **root**, not an additional hierarchy search. Goals
+share the configuration's proof cache. Use `children` to name implementation
+exports by slash-separated occurrence, and `rows` instead of `args` to combine
+independent products without crossing unrelated parameters. For example:
+
+```json
+{
+  "id": "receipt",
+  "design": "examples/formal/broadcast-receipt.rhdl",
+  "entry": "BroadcastReceipt",
+  "rows": [["1", "1", "queued=true"], ["3", "8", "queued=true"]],
+  "goals": ["examples/formal/broadcast-receipt.rspl:BroadcastReceipt"],
+  "children": {"fanout": "examples/formal/queued-fork.rspl:QueuedFork"}
+}
+```
+
+See the [example suite](../examples/formal/formal.json). For one explicit goal
+use `tools/rspecl-prove check --design examples/formal/queue-pair.rhdl --entry QueuePair --goal examples/formal/queue-pair.rspl ordered_pair 1`.
+Use plain `check` without selectors for exhaustive discovery.
 
 ### Prove one specialization
 
@@ -474,6 +498,40 @@ every branch queue to have space. Both use the same monitor.
 An observer can reuse `broadcast_events(reset, ingress, outputs)` to sample the same
 reset-qualified transfers alongside its own pins, as in
 [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).
+
+## Prove an invariant over arbitrary event sequences
+
+A named `induction` theorem consumes the public event machine of an unconditional
+transaction contract. For example, this observer counts pending words using
+one Boolean per acceptance. An empty pop or overflowing append is undefined
+and fails the proof.
+
+```rhombus
+theorem bounded from QueuePair:
+  induction:
+    observer (history, ev):
+      state pending: Seq(Bool, 2 * depth) initially [] as cleared
+      let pop = ev.retired.present
+      let push = ev.accepted.present
+      invariant count = seq_count(pending) === seq_count(history.q)
+      guarantee "no-underflow" = !empty(pending) when pop
+      guarantee "no-overflow" = !full(pending) || pop when push
+      cover transfer = pop
+      next pending = mux(ev.reset.present, cleared,
+                         seq_update(pending, ~pop: pop, ~push: push, ~item: #true))
+```
+
+The invariant relates observer state to public contract history. It must hold
+initially and after **every** admitted step, including reset. Updates, guarantees
+and covers read only the observer's own state, public events and fresh choices.
+`choice watch: Bool` considers both possibilities on every step. It can mark
+an arbitrary word after any number of transfers without a wrapping counter.
+A cover checks satisfiability in the inductive domain, not reachability from
+reset. It cannot weaken the guarantees. A theorem is not a new child contract.
+
+An ordinary helper can return the observer. Use
+`prove-design` with `#:from` to reuse a matching seal. Without it the runner
+certifies the source automatically.
 
 ## Prove a leaf or a parent
 

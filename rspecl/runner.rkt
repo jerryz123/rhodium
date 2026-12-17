@@ -2,12 +2,60 @@
 #| Proves specialized RSPECL leaves against RTL and composes their seals at direct child occurrences. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/match "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt"
-         (only-in "../rhodium/formal/refinement.rkt" prove-leaf)
+(require racket/match racket/string "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt"
+         (only-in "../rhodium/formal/refinement.rkt" prove-leaf check-refinement-phase!)
          (only-in "../rhodium/formal/transaction-induction.rkt" projection-related?)
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot)
          "../rhodium/formal/spec-engine.rkt")
 (provide prove-design make-design-prover (rename-out [prove-design prove_design]) child_definition)
+
+;; A proof of a property is never a replacement for its source seal.
+(struct inductive-theorem (top))
+
+#| Check the product of an independent observer and the public event machine.
+   Start at declared initial histories; resets are ordinary admitted transitions.
+   Each fresh observer choice is universal in the preservation and safety queries. |#
+(define (prove-observer top seal view build)
+  (unless (transaction-for? seal top view)
+    (error 'induction "expected unconditional evidence for this occurrence and view"))
+  (define-values (sampler monitor _i _o) (transaction_parts view))
+  (define model (spec_snapshot monitor))
+  (define prior (symbolic-spec-state model))
+  (define batch (checked-event-sample (spec_snapshot sampler) (fresh-transaction-events view)))
+  (define-values (admitted successor) (transaction-step seal view prior batch))
+  (match-define (list invariant transition) (build view))
+  (define relation (spec_snapshot invariant))
+  (define machine (spec_snapshot transition))
+  (define old (symbolic-spec-state machine))
+  #| Invariants only read pre- or post-state pairs, never current events or choices. |#
+  (define (related history observer)
+    (define e (spec-edge-at relation observer
+                (for/hash ([key (hash-keys (hash-ref relation "inputs"))])
+                  (values key (hash-ref history (substring key (string-length "abstract.")))))))
+    (&& (edge-legal e) (edge-defined e)
+        (for/fold ([ok #t]) ([o (hash-values (edge-outputs e))])
+          (&& ok (observation-value o)))))
+  (define events
+    (for*/hash ([(k v) batch] [suffix '(".present" ".data")])
+      (values (string-append "event." k suffix)
+              (if (equal? suffix ".present") (event-present v) (event-data v)))))
+  (define step (spec-edge-at machine old
+                 (for/hash ([(key sort) (hash-ref machine "inputs")])
+                   (values key (if (string-prefix? key "choice:")
+                                (hash-ref (fresh-fields (hash key sort)) key)
+                                (hash-ref events key))))))
+  (define domain (&& admitted (related prior old)))
+  (check-refinement-phase! 'observer-initial #t
+    (list (cons 'invariant (related (spec-initial-state model) (spec-initial-state machine)))))
+  (check-refinement-phase! 'observer-step domain
+    (append (list (cons 'defined (edge-defined step))
+                  (cons 'invariant (related successor (edge-next step))))
+            (for/list ([(k v) (edge-outputs step)]) (cons k (observation-value v)))))
+  ;; Feasibility is separate from the induction hypothesis; a cover never restricts safety.
+  (for ([(k v) (edge-events step)])
+    (check-refinement-phase! (format "observer-cover/~a" k)
+                             (&& domain (observation-value v)) '()))
+  (inductive-theorem top))
 
 #| Logical Booleans may arrive as one physical bit; never truncate a wider pin or register. |#
 (define (typed sort v)
@@ -110,9 +158,12 @@
         (define plan (spec definition #:proof_plan #t))
         (define direct-trace? (match plan [(list "traces" #f _ _ _) #t] [_ #f]))
         (unless (or (eq? from automatic-children)
-                    (and (or direct-trace? (equal? (car plan) "project")) (eq? children automatic-children)))
-          (error 'prove-design "#:from requires a projected monitor or sealed trace and cannot be combined with #:children"))
+                    (and (or direct-trace? (member (car plan) '("project" "induction"))) (eq? children automatic-children)))
+          (error 'prove-design "#:from requires a projected monitor or sealed theorem and cannot be combined with #:children"))
         (match plan
+          [(list "induction" base build)
+           (prove-observer definition (source-seal definition base)
+                           (base definition #:transaction_view #t) build)]
           [(list "traces" #f subject source-spec cases)
            (prove-traces definition #f subject (source-seal subject source-spec)
                          (source-spec subject #:transaction_view #t) cases)]

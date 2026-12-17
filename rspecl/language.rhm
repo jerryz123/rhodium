@@ -20,7 +20,7 @@ export:
         rename: . as .
   all_from(lib("rhodium/formal/spec-dsl.rhm")):
     except operand
-  spec theorem use_cycle
+  spec theorem observer use_cycle
   rename: traces.fields as fields
   rename: traces.trace_row as trace_row
   rename: traces.trace_case as trace_case
@@ -199,12 +199,29 @@ defn.macro 'define_theorem $name $binding ...: $line; ...':
       | ['traces $params: $body; ...']:
           '$source ... . contract_boundary declared_sealed_trace $name:
              traces $params from $source ...: $body; ...'
-      | ~else: syntax_meta.error("expected traces (name: sort, ...): after theorem from", name)
+      | ['induction: $body; ...']:
+          '$source ... . contract_boundary declared_observer $name:
+             induction from $source ...: $body; ...'
+      | ~else: syntax_meta.error("expected traces or induction after theorem from", name)
   | 'for $subject ...':
       def builder = trace_form([line, ...])
       unless builder | syntax_meta.error("expected a traces clause for this theorem", name)
       '$subject ... . describe_boundary $builder $name: $line; ...'
   | ~else: syntax_meta.error("expected from a contract or for an RTL declaration", name)
+
+/* Specialize a reusable observer without exposing the RTL object or its child occurrences. */
+defn.macro 'declared_observer $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ...) ($arr, ...) ($out, ...):
+              induction from $source ...: $body; ...':
+  let [key, ...] = [cfg.to_source_string(), ...]
+  'fun $name(top, ~proof_plan: plan :: Boolean = #false):
+     unless plan | error("an observer theorem is checked with prove-design")
+     def bound = boundary.declared_ports(top, $family, $sync)
+     bind_parameter $cfg(bound, $key)
+     ...
+     def build = block:
+       $body
+       ...
+     PairList["induction", ($source ...), build]'
 
 /* Both contexts obtain the constructor name and lexical boundary from the RTL declaration. */
 defn.macro 'define_spec $prefix ... . $(name :: Identifier): $line; ...':
@@ -225,22 +242,25 @@ defn.macro 'declared_trace $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, .
                 child $(site :: Identifier): $source ...
               traces ($(sym :: Identifier): $sort ..., ...):
                 $body; ...':
-  'trace_builder $name($family, $sync) ($cfg, ...) ($(site.to_source_string()), $source ...) ($sym: $sort ..., ...): $body; ...'
+  'trace_builder $name($family, $sync) ($ep, ...) ($cfg, ...) ($(site.to_source_string()), $source ...) ($sym: $sort ..., ...): $body; ...'
 
 /* A direct trace consumes the public seal of the subject itself, not an RTL occurrence. */
 defn.macro 'declared_sealed_trace $name($family, $sync) ($pin, ...) ($cfg, ...) ($ep, ...) ($arr, ...) ($out, ...):
               traces ($(sym :: Identifier): $sort ..., ...) from $source ...:
                 $body; ...':
-  'trace_builder $name($family, $sync) ($cfg, ...) (#false, $source ...) ($sym: $sort ..., ...): $body; ...'
+  'trace_builder $name($family, $sync) ($ep, ...) ($cfg, ...) (#false, $source ...) ($sym: $sort ..., ...): $body; ...'
 
 /* Both theorem forms specialize the same symbolic cases against the declared pin layout. */
-defn.macro 'trace_builder $name($family, $sync) ($cfg, ...) ($site, $source ...) ($(sym :: Identifier): $sort ..., ...): $body; ...':
+defn.macro 'trace_builder $name($family, $sync) ($ep, ...) ($cfg, ...) ($site, $source ...) ($(sym :: Identifier): $sort ..., ...): $body; ...':
   let [key, ...] = [cfg.to_source_string(), ...]
   let [symbol, ...] = [sym.to_source_string(), ...]
+  let [ep_key, ...] = [ep.to_source_string(), ...]
   'fun $name(top, ~proof_plan: plan :: Boolean = #false):
      unless plan | error("a trace theorem is checked with prove-design")
      def bound = boundary.declared_ports(top, $family, $sync)
      bind_parameter $cfg(bound, $key)
+     ...
+     def $ep :: boundary.Endpoint = bound.endpoints[$ep_key]
      ...
      def $sym = ir.input_ref($symbol, ($sort ...))
      ...
@@ -534,6 +554,61 @@ expr.macro 'with_event_names($scope, $(reader :: Identifier), $anchor): $body; .
      def $id = boundary.event_value($scope, $key)
      ...
      block: $body; ...'
+
+/* Observer verdicts must be total Booleans on the edges where their guards hold. */
+fun observer_predicate(value :: Boolean || SpecExpr):
+  def expr = operand(value)
+  unless expr.type is_a ir.SpecBool | error("expected Boolean observer predicate")
+  observed(expr)
+
+/* Keep the induction hypothesis independent of the current batch. The transition
+   has the opposite scope: it can see events and fresh choices, never source state. */
+expr.macro 'observer ($(history :: Identifier), $(events :: Identifier)): $line; ...':
+  def values(states, initial, updates, record, model_clause, declarations) = model_body()
+  def invariants = MutableMap{}
+  def goals = MutableMap{}
+  def covers = MutableMap{}
+  def choices = MutableMap{}
+  def values(declare_family, update, all_states, all_initial, all_updates) = state_families(model_clause)
+  /* Unroll indexed writes with the same single-driver checks as monitor state. */
+  fun observer_line(line :: Syntax):
+    match line
+    | 'next $(id :: Identifier)[$i ...] = $rhs ...': update('$id[$i ...]', '($rhs ...)')
+    | ~else: line
+  for (clause in [line, ...]):
+    match clause
+    | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
+        model_clause(declare_family(id, '($names ...)', '($t ...)', '($v ...)'))
+    | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, observer_line, ~updates: #true))
+    | 'choice $(id :: Identifier): Bool':
+        def key = "choice:" ++ field_name(id)
+        record(choices, key, 'Bool', clause)
+        model_clause('def $id = ir.input_ref($key, Bool)')
+    | 'invariant $(id :: Identifier) = $rhs ...':
+        record(invariants, field_name(id), 'observer_predicate($rhs ...)', clause)
+    | 'guarantee $label = $rhs ... when $guard ...':
+        record(goals, label.unwrap(), 'observer_predicate(mux(($guard ...), ($rhs ...), #true))', clause)
+    | 'guarantee $label = $rhs ...':
+        record(goals, label.unwrap(), 'observer_predicate($rhs ...)', clause)
+    | 'cover $(id :: Identifier) = $rhs ...':
+        record(covers, field_name(id), 'observer_predicate($rhs ...)', clause)
+    | 'assume $rest ...': syntax_meta.error("observers may not assume event properties", clause)
+    | ~else: model_clause(clause)
+  unless goals.length() > 0 && invariants.length() > 0
+  | syntax_meta.error("expected an invariant and a guarantee", history)
+  let [decl, ...] = declarations()
+  'fun (view):
+     def reads = MutableMap{}
+     def scope = boundary.RefinementEventScope(view)
+     def $history :: boundary.MonitorHistory = boundary.monitor_history(view, reads)
+     def $events :: boundary.EventNamespace = scope
+     $decl
+     ...
+     def fields = $(all_states(states))
+     def init = $(all_initial(initial))
+     PairList[ir.make_spec(reads.snapshot(), fields, init, $(map_expr(invariants)), {}, {}),
+              ir.make_spec(scope.sorts.snapshot() ++ $(map_expr(choices)), fields, init,
+                           $(map_expr(goals)), $(map_expr(covers)), $(all_updates(updates)))]'
 
 /* Compile monitor history over a typed, detached sampler; only referenced event properties need fields. */
 expr.macro 'monitor_view: $line; ...':
