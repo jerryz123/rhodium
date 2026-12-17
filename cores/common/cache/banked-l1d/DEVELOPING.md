@@ -8,15 +8,20 @@ for the bank geometry, shared CHI engines, and fixture commands.
 
 ## Dirty-state forwarding
 
-Compare each service and demand read address with the retiring store's set before
-selecting a bank address. Qualify each match with that port's actual read
-grant. A match on an idle or squashed port must not bypass a different read.
-Only the marked bank and ways forward; their dirty SRAM read is suppressed
-on the same edge. A full state replacement owns the bank port and cannot
-collide with a read in that bank.
+Each logical state reader (service, demand/bypass, snoop and prefetch) captures
+the dirty-way mask when its full set matches the store, or zero otherwise.
+Do not gate this register with the grant. The registered read-bank selector
+and response valid identify which return can use it. A denied or squashed
+reader's mask cannot affect another reader, even in the same bank.
 
-Run `cache-banked-l1d-states` for same-edge collisions, denied candidates,
-and replacement clearing. The integrated `cache-banked-l1d` fixture also
+Suppress a physical dirty SRAM read only for a granted collision in that
+set and way. Keep the permission and dirty bits separate through the bank
+return mux: apply the reader's mask before encoding the CHI state, since a
+suppressed SRAM output is undefined. A full state replacement owns the bank
+port and cannot collide with a read in that bank.
+
+Run `cache-banked-l1d-states` for simultaneous four-reader collisions,
+denied candidates, and replacement clearing. The integrated `cache-banked-l1d` fixture also
 checks that a store hit squashed before WB leaves both data and snoop state clean.
 
 ## Scheduling and ownership
@@ -45,6 +50,12 @@ Dirty marks, acknowledgements and refill forwarding use the write grant,
 not the later SRAM drain. No reader can observe stale bytes in between.
 Include pending writes in quiescence and maintenance drain. Run
 `cache-banked-l1d-scheduler` for grants, collisions and returned bytes.
+
+Each row bank's read mux defaults to the demand/bypass address. Only another
+granted reader overrides it. The bank still selects the write address when
+draining or writing directly to SRAM.
+The address alone grants nothing: qualify the bank enable and each client's
+return route with the actual transfer, including when a lookup is canceled.
 
 A background fill yields its first eligible tag-publication opportunity to
 a speculative scalar pipeline lookup in the same metadata bank, unless

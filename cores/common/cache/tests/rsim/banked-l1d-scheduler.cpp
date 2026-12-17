@@ -42,6 +42,43 @@ int main() {
     tick_model(); eval();
     CHECK(service_result_out.pbits.prows[0].words[0] == 0x104);
     CHECK(spec_result_out.pbits.prows[0].words[0] == 0x202);
+
+    // Different local rows in bank 0. The service grant must override the
+    // demand address, then a tag-only conflict must leave bank 0 idle.
+    lookup(demand_in, 0);
+    eval(); CHECK(issue_out.pready && !demand_out.pready);
+    tick_model(); eval();
+    CHECK(service_result_out.pvalid && service_result_out.pbits.prows[0].words[0] == 0x104);
+    CHECK(!spec_result_out.pvalid);
+    issue_in.pvalid = 0;
+    probe_in.pvalid = 1; probe_in.pbits = 0;
+    eval(); CHECK(probe_out.pready && !demand_out.pready);
+    tick_model(); eval();
+    CHECK(!service_result_out.pvalid && !spec_result_out.pvalid);
+
+    // Squash the denied demand. A queued bypass must use its own row,
+    // even when the next demand replaces it on the same return edge.
+    probe_in.pvalid = demand_in.pvalid = 0;
+    lookup(bypass_in, 4);
+    eval(); CHECK(bypass_out.pready);
+    tick_model();
+    bypass_in.pvalid = 0; lookup(demand_in, 0);
+    eval(); CHECK(demand_out.pready && spec_result_out.pvalid);
+    CHECK(spec_result_out.pbits.prows[0].words[0] == 0x104);
+    tick_model(); eval();
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x100);
+
+    // The demand uses row 0 now. The deferred refill owns the bank on
+    // the next edge, even though the new demand also addresses row 8.
+    fill(8, 0x408);
+    eval(); CHECK(fill_out.pready && demand_out.pready);
+    tick_model(); fill_in.pvalid = 0; lookup(demand_in, 8);
+    eval(); CHECK(!demand_out.pready);
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x100);
+    tick_model(); eval(); CHECK(!spec_result_out.pvalid && demand_out.pready);
+    tick_model(); eval();
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x408);
+
     // A certified replay and a real tag lookup may use the same set on the
     // same edge. They still conflict if both request the same row bank.
     lookup(issue_in, 4); issue_in.pbits.pskip_utags = 1;

@@ -11,12 +11,18 @@ int main() {
     reset = 0;
 
     auto cycle = [&](bool service, unsigned s, bool demand, unsigned d,
-                     unsigned mark_set, unsigned marks, unsigned replace = 0) {
+                     unsigned mark_set, unsigned marks, unsigned replace = 0,
+                     int probe = -1, int prefetch = -1) {
       auto &sr = states_in.prequest;
       auto &dr = demand_states_in.prequest;
+      auto &pr = probe_states_in.prequest;
+      auto &pf = prefetch_states_in.prequest;
       sr = {}; dr = {};
       sr.pvalid = service; sr.pbits.paddress = s;
       dr.pvalid = demand; dr.pbits.paddress = d;
+      // A denied reader still presents an address matching the dirty mark.
+      pr.pvalid = probe >= 0; pr.pbits.paddress = pr.pvalid ? probe : mark_set;
+      pf.pvalid = prefetch >= 0; pf.pbits.paddress = pf.pvalid ? prefetch : mark_set;
       sr.pbits.pwrite = replace != 0;
       sr.pbits.pmask = replace;
       dirty_set = mark_set;
@@ -30,7 +36,10 @@ int main() {
           state = (state == shared_clean || state == shared_dirty) ? shared_dirty : unique_dirty;
         }
       }
-      tick_model(); eval();
+      tick_model();
+      dirty_ways = 0;
+      sr = {}; dr = {}; pr = {}; pf = {};
+      eval();
       auto check = [&](const auto &response, bool read, unsigned set) {
         CHECK(bool(response.pvalid) == read);
         if (read) for (unsigned w = 0; w < ways; ++w)
@@ -38,9 +47,23 @@ int main() {
       };
       check(states_out.presponse, service && !replace, s);
       check(demand_states_out.presponse, demand, d);
+      check(probe_states_out.presponse, probe >= 0, probe);
+      check(prefetch_states_out.presponse, prefetch >= 0, prefetch);
     };
 
     for (unsigned s = 0; s < sets; ++s) cycle(true, s, false, s, 0, 0, 15);
+    // All four readers rotate banks. Forward partial marks to a different
+    // client each cycle, then observe the bits retained by the dirty RAM.
+    for (unsigned i = 0; i < 4; ++i) {
+      cycle(true, i, true, i ^ 1, 0, 1u << i, 0, i ^ 2, i ^ 3);
+    }
+    cycle(true, 3, true, 2, 0, 0, 0, 1, 0);
+    // The prefetch grant is denied while a snoop uses another set in
+    // the same bank. Next cycle the prefetch reads that clean sibling.
+    cycle(false, 1, false, 1, 1, 5, 0, 5);
+    cycle(false, 1, false, 1, 1, 10, 0, -1, 5);
+    cycle(false, 1, false, 1, 1, 0, 0, -1, 1);
+    for (unsigned s = 0; s < 4; ++s) cycle(true, s, false, s, 0, 0, 15);
     for (unsigned s = 0; s < sets; ++s) {
       const unsigned other_bank = s ^ 1, same_bank = s ^ 4;
       // Either reader may collide while the other bank returns its own row.
