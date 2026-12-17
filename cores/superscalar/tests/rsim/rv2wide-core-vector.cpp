@@ -909,6 +909,35 @@ void issue_pair(std::uint32_t older, std::uint32_t younger) {
   CHECK(retirement_cycles.at(pc) == retirement_cycles.at(pc + 4));
   CHECK(retirement_lanes.at(pc) == 0 && retirement_lanes.at(pc + 4) == 1);
 }
+void shared_fp_operand() {
+  setvl(3, 1);
+  send(addi(14, 0, 1));
+  send((0x69u << 25) | (14 << 15) | (1 << 7) | 0x53); // fcvt.d.w f1,x14
+  send(0x3ca00737); // high word of 2^-53, half an ULP at 1.0
+  send(0x02071713); // slli x14,x14,32
+  send((0x79u << 25) | (14 << 15) | (2 << 7) | 0x53); // fmv.d.x f2,x14
+  run(20);
+
+  // Change FPR owner from lane one to lane zero on consecutive issue edges.
+  const auto pair = next_pc;
+  stream({0x13, vi(23, 0, 1, 5, 16), vi(23, 0, 2, 5, 17)});
+  CHECK(memory_cycles.at(pair) == memory_cycles.at(pair + 4));
+  CHECK(memory_cycles.at(pair + 8) == memory_cycles.at(pair) + 1);
+  const auto branch = next_pc;
+  kill_younger(vi(23, 0, 2, 5, 16));
+  CHECK(memory_cycles.at(branch) == memory_cycles.at(branch + 4));
+  extract(16, 7, UINT64_C(0x3ff0000000000000));
+  extract(17, 7, UINT64_C(0x3ca0000000000000));
+
+  // The same sum rounds up for vector FRM=RUP, but down for static scalar RNE.
+  send(0x0021d073); // fsrmi x0,3
+  const auto add = (1u << 25) | (2 << 20) | (1 << 15) | (3 << 7) | 0x53;
+  issue_pair(add, vi(0, 16, 17, 1, 18));
+  send((0x71u << 25) | (3 << 15) | (12 << 7) | 0x53); // fmv.x.d x12,f3
+  CHECK(gprs[12] == UINT64_C(0x3ff0000000000000));
+  extract(18, 7, UINT64_C(0x3ff0000000000001));
+  send(0x00301073); // clear fcsr
+}
 void paired_vector_arithmetic() {
   run(120);
   setvl(0, 4);
@@ -2316,6 +2345,7 @@ int main() {
     slow = false;
     safe = true;
     if constexpr (bytes == 8) {
+      shared_fp_operand();
       setvl(3, 2);
       send(addi(2, 0, 3));
       send((0x69u << 25) | (2 << 15) | (1 << 7) | 0x53); // fcvt.d.w f1,x2

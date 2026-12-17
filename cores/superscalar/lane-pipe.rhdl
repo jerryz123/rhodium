@@ -43,7 +43,7 @@ bundle SuperscalarVectorPayload(xlen :: XLen):
       rounding_mode: vector.rounding_mode
       pointer_masking: vector.pointer_masking
 
-/* Lists exactly the bits retained between register read and execute. */
+/* Retains lane-local RR operands and controls; the group owns FPR data and vector CSR snapshots. */
 bundle SuperscalarExecute(xlen :: XLen, hypervisor :: Boolean):
   fetched: SuperscalarLaneInstruction(xlen, FetchFault(xlen, hypervisor))
   control: SuperscalarControl()
@@ -51,9 +51,6 @@ bundle SuperscalarExecute(xlen :: XLen, hypervisor :: Boolean):
   rd: Bits(5)
   illegal: Bool
   virtual_instruction: Bool
-  vector_fpr: Bits(xlen.width)
-  vector_rounding: RoundingMode
-  vector_masking: PointerMaskControl()
 
   /* The vector scalar operand and the integer rs1 operand come from the same read port. */
   method with_rs1(token, word :: Bits(xlen.width)) :: SuperscalarExecute(xlen, hypervisor):

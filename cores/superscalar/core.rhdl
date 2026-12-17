@@ -234,14 +234,15 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       assert(!stage[lane].egress.valid ||| stage[lane - 1].egress.valid, "superscalar_" ++ name ++ "_younger_has_older_" ++ to_string(lane))
 
 
-  /* One FP request per group.
-     Pair admission selects one FP owner. Capture its request on the older
-     transfer even when the owner is younger; lane validity still gates every
-     consumer after squash. EX keeps the full numeric request; MEM/WB retain
-     only authorization and divide/sqrt metadata in the group register. */
+  /* One FPR read owner per group.
+     Scalar FP and vector .vf share the EX left operand. Vector rounding and
+     pointer masking are group snapshots: a vector operation can pair with
+     scalar FP using a different rounding mode. Lane validity gates all uses. */
 
   def FpRequest = FpExecutionRequest(xlen, fp_transport_profile(xlen), SuperscalarFpSchedule())
   reg ex_fp_request(FpRequest)
+  reg ex_vector_rounding(RoundingMode)
+  reg ex_vector_masking(PointerMaskControl())
   reg mem_fp_request(SuperscalarFpRetirement(xlen))
   reg wb_fp_request(SuperscalarFpRetirement(xlen))
   // Retired training survives speculative recovery; RR books its future WB occupancy.
@@ -484,7 +485,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def rr_vector_frs1 = for List (lane in 0..issue_width): rr_controls[lane].vector.reads_frs1
   def rr_fp_lane = rr_decision.owners.fp
-  def rr_fp_control :: FloatingPointControl() = rr_controls[service_index(rr_fp_lane)].fp.bits
+  def rr_fp_owner :: SuperscalarControl() = rr_controls[service_index(rr_fp_lane)]
+  def rr_fp_control :: FloatingPointControl() = rr_fp_owner.fp.bits
+  def rr_read_frs1 = rr_fp_owner.vector.reads_frs1 ||| rr_fp_control.registers.uses_frs1
   fp.read_addresses <== vec(rr_rs1[service_index(rr_fp_lane)], rr_rs2[service_index(rr_fp_lane)], rr_head.entries[service_index(rr_fp_lane)].instruction[27..32])
   fp.probe <== rr_fp_control
   wb_gpr_calendar.query_delay[0] <== fp_timing.latency(rr_fp_control.execution, ~width: gpr_delay_width) + Bits(gpr_delay_width)(1)
@@ -781,7 +784,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
         direct: fp_timing.latency(rr_fp_control.execution) === Bits(fp_timing.width)(2)
 
     control: rr_fp_control
-    left: mux(rr_fp_control.registers.uses_frs1, fp.read_values[0], rr_operands[service_index(rr_fp_lane)].rs1)
+    left: mux(rr_read_frs1, fp.read_values[0], rr_operands[service_index(rr_fp_lane)].rs1)
     right: fp.read_values[1]
     third: fp.read_values[2]
     left_precision: rr_fp_control.execution.source_precision
@@ -817,9 +820,6 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       rd: rr_rd[lane]
       illegal: !rr_decoded[lane].valid ||| fetched.compressed_illegal ||| rr_fp_illegal[lane] ||| rr_vector_illegal[lane] ||| (rr_cbo_illegal[lane] & !rr_virtual_instruction[lane]) ||| rr_guest_illegal[lane]
       virtual_instruction: rr_decoded[lane].valid & rr_virtual_instruction[lane]
-      vector_fpr: fp.read_values[0][0..xlen.width]
-      vector_rounding: wb_csrs.frm.into(RoundingMode)
-      vector_masking: wb_csrs.pointer_masking
     ) |> ex_ingress
 
 
@@ -999,9 +999,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       state: ex_vector_state
       control: ex.control.vector
       scalar: mux(ex.operands.rewrite.vector_scalar, ex_alu_older.result, ex.operands.rs1)
-      stride_or_fpr: mux(ex.control.vector.memory, ex.operands.rs2, ex.vector_fpr)
-      rounding_mode: ex.vector_rounding
-      pointer_masking: ex.vector_masking
+      stride_or_fpr: mux(ex.control.vector.memory, ex.operands.rs2, ex_fp_request.left[0..xlen.width])
+      rounding_mode: ex_vector_rounding
+      pointer_masking: ex_vector_masking
 
     (ex_input |> filter_valid(_operation => !rr_squash) |> map_valid(_operation => SuperscalarResult(xlen, hypervisor)):
       fetched: ex.fetched.with_fault(Bool, ex_fetch_fault.valid)
@@ -1272,6 +1272,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   when (ex_pipe[0].ingress.valid):
     ex_fp_request <== rr_fp_request
+    ex_vector_rounding <== wb_csrs.frm.into(RoundingMode)
+    ex_vector_masking <== wb_csrs.pointer_masking
 
   when (mem_pipe[0].ingress.valid):
     mem_fp_request <== superscalar_fp_retirement(xlen, ex_fp_request)

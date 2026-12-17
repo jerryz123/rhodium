@@ -151,9 +151,12 @@ the return path uses those fields to box and write the result.
 These are ownership boundaries, not extra pipeline stages or latency assumptions.
 
 EX, MEM, and WB each store one selected FP request for the group, not one per
-instruction. Pair admission allows only one scalar FP operand/control owner.
-The older transfer captures the shared request even when its owner is younger;
-all lanes consume it at the service boundary without local payload storage. Lane validity and the
+instruction. Scalar FP and vector instructions that read an FPR compete for
+one read bundle. RR captures the selected FPR in the EX request's left operand
+for a vector scalar source, without booking a scalar FP launch. Vector FRM and
+pointer masking are separate group snapshots: a vector-vector operation can
+issue alongside scalar FP with a different rounding mode.
+The oldest transfer captures the group even when the owner is younger. Lane validity and the
 existing dispatch prefix still control launch and authorization. Killing a
 younger owner does not stall the group register or make its request valid for
 the older instruction. Bubbles need no payload reset or extra valid bit. Keep

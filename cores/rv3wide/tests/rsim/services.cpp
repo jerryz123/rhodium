@@ -292,6 +292,25 @@ int main() {
     third(fp(0x61, 18, 5, 0)); drain();
     CHECK(gprs[7] == 8 && gprs[18] == 2);
 
+    // Lane three captures f1=42.0, then the next group captures f2=84.0.
+    // The scalar reader of f3=2.0 must wait for the vector FPR owner.
+    send({0xc0007057 | (3u << 23) | (1u << 15)}); drain(); // e64,m1,vl=1
+    const auto first_splat = third(vi(23, 0, 1, 5, 8));
+    const auto next_splat = send({vi(23, 0, 2, 5, 9), fp(0x61, 19, 3, 0)});
+    drain();
+    CHECK(lanes.at(first_splat) == 2 && lanes.at(next_splat) == 0);
+    CHECK(lanes.at(next_splat + 4) == 0 && gprs[19] == 2);
+    const auto before_kill = triples;
+    const auto killed_splat = send({0x13, 0x00000863, vi(23, 0, 3, 5, 8)});
+    drain();
+    CHECK(triples == before_kill + 1 && !lanes.contains(killed_splat + 8));
+    CHECK(redirect_pc == killed_splat + 4 && redirect_target == killed_splat + 20);
+    pc = redirect_target;
+    third(vi(16, 8, 0, 2, 19)); drain();
+    CHECK(gprs[19] == UINT64_C(0x4045000000000000));
+    third(vi(16, 9, 0, 2, 19)); drain();
+    CHECK(gprs[19] == UINT64_C(0x4055000000000000));
+
     // Third-lane vector configuration and arithmetic use the same sequencer.
     const auto config = third(0xc0007057 | 4u << 15 | 6u << 7); drain();
     CHECK(lanes.at(config) == 2 && gprs[6] == 4);
