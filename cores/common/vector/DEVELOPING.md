@@ -147,7 +147,9 @@ checked write placement. Keep the checkpoint outside the union so its
 assertion-only sequence number never shares bits with functional payload.
 Both paths can write different slots on the same edge. An in-order LSU decision consumes
 the arriving element if its tag matches, otherwise the waiting element at
-the decision tag. The completion slot supplies the owner and the decision
+the decision tag. The trace follows the same bypass or tagged slot back to
+the original arrival, with waiting bits masking references discarded by replay.
+The completion slot supplies the owner and the decision
 supplies the PC. Retry, fault, truncation, or cancellation clears waiting
 elements, including a simultaneous younger arrival, without disturbing
 accepted packed entries or delayed result ownership.

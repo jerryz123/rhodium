@@ -37,7 +37,8 @@ struct Macro {
     const Word address = packed ? aligned + i * bytes : base + first * stride;
     eval();
     CHECK(sequence_request_out.pvalid);
-    const auto &c = sequence_request_out.pbits.pcontext;
+    const auto &request = sequence_request_out.pbits;
+    const auto &c = request.pcontext;
     const auto &b = c.pbeat_ucontrol;
     CHECK(c.ppacked == packed && b.psequence == i && b.paddress == address);
     CHECK(b.pfirst == first && b.pend == end && b.plast == (end == vl));
@@ -47,7 +48,7 @@ struct Macro {
     f.pfirst = first;
     f.pend = end;
     f.plast = b.plast;
-    if (packed) f.ppacked_ulayout = c.ppacked_ulayout;
+    if (packed) f.ppacked_ucursor = request.ppacked_ulayout.pbefore;
     return f;
   }
 };

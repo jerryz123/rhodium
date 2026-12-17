@@ -1068,6 +1068,9 @@ workloads in [CI run 47290971763](https://github.com/jerryz123/rhodium/actions/r
 After fixing L1D refill publication, all 28 Simple RV3Wide SKL workloads passed
 functionally in [CI run 49725550241](https://github.com/jerryz123/rhodium/actions/runs/49725550241),
 which supplies the updated baseline.
+After buffering banked L1D writes, [CI run 49765271146](https://github.com/jerryz123/rhodium/actions/runs/49765271146)
+supplies refreshed expectations for all 14 Simple RV2Wide benchmark workloads
+and all 28 Simple RV3Wide SKL workloads, which passed functionally.
 Files map workload names directly to counter-name/value maps, matching the
 runtime measurement without additional wrappers. Sort workload and counter names
 deterministically. Missing expectations are collected and reported without a

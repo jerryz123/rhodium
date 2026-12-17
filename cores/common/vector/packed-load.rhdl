@@ -154,6 +154,13 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
       checkpoints[slot] <== checked.bits.metadata.checkpoint
       metadata[slot] <== Entry.Checked(checked.bits.metadata.placement)
 
+  // The completion inherits the checked arrival, not the LSU decision that selects it.
+  def retain_checked = checked.valid & !(decide.valid & bypass) & !replay
+  describe_interface_queue_storage(slots, retain_checked, matched.valid & !bypass,
+                                   decide.bits, checked.bits.tag, waiting[decide.bits], bypass,
+                                   ~name: "checked-arrivals")
+  describe_interface_contract(checked, matched, "checked-arrivals", ~trace_model: interface_trace_queue(~name: "checked-arrivals"))
+
   def entries :: Vec(slots, VectorPackedPlacement(xlen, vlen)) = vec(for List (slot in 0..slots): metadata[slot].view(Entry.Packed).payload)
 
   /* Accepted-word and partial-row ownership.
