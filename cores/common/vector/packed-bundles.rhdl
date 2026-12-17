@@ -51,12 +51,14 @@ bundle VectorPackedLayout(xlen :: XLen, vlen :: VectorLength):
     ).as_bits().all()
     mask.all() & aligned
 
-/* Carries one transport's expanded byte mapping to reservation. */
-bundle VectorPackedEntry(xlen :: XLen, vlen :: VectorLength):
-  sequence: Bits(vector_sequence_width(vlen))
-  layout: VectorPackedLayout(xlen, vlen)
+/* Each half of the claim mask names one of two adjacent rows across eight
+   possible register displacements, relative to the geometry's base row. */
+bundle VectorPackedPlacement(xlen :: XLen, vlen :: VectorLength):
+  geometry: VectorPackedGeometry(xlen, vlen)
+  claims: Bits(16)
   mask: Bits(vector_transport_bytes(xlen))
   store: Bool
+  direct: Bool
 
 /* Only the pre-issue position is needed for retry, not the speculative byte map. */
 bundle VectorPackedCheckpoint(xlen :: XLen, vlen :: VectorLength):
@@ -64,6 +66,11 @@ bundle VectorPackedCheckpoint(xlen :: XLen, vlen :: VectorLength):
   before: VectorPackedCursor(xlen, vlen)
   end: Bits(index_width(vlen + 1))
   last: Bool
+
+/* Issue supplies the tag after the registered read has returned. */
+bundle VectorPackedEntry(xlen :: XLen, vlen :: VectorLength):
+  checkpoint: VectorPackedCheckpoint(xlen, vlen)
+  placement: VectorPackedPlacement(xlen, vlen)
 
 /* Associates a prepared transport with its persistent completion slot. */
 bundle VectorPackedReservation(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int):
@@ -76,5 +83,6 @@ export:
   VectorPackedGeometry
   VectorPackedCheckpoint
   VectorPackedLayout
+  VectorPackedPlacement
   VectorPackedEntry
   VectorPackedReservation

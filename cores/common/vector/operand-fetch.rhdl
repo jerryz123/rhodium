@@ -20,6 +20,7 @@ import:
   "../../../riscv/rtl/vector.rhdl" open
   lib("flow/main.rhdl") open
   lib("rhodium/std/bits.rhdl") open
+  lib("rhodium/std/reduction.rhdl").tree_reduce
 
 /* Pairs each scheduled beat's captured descriptor with one-cycle VRF responses and operand
    packing.
@@ -27,7 +28,20 @@ import:
    suffix checkpoints and sends a final suffix back through the common sequencer. */
 sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: DataType, ~packed_multiply: packed_multiply :: Boolean = #false):
   def Address = Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth))
-  def SequenceContext = VectorSequenceContext(xlen, vlen, Context)
+  def bytes = vector_word_bytes(xlen)
+  def offset_width = vector_byte_offset_width(xlen)
+
+  /* Keep only layout information not already in the scheduled beat's bounds. */
+  bundle ReadReturn():
+    context: VectorSequenceContext(xlen, vlen, Context)
+    geometry: VectorPackedGeometry(xlen, vlen)
+    claims: Bits(16)
+    field: Bits(3)
+    byte: Bits(offset_width)
+    leading: Bits(offset_width)
+    rotation: Bits(offset_width)
+    first_row: Mask(bytes)
+
   interface request(Decoupled(VectorSequenceRequest(xlen, vlen, Context)), ~role: consumer)
   interface reads[3](Valid(Address), ~role: producer)
   interface results[3](Valid(Bits(xlen.width)), ~role: consumer)
@@ -44,7 +58,7 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
 
   /* Fixed-latency read context and compression checkpoints */
 
-  inst context_pipe(ValidPipe(SequenceContext, 1, ~flushable: #true))
+  inst context_pipe(ValidPipe(ReadReturn(), 1, ~flushable: #true))
   inst packing(VectorOperands(xlen, vlen))
   // A full word is emitted, never retained; even at SEW8 the top byte is unused.
   def remainder_width = xlen.width - 8
@@ -68,7 +82,7 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
   def clear = flush
   def retry = feedback.valid & (feedback.bits.disposition === VectorDisposition.Retry)
   def response = context_pipe.egress
-  def read_context = response.bits
+  def read_context = response.bits.context
   def instruction = read_context.instruction
   def minimum = read_context.minimum
   def beat_control = read_context.beat_control
@@ -164,8 +178,28 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
   /* Scheduled VRF reads and ordinary operand packing
      Admission reserves the return cycle; this stage has no post-read stall queue. */
 
+  def layout = request.bits.packed_layout
+  def row_shift = bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
+  def claims = for List (lane in 0..bytes):
+    def delta = layout.rows[lane] - layout.geometry.base
+    def index = if row_shift == 0 | delta[0..4] | delta[0] ++ delta[row_shift..row_shift + 3]
+    mux(request.bits.context.packed_mask[lane].into(Bool), Bits(16)(1) << index, Bits(16)(0))
+
+  // Direct stores are contiguous. The first live byte starts at the cursor;
+  // source offsets below it have wrapped into the second row before rotation.
+  def start = (layout.before.element[0..offset_width] << layout.geometry.eew) + layout.before.byte
   def can_read = !clear & (!compress_flush ||| request.bits.context.suffix)
-  request |> gate_flow(can_read) |> to_valid() |> map_valid(read => read.context) |> context_pipe.ingress
+  (
+    request |> gate_flow(can_read) |> to_valid() |> map_valid(read => ReadReturn()):
+      context: read.context
+      geometry: layout.geometry
+      claims: tree_reduce(claims, fun (left, right): left ||| right)
+      field: layout.before.field
+      byte: layout.before.byte
+      leading: layout.before.leading
+      rotation: start - layout.before.leading
+      first_row: vec(for List (offset in 0..bytes): Bits(offset_width)(offset) >= start).into(Mask(bytes))
+  ) |> context_pipe.ingress
   context_pipe.flush <== clear
   def launch = request.fire()
   for (port in 0..3):
@@ -206,7 +240,7 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
   def slide_source = vec(
     for List (byte in 0..vector_word_bytes(xlen)):
       def high = Bits(vector_byte_offset_width(xlen))(byte) < slide_offset
-      def valid = mux(high, response.bits.slide_valid[byte + vector_word_bytes(xlen)], response.bits.slide_valid[byte]).into(Bool)
+      def valid = mux(high, read_context.slide_valid[byte + vector_word_bytes(xlen)], read_context.slide_valid[byte]).into(Bool)
       def source_byte = mux(high, results[1].bits[byte * 8..byte * 8 + 8], results[0].bits[byte * 8..byte * 8 + 8])
       def source = mux(valid, source_byte, Bits(8)(0))
       def destination_byte = Bits(vector_byte_offset_width(xlen))(byte) - slide_offset
@@ -395,19 +429,13 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
   /* A packed load carries metadata through this stage with every read disabled.
      A direct store consumes the two scheduled rows and the shared alignment slot. */
 
-  def packed_layout = read_context.packed_layout
-  def packed_first_lane = priority_encoder(packed_layout.live)
-  def packed_rotation = packed_layout.offsets[packed_first_lane] - packed_first_lane
-  def packed_first_row = packed_layout.rows[packed_first_lane]
-  def packed_source = vec(for List (offset in 0..vector_word_bytes(xlen)):
-                            def lane = Bits(vector_byte_offset_width(xlen))(offset) - packed_rotation
-                            def use_first = packed_layout.rows[lane[0..index_width(vector_word_bytes(xlen))]] === packed_first_row
-                            mux(use_first, results[0].bits[offset * 8..offset * 8 + 8], results[1].bits[offset * 8..offset * 8 + 8])).as_bits()
+  def packed_source = vec(for List (offset in 0..bytes):
+                            mux(response.bits.first_row[offset], results[0].bits[offset * 8..offset * 8 + 8], results[1].bits[offset * 8..offset * 8 + 8])).as_bits()
 
   alignment.valid <== response.valid & packed & read_context.packed_store_read & !clear
   alignment.bits <== VectorAlignment(xlen):
     data: packed_source
-    bytes: packed_rotation
+    bytes: response.bits.rotation
 
   def packed_operands = operands.updated(~left: mux(read_context.packed_store_read, aligned, descriptor.operand_word), ~enabled: read_context.packed_mask.into(Mask(vector_word_bytes(xlen))))
 
@@ -426,12 +454,32 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
     packed: packed_operands
     compress: compress_beat
 
-  def direct = direct_response |> filter_valid(_context => !clear) |> map_valid(context => VectorMicroOp(xlen, vlen, Context)):
-    context: context.instruction.context
+  def direct = direct_response |> filter_valid(_context => !clear) |> map_valid(read => VectorMicroOp(xlen, vlen, Context)):
+    context: read.context.instruction.context
     beat: selected_beat
     packed: packed
-    packed_layout: read_context.packed_layout
-    byte_mask: read_context.packed_mask
+    packed_entry:
+      VectorPackedEntry(xlen, vlen):
+        checkpoint:
+          VectorPackedCheckpoint(xlen, vlen):
+            sequence: beat_control.sequence
+            before:
+              VectorPackedCursor(xlen, vlen):
+                element: beat_control.first
+                field: read.field
+                byte: read.byte
+                leading: read.leading
+
+            end: beat_control.end
+            last: beat_control.last
+
+        placement:
+          VectorPackedPlacement(xlen, vlen):
+            geometry: read.geometry
+            claims: read.claims
+            mask: read_context.packed_mask
+            store: descriptor.control.store
+            direct: read_context.packed_direct
 
 
   /* Suffix handoff and scheduled-return checks */

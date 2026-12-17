@@ -275,9 +275,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
   def s1_packed = sequencer.sequence_request.bits.context.packed
   def s1_packed_load = s1_packed & !s1_control.store
   def s1_descriptor = sequencer.sequence_request.bits.context.instruction.descriptor
-  def s1_segmented = s1_control.memory_nf.any() & !s1_control.memory_mode.is_one_of(VectorMemoryMode.WholeRegister, VectorMemoryMode.Mask)
-  def s1_packed_layout :: VectorPackedLayout(xlen, vlen) = sequencer.sequence_request.bits.context.packed_layout
-  def s1_direct_packed = s1_packed & !s1_control.store & !s1_segmented & s1_packed_layout.direct_row(sequencer.sequence_request.bits.context.packed_mask)
+  def s1_direct_packed = s1_packed & sequencer.sequence_request.bits.context.packed_direct
   def s1_local_result = !s1_service ||| s1_control.memory ||| s1_descriptor.masked ||| sequencer.sequence_request.bits.context.beat_control.empty
   def s1_simd_multiply = vector_packed_multiply(xlen, s1_control, s1_descriptor.state.vtype[3..5], packed_multiply)
   def s1_local_write = !s1_simd_multiply & !s1_packed & !(s1_control.memory & s1_descriptor.precertified) & s1_local_result
@@ -393,7 +391,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
   def issued = pending_issue |> trace_event("vector/s2.issue", ~stalls: #true, ~fields: operation):
     packed: operation.packed
     address: operation.beat.address
-    byte_mask: operation.byte_mask
+    byte_mask: operation.packed_entry.placement.mask
     memory_bytes(~format: "unsigned"): Bits(4)(vector_word_bytes(xlen))
     store: operation.beat.control.store
     slot(~format: "unsigned"): allocate_slot
@@ -411,13 +409,13 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
       packed: operation.packed
       physical_address: ((operation.context.pages[operation.beat.address[12] ^ operation.context.first_vpn_bit] ++ operation.beat.address[0..12]).zext(64))[0..xlen.width]
       store: operation.beat.control.store
-      byte_mask: mux(operation.packed, operation.byte_mask, memory_byte_mask(xlen, operation.beat.address, operation.beat.element_width.as_bits().into(MemoryWidth)))
+      byte_mask: mux(operation.packed, operation.packed_entry.placement.mask, memory_byte_mask(xlen, operation.beat.address, operation.beat.element_width.as_bits().into(MemoryWidth)))
       context: operation.context.value
       last: operation.beat.last ||| (!operation.packed & splat.probing & issued_first_lane_enabled & (operation.context.owner === splat.owner))
       truncate_on_fault: !operation.packed & (operation.beat.control.memory_mode === VectorMemoryMode.FaultOnlyFirst) & operation.beat.first.any()
       memory: operation.beat.control.memory
       memory_width: mux(operation.packed, Bits(2)(if xlen == XLen.X64 | 3 | 2), operation.beat.element_width.into(Bits(2)))
-      enabled: mux(operation.packed, operation.byte_mask.any(), issued_first_lane_enabled)
+      enabled: mux(operation.packed, operation.packed_entry.placement.mask.any(), issued_first_lane_enabled)
       address: operation.beat.address
       store_data: operation.beat.left
       completion_tag: allocate_slot
@@ -427,12 +425,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
   (
     packed_reservation |> filter_flow(operation => operation.packed) |> to_valid() |> map_valid(operation => VectorPackedReservation(xlen, vlen, vector_completion_slots)):
       tag: allocate_slot
-      entry:
-        VectorPackedEntry(xlen, vlen):
-          sequence: operation.beat.sequence
-          layout: operation.packed_layout
-          mask: operation.byte_mask
-          store: operation.beat.control.store
+      entry: operation.packed_entry
   ) |> packed.reserve
 
   writeback_calendar.reserve[2].valid <== operand_fetch.request.fire() & (s1_local_write ||| s1_simd_multiply ||| s1_direct_packed)

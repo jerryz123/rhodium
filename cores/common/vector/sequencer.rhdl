@@ -286,6 +286,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
     suffix.valid: suffix.bits.state.data
     packed_mode: preparation.candidate_data
 
+  def packed_layout :: VectorPackedLayout(xlen, vlen) = preparation.candidate
   wire beat_context: VectorSequenceContext(xlen, vlen, Context)
   beat_context.instruction <== instruction.updated(~descriptor: descriptor.updated(~operand_word: offered_word))
   beat_context.minimum <== minimum
@@ -295,7 +296,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   beat_context.suffix_count <== Bits(vector_lane_count_width(xlen))(0)
   beat_context.suffix_destination <== Bits(index_width(vlen + 1))(0)
   beat_context.packed <== packed_mode
-  beat_context.packed_layout <== preparation.candidate
+  beat_context.packed_direct <== !descriptor.control.store & !packed_layout.geometry.nf.any() & packed_layout.direct_row(preparation.candidate_mask)
   beat_context.packed_mask <== preparation.candidate_mask
   beat_context.packed_store_read <== preparation.fast_store
   beat_context.slide_valid <== slide_valid
@@ -327,6 +328,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
     assert(occupied & compress, "vector_compression_suffix_has_resident_descriptor")
 
   sequence_offer.left.bits.context <== mux(suffix.valid, suffix_context, beat_context)
+  sequence_offer.left.bits.packed_layout <== packed_layout
   sequence_offer.left.bits.enables <== offered_read_enables
   sequence_offer.left.bits.addresses <== mux(packed_mode, preparation.read_addresses, ordinary_read_addresses)
   sequence_offer.left.bits.mask_enable <== !suffix.valid & !packed_mode & !empty & (!scan ||| descriptor.masked)

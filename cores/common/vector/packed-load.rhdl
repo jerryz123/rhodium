@@ -15,15 +15,6 @@ import:
   lib("rhodium/std/reduction.rhdl").tree_reduce
   lib("flow/main.rhdl") open
 
-/* A word touches at most two successive rows per field. Each half of the claim
-   mask names one of those rows across the eight possible register displacements. */
-bundle PackedReturnSlot(xlen :: XLen, vlen :: VectorLength):
-  geometry: VectorPackedGeometry(xlen, vlen)
-  claims: Bits(16)
-  mask: Bits(vector_word_bytes(xlen))
-  store: Bool
-  direct: Bool
-
 /* An element awaits a decision, not data. Its slot already holds the instruction
    owner and the decision carries its PC. Only byte-granular writes reach this path. */
 bundle VectorCheckedPlacement(xlen :: XLen, vlen :: VectorLength):
@@ -46,29 +37,12 @@ bundle VectorCheckedArrival(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int
 
 /* A slot holds packed-byte geometry or one pending element, never both. */
 tagged_union MemoryMetadata(xlen :: XLen, vlen :: VectorLength):
-  Packed(PackedReturnSlot(xlen, vlen))
+  Packed(VectorPackedPlacement(xlen, vlen))
   Checked(VectorCheckedPlacement(xlen, vlen))
-
-/* Encode claims from the issued byte map, not a future head or a live descriptor.
-   A legal segment spans at most eight registers, including its EMUL spacing. */
-fun reserve_word(xlen :: XLen, vlen :: VectorLength, entry :: VectorPackedEntry(xlen, vlen)) :~ PackedReturnSlot(xlen, vlen):
-  def layout = entry.layout
-  def row_shift = bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
-  def claims = for List (lane in 0..vector_word_bytes(xlen)):
-    def delta = layout.rows[lane] - layout.geometry.base
-    def index = if row_shift == 0 | delta[0..4] | delta[0] ++ delta[row_shift..row_shift + 3]
-    mux(entry.mask[lane].into(Bool), Bits(16)(1) << index, Bits(16)(0))
-
-  PackedReturnSlot(xlen, vlen):
-    geometry: layout.geometry
-    claims: tree_reduce(claims, fun (left, right): left ||| right)
-    mask: entry.mask
-    store: entry.store
-    direct: !entry.store & !layout.geometry.nf.any() & layout.direct_row(entry.mask)
 
 /* Spread the stored claims at fixed register spacing, then place the window once.
    Single-row registers instead use a contiguous relative bitmap. */
-fun claimed_rows(xlen :: XLen, vlen :: VectorLength, slot :: PackedReturnSlot(xlen, vlen)):
+fun claimed_rows(xlen :: XLen, vlen :: VectorLength, slot :: VectorPackedPlacement(xlen, vlen)):
   def layout = VectorRegisterLayout(vlen, xlen.width)
   def relative = for List (row in 0..layout.depth):
     def register = row div layout.rows_per_register
@@ -90,7 +64,7 @@ fun segment_position(nf :: Bits(3), ordinal :: Bits(4)) :~ Bits(6):
 
 /* Only the ordered head needs byte placement. The live mask already excludes
    leading/trailing padding; disabled interior bytes still advance the layout. */
-fun drain_lanes(xlen :: XLen, vlen :: VectorLength, slot :: PackedReturnSlot(xlen, vlen), cursor :: VectorPackedCursor(xlen, vlen)):
+fun drain_lanes(xlen :: XLen, vlen :: VectorLength, slot :: VectorPackedPlacement(xlen, vlen), cursor :: VectorPackedCursor(xlen, vlen)):
   def width = vector_byte_offset_width(xlen)
   def row_shift = bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
   def Row = Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth))
@@ -163,13 +137,6 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
     assert(!waiting[checked.bits.tag] & !accepted_slots[checked.bits.tag], "checked_arrival_has_exclusive_slot")
     assert(!reserve.valid ||| (reserve.bits.tag =/= checked.bits.tag), "memory_metadata_writes_are_disjoint")
 
-  def reservation = reserve_word(xlen, vlen, reserve.bits.entry)
-  def layout = reserve.bits.entry.layout
-  def position = VectorPackedCheckpoint(xlen, vlen):
-    sequence: reserve.bits.entry.sequence
-    before: layout.before
-    end: layout.after.element
-    last: layout.last
   for (slot in 0..slots):
     def tag = Tag(slot)
     def arriving = checked.valid & (checked.bits.tag === tag)
@@ -181,13 +148,13 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
 
     when (reserve.valid & (reserve.bits.tag === tag)):
       assert(!waiting[slot], "packed_reservation_has_exclusive_slot")
-      checkpoints[slot] <== position
-      metadata[slot] <== Entry.Packed(reservation)
+      checkpoints[slot] <== reserve.bits.entry.checkpoint
+      metadata[slot] <== Entry.Packed(reserve.bits.entry.placement)
     elsewhen (arriving & !deciding & !replay):
       checkpoints[slot] <== checked.bits.metadata.checkpoint
       metadata[slot] <== Entry.Checked(checked.bits.metadata.placement)
 
-  def entries :: Vec(slots, PackedReturnSlot(xlen, vlen)) = vec(for List (slot in 0..slots): metadata[slot].view(Entry.Packed).payload)
+  def entries :: Vec(slots, VectorPackedPlacement(xlen, vlen)) = vec(for List (slot in 0..slots): metadata[slot].view(Entry.Packed).payload)
 
   /* Accepted-word and partial-row ownership.
      Completion slots and carry remain live independently of replayable preparation. */

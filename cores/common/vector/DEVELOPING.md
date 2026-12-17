@@ -90,6 +90,13 @@ field at their respective frontiers.
 
 Packed preparation derives the byte-to-row layout from the sequencer's held
 descriptor and cursor, including while mask reads, alignment, or issue stall.
+Keep the expanded layout on the read offer only. Before the VRF read,
+encode the enabled row claims and compute direct-load eligibility once for
+both the write calendar and the returning beat. Direct stores capture a
+rotation and a source-row selector per byte. On return, combine the saved
+field, byte, and leading count with the beat's own element bounds to form
+its checkpoint. Allocate the completion slot at issue, never at read launch.
+
 On retry, the rejected slot supplies its element, field, byte, and leading-byte
 position. The sequencer restores the issue address from its authorization
 frontier, not the slot or a younger offer. A new descriptor admitted on tail
@@ -593,6 +600,8 @@ They alternate descending stores and `vfadd.vf` under sequencing and FP
 backpressure, checking both store addresses and the untouched scalar FPR bits.
 They also stall a two-field packed store with its successor offered, check both
 stored fields, and read back the scalar move accepted on the store's tail.
+For a certified store, accept the successor on the final read instead.
+Check the old store's byte lane on return and the successor's independent result.
 For the shared EX word, these fixtures follow mask logic with `vfmacc.vv`
 and `vfmadd.vv`, checking all three boxed operands across FP backpressure.
 The RV32/RV64 multiply fixtures check consecutive mask and integer MAC beats
@@ -624,7 +633,10 @@ They separately retry the final write and check that the authorized byte is rest
 For a maximum-length SEW8 remainder, they retry the second source beat and
 the final write separately, then read back both rows, including the untouched byte.
 
-The packed fixtures hold the VRF write grant low throughout stores, checking ring
+The packed fixtures compare the issued claims and replay checkpoint against
+the expanded layout sampled at read launch. Sweep direct stores across every
+byte rotation with nonzero `vstart`, a replay, and a partial tail.
+The fixtures hold the VRF write grant low throughout stores, checking ring
 wrap, empty stores, and masked segmented retries with delayed/reordered replies.
 They verify memory contents, unchanged VRF state, and complete response drain.
 Full-row hit checks require same-edge writes past older pending responses and

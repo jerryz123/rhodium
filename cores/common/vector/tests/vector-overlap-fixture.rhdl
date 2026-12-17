@@ -5,6 +5,7 @@
 import:
   lib("riscv/rtl/trap.rhdl").ExceptionCause
   lib("cores/common/register-write.rhdl").RegisterFileWrite
+  lib("cores/common/mmu/vector.rhdl") open
   "../../fp/bundles.rhdl" open
   "../pipeline.rhdl" open
   "../bundles.rhdl" open
@@ -25,7 +26,7 @@ sync_circuit VectorOverlap(xlen :: XLen, ~instruction_owners: owners :: Pow2Int 
   def slots = 8
   input instruction: Bits(32)
   input(vl, vtype, scalar, stride, fp_scalar, hit_data): Bits(xlen.width)
-  input(request_valid, packed_memory, retry, slow, cancel, issue_ready, decision_hold, fault): Bool
+  input(request_valid, packed_memory, certify_page_zero, retry, slow, cancel, issue_ready, decision_hold, fault): Bool
   interface response(Decoupled(VectorCompletion(xlen, slots)), ~role: consumer)
   interface fp_request(Decoupled(FpExecutionRequest(xlen, fp_profile, Bits(3))), ~role: producer)
   interface fp_result(Decoupled(FpExecutionResult(xlen, fp_profile, Bits(3))), ~role: consumer)
@@ -43,14 +44,20 @@ sync_circuit VectorOverlap(xlen :: XLen, ~instruction_owners: owners :: Pow2Int 
   vector.floating_writeback.ready <== Bool(#true)
   inst tokens(ValidPipe(VectorToken(xlen, Bits(xlen.width), slots), 3, ~flushable: #true))
   decode.instruction <== instruction
+  def identity :: VectorFastCertificate(xlen) = literal(VectorFastCertificate(xlen), 0)
+  def low_page = VectorRange():
+    first: Bits(64)(0)
+    last: Bits(64)(0xfff)
+    store: decode.control.store
+
   vector.request.valid <== request_valid
   vector.request.bits <== VectorInstruction(xlen, Bits(xlen.width)):
     context: scalar
     descriptor:
       VectorDescriptor(xlen):
         pc: scalar
-        precertified: Bool(#false)
-        certificate: dont_care(vector.request.bits.descriptor.certificate.type)
+        precertified: certify_page_zero
+        certificate: identity.updated(~range: low_page)
         instruction: instruction
         state:
           RiscvVectorState(xlen):

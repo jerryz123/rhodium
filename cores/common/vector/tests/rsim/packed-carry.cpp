@@ -76,14 +76,14 @@ void reserve_row(unsigned row, unsigned enabled, unsigned instruction_owner,
   reserve_in.pvalid = 1;
   reserve_in.pbits.ptag = head;
   auto &entry = reserve_in.pbits.pentry;
-  entry.pmask = enabled;
-  entry.playout.pgeometry.pbase = row;
-  entry.playout.pbefore.pelement = split ? bytes - split : 0;
-  entry.playout.plive = enabled;
-  for (unsigned lane = 0; lane < bytes; ++lane) {
-    entry.playout.prows[lane] = row + (split && lane >= split);
-    entry.playout.poffsets[lane] = split ? (bytes - split + lane) % bytes : lane;
-  }
+  auto &placement = entry.pplacement;
+  placement.pmask = enabled;
+  placement.pgeometry.pbase = row;
+  placement.pdirect = !split && enabled == all_bytes;
+  entry.pcheckpoint.pbefore.pelement = split ? bytes - split : 0;
+  for (unsigned lane = 0; lane < bytes; ++lane)
+    if (enabled & (1u << lane))
+      placement.pclaims |= 1u << (split && lane >= split ? 8 : 0);
   step();
   slot_owners[reserve_in.pbits.ptag] = instruction_owner;
   reserve_in.pvalid = 0;
@@ -218,24 +218,25 @@ void segmented_claims(unsigned fields, unsigned shift) {
   const unsigned boundary = shift ? register_bytes : bytes;
   reserve_in.pvalid = 1;
   auto &entry = reserve_in.pbits.pentry;
-  auto &layout = entry.playout;
-  layout.pgeometry.pbase = (base + boundary - 1) / bytes;
-  layout.pgeometry.pnf = fields - 1;
-  layout.pgeometry.pgroup_ushift = shift;
-  layout.pgeometry.peew = 1;
-  layout.pbefore.pelement = boundary / 2 - 1;
-  layout.pbefore.pfield = fields - 1;
-  layout.pbefore.pbyte = 1;
-  layout.plive = all_bytes;
-  entry.pmask = all_bytes & ~6u;
+  auto &placement = entry.pplacement;
+  placement.pgeometry.pbase = (base + boundary - 1) / bytes;
+  placement.pgeometry.pnf = fields - 1;
+  placement.pgeometry.pgroup_ushift = shift;
+  placement.pgeometry.peew = 1;
+  entry.pcheckpoint.pbefore.pelement = boundary / 2 - 1;
+  entry.pcheckpoint.pbefore.pfield = fields - 1;
+  entry.pcheckpoint.pbefore.pbyte = 1;
+  placement.pmask = all_bytes & ~6u;
   std::decay_t<decltype(busy_rows)> expected{};
   for (unsigned lane = 0; lane < bytes; ++lane) {
     const unsigned stream = (boundary * fields - 1) + lane;
     const unsigned field = (stream / 2) % fields;
     const unsigned byte = base + field * stride + (stream / (fields * 2)) * 2 + stream % 2;
-    layout.prows[lane] = byte / bytes;
-    layout.poffsets[lane] = byte % bytes;
-    if (entry.pmask & (1u << lane)) expected[byte / bytes] = 1;
+    if (placement.pmask & (1u << lane)) {
+      const unsigned row = stream / (fields * 2) == boundary / 2 - 1 ? 0 : 1;
+      placement.pclaims |= 1u << (8 * row + (field << shift));
+      expected[byte / bytes] = 1;
+    }
   }
   step();
   reserve_in = {};

@@ -277,5 +277,28 @@ int main() {
     readback(21, {0x55556666});
     readback(22, {0x55556666 + 0x11112222});
     while (active) step();
+
+    // Replace a certified packed store on its last read, one cycle before
+    // the operand return. The next descriptor must not change its byte lane.
+    issue_ready = 0;
+    certify_page_zero = 1;
+    offer(unmasked | (8u << 7) | 0x27, 0x981, 0, true, 1);
+    accept();
+    certify_page_zero = 0;
+    offer(move | (4u << 12) | (23u << 7), 0xabcdef, 0, false, 1);
+    step();
+    CHECK(!request_ready && !issued);
+    issue_ready = 1;
+    eval();
+    CHECK(sequencing_finished && request_ready && !issued);
+    accept();
+    CHECK(issued && issue_finished);
+    pending(0x980, true);
+    CHECK(resolution_out.pbits.pstore && resolution_out.pbits.pbyte_umask == 2);
+    CHECK(((resolution_out.pbits.pstore_udata >> 8) & 0xff) == 0x22);
+    decide();
+    while (active) step();
+    readback(23, {0xabcdef});
+    while (active) step();
   });
 }

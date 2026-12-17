@@ -121,14 +121,14 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
       precertified: Bool(#false)
       packed: operation.packed
       physical_address: Bits(xlen.width)(0)
-      store: store
-      byte_mask: operation.byte_mask
+      store: operation.beat.control.store
+      byte_mask: operation.packed_entry.placement.mask
       context: operation.context
       last: operation.beat.last
       truncate_on_fault: Bool(#false)
       memory: Bool(#true)
       memory_width: Bits(2)(if xlen == XLen.X64 | 3 | 2)
-      enabled: operation.byte_mask.any()
+      enabled: operation.packed_entry.placement.mask.any()
       address: operation.beat.address
       store_data: operation.beat.left
       completion_tag: tail
@@ -137,12 +137,7 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
   (
     reservation |> to_valid() |> map_valid(operation => VectorPackedReservation(xlen, vlen, slots)):
       tag: tail
-      entry:
-        VectorPackedEntry(xlen, vlen):
-          sequence: operation.beat.sequence
-          layout: operation.packed_layout
-          mask: operation.byte_mask
-          store: operation.beat.control.store
+      entry: operation.packed_entry
   ) |> engine.reserve
 
   issue_path |> to_valid() |> attempts.ingress
@@ -222,7 +217,7 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
   sequence_valid <== sequencer.sequence_request.valid
   sequence_mask <== sequencer.sequence_request.bits.context.packed_mask
   sequence_address <== sequencer.sequence_request.bits.context.beat_control.address
-  def offered_layout = sequencer.sequence_request.bits.context.packed_layout
+  def offered_layout = sequencer.sequence_request.bits.packed_layout
   reg expected_next(Bits(xlen.width))
   reg check_next(~init: Bool(#false))
   when (sequencer.request.fire() ||| sequencer.read_flush):
@@ -248,9 +243,30 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
 
   reg replay_pending(~init: Bool(#false))
   // Keep the original byte map independently of the compact hardware checkpoint.
+  reg launched_layout(VectorPackedLayout(xlen, vlen))
+  def bytes = xlen.width / 8
+  reg launched_mask(Bits(bytes))
+  when sequenced:
+    launched_layout <== offered_layout
+    launched_mask <== sequence_mask
+
   reg issued_layouts(Vec(slots, VectorPackedLayout(xlen, vlen)))
   when (engine.reserve.valid):
-    issued_layouts[engine.reserve.bits.tag] <== engine.reserve.bits.entry.layout
+    issued_layouts[engine.reserve.bits.tag] <== launched_layout
+    def entry = engine.reserve.bits.entry
+    assert(entry.checkpoint.before.as_bits() === launched_layout.before.as_bits(), "packed_launch_restores_cursor")
+    assert(entry.checkpoint.end === launched_layout.after.element, "packed_launch_restores_end")
+    assert(entry.checkpoint.last === launched_layout.last, "packed_launch_restores_last")
+    assert(entry.placement.mask === launched_mask, "packed_launch_preserves_mask")
+    assert(entry.placement.geometry.as_bits() === launched_layout.geometry.as_bits(), "packed_launch_preserves_geometry")
+    // Check each possible relative row directly against the original enabled bytes.
+    def rows = VectorRegisterLayout(vlen, xlen.width).rows_per_register
+    for (index in 0..16):
+      def delta = (index % 8) * rows + index div 8
+      def row = launched_layout.geometry.base + Bits(index_width(32 * rows))(delta)
+      def matches = vec(for List (lane in 0..bytes): launched_layout.rows[lane] === row).as_bits()
+      assert(entry.placement.claims[index].into(Bool) === (launched_mask & matches).any(), "packed_launch_exact_row_claims")
+
   reg rejected_layout(VectorPackedLayout(xlen, vlen))
   reg rejected_address(Bits(xlen.width))
   when (attempts.egress.valid & retry):

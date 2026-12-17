@@ -393,8 +393,7 @@ bundle VectorMicroOp(xlen :: XLen, vlen :: VectorLength, Context :: DataType):
   context: Context
   beat: VectorBeat(xlen, vlen)
   packed: Bool
-  packed_layout: VectorPackedLayout(xlen, vlen)
-  byte_mask: Bits(vector_word_bytes(xlen))
+  packed_entry: VectorPackedEntry(xlen, vlen)
 
 /* Carries result metadata with a caller-selected physical or retained write representation. */
 bundle VectorResultBeat(xlen :: XLen, vlen :: VectorLength, Write :: DataType):
@@ -516,7 +515,7 @@ bundle VectorSequenceContext(xlen :: XLen, vlen :: VectorLength, Context :: Data
   suffix_count: Bits(vector_lane_count_width(xlen))
   suffix_destination: Bits(index_width(vlen + 1))
   packed: Bool
-  packed_layout: VectorPackedLayout(xlen, vlen)
+  packed_direct: Bool
   packed_mask: Bits(vector_word_bytes(xlen))
   packed_store_read: Bool
   beat_control: VectorBeatControl(xlen, vlen)
@@ -525,6 +524,7 @@ bundle VectorSequenceContext(xlen :: XLen, vlen :: VectorLength, Context :: Data
 /* Schedules enabled general/mask reads atomically with the downstream beat's resources. */
 bundle VectorSequenceRequest(xlen :: XLen, vlen :: VectorLength, Context :: DataType):
   context: VectorSequenceContext(xlen, vlen, Context)
+  packed_layout: VectorPackedLayout(xlen, vlen)
   enables: Bits(3)
   addresses: Vec(3, Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth)))
   mask_enable: Bool
