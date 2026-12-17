@@ -1,0 +1,109 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("examples/formal/granted-selector.rhdl") open
+import lib("rhodium/std/ready-valid.rhdl") open
+import lib("flow/arbiter.rhdl").Arbiter
+import lib("examples/formal/gated-capture.rhdl") open
+
+sync_circuit DuplicateGrant():
+  input (request_a, request_b, accept, swap): Bool
+  input (word_a, word_b): Bits(2)
+  output selected: Bits(2)
+  inst arb(Arbiter(Bits(2), 2))
+  arb.ingress[0].valid <== request_a
+  arb.ingress[1].valid <== request_b
+  arb.ingress[0].bits <== word_a
+  arb.ingress[1].bits <== word_b
+  arb.egress.ready <== accept
+  inst router(LaneRouter())
+  router.grant_a <== arb.ingress[0].ready
+  router.grant_b <== arb.ingress[1].ready
+  router.swap <== swap
+  inst lanes(RegisteredLaneSelector())
+  lanes.enable_a <== router.route_a
+  lanes.enable_b <== router.route_a
+  lanes.word_a <== word_a
+  lanes.word_b <== word_b
+  selected <== lanes.selected
+
+circuit HighGrant():
+  input enable: Bool
+  output grant: Bool
+  grant <== Bool(#true)
+
+sync_circuit CircularGrants():
+  output granted: Bool
+  inst a(HighGrant())
+  inst b(HighGrant())
+  a.enable <== b.grant
+  b.enable <== a.grant
+  granted <== a.grant
+
+sync_circuit RawCapture():
+  input (request_a, request_b, capture): Bool
+  input (word_a, word_b): Bits(2)
+  output selected: Bits(2)
+  inst gate(GatedCapture())
+  gate.grant_a <== request_a
+  gate.grant_b <== request_b
+  gate.capture <== capture
+  gate.word_a <== word_a
+  gate.word_b <== word_b
+  selected <== gate.selected
+
+sync_circuit DuplicateCaptureGrant():
+  input (request_a, request_b, capture): Bool
+  input (word_a, word_b): Bits(2)
+  output selected: Bits(2)
+  inst arb(Arbiter(Bits(2), 2))
+  arb.ingress[0].valid <== request_a
+  arb.ingress[1].valid <== request_b
+  arb.ingress[0].bits <== word_a
+  arb.ingress[1].bits <== word_b
+  arb.egress.ready <== capture
+  inst gate(GatedCapture())
+  gate.grant_a <== arb.ingress[0].ready
+  gate.grant_b <== arb.ingress[0].ready
+  gate.capture <== capture
+  gate.word_a <== word_a
+  gate.word_b <== word_b
+  selected <== gate.selected
+
+export HighGrant CircularGrants RawCapture
+
+import "../../../rspecl/tests/fixtures.rhm".elaborate_group
+import lib("rspecl/rtl-boundary.rhm").child_definition
+import "../../../rspecl/tests/fixtures.rhm".interface_prefixes
+import "../../../rspecl/tests/fixtures.rhm".pin_layout
+
+def [registered_routed, registered_duplicate, arbitrated_capture, raw_capture,
+     duplicate_capture, circular_grants] = elaborate_group(
+  fun ():
+    [RegisteredRoutedSelector(), DuplicateGrant(), ArbitratedCapture(), RawCapture(),
+     DuplicateCaptureGrant(), CircularGrants()])
+def registered_lane = child_definition(registered_routed, "lanes")
+def router = child_definition(registered_routed, "router")
+def arbiter_definition = child_definition(arbitrated_capture, "arb")
+def capture_gate = child_definition(arbitrated_capture, "gate")
+export registered_routed registered_duplicate arbitrated_capture raw_capture duplicate_capture circular_grants
+export capture_gate router arbiter_definition registered_lane pin_layout interface_prefixes
+
+// Swap the two physical lanes, including the reported grant index.
+circuit ReversedArbiter():
+  interface ingress[2](Decoupled(Bits(2)), ~role: consumer)
+  interface egress(Decoupled(Bits(2)), ~role: producer)
+  output chosen: Bits(1)
+  inst dut(Arbiter(Bits(2), 2))
+  dut.ingress[0].valid <== ingress[1].valid
+  dut.ingress[0].bits <== ingress[1].bits
+  ingress[1].ready <== dut.ingress[0].ready
+  dut.ingress[1].valid <== ingress[0].valid
+  dut.ingress[1].bits <== ingress[0].bits
+  ingress[0].ready <== dut.ingress[1].ready
+  egress.valid <== dut.egress.valid
+  egress.bits <== dut.egress.bits
+  dut.egress.ready <== egress.ready
+  chosen <== Bits(1)(1) - dut.chosen
+
+export ReversedArbiter

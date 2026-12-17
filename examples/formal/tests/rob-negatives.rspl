@@ -1,0 +1,18 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+
+import "rob-mutants.rhdl".rob
+import "../two-tag-rob.rspl".TwoTagROB as correct_rob
+import lib("rspecl/rtl-boundary.rhm").transaction_parts
+import lib("rhodium/formal/spec.rhm") as ir
+
+export dropped_generation faulty_generation_view
+
+// Keep the real monitor, pins, and batch bindings. Change only the generation event's care:
+// B still carries its generation; a grant of A silently loses it.
+def view = correct_rob(rob, ~transaction_view: #true)
+def values(raw, _, _, _) = transaction_parts(view)
+def generation = raw.events["issued_gen"]
+def faulty_fields = raw.events ++ {"issued_gen": ir.Observed(generation.value, ir.bool_and(generation.care, raw.events["issued"].value))}
+def dropped_generation = ir.make_spec(raw.inputs, {}, {}, {}, faulty_fields, {})
+fun faulty_generation_view(good): good with (sampler = dropped_generation)

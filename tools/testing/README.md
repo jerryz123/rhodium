@@ -177,7 +177,8 @@ explains suite configuration, proof coverage and the explicit large-RAM budget.
 | Target | Work performed |
 |---|---|
 | `moon run rhodium:check--formal-engine` | Symbolic execution, interface checks, solver and refinement regressions |
-| `moon run rhodium:check--formal-examples` | Discovery, examples, oracles and mutants |
+| `moon run rhodium:check--formal-examples` | Parameterized example contracts and named theorems |
+| `moon run rhodium:check--formal-regressions` | RSPECL discovery, independent oracles, mutants and replays |
 | `moon run rhodium:check--formal-chi-regressions` | CHI scheduler proofs and replays |
 | `moon run rhodium:check--formal-std` | Standalone RAM parameter sweep |
 | `moon run rhodium:check--formal-flow` | FIFO, completion and arbitration sweeps |

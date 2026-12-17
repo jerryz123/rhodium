@@ -1,0 +1,128 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("examples/formal/atomic-fork.rspl") as spec
+import lib("rhodium/formal/spec.rhm").step_spec
+import "../../../rspecl/tests/fixtures.rhm".elaborate_group
+import lib("examples/formal/queued-fork.rhdl").QueuedFork
+import lib("rhodium/frontend/support/clocking.rhm").ambient_reset_register
+import lib("flow/main.rhdl") open
+import lib("examples/formal/broadcast-receipt.rhdl").BroadcastReceipt
+import lib("examples/formal/arbitrated-broadcast.rhdl").ArbitratedBroadcast
+import lib("examples/formal/arbiter-queue.rhdl").ArbiterQueue
+import lib("examples/formal/distribution-receipt.rhdl") open
+
+circuit OneSidedFork():
+  interface ingress(Decoupled(Bits(2)), ~role: consumer)
+  interface egress[2](Decoupled(Bits(2)), ~role: producer)
+
+  ingress.ready <== egress[0].ready & egress[1].ready
+  // Branch zero mistakenly ignores branch one's backpressure.
+  egress[0].valid <== ingress.valid
+  egress[1].valid <== ingress.valid & egress[0].ready
+  egress[0].bits <== ingress.bits
+  egress[1].bits <== ingress.bits
+
+circuit HighBitFork():
+  interface ingress(Decoupled(Bits(8)), ~role: consumer)
+  interface egress[3](Decoupled(Bits(8)), ~role: producer)
+  ingress.ready <== egress[0].ready & egress[1].ready & egress[2].ready
+  for (i in 0..3):
+    egress[i].valid <== ingress.valid & egress[(i + 1) mod 3].ready & egress[(i + 2) mod 3].ready
+    egress[i].bits <== (if i == 2 | ingress.bits ^ Bits(8)(0x80) | ingress.bits)
+
+fun fork_top(count :: PosInt, width :: PosInt): elaborate(AtomicFork(Bits(width), count)).top
+def fork_good_top = fork_top(2, 2)
+def fork_bad_top = elaborate(OneSidedFork()).top
+def high_bit_top = elaborate(HighBitFork()).top
+def cycle = spec.AtomicFork(fork_good_top)
+fun spec_events(inputs): step_spec(cycle, {}, inputs).events
+export fork_good_top fork_bad_top spec_events fork_top high_bit_top
+
+sync_circuit ClearBothBroadcast():
+  interface ingress(Decoupled(Bits(2)), ~role: consumer)
+  interface egress[2](Irrevocable(Bits(2)), ~role: producer)
+  reg pending(~init: vec([Bool(#false), Bool(#false)]))
+  reg payload(Bits(2))
+  ingress.ready <== (!pending[0] ||| egress[0].ready) & (!pending[1] ||| egress[1].ready)
+  for (i in 0..2):
+    egress[i].valid <== pending[i]
+    egress[i].bits <== payload
+
+  when (ingress.fire()):
+    payload <== ingress.bits
+    pending <== vec([Bool(#true), Bool(#true)])
+  elsewhen (egress[0].fire() ||| egress[1].fire()):
+    // Bug: the stalled peer still owns its copy.
+    pending <== vec([Bool(#false), Bool(#false)])
+
+fun broadcast_top(count :: PosInt, width :: PosInt): elaborate(Broadcast(Bits(width), count)).top
+def good_top = broadcast_top(2, 2)
+def bad_top = elaborate(ClearBothBroadcast()).top
+def bad_root = bad_top.name
+fun cycle_row(model, old, inputs):
+  def edge = step_spec(model, old || model.initial, inputs)
+  values(edge.next_state, edge.events)
+export good_top bad_top bad_root cycle_row broadcast_top
+
+sync_circuit BothOnlyReceipt():
+  interface ingress(Decoupled(Bits(2)), ~role: consumer)
+  interface egress[2](Irrevocable(Bits(2)), ~role: producer)
+  output receipt: Bool
+  inst fanout(Broadcast(Bits(2), 2))
+  ingress |> fanout.ingress
+  for (i in 0..2): fanout.egress[i] |> egress[i]
+  for (i in 0..2):
+    def due = ambient_reset_register("due_" ++ to_string(i), Bool, Bool(#false))
+    due <== ingress.fire() ||| (due & !egress[i].fire())
+  def l = egress[0].fire()
+  def r = egress[1].fire()
+  // Same state and wiring: only the pulse logic forgets the earlier recipient.
+  receipt <== !reset_active().into(Bool) & l & r
+
+// Elaborate both recorders with the identical child definition. Only the parent logic differs.
+def [direct, receipt_bad_top] = elaborate_group(fun (): [BroadcastReceipt(), BothOnlyReceipt()])
+def queued = elaborate(BroadcastReceipt(~queued: #true)).top
+def single_direct = elaborate(BroadcastReceipt(1, 1)).top
+
+export direct queued receipt_bad_top single_direct
+
+sync_circuit FaultyDistribution(crossed :: Boolean, queued :: Boolean):
+  interface ingress[2](Decoupled(Bits(2)), ~role: consumer)
+  interface egress[2](Irrevocable(Bits(2)), ~role: producer)
+  inst queue(ArbiterQueue(2, ~depth: 2, ~lanes: 2))
+  inst fanout(if queued | QueuedFork(2, 2) | Broadcast(Bits(2), 2))
+  for (i in 0..2): ingress[i] |> queue.ingress[i]
+  fanout.ingress.valid <== queue.egress.valid
+  queue.egress.ready <== fanout.ingress.ready
+  // Cross the payload only; the FIFO still retires the correct head.
+  fanout.ingress.bits <== (if crossed | ingress[1].bits | queue.egress.bits)
+  for (i in 0..2):
+    egress[i].valid <== fanout.egress[i].valid
+    egress[i].bits <== fanout.egress[i].bits
+    // Consume the last recipient's copy inside the fanout even when its external sink stalls.
+    fanout.egress[i].ready <== (if crossed == #false && i == 1 | Bool(#true) | egress[i].ready)
+
+// Keep the exact child, counters and payload logic; change only the pulse predicate.
+sync_circuit SimultaneousReceipt(queued :: Boolean):
+  interface ingress[2](Decoupled(Bits(2)), ~role: consumer)
+  interface egress[2](Irrevocable(Bits(2)), ~role: producer)
+  output receipt: Bool
+  output receipt_word: Bits(2)
+  inst distribution(ArbitratedBroadcast(2, 2, 2, 2, ~queued: queued))
+  for (i in 0..2): ingress[i] |> distribution.ingress[i]
+  for (i in 0..2): distribution.egress[i] |> egress[i]
+  def pops = for List (i in 0..2): egress[i].fire()
+  def words = for List (i in 0..2): egress[i].bits
+  def values(_pulse, word) = completion(ingress[0].fire() ||| ingress[1].fire(), pops, words, 3)
+  receipt <== !reset_active().into(Bool) & pops[0] & pops[1]
+  receipt_word <== word
+
+// All three faulty parents share the same actual child definitions as the reference.
+fun fixtures(queued :: Boolean):
+  def [good, bad, crossed, dropped] = elaborate_group(
+    fun ():
+      [DistributionReceipt(2, 2, 2, 2, ~queued: queued), SimultaneousReceipt(queued),
+       FaultyDistribution(#true, queued), FaultyDistribution(#false, queued)])
+  values(good, bad, crossed, dropped)
+export fixtures

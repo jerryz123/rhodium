@@ -1,0 +1,42 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "../arbiter-queue.rspl".ArbiterQueue
+  "../../../rspecl/tests/stall-replay.rhm".sample_pins
+  lib("examples/formal/arbiter-queue.rhdl") as design
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  "../../../rhodium/formal/spec.rhm".step_spec
+  "queue-mutants.rhdl" as rtl
+  lib("rhodium/frontend/layers/bool.rhm").Bool as rtl_bool
+  "../../../rhodium/formal/wiring.rhm" as bridge
+
+// Decode actual handshakes, not priority predictions. Zero is a word; two winners are illegal.
+def top = elaborate(design.ArbiterQueue(8, ~lanes: 3)).top
+def sampler = ArbiterQueue(top, ~event_view: #true)
+def offers = {"reset": #false, "egress.valid": #true, "egress.bits": 3, "egress.ready": #true,
+              "ingress[0].valid": #true, "ingress[0].bits": 0, "ingress[0].ready": #false,
+              "ingress[1].valid": #true, "ingress[1].bits": 1, "ingress[1].ready": #false,
+              "ingress[2].valid": #true, "ingress[2].bits": 129, "ingress[2].ready": #false}
+def conflict = offers ++ {"ingress[0].ready": #true, "ingress[2].ready": #true}
+check:
+  sample_pins(sampler, conflict) ~throws "exclusive-ingress"
+  sample_pins(sampler, conflict ++ {"reset": #true}) ~is {"reset": #true}
+  ArbiterQueue(rtl.undersized) ~throws "expected a completed specialization of ArbiterQueue"
+
+def model = ArbiterQueue(top)
+for (lane in 0..3):
+  def prefix = "ingress[" ++ to_string(lane) ++ "]"
+  def pins = offers ++ {prefix ++ ".ready": #true}
+  check: sample_pins(sampler, pins) ~is {"accepted": pins[prefix ++ ".bits"], "retired": 3}
+
+// Unlike the passive sampler, the cycle model must choose lane zero on a contest.
+def inputs = for Map (k in model.inputs.keys()): values(k, offers[k])
+def win = step_spec(model, model.initial, inputs)
+check:
+  win.events ~is {"accepted": 0}
+  sample_pins(sampler, offers ++ win.outputs) ~is win.events
+
+def separate = elaborate(rtl.SeparateRegisterReset()).top
+check:
+  bridge.wrapper_wiring(separate, rtl.pin_layout(separate), {}, (fun (_, _): #false), rtl_bool) ~throws "expected direct parent clock/reset"

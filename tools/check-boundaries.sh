@@ -67,8 +67,12 @@ fail_matches "compilation must not import backends, frontend, analysis, or domai
   '^[[:space:]]+"[^"]*(backend|frontend|analysis|formal|std|flow|event|diagram)/' rhodium/compile
 fail_matches "pure host support must remain dependency-neutral" \
   '^[[:space:]]*(import[[:space:]]+)?(lib\()?"[^"]*(rhodium/|flow/|noc/|riscv/|chi/|rfpl/|cores/)' support
-fail_matches "Flow RTL and contracts must not import examples or test fixtures" \
-  '^[[:space:]]*(import[[:space:]]+)?(lib\()?"([^"]*/)?(examples|tests)/' flow
+for library in flow rhodium/std; do
+  fail_matches "library RTL and contracts must not import examples or test fixtures" \
+    '^[[:space:]]*(import[[:space:]]+)?(lib\()?"([^"]*/)?(examples|tests)/' "$library"
+done
+fail_matches "generic RSPECL must not import application protocols or example contracts" \
+  '^[[:space:]]*(import[[:space:]]+)?(lib\()?"([^"]*/)?(flow|chi|examples)/' rspecl
 fail_matches "frontend must not import compilation, backend, or formal modules" \
   '^[[:space:]]+"[^"]*(compile|backend|formal)/' rhodium/frontend
 fail_matches "frontend must not import the clock-analysis compile target" \
@@ -226,7 +230,7 @@ if [[ -n "$unexpected_racket" ]]; then
 fi
 
 unexpected_rtl_sources="$(find . -path './.git' -prune -o -type f -name '*.rhdl' \
-  ! -path './examples/*' ! -path './rhodium/*/tests/*' \
+  ! -path './examples/*' ! -path './rhodium/*/tests/*' ! -path './rspecl/tests/*' \
   ! -path './rhodium/std/*' ! -path './flow/*' ! -path './riscv/rtl/*' \
   ! -path './noc/rtl/*' \
   ! -path './devices/*' \

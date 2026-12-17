@@ -10,5 +10,4 @@
          "onehot-assumption-test.rhm"
          "remainder-test.rhm"
          "snapshot-test.rhm"
-         "spec-symbolic-test.rhm"
          "transition-test.rhm")

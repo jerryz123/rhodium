@@ -1,0 +1,60 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("examples/formal/stalled-offer.rhdl") open
+import lib("flow/main.rhdl") open
+import lib("examples/formal/offer-queue.rhdl").OfferQueue
+
+sync_circuit ChangingOffer():
+  input (offer, consume): Bool
+  input data: Bits(2)
+  output valid: Bool
+  output (word, remembered): Bits(2)
+  inst fifo(ShiftQueue(Bits(2), 1))
+  fifo.ingress.valid <== offer
+  fifo.ingress.bits <== data
+  fifo.egress.ready <== consume
+  inst sink(StallConsumerWrapper())
+  sink.valid <== fifo.egress.valid
+  sink.ready <== consume
+  // Transfer payload is always correct; only samples under backpressure can differ.
+  def offered_word = mux(consume, fifo.egress.bits, data)
+  sink.payload <== offered_word
+  word <== offered_word
+  valid <== fifo.egress.valid
+  remembered <== sink.remembered
+
+sync_circuit TransferOnlyWrapper():
+  input (valid, ready): Bool
+  input payload: Bits(2)
+  output remembered: Bits(2)
+  inst recorder(StallConsumer())
+  recorder.valid <== valid
+  recorder.ready <== ready
+  recorder.word <== mux(ready, payload, Bits(2)(0))
+  remembered <== recorder.remembered
+
+export ChangingOffer TransferOnlyWrapper
+
+sync_circuit BypassOfferQueue():
+  interface update(Valid(Bits(2)), ~role: consumer)
+  interface egress(Irrevocable(Bits(2)), ~role: producer)
+  output handoff_ready: Bool
+  inst offer(OfferRegister(Bits(2)))
+  inst fifo(ShiftQueue(Bits(2), 1))
+  update |> offer.update
+  fifo.ingress.valid <== offer.egress.valid
+  fifo.ingress.bits <== update.bits
+  offer.egress.ready <== fifo.ingress.ready
+  fifo.egress |> egress
+  handoff_ready <== fifo.ingress.ready
+
+import "../../../rspecl/tests/fixtures.rhm".elaborate_group
+import lib("rspecl/rtl-boundary.rhm").child_definition
+
+def [stall_parent, changing_offer, transfer_only_wrapper, good_top, bypass_top] = elaborate_group(
+  fun ():
+    [BufferedStallConsumer(), ChangingOffer(), TransferOnlyWrapper(), OfferQueue(), BypassOfferQueue()])
+def stall_wrapper = child_definition(stall_parent, "sink")
+def stall_sink = child_definition(stall_wrapper, "recorder")
+export stall_parent stall_wrapper stall_sink changing_offer transfer_only_wrapper good_top bypass_top

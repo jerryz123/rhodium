@@ -1,0 +1,44 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("examples/formal/stalled-offer.rhdl") as rtl
+import lib("examples/formal/stalled-offer.rspl") as public
+import lib("examples/formal/shift-queue.rspl") as ordering
+import "offer-mutants.rhdl".stall_sink
+import "offer-mutants.rhdl".stall_parent
+import lib("flow/offer-register.rhdl") as offers
+import lib("rhodium/frontend/foundation.rhm") as hw
+import lib("examples/formal/offer-register.rspl") as correct
+// Keep the actual receipt sampler, verdict and updates. Replace only the proof hints.
+def receipt = public.StallConsumer(stall_sink, ~transaction_view: #true) with (hints = #false)
+
+spec for rtl.StallConsumer:
+  transactions receipt
+  refinement:
+    local (tracking): Bool
+    local (saved): Bits(2)
+    invariant same_stall = tracking === requirement.pending
+    invariant first_word = !tracking || (saved === requirement.last)
+    // True after reset; false on the first stall carrying any nonzero word.
+    invariant stalled_zero = !tracking || (requirement.last === 0)
+    relate pending = tracking
+
+// Same parent, receipt, and RTL occurrence. The only substitution is the weaker queue contract.
+spec for rtl.BufferedStallConsumer:
+  transactions (public.BufferedStallConsumer(stall_parent, ~transaction_view: #true) with (hints = #false))
+  refinement:
+    child fifo: ordering.ShiftQueue
+    child sink: public.StallConsumerWrapper
+    supply sink from fifo
+    relate pending = sink.pending
+
+// Challenge the same certified cycle model with the same egress guarantee that ShiftQueue meets.
+spec for offers.OfferRegister:
+  events samples:
+    include public.offer_events(reset, egress.valid, egress.ready, egress.bits)
+  transactions public.stable_offer(samples, payload_type(egress).width)
+  refinement:
+    adjacent_samples from correct.OfferRegister
+
+def dut = hw.elaborate(offers.OfferRegister(hw.Bits(2))).top
+export dut

@@ -646,7 +646,7 @@ Proof hints say **how to check** the contract; they cannot grant it:
   of whole histories; an empty set rejects the trace.
 - Declare a named trace theorem alongside the contract it uses. A top-level
   `theorem` exports its own name; a theorem inside a function stays local.
-  The [delivery trace regression](../rhodium/formal/tests/delivery-trace.rspl) checks a terminal handshake and a parent output. The direct form has this shape:
+  The [delivery trace regression](tests/delivery-trace.rspl) checks a terminal handshake and a parent output. The direct form has this shape:
 
   ```rhombus
   theorem delivered_word from Broadcast:

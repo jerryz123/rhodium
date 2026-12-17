@@ -1,0 +1,71 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("examples/formal/granted-selector.rspl") open
+  lib("examples/formal/gated-capture.rspl") open
+  lib("examples/formal/gated-capture.rhdl") as rtl
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rspecl/rtl-boundary.rhm").child_definition
+  lib("examples/formal/arbiter.rspl").Arbiter
+  lib("rhodium/frontend/layers/bool.rhm").Bool
+  "capture-mutants.rhdl" open
+  "../../../rhodium/formal/wiring.rhm".bind_wiring
+  "../../../rhodium/formal/spec.rhm" open
+
+export interface_prefixes registered_lane registered_variant registered_trace
+export eager_capture capture_trace
+def eager_capture = elaborate(rtl.ArbitratedCapture(~eager_ready: #true)).top
+def registered_spec = RegisteredLaneSelector(registered_lane)
+fun phase_variant(s, mode):
+  def reset = input_ref("reset", SpecBool())
+  def assumptions:
+    match mode
+    | "only-reset": s.assumptions ++ {"phase": reset}
+    | "never-reset": s.assumptions ++ {"phase": bool_not(reset)}
+    | "unrestricted": {}
+  make_spec(s.inputs, s.state, s.initial, s.outputs, s.events, s.updates, ~assumptions: assumptions)
+fun registered_variant(mode): phase_variant(registered_spec, mode)
+fun registered_trace(duplicate, samples):
+  def top = if duplicate | registered_duplicate | registered_routed
+  def models = Map.by(===){arbiter_definition: Arbiter(arbiter_definition),
+                           router: LaneRouter(router), registered_lane: registered_spec}
+  selected_trace(bind_wiring(top, models, Bool, interface_prefixes), samples)
+fun capture_trace(top, samples):
+  def gate = child_definition(top, "gate")
+  def models = Map.by(===){gate: GatedCapture(gate)}
+  def children:
+    if top === raw_capture
+    | models
+    | block:
+        def arb = child_definition(top, "arb")
+        models.set(arb, Arbiter(arb))
+  selected_trace(bind_wiring(top, children, Bool, interface_prefixes), samples)
+fun selected_trace(graph, samples):
+  def mutable state = graph.initial
+  for PairList (sample in samples):
+    def edge = step_spec(graph, state, sample)
+    state := edge.next_state
+    edge.outputs.get("selected", #false)
+
+import lib("rhodium/frontend/foundation.rhm").Bits
+import lib("flow/arbiter.rhdl") as arb_rtl
+import lib("rspecl/rtl-boundary.rhm").event_reader
+import "../../../rhodium/formal/port-types.rhm".SampledPorts
+import "../../../rhodium/formal/snapshot.rhm".formal_snapshot
+export arbiter_definition bad_definition in_layout out_layout correct faulty model arbiter_spec concrete_row
+export grant_view grant_events grant_view_for
+def PairList[in_layout, out_layout] = pin_layout(arbiter_definition)
+def correct = formal_snapshot(arbiter_definition)
+def bad_definition = elaborate(ReversedArbiter()).top
+def faulty = formal_snapshot(bad_definition)
+def arbiter_spec = Arbiter(arbiter_definition)
+// Bind the two-lane fixture once so intentionally weaker monitors reuse its actual directional samples.
+def grant_view = Arbiter(arbiter_definition, ~transaction_view: #true)
+fun grant_view_for(count :: PosInt, width :: PosInt):
+  Arbiter(elaborate(arb_rtl.Arbiter(Bits(width), count)).top, ~transaction_view: #true)
+def grant_events = event_reader(grant_view.sampler, SampledPorts(grant_view.inputs, grant_view.outputs))
+def model = spec_snapshot(arbiter_spec)
+fun concrete_row(inputs):
+  def edge = step_spec(arbiter_spec, Map{}, inputs)
+  PairList[edge.outputs, edge.events]

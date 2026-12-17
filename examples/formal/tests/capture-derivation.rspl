@@ -1,0 +1,93 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("examples/formal/gated-capture.rhdl") as rtl
+import lib("examples/formal/gated-capture.rspl") as public
+import lib("examples/formal/capture-history.rspl") open
+import lib("examples/formal/arbiter.rspl") as grants
+import "selector-binding.rhm" as fixture
+import lib("examples/formal/granted-selector.rspl") as selectors
+import lib("flow/arbiter.rhdl") as flow
+import "capture-mutants.rhdl" as raw
+// Share the intended sampler and monitor, without importing the correct parent's private relation.
+def parent_events = public.ArbitratedCapture(raw.arbitrated_capture, ~transaction_view: #true) with (hints = #false)
+fun check_winner(producer, invert):
+  spec for rtl.ArbitratedCapture:
+    transactions (public.arbitrated_capture_from_bit(raw.arbitrated_capture, ~transaction_view: #true) with (hints = #false))
+    refinement:
+      child arb: producer
+      child gate: public.GatedCapture
+      relate previous_was_zero = (if invert | gate.previous =/= 0 | gate.previous === 0)
+  ArbitratedCapture
+export check_winner
+
+// Same forwarding claim and child contract, but no restriction on the actual gate inputs.
+spec for rtl.GatedCapture:
+  transactions public.GatedCapture(raw.capture_gate, ~transaction_view: #true)
+  refinement:
+    forward lanes: selectors.RegisteredLaneSelector
+
+// The bypass has no arbiter occurrence; keep the intended public monitor and gate relation.
+spec for raw.RawCapture:
+  transactions parent_events
+  refinement:
+    child gate: public.GatedCapture
+    relate previous = gate.previous
+
+// Guessing a representative for nonzero cannot justify the original exact-word guarantee.
+def exact_from_bit:
+  spec for rtl.ArbitratedCapture:
+    transactions parent_events
+    refinement:
+      child arb: grants.Arbiter
+      child gate: public.zero_gate
+      relate previous = mux(gate.previous_was_zero, Bits(2)(0), Bits(2)(1))
+  ArbitratedCapture
+export exact_from_bit
+
+// Try reconstructing a full word, or raw grants, using only a weaker public monitor.
+def guess_word = history_projection(previous_was_zero):
+  relate previous = mux(previous_was_zero, Bits(2)(0), Bits(2)(1))
+def reverse_gate = project_transactions(public.zero_gate, public.GatedCapture, ~history: guess_word)
+def reverse_grants = project_transactions(grants.queue_transfers, grants.Arbiter)
+def inverted = history_projection(previous):
+  relate previous_was_zero = previous =/= previous.type(0)
+def wrong_reset_projection = project_transactions(public.GatedCapture, public.zero_gate, ~history: inverted)
+export reverse_gate reverse_grants wrong_reset_projection
+
+// This real, weaker theorem permits either lane or no grant regardless of requests.
+spec for flow.Arbiter:
+  monitor:
+    sample fixture.grant_events as ev
+    publish []
+    let ga = ev.grant[0].present
+    let gb = ev.grant[1].present
+    guarantee "exclusive" = !(ga && gb)
+
+spec for raw.HighGrant:
+  assume enabled = enable
+  observe grant = #true
+  monitor:
+    guarantee "always-grants" = grant
+  rtl_refinement:
+    care grant = #true
+
+spec for raw.CircularGrants:
+  monitor:
+    guarantee "always-grants" = granted
+  refinement:
+    child a: HighGrant
+    child b: HighGrant
+
+// Keep the identical public monitor and gate premise, but observe lane B's word for lane A.
+def crossed_payload:
+  spec for rtl.ArbitratedCapture:
+    events samples:
+      include capture_sample(reset, capture, request_a, request_b, word_b, word_b, selected)
+    transactions capture_monitor(samples)
+    refinement:
+      child arb: grants.Arbiter
+      child gate: public.GatedCapture
+      relate previous = gate.previous
+  ArbitratedCapture
+export crossed_payload

@@ -1,0 +1,27 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import lib("rspecl/rtl-boundary.rhm") open
+import "../../rhodium/formal/spec.rhm".step_spec
+import "../../rhodium/formal/spec.rhm".SpecBool
+export sample_pins replay_sample sample_events replay_histories
+
+fun sample_events(view, pins):
+  def values(sampler, _, _, _) = transaction_parts(view)
+  step_spec(sampler, {}, pins).events
+
+fun replay_sample(view, previous, pins):
+  def values(_, monitor, _, _) = transaction_parts(view)
+  def result = step_events(view, previous || monitor.initial, sample_events(view, pins))
+  values(result.next_state, result.outputs)
+
+fun replay_histories(view, previous, pins):
+  def values(_, monitor, _, _) = transaction_parts(view)
+  def next = event_successors(view, previous || Set{monitor.initial}, sample_events(view, pins))
+  values(next, next.length() > 0)
+
+/* Sample concrete pre-edge pins in rspecsim; normalize raw one-bit control values but not payloads. */
+fun sample_pins(view :: PinEvents, pins :: Map):
+  def values_by_name = for Map ((name, value) in pins):
+    def flag = view.sampler.inputs.get(name, #false) is_a SpecBool
+    values(name, if flag && value is_a Int && (value == 0 || value == 1) | value == 1 | value)
+  step_spec(view.sampler, {}, values_by_name).events

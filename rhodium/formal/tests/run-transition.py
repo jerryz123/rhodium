@@ -50,14 +50,15 @@ def build_model(folder, target, top):
 
 
 def replay_queue_pair(work):
-    fixture = (HERE / "queue-pair-trace.rhm").relative_to(ROOT)
+    examples = ROOT / "examples/formal/tests"
+    fixture = (examples / "queue-pair-trace.rhm").relative_to(ROOT)
     racket = ROOT / "tools/run-racket.sh"
     run([racket, ROOT / "tools/testing/rsim/emit.rhm", work, "queue-pair",
          fixture, "program", "-"], work, "emit-queue-pair")
     folder = work / "queue-pair"
     trace = run([racket, "-e", f'(begin (require (file "{fixture}")) (display (replay)))'],
                 folder, "rspecsim")
-    exe = build_native(folder, sorted(folder.glob("*.cpp")), HERE / "queue-pair-replay.cpp")
+    exe = build_native(folder, sorted(folder.glob("*.cpp")), examples / "queue-pair-replay.cpp")
     run([exe], folder, "simulate", stdin=trace)
     print("Depth-one QueuePair: ready-timing witness agrees in rspecsim and native RTL")
 

@@ -8,16 +8,15 @@ fileGroups:
     - "tools/run-racket*.sh"
     - "tools/rspecl-prove"
     - "tools/testing/check-formal.sh"
-    - "rspecl/**/*"
+    - "rspecl/*.{rhm,rkt}"
+    - "rspecl/lang/**/*"
     - "rhodium/formal/*.{rkt,rhm}"
   formal-engine-tests:
-    - "rhodium/formal/tests/*-test.rhm"
-    - "rhodium/formal/tests/engine*.rkt"
-    - "rhodium/formal/tests/transition-*"
+    - "rhodium/formal/tests/**/*"
+    - "!rhodium/formal/tests/chi-ram-scheduler.rkt"
+    - "!rhodium/formal/tests/scheduler-*"
     - "examples/rtl/async-read-memory.rhdl"
     - "examples/rtl/multi-write-memory.rhdl"
-    - "rhodium/formal/tests/spec-*"
-    - "examples/formal/shift-queue.rspl"
   formal-std:
     - "rhodium/std/formal.json"
     - "rhodium/std/**/*.rspl"
@@ -36,6 +35,7 @@ fileGroups:
     - "riscv/**/*"
     - "tools/write-riscv-udb-config.rhm"
   protocol-sources:
+    - "!**/tests/formal/**/*"
     - "!**/*.rspl"
     - "!**/formal.rhm"
     - "!**/formal.json"
@@ -44,6 +44,7 @@ fileGroups:
     - "noc/**/*"
 
   rsim-check-runner:
+    - "!**/tests/formal/**/*"
     - "!**/*.rspl"
     - "!**/formal.rhm"
     - "!**/formal.json"
@@ -64,6 +65,7 @@ fileGroups:
     - "socs/**/*"
 
   hdl-check-runner:
+    - "!**/tests/formal/**/*"
     - "!**/*.rspl"
     - "!**/formal.rhm"
     - "!**/formal.json"
@@ -105,7 +107,13 @@ tasks:
     options: &formal-options { cache: false, mutex: racket-cache, unixShell: bash }
   check--formal-examples:
     tags: *formal-tags
-    command: "tools/run-racket-tests.sh rhodium/formal/tests/examples-suite.rkt"
+    command: "bash tools/testing/check-formal.sh examples examples/formal/formal.json"
+    inputs: ["@group(formal-runtime)", "@group(formal-example-designs)", "@group(language)", "@group(library)", "@group(formal-std)", "@group(formal-flow)"]
+    deps: ["racket-cache"]
+    options: *formal-options
+  check--formal-regressions:
+    tags: *formal-tags
+    command: "tools/run-racket-tests.sh rspecl/tests/suite.rkt"
     inputs:
       - "@group(formal-runtime)"
       - "@group(formal-example-tests)"
@@ -145,7 +153,7 @@ tasks:
     inputs:
       - "@group(host-check-runner)"
       - "examples/formal/**/*"
-      - "@group(library-contracts)"
+      - "flow/**/*.rspl"
       - "rspecl/**/*"
       - "examples/lop/**/*"
       - "flow/tests/**/*"
@@ -159,16 +167,8 @@ tasks:
       - "rhodium/formal/port-types.rhm"
       - "rhodium/frontend/port-signature.rhm"
       - "rhodium/formal/wiring.rhm"
-      - "rhodium/formal/tests/composition-binding.rhm"
-      - "rhodium/formal/tests/shift-queue-fixture.rhdl"
-      - "rhodium/formal/tests/spec-test.rhm"
-      - "rhodium/formal/tests/arbiter-queue-fixture.rhdl"
-      - "rhodium/formal/tests/arbiter-queue-test.rspl"
-      - "rhodium/formal/tests/arbiter-queue-binding.rhm"
-      - "rhodium/formal/tests/spec-dsl-fixture.rhdl"
-      - "rhodium/formal/tests/spec-dsl-test.rspl"
-      - "rhodium/formal/tests/spec-exports-fixture.rspl"
-      - "rhodium/formal/tests/spec-helper.rhm"
+      - "rhodium/formal/tests/concrete-plan-test.rhm"
+      - "rhodium/formal/tests/transition-fixture.rhm"
       - "rhodium/frontend/tests/**/*"
       - "rhodium/lowering/tests/**/*"
       - "rhodium/statistics/**/*"

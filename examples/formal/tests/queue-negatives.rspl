@@ -1,0 +1,159 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+
+import "queue-mutants.rhdl" as rtl
+import lib("examples/formal/queue-pair-series.rhdl") as series
+import lib("examples/formal/contracts/fifo.rspl") open
+import lib("examples/formal/shift-queue.rspl").ShiftQueue
+import lib("examples/formal/queue-pair.rspl").QueuePair
+import lib("examples/formal/arbiter-queue.rhdl") as design
+import lib("examples/formal/arbiter.rspl") as arb
+import "queue-mutants.rhdl".mixed
+import lib("rspecl/rtl-boundary.rhm").event_reader
+def grants = arb.Arbiter(rtl.arbiter_definition, ~transaction_view: #true)
+def grant_events = event_reader(grants.sampler, SampledPorts(grants.inputs, grants.outputs))
+import lib("examples/formal/arbiter-queue.rspl").ArbiterQueue
+
+export QueuePair
+
+// Exchange capacities or reverse history order without changing the total history sort.
+fun candidate_series(~swap: swap :: Boolean = #false, ~reverse: reverse :: Boolean = #false):
+  spec for series.QueuePairSeries:
+    def front_capacity = 2 * (if swap | back_depth | front_depth)
+    def back_capacity = 2 * (if swap | front_depth | back_depth)
+    events transfers = fifo_events(reset, ingress, egress)
+    transactions fifo_monitor(front_capacity + back_capacity, width, transfers)
+    refinement:
+      child front: fifo_contract(front_capacity, width)
+      child back: fifo_contract(back_capacity, width)
+      relate q = if reverse | seq_concat(front.q, back.q) | seq_concat(back.q, front.q)
+  QueuePairSeries
+def reversed_series = candidate_series(~reverse: #true)
+def wrong_capacity_series = candidate_series(~swap: #true)
+export reversed_series wrong_capacity_series
+
+// A well-typed but false claim: the environment's consume is not an ingress offer.
+fun crossed_pair(top):
+  fun crossed(reset, ingress :: SampledReadyValid, egress :: SampledReadyValid):
+    events:
+      event reset when reset
+      event accepted = ingress.bits when !reset && (egress.ready && ingress.ready)
+      event retired = egress.bits when !reset && (egress.valid && ingress.valid)
+  spec for rtl.QueuePair:
+    events crossed(reset, ingress, egress)
+  QueuePair(top, ~event_view: #true)
+export crossed_pair
+
+// Stronger than the public FIFO guarantee: this particular RTL wires the two endpoints directly.
+fun checked_handoff(top, ~claim_mask: claim_mask = #false):
+  spec for rtl.QueuePair:
+    events transfers = fifo_events(reset, ingress, egress)
+    transactions fifo_monitor(2 * depth, width, transfers)
+    refinement:
+      child a: ShiftQueue
+      child b: ShiftQueue
+      relate q = seq_concat(b.q, a.q)
+      let source = a.egress
+      let sink = b.ingress
+      check direct_ready = source.ready === sink.ready
+      check same_transfer = source.fire() === sink.fire()
+      check same_word = !sink.fire() || (source.bits === sink.bits)
+      check diagnostic = if claim_mask | a.mask === 0 | #true
+      cover handoff = sink.fire()
+  QueuePair(top, ~transaction_view: #true)
+export checked_handoff
+
+// Challenge the observer’s base, step, claim and reachability independently.
+fun faulty_observer(fault):
+  theorem candidate from QueuePair:
+    induction:
+      observer (history, ev):
+        state marks: Seq(Bool, 2 * depth) initially (if fault == "initial" | [#true] | [])
+        choice pick: Bool
+        invariant matches = seq_count(marks) === seq_count(history.q)
+        guarantee "token" = (if fault == "claim" | !pick | #true)
+        cover can_choose = (if fault == "cover" | pick && !pick | pick)
+        let advance = seq_update(marks, ~pop: ev.retired.present, ~push: ev.accepted.present, ~item: pick)
+        next marks = mux(ev.reset.present || (fault == "step"), Seq(Bool, 2 * depth)([]), advance)
+  candidate
+export faulty_observer
+
+// Cross lane data or exchange two Bool controls without changing the public event types.
+fun crossed_sampler(fault):
+  def swap = fault == "payload"
+  fun crossed(rst, a :: SampledReadyValid, b :: SampledReadyValid, out :: SampledReadyValid):
+    let take_a = a.fire()
+    let take_b = b.valid && (if swap | b.ready | out.valid)
+    let winner = mux(take_a, (if swap | b.bits | a.bits), (if swap | a.bits | b.bits))
+    let valid = if swap | out.valid | b.ready
+    def transfers = events:
+      event reset when rst
+      event accepted = winner when !rst && (take_a || take_b)
+      event retired = out.bits when !rst && valid && out.ready
+    checked_events(transfers, {"exclusive-ingress": rst || !(take_a && take_b)})
+  spec for design.ArbiterQueue:
+    events crossed(reset, ingress[0], ingress[1], egress)
+  ArbiterQueue(mixed, ~event_view: #true)
+
+// Prove the genuine grants and transfer count, but expose the output word without constraining it.
+fun count_only(inputs :: Map):
+  fun sample_pins(read, output):
+    def payload_sort = port_ref(inputs, ingress[0].bits)
+    def fire = sample_pin(read, egress.ready, Bool) && sample_pin(output, egress.valid, Bool)
+    events:
+      include grant_events(read, output)
+      event sent = sample_pin(output, egress.bits, payload_sort) when fire
+  monitor:
+    sample sample_pins as ev
+    publish []
+    let ga = ev.grant[0].present
+    let gb = ev.grant[1].present
+    let send = ev.sent.present
+    guarantee "count" = mux(ga || gb, send, !send)
+
+def count_producer = extend_leaf_transactions(arb.Arbiter, count_only)
+
+// Change either the child promise or the parent's pin decoding, keeping the genuine RTL.
+fun candidate(fault :: String):
+  spec for design.ArbiterQueue:
+    events transfers = if fault == "word-unconstrained" | fifo_events(reset, ingress, egress) | fun (_): crossed_sampler(fault)
+    transactions fifo_monitor(depth, width, transfers)
+    refinement:
+      child arbiter_stage: (if fault == "word-unconstrained" | count_producer | arb.arbitrated_transfers)
+      child shift_queue_stage: ShiftQueue
+      relate q = shift_queue_stage.q
+  ArbiterQueue
+export candidate
+
+spec for rtl.LeakyGate:
+  events transfers = fifo_events(reset, ingress, egress)
+  transactions fifo_monitor(depth, ingress[0].bits.type.width, transfers)
+  refinement:
+    forward queue: ArbiterQueue
+
+import lib("rhodium/frontend/foundation.rhm").elaborate
+import "../../../flow/tests/formal/corrupt-queue.rhdl".CorruptQueue
+import "../../../rhodium/formal/snapshot.rhm".formal_snapshot
+import "../../../rhodium/formal/spec.rhm" as ir
+import "queue-mutants.rhdl".fifo_definition
+export snapshot faulty_snapshot guarded_snapshot spec_row fifo_root bad_root in_layout out_layout
+export without_head_promise
+
+def snapshot = formal_snapshot(fifo_definition)
+def bad = elaborate(CorruptQueue()).top
+def bad_root = bad.name ++ ".dut"
+def fifo_root = fifo_definition.name
+def PairList[in_layout, out_layout] = rtl.pin_layout(fifo_definition)
+def faulty_snapshot = formal_snapshot(bad)
+def guarded_snapshot = formal_snapshot(elaborate(rtl.GuardedAssertion()))
+def fifo = ShiftQueue(fifo_definition)
+fun without_head_promise(model):
+  def never = ir.literal(ir.SpecBool(), #false)
+  def outputs = model.outputs ++ {"egress.bits": ir.Observed(model.outputs["egress.bits"].value, never)}
+  ir.make_spec(model.inputs, model.state, model.initial, outputs, model.events, model.updates)
+fun spec_row(contents, sample):
+  def edge = ir.step_spec(fifo, {"q": PairList.to_list(contents)}, sample)
+  PairList[edge.outputs, edge.events, PairList[& edge.next_state["q"]]]
+
+export ignored_head
+def ignored_head = ir.spec_snapshot(ir.make_spec({}, {}, {}, {"egress.bits": ir.Observed(ir.literal(ir.SpecBool(), #false))}, {}, {}))

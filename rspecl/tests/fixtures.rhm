@@ -1,0 +1,32 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rhodium/frontend/kernel.rhm").materialize_circuit
+  lib("rspecl/rtl-boundary.rhm").interface_prefixes
+  lib("rhodium/formal/wiring.rhm").leaf_layout
+
+export elaborate_cases elaborate_group pin_layout interface_prefixes
+
+// Evidence is tied to definition identity. Share one elaboration only among the related variants.
+fun elaborate_group(make :: Function):
+  def mutable variants = #false
+  fun build():
+    def circuits = make()
+    variants := for List (c in circuits.drop(1)): materialize_circuit(c)
+    circuits[0]
+  def top = elaborate(build()).top
+  [top] ++ variants
+
+fun pin_layout(top): leaf_layout(top, interface_prefixes(top))
+
+// Keep the same specialization keys after materializing a parameter sweep.
+fun elaborate_cases(make :: Function):
+  def mutable modules = #false
+  fun build():
+    def circuits = make()
+    modules := for Map ((name, c) in circuits): values(name, materialize_circuit(c))
+    circuits[circuits.keys()[0]]
+  elaborate(build())
+  modules

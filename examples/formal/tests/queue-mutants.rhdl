@@ -1,0 +1,134 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/main.rhdl") open
+import lib("examples/formal/queue-pair.rhdl").QueuePair
+import lib("examples/formal/arbiter-queue.rhdl").ArbiterQueue
+
+sync_circuit GuardedAssertion():
+  input enabled: Bool
+  input condition: Bool
+  when enabled:
+    assert(condition, "sampled")
+
+// Three same-width miswirings and a transfer-preserving control, separate from the example RTL.
+sync_circuit FaultyQueuePair(depth :: PosInt, _fault :: String):
+  interface ingress(Decoupled(Bits(2)), ~role: consumer)
+  interface egress(Irrevocable(Bits(2)), ~role: producer)
+
+  inst a(ShiftQueue(Bits(2), depth))
+  inst b(ShiftQueue(Bits(2), depth))
+  ingress |> a.ingress
+  def handoff_ready:
+    match _fault
+    | "ready": egress.ready
+    | "valid-gated": b.ingress.ready & a.egress.valid
+    | ~else: b.ingress.ready
+  a.egress.ready <== handoff_ready
+  b.ingress.valid <== a.egress.valid
+  b.ingress.bits <== (if _fault == "payload" | ingress.bits | a.egress.bits)
+  b.egress.ready <== egress.ready
+  egress.valid <== b.egress.valid
+  egress.bits <== (if _fault == "mask" | b.mask | b.egress.bits)
+
+// The middle ready is incorrectly driven by the external consumer.
+sync_circuit WrongReadySeries():
+  interface ingress(Decoupled(Bits(2)), ~role: consumer)
+  interface egress(Irrevocable(Bits(2)), ~role: producer)
+
+  inst front(QueuePair(1))
+  inst back(QueuePair(2))
+  ingress |> front.ingress
+  back.ingress.valid <== front.egress.valid
+  back.ingress.bits <== front.egress.bits
+  front.egress.ready <== egress.ready
+  back.egress |> egress
+
+export GuardedAssertion QueuePair FaultyQueuePair WrongReadySeries
+
+// Acknowledge the actual winner, but enqueue lane one's payload even when lane zero wins.
+sync_circuit WrongLane(width :: PosInt, depth :: PosInt):
+  interface ingress[2](Decoupled(Bits(width)), ~role: consumer)
+  interface egress(Irrevocable(Bits(width)), ~role: producer)
+  def winner = ingress |> arbiter()
+  inst shift_queue_stage(ShiftQueue(Bits(width), depth))
+  shift_queue_stage.ingress.valid <== winner.valid
+  shift_queue_stage.ingress.bits <== ingress[1].bits
+  winner.ready <== shift_queue_stage.ingress.ready
+  shift_queue_stage.egress |> egress
+
+// Deliberately too small for the depth-two reference contract.
+sync_circuit Undersized(width :: PosInt):
+  interface ingress[2](Decoupled(Bits(width)), ~role: consumer)
+  interface egress(Irrevocable(Bits(width)), ~role: producer)
+  ingress |> arbiter() |> shift_queue(1) |> egress
+
+// Hide the grant when closed but leave valid connected, creating a privately accepted word.
+sync_circuit LeakyGate(width :: PosInt, ~depth: depth :: PosInt = 2):
+  input enable: Bool
+  interface ingress[2](Decoupled(Bits(width)), ~role: consumer)
+  interface egress(Irrevocable(Bits(width)), ~role: producer)
+
+  reg gate_open(~init: Bool(#false))
+  gate_open <== enable
+  inst queue(ArbiterQueue(width, ~depth: depth))
+  for (i in 0..2):
+    queue.ingress[i].valid <== ingress[i].valid
+    queue.ingress[i].bits <== ingress[i].bits
+    ingress[i].ready <== gate_open & queue.ingress[i].ready
+
+  queue.egress |> egress
+
+// The state is legal RTL but its independent reset cannot establish the proof's reset epoch.
+circuit SeparateRegisterReset():
+  input clock: Clock
+  input reset: Reset
+  input local_reset: Reset
+  input enable: Bool
+  output admitted: Bool
+  reg held(~clock: clock, ~reset: local_reset, ~init: Bool(#false))
+  held <== enable
+  admitted <== held
+
+// Keep both actual child specializations; change exactly one width-correct driver in each variant.
+sync_circuit FaultyBuffered(~cross_payload: _cross_payload :: Boolean):
+  interface ingress[2](Decoupled(Bits(2)), ~role: consumer)
+  interface egress(Irrevocable(Bits(2)), ~role: producer)
+  inst front(ArbiterQueue(2, ~depth: 2))
+  inst tail_fifo(ShiftQueue(Bits(2), 1))
+  for (i in 0..2):
+    ingress[i].ready <== front.ingress[i].ready
+    front.ingress[i].valid <== ingress[i].valid
+    front.ingress[i].bits <== ingress[if _cross_payload && i == 0 | 1 | i].bits
+  tail_fifo.ingress.valid <== front.egress.valid
+  tail_fifo.ingress.bits <== front.egress.bits
+  front.egress.ready <== (if _cross_payload | tail_fifo.ingress.ready | egress.ready)
+  tail_fifo.egress |> egress
+
+export SeparateRegisterReset LeakyGate WrongLane Undersized FaultyBuffered
+
+
+import lib("rspecl/rtl-boundary.rhm").child_definition
+import "../../../rspecl/tests/fixtures.rhm".pin_layout
+import "../../../rspecl/tests/fixtures.rhm".interface_prefixes
+import lib("examples/formal/queue-pair-series.rhdl").QueuePairSeries
+import lib("examples/formal/buffered-arbiter-queue.rhdl").BufferedArbiterQueue
+
+import "../../../rspecl/tests/fixtures.rhm".elaborate_group
+
+def [pair_series, wrong_ready_series, broken_ready, broken_payload, tapped_mask, qualified_ready] = elaborate_group(
+  fun ():
+    [QueuePairSeries(1, 2), WrongReadySeries(), FaultyQueuePair(2, "ready"),
+     FaultyQueuePair(2, "payload"), FaultyQueuePair(2, "mask"), FaultyQueuePair(2, "valid-gated")])
+def front = child_definition(pair_series, "front")
+def back = child_definition(pair_series, "back")
+export front back pair_series wrong_ready_series broken_ready broken_payload tapped_mask qualified_ready
+
+def [mixed, wrong_lane, undersized, buffered, crossed, bypassed, leaky] = elaborate_group(
+  fun ():
+    [ArbiterQueue(2, ~depth: 2), WrongLane(2, 2), Undersized(2), BufferedArbiterQueue(2, ~depth: 2),
+     FaultyBuffered(~cross_payload: #true), FaultyBuffered(~cross_payload: #false), LeakyGate(2)])
+def arbiter_definition = child_definition(mixed, "arbiter_stage")
+def fifo_definition = child_definition(mixed, "shift_queue_stage")
+export mixed wrong_lane undersized buffered crossed bypassed leaky arbiter_definition fifo_definition
+export pin_layout interface_prefixes

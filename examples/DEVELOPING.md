@@ -51,6 +51,31 @@ the target; graph-inspection tests compile with `rtl_target`. Keep concrete
 graphs in examples only when concrete IR inspection, transformation, or physical
 annotation is what the example demonstrates.
 
+## Formal coverage
+
+Use [formal.json](formal/formal.json) for positive specialization sweeps.
+The runner checks the RTL, its contract, and any named observer. Do not
+maintain a parallel Racket proof or another representation of child evidence.
+The [regression suite](formal/tests/examples-suite.rkt) checks failures and
+concrete behavior that a successful induction alone cannot exercise.
+Keep mutant RTL and deliberately wrong contracts together by family. When a
+test needs the same child definition in several variants, use the
+[fixture helpers](../rspecl/tests/fixtures.rhm) to elaborate just those variants
+together. Obtain children from their actual occurrences.
+
+| Family | Required contract or theorem | Additional regression obligations |
+|---|---|---|
+| ShiftQueue, QueuePair, QueuePairSeries | Capacity and ordered retirement via `fifo_order` | Bad payload, handoff, history, mask and seal; fill/drain and ready timing |
+| Arbiter and queues | Priority and grant rules; accepted winners ordered under all three policies, buffering and gating | Wrong winner, crossed or duplicate lanes, undersized FIFO, miswired ready, leaky gate |
+| Fork, broadcast and receipt | Per-recipient delivery and one ordered receipt on last delivery | Split stalls, replacement, dropped or corrupt copy, weak seal and simultaneous-only recorder |
+| TwoTagROB and logger | Oldest tag, first matching-generation data and committed readback | Younger-only completion, stale and duplicate completions, swapped banks, stalled recorder and no retirement deadline |
+| Granted, routed and registered selectors | Exclusive grants and routes, selected word, reset, capture and hold | Raw requests, duplicate routes, impossible domains and circular premises |
+| Capture, offers and stalls | Conditional exclusivity, derived views, stable supplier and replacement handoff | Raw/eager or duplicated enables, false relations, stronger reverse claims, changing offers and reset cancellation |
+
+Run `moon run rhodium:check--formal-examples` for the proof matrix and
+`moon run rhodium:check--formal-regressions` for the regressions. Run
+`moon run rhodium:formal-spec-test` for concrete language and sampler tests.
+
 ## Maintain generated Verilog
 
 Elaborated example programs colocate their exact generated-Verilog reference with

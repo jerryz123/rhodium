@@ -26,9 +26,10 @@ word while moving the first word to its empty downstream stage. A consumer
 of the exported transaction contract sees reset, accepted words, and retired
 words. This suffices to prove that the kth retirement matches the kth
 acceptance since reset. The contract supplies no cycle pins: it guarantees
-neither immediate admission nor eventual delivery. Pass `(grouped-pair-at depth)`
-to the [ordering observer](tests/queue-pair-transaction-order.rkt), which checks
-event batches with `fifo-allows?`. [QueuePairSeries](../../examples/formal/queue-pair-series.rhdl)
+neither immediate admission nor eventual delivery. The [ordering theorem](../../examples/formal/queue-pair.rspl)
+uses a [reusable observer](../../examples/formal/contracts/fifo.rspl) that can mark
+any accepted word. Run `tools/rspecl-prove prove --design examples/formal/queue-pair.rhdl --entry QueuePair --theorem ordered_pair 2`.
+[QueuePairSeries](../../examples/formal/queue-pair-series.rhdl)
 connects `QueuePair(front_depth)` to `QueuePair(back_depth)`. The spec bounds
 pending words by `2 * (front_depth + back_depth)`. With the default depths
 `(1, 2)`, the chain can refuse the next offer with just one word pending;
@@ -113,8 +114,8 @@ edge clears `has_commit`; until the first transfer, `last_tag` and
 and its first matching-generation completion payload. Otherwise the record
 holds, even when the stalled offer differs from the saved record. Proving the
 [RSPECL spec](../../examples/formal/logged-two-tag-rob.rspl) against the wrapper RTL is compositional:
-the only child evidence the recorder uses is the sealed ROB contract. A [consumer](tests/logged-refinement.rkt)
-uses that parent seal alone to prove readback after capture. The public contract also declares ordered retirement on the parent pins: the [ordinal readback proof](tests/logged-ordinal.rkt)
+the only child evidence the recorder uses is the sealed ROB contract.
+The `ordered_commit` theorem consumes the public recorder seal alone. It
 shows that the sample immediately following the kth retirement in a reset epoch,
 unless it is itself a reset, reads back the kth grant's tag and its first matching-generation completion
 payload. This holds even on back-to-back retirements; it does not promise that
@@ -271,7 +272,7 @@ after `child rob: ...`. This checks the child's complete event batch on the
 same-named parent pins against the batch on its actual occurrence, before assuming
 child legality. The parent can still add events and state, as the recorder does.
 The low-level single-seal shorthand requests the same check.
-See [two independent marks](tests/parallel-monitors.rspl) and
+See [two independent marks](../../rspecl/tests/parallel-monitors.rspl) and
 [QueuePair](#concrete-specification-api) for parallel and series examples.
 A declaration containing only a monitor and its refinement is requested with `~transaction_view: #true`; it does not predict cycle outputs.
 
@@ -318,31 +319,14 @@ fields must agree, and the monitor's initial state, guarantees and updates
 must be identical. This proves forwarding, not the parent's cycle timing.
 Use `child` and a history relation instead when the parent changes the monitor.
 
-For a wrapper with additional combinational evidence, use the lower-level API:
+Use `prove-design` for both levels of a wrapper. For example, the gate
+forwards the registered selector's events under an input assumption. The
+outer parent uses two transaction seals to discharge it on the real wiring:
 
 ```racket
-(prove-forwarded-transaction top parent-view "gate" gate-proof gate-view
-                             #:combinational (hash "arb" arbiter-proof))
-```
-
-This matches the child occurrences to their evidence, proves the gate's
-premises on its actual drivers, then compares every field of the two sampled
-batches. The monitors must have identical initial state, guarantees and updates.
-The arbiter supplies an unconditional, stateless cycle guarantee, not RTL;
-the gate supplies transaction evidence only. The resulting parent seal can
-be used by an event-only observer. Simultaneous requests are legal: it is the
-arbiter's **grants**, not the environment's requests, that must be exclusive.
-
-If the wrapper itself requires a pin assumption, pass its RSPECL declaration
-instead of the bare view. For example, the gate proof needs only the verified
-selector transaction contract:
-
-```racket
-(define selector-proof
-  (derive-transaction selector-cycle-proof selector-top RegisteredLaneSelector))
-(define gate-proof
-  (prove-forwarded-transaction gate-top GatedCapture "lanes" selector-proof
-                               (RegisteredLaneSelector #:transaction_view #t)))
+(define gate-proof (prove-design gate-top GatedCapture))
+(prove-design parent-top ArbitratedCapture
+              #:children (hash "gate" gate-proof "arb" (prove-design arb-top Arbiter)))
 ```
 
 The gate drives each enable with `capture && grant`. Its declared
@@ -359,7 +343,7 @@ on capture, readback is zero exactly when the previous winner was zero
 The checker proves the same pin premises first, then proves the relation
 at reset and across active edges. It does not require identical monitors.
 
-The [handwritten oracle](tests/selector-refinement.rkt) supplies combinational
+The [handwritten oracle](../../examples/formal/tests/selector-refinement.rkt) supplies combinational
 arbiter evidence separately. The public spec uses **two transaction contracts** and no executable child.
 Pass the one-bit spec to the generic runner:
 
@@ -393,7 +377,7 @@ Only already-admitted source contracts may justify another child's pin premise;
 circular same-edge justifications are rejected.
 
 If the client needs only **which word transferred**, it can bind the
-[shared arbitration contract](../../rspecl/contracts/arbitration.rspl).
+[shared arbitration contract](../../flow/arbitration.rspl).
 On a non-reset sample an output handshake matches exactly one input handshake,
 with identical payload. The contract says nothing about idle ready or which
 contending lane must win. Supply fixed-priority, eager-ready, or
@@ -710,24 +694,7 @@ has the same care and update semantics; it returns a condition for when partial
 operations are defined instead of throwing on a symbolic input. There is no
 public RTL refinement query yet.
 
-To check an observed FIFO trace without running Rosette, import
-[`fifo-monitor.rhm`](fifo-monitor.rhm) and build `fifo_monitor(capacity, width)`.
-Start with an empty list after reset and pass each batch to `step_fifo_monitor`:
-
-```rhombus
-def monitor = fifo_monitor(2, 3)
-step_fifo_monitor(monitor, [5], {"retired": 5, "accepted": 0}) // [0]
-step_fifo_monitor(monitor, [5], {"retired": 0})                // #false
-```
-
-A list (including `[]`) is the new oldest-first history; `#false` rejects the
-batch. Unknown event names or ill-typed payloads are input errors. An empty
-batch holds the history; `{"reset": #true}` clears it and cannot accompany a
-transfer. Retirement checks the **old** head, so a full FIFO can replace one
-word in a joint batch, but an empty FIFO cannot retire a new arrival. These
-are permitted observations, not predictions of ready, valid, or progress.
-
-For an RSPECL transaction view, [`rspecl/contracts/fifo.rspl`](../../rspecl/contracts/fifo.rspl)
+For an RSPECL transaction view, [`examples/formal/contracts/fifo.rspl`](../../examples/formal/contracts/fifo.rspl)
 exports `fifo_monitor(capacity, width, sampler)`. Supply an ordinary two-argument
 pin sampler that returns a `reset` event and word-valued `accepted` and
 `retired` events. Presence denotes the event, so a zero word still transfers.
@@ -739,33 +706,30 @@ To obtain those batches from RTL pins, declare a passive view as the body of
 
 ```rhombus
 spec for rtl.QueuePair:
-  events transfers = pair_events(reset)
-  transactions fifo_monitor(2 * depth, data.type.width, transfers)
+  events transfers = fifo_events(reset, ingress, egress)
+  transactions fifo_monitor(2 * depth, width, transfers)
   refinement:
     child a: ShiftQueue
     child b: ShiftQueue
-    history upstream from a.q: Seq(data.type, depth)
-    history downstream from b.q: Seq(data.type, depth)
-    relate q = seq_concat(downstream, upstream)
+    relate q = seq_concat(b.q, a.q)
 ```
 
-In the example, `pair_events` uses two `rv_ports(valid, ready, payload)`
-descriptors. Each names three physical scalar
-ports. Their directions and types are checked against the elaborated circuit.
+`fifo_events` samples the two grouped endpoints directly. It checks their
+pin directions and payload types against the elaborated circuit.
 An unnamed `events` clause supplies sampled events without declaring a
 transaction contract. To use the same sampler in a monitor, bind it with
 `events transfers = …` and pass `transfers` to the monitor, as above.
 Request the passive pin sampler with `QueuePair(top, ~event_view: #true)`
 or the generic monitor with `QueuePair(top, ~transaction_view: #true)`. Without
 a view keyword the request is for a cycle model, which this declaration does not
-provide. [`sample_fifo_events(view, pins)`](fifo-view.rhm) takes
-one map containing all pre-edge input and output samples except the clock
-and returns the batch for `step_fifo_monitor`. An asserted reset suppresses
+provide. The passive view is a `PinEvents` value. To replay a pre-edge pin
+sample, use `step_spec(view.sampler, {}, pins).events` with the sampler's
+declared input sorts. An asserted reset suppresses
 both transfers; otherwise both can appear in the same batch, even with a
 zero payload. The view reads the actual ready and valid pins. It does not
 drive them, certify the FIFO, or replace a cycle model.
 
-Here `fifo_monitor` (from [rspecl/contracts/fifo.rspl](../../rspecl/contracts/fifo.rspl)) is the public
+Here `fifo_monitor` (from [examples/formal/contracts/fifo.rspl](../../examples/formal/contracts/fifo.rspl)) is the public
 promise: ordered words of the elaborated width with at most twice the child depth outstanding
 in each reset epoch. Only the private refinement names occurrences. The runner
 follows the elaborated RTL connections and checks shared clock and reset;
@@ -778,11 +742,12 @@ The [ShiftQueue spec](../../examples/formal/shift-queue.rspl) uses one pin
 sampler for cycle events, passive replay, and its generic transaction monitor:
 
 ```rhombus
-  events transfers = ready_valid_events(reset, ingress, egress)
+  events transfers = fifo_events(reset, ingress, egress)
   transactions fifo_monitor(depth, ingress.bits.type.width, transfers)
 ```
 
-`ready_valid_events` is an ordinary function of the lexical reset and endpoints.
+`fifo_events` is imported from the [example FIFO contract](../../examples/formal/contracts/fifo.rspl),
+not provided by the language. It chooses the reset epoch and excludes simultaneous ingress transfers.
 `ShiftQueue(top)` runs the cycle model; `ShiftQueue(top, ~event_view: #true)`
 returns its passive sampler. `ShiftQueue(top, ~transaction_view: #true)`
 returns the monitor specialized to that elaborated top. A named event reader

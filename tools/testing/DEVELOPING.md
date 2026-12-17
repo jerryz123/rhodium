@@ -202,6 +202,13 @@ for proof implementation. Only explicitly budgeted cases may be deferred.
 The [SoC suite](../../socs/configs/formal.json) limits SyncRam1RW depth
 to eight; smaller RAMs and the standalone RAM suite still run.
 
+Keep engine-only checks in `rhodium/formal/tests`. RSPECL language tests and
+the cross-package regression suite live in `rspecl/tests`; design oracles,
+mutants and replays live under their owners' tests. Run Rosette suites in
+separate wrapper invocations so they cannot inherit another test's term cache.
+[Example configurations](../../examples/formal/formal.json) select proof goals;
+test code is not a dependency of those proofs.
+
 Static engine, example, CHI regression and library checks live in
 [checks.yml](../../.moon/tasks/checks.yml). For additional SoC
 configurations, [the catalog](../ci/catalog.py) generates one endpoint

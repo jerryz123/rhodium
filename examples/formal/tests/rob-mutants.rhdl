@@ -1,0 +1,124 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/main.rhdl") open
+import lib("examples/formal/arbiter-queue.rhdl").ArbiterQueue
+import lib("examples/formal/two-tag-rob.rhdl").TwoTagROB
+
+// Select exactly one broken behavior while preserving the public completion protocol.
+sync_circuit FaultyROB(fault :: String):
+  unless fault in {"any-done", "swapped", "ignore-generation", "noncanonical"} | error("unknown ROB fault")
+  input (issue_a, issue_b, complete_a, complete_b): Bool
+  input (complete_gen_a, complete_gen_b): Bool
+  input (result_a, result_b): Bits(2)
+  output (grant_a, grant_b, issue_gen): Bool
+  output retire_result: Bits(2)
+  interface retire(Irrevocable(Bool), ~role: producer)
+
+  reg busy_a(~init: Bool(#false))
+  reg busy_b(~init: Bool(#false))
+  reg done_a(~init: Bool(#false))
+  reg done_b(~init: Bool(#false))
+
+  /* The live generation stays constant through stalls. Only that tag's retirement advances it. */
+  reg gen_a(~init: Bool(#false))
+  reg gen_b(~init: Bool(#false))
+  def matches_a = complete_gen_a.as_bits() === gen_a.as_bits()
+  def matches_b = complete_gen_b.as_bits() === gen_b.as_bits()
+  def capture_a = busy_a & !done_a & complete_a & (if fault == "ignore-generation" | Bool(#true) | matches_a)
+  def capture_b = busy_b & !done_b & complete_b & (if fault == "ignore-generation" | Bool(#true) | matches_b)
+
+  // No reset on data: only a live, completed tag owns an observable result.
+  reg saved_a(Bits(2))
+  reg saved_b(Bits(2))
+  when capture_a:
+    saved_a <== result_a
+  when capture_b:
+    saved_b <== result_b
+
+  inst order(ArbiterQueue(2, ~depth: 2))
+  order.ingress[0].valid <== issue_a & !busy_a
+  order.ingress[0].bits <== Bits(2)(if fault == "noncanonical" | 2 | 0)
+  order.ingress[1].valid <== issue_b & !busy_b
+  order.ingress[1].bits <== Bits(2)(1)
+  def issued_a = order.ingress[0].fire()
+  def issued_b = order.ingress[1].fire()
+  grant_a <== issued_a
+  grant_b <== issued_b
+  issue_gen <== mux(issued_b, gen_b, gen_a)
+
+  def head_b = order.egress.bits === Bits(2)(1)
+  def head_done = if fault == "any-done" | done_a ||| done_b | mux(head_b, done_b, done_a)
+  retire.valid <== order.egress.valid & head_done
+  retire.bits <== head_b
+  retire_result <== (if fault == "swapped" | mux(head_b, saved_a, saved_b) | mux(head_b, saved_b, saved_a))
+  order.egress.ready <== retire.ready & head_done
+  def retired = retire.fire()
+  def retired_a = retired & !head_b
+  def retired_b = retired & head_b
+
+  when retired_a:
+    gen_a <== !gen_a
+  when retired_b:
+    gen_b <== !gen_b
+
+  busy_a <== issued_a ||| (busy_a & !retired_a)
+  busy_b <== issued_b ||| (busy_b & !retired_b)
+  done_a <== !retired_a & (done_a ||| capture_a)
+  done_b <== !retired_b & (done_b ||| capture_b)
+
+export FaultyROB
+
+sync_circuit RecorderVariant(_fault :: String):
+  input (issue_a, issue_b, complete_a, complete_b): Bool
+  input (complete_gen_a, complete_gen_b): Bool
+  input (result_a, result_b): Bits(2)
+  output (grant_a, grant_b, issue_gen): Bool
+  output retire_result: Bits(2)
+  interface retire(Irrevocable(Bool), ~role: producer)
+  output (has_commit, last_tag): Bool
+  output last_payload: Bits(2)
+
+  def rob = if _fault == "rename" | inst engine(TwoTagROB()) | inst rob(TwoTagROB())
+  rob.issue_a <== issue_a
+  rob.issue_b <== issue_b
+  rob.complete_a <== complete_a
+  rob.complete_b <== complete_b
+  rob.complete_gen_a <== complete_gen_a
+  rob.complete_gen_b <== complete_gen_b
+  rob.result_a <== result_a
+  rob.result_b <== result_b
+  grant_a <== rob.grant_a
+  grant_b <== rob.grant_b
+  issue_gen <== (if _fault == "generation" | Bool(#false) | rob.issue_gen)
+  rob.retire |> retire
+  retire_result <== rob.retire_result
+
+  reg occupied(~init: Bool(#false))
+  reg tag(Bits(1))
+  reg payload(Bits(2))
+  def enable = if _fault == "valid" | rob.retire.valid | rob.retire.fire()
+  def capture = enable & !reset_active().into(Bool)
+  when capture:
+    occupied <== Bool(#true)
+    tag <== rob.retire.bits.as_bits()
+    payload <== rob.retire_result
+  has_commit <== occupied
+  last_tag <== tag.into(Bool)
+  last_payload <== payload
+
+
+import "../../../rspecl/tests/fixtures.rhm".elaborate_group
+import lib("rspecl/rtl-boundary.rhm").child_definition
+import lib("examples/formal/logged-two-tag-rob.rhdl").LoggedTwoTagROB
+import "../../../rspecl/tests/fixtures.rhm".pin_layout
+
+def [logged_rob, renamed_logged_rob, valid_only_logged_rob, miswired_logged_rob,
+     faulty_rob, swapped_rob, unchecked_rob, noncanonical_rob] = elaborate_group(
+  fun ():
+    [LoggedTwoTagROB(), RecorderVariant("rename"), RecorderVariant("valid"), RecorderVariant("generation"),
+     FaultyROB("any-done"), FaultyROB("swapped"), FaultyROB("ignore-generation"), FaultyROB("noncanonical")])
+def rob = child_definition(logged_rob, "rob")
+def order_queue = child_definition(rob, "order")
+export rob order_queue pin_layout faulty_rob swapped_rob unchecked_rob noncanonical_rob
+export logged_rob renamed_logged_rob valid_only_logged_rob miswired_logged_rob
