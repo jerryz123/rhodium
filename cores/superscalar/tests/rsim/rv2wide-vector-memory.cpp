@@ -49,8 +49,73 @@ void drain() {
   step(2);
   CHECK(idle);
 }
+
+// A rejected WB offer retries from issue. Only aligned stores use the cache's
+// lane placement; split service must see every byte of the unshifted operand.
+void check_store_formats() {
+  initialize();
+  const unsigned bytes = word_bytes;
+  const auto xmask = low_mask(bytes * 8);
+  for (unsigned size = 0; (1u << size) <= bytes; ++size) {
+    const unsigned count = 1u << size;
+    for (unsigned lane = 0; lane < bytes; ++lane) {
+      const bool split = lane % count != 0;
+      const auto addr = 0x2000 - bytes + lane;
+      const auto value = UINT64_C(0xfedcba9876543210) & low_mask(count * 8);
+      const auto positioned = (value << (lane * 8)) & xmask;
+      const auto mask = (low_mask(count) << lane) & low_mask(bytes);
+      for (bool accept : {false, true}) {
+        is_store = 1;
+        lookup_outcome = 0;
+        request_ready = split_ready = accept;
+        width = size;
+        address = addr;
+        store_data = value;
+        byte_mask = mask;
+        launch();
+        CHECK(bool(lookup) == !split);
+        if (!split) CHECK(lookup_store == positioned);
+        address = 0x5001;
+        store_data = ~value & xmask;
+        width = byte_mask = 0;
+        step(2);
+        CHECK(!committed && bool(split_requested) == split && bool(requested) == !split);
+        if (split) {
+          CHECK(split_store == value && split_address == addr);
+        } else {
+          CHECK(request_is_store && request_address == addr);
+          CHECK(request_store == positioned && request_mask == mask);
+        }
+        if (!accept) {
+          CHECK(feedback_valid && feedback.pdisposition == 1 && !outcome_valid);
+          drain();
+        }
+      }
+      if (split) {
+        CHECK(!feedback_valid);
+        step(3);
+        CHECK(!split_requested && !idle && !feedback_valid);
+        split_valid = 1;
+        eval();
+      }
+      CHECK(feedback_valid && feedback.pdisposition == 0 && feedback.pslow);
+      completion_ready = 0;
+      step();
+      split_valid = 0;
+      response_valid = !split;
+      step(2);
+      CHECK(completion_valid && !idle && !requested && !split_requested);
+      completion_ready = 1;
+      step();
+      response_valid = 0;
+      drain();
+    }
+  }
+}
+
 int main() {
   return run_test([] {
+    check_store_formats();
     // Faultable stores are a fixed pipeline, not one outstanding transaction.
     // A rejected/faulting middle commit flushes younger attempts before side effects.
     for (int reject = 0; capacity >= 4 && reject < 3; ++reject) {

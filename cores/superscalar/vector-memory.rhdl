@@ -28,10 +28,11 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   def Token = VectorToken(xlen, Bits(xlen.width), slots)
   def Tag = Bits(index_width(slots))
   def Context = SuperscalarMemoryContext(xlen, slots)
-  /* Keeps the original beat and exact masked address beside its fixed-cycle lookup. */
+  /* The token holds one store word in the selected service's format. Keep the
+     effective address separate from the original VA used by precise feedback. */
   bundle Attempt():
     token: VectorMemoryAttempt(xlen, Bits(xlen.width), slots)
-    request: PhysicalMemoryReq(xlen, Bool)
+    address: Bits(xlen.width)
     misaligned: Bool
 
   def Lookup = VectorLookup(xlen, RiscvGuestException())
@@ -81,17 +82,22 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   store_data.address <== address
   store_data.width <== width
   store_data.value <== controller.lookup.bits.store_data
-  def request = PhysicalMemoryReq(xlen, Bool):
-    context: Bool(#false)
-    address: address
-    access: mux(controller.lookup.bits.store, CacheOperation.Store, CacheOperation.Load)
-    atomic: RiscvAtomicOperation.Swap
-    width: width
-    data: store_data.data
-    byte_mask: controller.lookup.bits.byte_mask
-    locality: RiscvMemoryLocality.Default
-    unsigned: Bool(#true)
 
+  /* Project the lookup or retained beat onto the cache port without storing a second request. */
+  fun cache_request(token :: VectorMemoryAttempt(xlen, Bits(xlen.width), slots),
+                    effective_address :: Bits(xlen.width), data :: Bits(xlen.width)) :~ PhysicalMemoryReq(xlen, Bool):
+    PhysicalMemoryReq(xlen, Bool):
+      context: Bool(#false)
+      address: effective_address
+      access: mux(token.store, CacheOperation.Store, CacheOperation.Load)
+      atomic: RiscvAtomicOperation.Swap
+      width: token.memory_width.into(MemoryWidth)
+      data: data
+      byte_mask: token.byte_mask
+      locality: RiscvMemoryLocality.Default
+      unsigned: Bool(#true)
+
+  def request = cache_request(controller.lookup.bits, address, store_data.data)
   def misaligned = controller.lookup.bits.enabled & request.access.requires_split(width, address)
   (lookup_attempt |> filter_valid(token => token.enabled & !misaligned & !controller.recover) |> map_valid(_token => GuestMemoryReq(PhysicalMemoryReq(xlen, Bool))):
     memory: request
@@ -100,12 +106,13 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
 
 
   /* MEM: Pair the retained beat with the lookup result.
-     A missing result or misaligned attempt takes the slow path, never a hit. */
+     Split service positions its own fragments. Only aligned stores keep the
+     lane-positioned lookup word, even if the cache later reports a miss. */
 
   def mem = (
     retained_attempt |> map_valid(token => Attempt()):
-      token: token
-      request: request
+      token: token.updated(~store_data: mux(misaligned, token.store_data, store_data.data))
+      address: address
       misaligned: misaligned
   ) |> valid_pipe(1, ~flush: controller.recover)
 
@@ -137,6 +144,7 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   def native :: Decision() = wb.bits
   def attempt = native.attempt
   def token = attempt.token
+  def wb_request = cache_request(token, attempt.address, token.store_data)
   request_physical <== token.precertified
   def access = wb.valid & token.enabled
   def slow = access & native.response.is(Lookup.Slow)
@@ -145,13 +153,11 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   def store_hit = access & native.response.is(Lookup.StoreHit)
   def store_commit = store_hit & !memory.ordered_busy
   pipeline.commit <== store_commit
-  (ordinary_request |> filter_valid(_decision => ordinary & !outstanding.full & !memory.ordered_busy) |> map_valid(decision):
-    def request :: PhysicalMemoryReq(xlen, Bool) = decision.attempt.request
-    GuestMemoryReq(PhysicalMemoryReq(xlen, Context)):
-      memory: request.with_address_context(request.address, Context.Vector(decision.attempt.token.completion_tag))
-      translation: RiscvGuestMemoryAccess.Normal
+  (ordinary_request |> filter_valid(_decision => ordinary & !outstanding.full & !memory.ordered_busy) |> map_valid(_decision => GuestMemoryReq(PhysicalMemoryReq(xlen, Context))):
+    memory: wb_request.with_address_context(attempt.address, Context.Vector(token.completion_tag))
+    translation: RiscvGuestMemoryAccess.Normal
   ) |> offer_decoupled() |> memory.request
-  (split_request |> filter_valid(_decision => split_attempt & !memory.ordered_busy & controller.split_capacity) |> map_valid(decision => decision.attempt.request.updated(~data: decision.attempt.token.store_data))
+  (split_request |> filter_valid(_decision => split_attempt & !memory.ordered_busy & controller.split_capacity) |> map_valid(_decision => wb_request)
   ) |> offer_decoupled() |> split.request
   split_capture <== split.request.fire()
 
@@ -183,8 +189,8 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   def access_retry = access & !split_pending & !fault & (memory.ordered_busy ||| lookup_retry ||| ordinary_retry ||| store_retry ||| split_retry)
   def hit = wb.valid & !slow & !fault & !access_retry
   inst hit_data(LoadGen(xlen, xlen.width / 8))
-  hit_data.address <== attempt.request.address
-  hit_data.width <== attempt.request.width
+  hit_data.address <== attempt.address
+  hit_data.width <== wb_request.width
   hit_data.unsigned_load <== Bool(#true)
   def load_hit = native.response.view(Lookup.LoadHit)
   def load_data = mux(load_hit.valid, load_hit.payload, Bits(xlen.width)(0))
@@ -193,7 +199,7 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
   def guest = vector_lookup_guest(xlen, RiscvGuestException(), native.response)
   def guest_page_fault = page_fault & guest.page_fault
   def lookup_cause = data_fault_cause(token.store, ~page_fault: page_fault, ~guest_page_fault: guest_page_fault)
-  def fault_address = priority_mux(~default: attempt.request.address):
+  def fault_address = priority_mux(~default: attempt.address):
     split_pending: split.response.bits.fault_address
     admission_fault: memory.fault.bits.value
 
