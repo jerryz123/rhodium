@@ -462,9 +462,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def access :: CacheOperation = rr_controls[lane].memory.access
     (rr_explicit_guest[lane] & guest_state.virtualized) ||| (access.is_cache_block_zero() & (wb_csrs.cbo_zero_access === CboAccess.VirtualInstruction)) ||| (access.is_cache_management() & (wb_csrs.cbo_permission.access === CboAccess.VirtualInstruction))
 
-  def rr_fetch_faults :: Vec(issue_width, Bool) = vec(
-    for List (lane in 0..issue_width): rr_head.entries[lane].fetch_fault().valid
-  )
+  def rr_faults :: Vec(issue_width, FetchFault(xlen, hypervisor)) = vec(for List (lane in 0..issue_width): rr_head.entries[lane].fetch_fault())
+  def rr_fetch_faults :: Vec(issue_width, Bool) = vec(for List (lane in 0..issue_width): rr_faults[lane].valid)
 
   def rr_decodable :: Vec(issue_width, Bool) = vec(for List (lane in 0..issue_width): rr_decoded[lane].valid & !rr_fetch_faults[lane] & !rr_head.entries[lane].compressed_illegal & !rr_fp_illegal[lane] & !rr_vector_illegal[lane] & !rr_cbo_illegal[lane] & !rr_guest_illegal[lane] & !rr_virtual_instruction[lane])
   def rr_rs1 :: Vec(issue_width, Bits(5)) = vec(for List (lane in 0..issue_width): instruction_field(fields.rs1, rr_normalized[lane]))
@@ -805,8 +804,30 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   when (rr_head.count.any() & (rr_vector_control.dispatch_kind =/= VectorDispatchKind.None)):
     ex_vector_control <== rr_vector_control
 
+  // A fetch fault ends the admitted prefix. Sample the oldest candidate before
+  // issue qualification; a blocked fault is sampled again when it reaches EX.
+  def mem_fetch_gpa :: Bits(64):
+    if hypervisor
+    | block:
+        reg ex_gpa(Bits(64))
+        reg mem_gpa(Bits(64))
+        def candidates = for List (lane in 0..issue_width): (rr_head.count > Bits(2)(lane)) & rr_fetch_faults[lane]
+        when (any(candidates)):
+          ex_gpa <== priority_mux((for List (lane in 0..issue_width): [candidates[lane], rr_faults[lane].guest.guest_physical_address]), ~default: Bits(64)(0))
+
+        when (any(for List (stage in ex_pipe): stage.egress.valid & stage.egress.bits.fetched.fault.valid)):
+          mem_gpa <== ex_gpa
+
+        mem_gpa
+    | Bits(64)(0)
+
   for (lane in 0..issue_width):
     def ex_ingress = ex_pipe[lane].ingress
+    def fault = rr_faults[lane]
+    def lane_fault = if hypervisor | fault.updated(~guest: fault.guest.updated(~guest_physical_address: Bits(64)(0))) | fault
+    when (rr_decision.admitted[lane] & rr_fetch_faults[lane]):
+      assert(rr_decision.count === Bits(2)(lane + 1), "superscalar_fetch_fault_ends_prefix_" ++ to_string(lane))
+
     def control :: SuperscalarControl(VectorControl()) = rr_instructions[lane].control
     def rr_access :: CacheOperation = control.memory.access
     def rr_vector_lane = SuperscalarVectorLane():
@@ -828,7 +849,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     (rr_observed |> gate_flow(rr_decision.admitted[lane]) |> to_valid() |> map_valid(fetched => SuperscalarExecute(xlen, hypervisor)):
       // Compact lane storage reconstructs raw upper bits from the original expanded word.
       // A normalized ADD copy needs a zero immediate, not those original rs2 bits.
-      fetched: SuperscalarLaneInstruction.capture(xlen, hypervisor, FetchFault(xlen, hypervisor), rr_head.entries[lane], rr_head.entries[lane].fetch_fault())
+      fetched: SuperscalarLaneInstruction.capture(xlen, hypervisor, FetchFault(xlen, hypervisor), rr_head.entries[lane], lane_fault)
       control: control.with_vector(SuperscalarVectorLane(), rr_vector_lane).updated(
         ~operand: control.operand.updated(~immediate: mux(rr_normalized[lane] =/= fetched.instruction, OperandImmediate.Zero, control.operand.immediate)),
         ~memory: control.memory.updated(~access: mux(rr_access.is_cache_management() & (wb_csrs.cbo_permission.operation === CboManagementOperation.Flush), CacheOperation.CacheBlockFlush, rr_access))
@@ -1200,7 +1221,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   for (lane in 0..issue_width):
     def Array(mem_input, mem_context, mem_branch_input) = mem_pipe[lane].egress |> fork_valid(3)
     def mem_output = mem_links[lane].left
-    def mem :: SuperscalarResult(xlen, hypervisor) = mem_pipe[lane].egress.bits
+    // Restore only the fetch owner's GPA before observation and resolution.
+    // A different lane may acquire its own data-fault GPA on this edge.
+    def retained :: SuperscalarResult(xlen, hypervisor) = mem_tokens[lane]
+    def guest = retained.resolution.guest.updated(~guest_physical_address: mux(retained.fetched.fault, mem_fetch_gpa, Bits(64)(0)))
+    def mem :: SuperscalarResult(xlen, hypervisor) = retained.updated(~resolution: retained.resolution.updated(~guest: guest))
     def mem_pc = mem_pipe[lane].pc
     inst mem_resolver(BranchResolver(xlen.width))
     (mem_branch_input |> map_valid(_operation => BranchResolverRequest(xlen.width)):
@@ -1209,7 +1234,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       control: mem.branch.control
     ) |> mem_resolver.request
 
-    (mem_context |> map_valid(token): token.into(SuperscalarResult(xlen, hypervisor)).observed(mem_pc)) |> memory_stage[lane]
+    (mem_context |> map_valid(_token => mem.observed(mem_pc))) |> memory_stage[lane]
     def mem_lookup = mem.memory_active & (mem.resolution.disposition === SuperscalarDisposition.Continue)
     def mem_misaligned = mem.memory.access.requires_split(mem.memory.width, mem.address_or_left)
     def mem_outcome = priority_mux(~default: CachePipelineOutcome.Replay):

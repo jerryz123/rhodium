@@ -37,6 +37,7 @@ void counted_tick() {
   CHECK(recoveries == unsigned(recovery || rejected_recovery));
 }
 #define tick_model counted_tick
+#include "fetch-fault-group.hpp"
 #include "mem-branch-recovery.hpp"
 #include "driver.hpp"
 using instruction_t =
@@ -1407,6 +1408,7 @@ void rejected_redirect_tests() {
 int main() {
   return run_test([] {
     check_mem_branch_recovery(memory_stage_1_out, resolution_1_in);
+    check_fetch_fault_group({&memory_stage_0_out, &memory_stage_1_out});
     reset = 1;
     time_counter = 123;
     hart_id = 7;

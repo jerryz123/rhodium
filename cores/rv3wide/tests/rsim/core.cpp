@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "test.hpp"
+#include "../../../superscalar/tests/rsim/fetch-fault-group.hpp"
 #include "../../../superscalar/tests/rsim/mem-branch-recovery.hpp"
 #include <deque>
 
@@ -130,6 +131,7 @@ void reset_core() {
 int main() {
   return run_test([] {
     check_mem_branch_recovery(memory_stage_2_out, resolution_2_in);
+    check_fetch_fault_group({&memory_stage_0_out, &memory_stage_1_out, &memory_stage_2_out});
     reset_core();
     triples = issues3 = 0;
     // Standalone backend groups sustain three expanded instructions per cycle.

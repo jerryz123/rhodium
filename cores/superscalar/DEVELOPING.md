@@ -352,9 +352,15 @@ From there shared `FetchFault` carries validity, the shared `ExceptionCause`,
 continuation, and (with H) guest provenance. Retained assembler and instruction
 union payloads omit validity because their `Fault` tag already establishes it.
 No fetch-specific cause encoding or cause conversion belongs on this path.
-EX reconstructs the VA from the instruction's exact PC when
-forming the trap value. MEM and WB retain just the fetch-fault
-origin bit beside the resolved outcome. Preserve EX's fetch-fault priority
+EX reconstructs the VA from the instruction's exact PC when forming the
+trap value. A fetch fault ends the admitted prefix. On H builds, RR samples
+the oldest visible fault's GPA into one group register, independently of
+admission. Only a valid faulting EX lane advances it to the shared MEM register.
+Cause, continuation and guest access flags remain lane-local. MEM restores the
+GPA only for the fetch-fault owner before observation and resolution. WB keeps
+independent resolved GPAs because an older data fault can coexist with a
+younger fetch fault. MEM and WB retain just the fetch-fault origin bit
+beside the resolved outcome. Preserve EX's fetch-fault priority
 and MEM's earlier-fault priority: the observed fetch fault is reconstructed
 from that resolution when the bit is set, otherwise it is all zero. Do not
 label a later data or CSR fault as a fetch fault. The vector core fixtures
