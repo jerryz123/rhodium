@@ -521,6 +521,38 @@ void stimulus() {
     return_memory(1);
     drain();
 
+    // A guest fault on the second fragment must report the original
+    // instruction and the returning fragment's VA and GPA, not live inputs.
+    for (bool store : {false, true}) {
+      clear();
+      launch(memory_insn(8, store), 0x1ffd, 1, 24);
+      while (!memory_requests)
+        tick();
+      scalar = 0x7000;
+      instruction = memory_insn(16, !store);
+      for (int n = 0; n < 5; ++n) {
+        tick();
+        CHECK(active && !outcomes && memory_requests == 1);
+      }
+      split_completion_in.pvalid = 1;
+      auto &reply = split_completion_in.pbits;
+      reply.presponse.pcontext = pending_memory[0].pcontext;
+      reply.ppage_ufault = reply.pguest.ppage_ufault = 1;
+      reply.pfault_uaddress = 0x2000;
+      reply.pguest.pdetails.pguest_uvirtual_uaddress = 1;
+      reply.pguest.pdetails.pguest_uphysical_uaddress = UINT64_C(0x8000000000002000);
+      tick();
+      split_completion_in = {};
+      settle();
+      CHECK(outcome_valid && outcome_pc == 0x1ffd && outcome_address == 0x2000);
+      CHECK(outcome_cause == (store ? 23 : 21));
+      CHECK(outcome_guest.ppage_ufault && outcome_guest.pdetails.pguest_uvirtual_uaddress);
+      CHECK(outcome_guest.pdetails.pguest_uphysical_uaddress == UINT64_C(0x8000000000002000));
+      tick();
+      tick();
+      CHECK(outcomes == 1 && memory_requests == 1);
+    }
+
     throw Finished{};
   }
 }

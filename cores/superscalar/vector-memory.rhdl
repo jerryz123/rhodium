@@ -109,31 +109,30 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
       misaligned: misaligned
   ) |> valid_pipe(1, ~flush: controller.recover)
 
-  def arrival = (
+  def mem_decision = (
     mem |> map_valid(attempt => Decision()):
       attempt: attempt
       response: mux(pipeline.response.valid & !attempt.misaligned,
                     vector_lookup(xlen, pipeline.response.bits.outcome, pipeline.response.bits.data, pipeline.response.bits.guest),
                     Lookup.Slow)
-  ) |> valid_pipe(1, ~flush: controller.recover)
+  )
 
 
   /* Converts a split reply into the same native WB result used for aligned attempts. */
-  fun finish_split(saved :: Attempt(), reply :: RiscvSplitResult(xlen, Bool)) :~ Decision():
+  fun finish_split(saved :: Decision(), reply :: RiscvSplitResult(xlen, Bool)) :~ Decision():
     Decision():
-      attempt: saved
+      attempt: saved.attempt
       response:
         priority_mux(~default: Lookup.LoadHit(reply.response.data)):
           reply.page_fault ||| reply.guest.page_fault: Lookup.PageFault(reply.guest)
           reply.response.access_fault: Lookup.AccessFault(reply.guest)
 
-  def (wb :: Endpoint.of(Valid(Decision())), split_owner :: Endpoint.of(Decoupled(Attempt()))) = vector_split_writeback(
-    arrival, split.response, split_capture,
-    ~save: fun (decision :: Decision()): decision.attempt,
+  def (wb :: Endpoint.of(Valid(Decision())), split_owner :: Endpoint.of(Decoupled(Decision())), wb_valid) = vector_split_writeback(
+    mem_decision, split.response, split_capture, controller.recover,
+    ~misaligned: fun (result :: Decision()): result.attempt.misaligned,
     ~finish: finish_split)
   def split_pending = split_owner.valid
   controller.split_pending <== split_pending
-  def saved :: Attempt() = split_owner.bits
   def Array(ordinary_request, split_request, decision_path) = wb |> fork_valid(3)
   def native :: Decision() = wb.bits
   def attempt = native.attempt
@@ -215,8 +214,8 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
      A drained attempt pipeline alone does not release outstanding responses. */
 
   controller.mem_valid <== mem.valid
-  controller.wb_valid <== arrival.valid
-  requests_idle <== controller.issue_idle & !mem.valid & !arrival.valid
+  controller.wb_valid <== wb_valid
+  requests_idle <== controller.issue_idle & !mem.valid & !wb_valid
   idle <== requests_idle & outstanding.empty & controller.split_capacity
   assert(!(accepted & (controller.retry ||| fault)), "superscalar_vector_accepted_request_never_replays")
 
@@ -234,7 +233,7 @@ sync_circuit SuperscalarVectorMemory(xlen :: XLen, slots :: Pow2Int):
     "fault_tag": token.completion_tag,
     "fault_address": fault_address,
     "split": split.request.fire(),
-    "split_tag": saved.token.completion_tag,
+    "split_tag": split_owner.bits.attempt.token.completion_tag,
     "request_tag": token.completion_tag
   })
 

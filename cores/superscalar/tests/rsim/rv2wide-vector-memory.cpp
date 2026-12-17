@@ -310,6 +310,68 @@ int main() {
     completion_ready = 1;
     drain();
 
+    // Drive a younger store into MEM on the split's WB edge. Recovery
+    // must discard it even if the split is rejected and needs replay.
+    for (bool store : {false, true}) {
+      initialize();
+      const unsigned split_tag = capacity - 1;
+      for (bool accept : {false, true}) {
+        address = page + 0x1fff;
+        pc = 0x4000;
+        tag = split_tag;
+        width = 1;
+        is_store = store;
+        store_data = 0x5abe;
+        split_ready = accept;
+        launch();
+        CHECK(!lookup);
+        address = 0x7000;
+        pc = 0x5000;
+        tag = width = 0;
+        is_store = 1;
+        store_data = 0xca;
+        lookup_outcome = 2;
+        launch();
+        CHECK(lookup && lookup_address == 0x7000);
+        step();
+        CHECK(split_requested && split_address == page + 0x1fff && !committed);
+        if (store) CHECK(split_store == 0x5abe);
+        CHECK(bool(feedback_valid) == !accept && !outcome_valid);
+        if (!accept)
+          CHECK(feedback.pdisposition == 1 && feedback.ptag == split_tag);
+        step();
+        CHECK(!committed && !feedback_valid && !split_requested && !requested);
+        if (!accept) drain();
+      }
+      for (unsigned cycle = 0; cycle < 4; ++cycle) {
+        CHECK(!idle && !issue_ready && !memory_start_ready && !committed);
+        CHECK(!requested && !feedback_valid && !completion_valid && !outcome_valid);
+        step();
+      }
+      split_data = 0x7654;
+      split_valid = 1;
+      completion_ready = 0;
+      eval();
+      CHECK(feedback_valid && outcome_valid && feedback.pslow && feedback.pdisposition == 0);
+      CHECK(feedback.ptag == split_tag && feedback.ppc == 0x4000);
+      CHECK(!completion_valid && !committed && !split_requested);
+      step();
+      split_valid = 0;
+      split_data = 0;
+      for (unsigned cycle = 0; cycle < 3; ++cycle) {
+        eval();
+        CHECK(completion_valid && completed.ptag == split_tag && completed.pdata == 0x7654);
+        CHECK(!feedback_valid && !outcome_valid && !committed);
+        step();
+      }
+      completion_ready = 1;
+      step();
+      CHECK(!completion_valid);
+      precise_wb();
+      CHECK(committed && feedback.ppc == 0x5000 && feedback.ptag == 0);
+      drain();
+    }
+
     initialize();
     enabled = 0;
     lookup_outcome = 4;

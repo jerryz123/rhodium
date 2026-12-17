@@ -16,6 +16,7 @@ import:
   "../../../riscv/isa/xlen.rhm" open
   "../../../riscv/rtl/vector.rhdl" open
   "../../../riscv/rtl/hypervisor.rhdl" open
+  "../../../riscv/rtl/trap.rhdl".ExceptionCause
   "../../../riscv/rtl/privilege.rhdl".PrivilegeMode
   "../../../riscv/rtl/pointer-masking.rhdl" open
   lib("hardfloat/main.rhdl").RoundingMode
@@ -37,9 +38,14 @@ sync_circuit RV5StageVectorAdmission():
   interface split_completion(Valid(RiscvSplitResult(xlen, RV5StageMemoryContext(8))), ~role: consumer)
   output(request_ready, active, sequencing, certification_pending, loads_pending, stores_pending, fp_pending, retired, outcome_valid, fp_offered): Bool
   output outcome_pc: Bits(64)
+  output outcome_address: Bits(64)
+  output outcome_cause: ExceptionCause
+  output outcome_guest: RiscvGuestException()
   output pipeline_physical: Bool
   inst decode(RV5StageInstructionDecoder(xlen, FloatingPointProfile.D, ~vector: VectorProfile.V))
-  inst vector(RV5StageVectorPipeline(xlen, 128))
+  inst vector(RV5StageVectorPipeline(xlen, 128, ~hypervisor: #true))
+  vector.pipeline_guest_fault <== literal(RiscvGuestException(), 0)
+  vector.request_guest_fault <== literal(RiscvGuestException(), 0)
   split_completion |> vector.split_completion
   vector.request_fault_address <== vector.memory.request.bits.address
   vector.service.scalar_writeback.ready <== Bool(#true)
@@ -143,6 +149,9 @@ sync_circuit RV5StageVectorAdmission():
   retired <== vector.service.execution_done.valid
   outcome_valid <== vector.outcome.valid
   outcome_pc <== vector.outcome.bits.pc
+  outcome_address <== vector.outcome.bits.fault_address
+  outcome_cause <== vector.outcome.bits.cause
+  outcome_guest <== vector.outcome_guest
   fp_offered <== vector.service.fp_request.valid
 
 export RV5StageVectorAdmission

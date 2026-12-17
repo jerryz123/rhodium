@@ -131,27 +131,24 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
       request_context: lookup
       outcome: vector_lookup(xlen, response.outcome, response.data, pipeline_guest)
 
-  def arrival = wb |> to_valid() |> valid_pipe(1, ~flush: controller.recover)
-
-
   /* Translates a completed MMU split using the accepted lookup's original owner. */
-  fun finish_split(saved :: Lookup(), reply :: RiscvSplitResult(xlen, RV5StageMemoryContext(slots))) :~ Decision():
+  fun finish_split(saved :: Decision(), reply :: RiscvSplitResult(xlen, RV5StageMemoryContext(slots))) :~ Decision():
     def guest = if hypervisor | reply.guest | Bool(#false)
     Decision():
-      request_context: saved
+      request_context: saved.request_context
       outcome:
         priority_mux(~default: Result.LoadHit(reply.response.data)):
           reply.page_fault: Result.PageFault(guest)
           reply.response.access_fault: Result.AccessFault(guest)
 
-  def (wb_context :: Endpoint.of(Valid(Decision())), split_owner :: Endpoint.of(Decoupled(Lookup()))) = vector_split_writeback(
-    arrival, split_completion, split_capture,
-    ~save: fun (decision :: Decision()): decision.request_context,
+  def (wb_context :: Endpoint.of(Valid(Decision())), split_owner :: Endpoint.of(Decoupled(Decision())), wb_valid) = vector_split_writeback(
+    wb |> to_valid(), split_completion, split_capture, controller.recover,
+    ~misaligned: fun (decision :: Decision()): decision.request_context.misaligned,
     ~finish: finish_split)
   def split_pending = split_owner.valid
   when (split_completion.valid):
     def tag = split_completion.bits.response.context.writeback.view(RV5StageMemoryWriteback(slots).Vector).payload
-    assert(tag === split_owner.bits.token.completion_tag, "vector_split_return_matches_owner")
+    assert(tag === split_owner.bits.request_context.token.completion_tag, "vector_split_return_matches_owner")
   controller.split_pending <== split_pending
   def operation :: Decision() = wb_context.bits
   def token = operation.request_context.token
@@ -175,7 +172,7 @@ sync_circuit RV5StageVectorMemory(xlen :: XLen, slots :: Pow2Int, ~hypervisor: h
   def accepted = slow & memory.request.ready & !fault
   split_capture <== accepted & operation.request_context.misaligned & !split_pending
   controller.mem_valid <== mem_context.valid
-  controller.wb_valid <== arrival.valid
+  controller.wb_valid <== wb_valid
 
   def guest :: RiscvGuestException():
     if hypervisor | mux(slow, request_guest, vector_lookup_guest(xlen, Guest, operation.outcome)) | literal(RiscvGuestException(), 0)

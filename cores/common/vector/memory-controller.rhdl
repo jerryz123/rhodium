@@ -76,20 +76,59 @@ fun vector_memory_action(xlen :: XLen, data :: Bits(xlen.width), ~fault: fault :
     returned: Action.SplitReturned(data)
     accepted: Action.Admitted
 
-/* Holds the accepted split's lookup across recovery. Its reply rejoins the original
-   WB path with the retained owner and the scalar adapter's native fault details. */
-fun vector_split_writeback(arrival :: Endpoint, response :: Endpoint, capture :: Bool,
-                           ~save: save :: Function, ~finish: finish :: Function):
-  def Array(retain, ordinary) = arrival |> fork_valid(2)
-  def accepted = retain |> filter_valid(_decision => capture) |> map_valid(result => save(result))
-  inst owner(OfferRegister(accepted.bits.type))
-  accepted |> owner.update
+/* A split changes ownership of the WB register, not its contents. The early
+   alignment bit protects the payload even on the admission edge, without
+   putting the slow port's ready or fault path on the wide write enable. */
+sync_circuit VectorMemoryWriteback(T :: DataType):
+  interface ingress(Valid(T), ~role: consumer)
+  interface arrival(Valid(T), ~role: producer)
+  interface owner(Decoupled(T), ~role: producer)
+  input(recover, misaligned, capture): Bool
+  reg valid(~init: Bool(#false))
+  reg pending(~init: Bool(#false))
+  reg payload(T)
+  owner.valid <== pending
+  owner.bits <== payload
+
+  def split_attempt = valid & misaligned
+  valid <== ingress.valid & !recover
+  when (ingress.valid & !split_attempt & !pending):
+    payload <== ingress.bits
+
+  when capture:
+    assert(split_attempt, "vector_split_capture_has_attempt")
+    pending <== Bool(#true)
+  elsewhen (owner.fire()):
+    pending <== Bool(#false)
+
+  when split_attempt:
+    assert(recover, "vector_split_attempt_flushes_younger")
+  when pending:
+    assert(!valid & !ingress.valid, "vector_split_excludes_younger_wb")
+
+  def presented = inject_interface(Valid(T), ~valid: valid, ~bits: payload)
+  describe_interface_contract(ingress, presented, "writeback", ~trace_model: interface_trace_fixed_latency(1, ~flush: recover))
+  def Array(retain, ordinary) = presented |> fork_valid(2)
+  ordinary |> arrival
+  def accepted = retain |> filter_valid(_decision => capture)
+  describe_interface_retained_storage(accepted.valid, owner.fire(), pending)
+  describe_interface_contract(accepted, owner, "split", ~trace_model: interface_trace_retained())
+
+/* Pair a split reply with its WB owner on the return edge, retaining the
+   adapter's native fault details and the normal one-cycle MEM-to-WB latency. */
+fun vector_split_writeback(mem :: Endpoint, response :: Endpoint, capture :: Bool, recover :: Bool,
+                           ~misaligned: misaligned :: Function, ~finish: finish :: Function):
+  inst wb_stage(VectorMemoryWriteback(mem.field("bits").type))
+  mem |> wb_stage.ingress
+  wb_stage.recover <== recover
+  wb_stage.capture <== capture
+  wb_stage.misaligned <== misaligned(wb_stage.arrival.bits)
   when (response.field("valid")):
-    assert(owner.egress.valid, "vector_split_return_has_owner")
-  def returned = Array(owner.egress, response |> to_decoupled()) |> zip_flow(saved, reply):
+    assert(wb_stage.owner.valid, "vector_split_return_has_owner")
+  def returned = Array(wb_stage.owner, response |> to_decoupled()) |> zip_flow(saved, reply):
     finish(saved, reply)
-  def wb = Array(ordinary |> filter_valid(_decision => !owner.egress.valid), returned |> to_valid()) |> valid_arbiter()
-  values(wb, owner.egress)
+  def wb = Array(wb_stage.arrival, returned |> to_valid()) |> valid_arbiter()
+  values(wb, wb_stage.owner, wb_stage.arrival.valid)
 
 /* Couples ordered issue to WB recovery. Only precise beats advance the sequencer
    at WB. Certified hits use the completion port, and split data waits one cycle

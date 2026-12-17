@@ -511,8 +511,11 @@ which drives this frontend from the WB decision. Each adapter registers a
 `VectorLookup` with either load data or guest fault provenance, never both.
 The WB `VectorMemoryAction` distinguishes immediate data from split returns,
 keeps the exact cause and fragment address on faults, and carries no payload
-for admission, split launch, or retry. `vector_split_writeback` retains the accepted lookup until
-the adapter converts its split reply into a WB decision. The controller reports
+for admission, split launch, or retry. `VectorMemoryWriteback` holds the WB
+payload on a misaligned attempt. All such attempts flush younger work; only
+acceptance transfers the payload to the pending split. Keep this write enable
+independent of slow-port readiness. `vector_split_writeback` pairs the held
+decision with the adapter's reply without another payload register. The controller reports
 precise feedback on that edge and queues successful split data for completion.
 Only certified hits depend on completion readiness. Keep that ready path out
 of precise feedback because the feedback itself can affect write availability.
