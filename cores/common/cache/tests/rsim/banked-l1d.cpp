@@ -1023,6 +1023,69 @@ void check_same_set_replay(const Line &a, const Line &b) {
   refill(missing, 2, b); response(b[0], 3);
 }
 
+void check_prefetch_publication_credit(const Line &a, const Line &b) {
+  auto publish_delay = [&](unsigned address) {
+    reset = 1; tick_model(); reset = 0;
+    constexpr unsigned trigger = 0x1c00, predicted = 0x11c0;
+    request(trigger, load); refill(trigger, 2, a);
+    // Keep the demand response in the slow FIFO through publication.
+    until([] { return core_out.presponse.pvalid; });
+    refill(predicted, 2, b);
+    auto &lookup = pipeline_lookup_in;
+    lookup.pbits = {}; lookup.pbits.paccess = load; lookup.pbits.paddress = address;
+    lookup.pvalid = 1;
+    until([] { return !cycles(InstallSite, "index", 3).empty(); });
+    lookup.pvalid = 0;
+    const auto installed = cycles(InstallSite, "index", 3);
+    const auto last_row = cycles(FillSite, "index", 14);
+    CHECK(installed.size() == 1 && last_row.size() == 1);
+    const auto set = (address / 64) % 4;
+    const auto reads = cycles(DemandTagSite, "index", set);
+    CHECK(std::find(reads.begin(), reads.end(), installed.front() - 1) != reads.end());
+    CHECK((std::find(reads.begin(), reads.end(), installed.front()) != reads.end()) == (set != 3));
+    response(a[0]);
+    until([] { return core_out.pdrained; });
+    CHECK(!core_out.presponse.pvalid);
+    hit(predicted, load, b[0]);
+    return installed.front() - last_row.front();
+  };
+  // Refill sends row 2 last. Only a matching tag bank can delay the
+  // install, and even sustained speculative demand may borrow just once.
+  const auto disjoint = publish_delay(0x1040);
+  CHECK(publish_delay(0x10c0) == disjoint + 1);
+}
+
+void check_ordered_refill_credit(const Line &a, const Line &b) {
+  // LR cannot forward a critical row or use admission-hit storage. Stall
+  // the first reply so the second install takes the last slow FIFO slot.
+  request(base, lr, {}, 0xff, false, 1);
+  refill(base, 7, a);
+  until([] { return core_out.presponse.pvalid; });
+  request(base + 64, lr, {}, 0xff, false, 2);
+  const auto txn = accept_request(base + 64, 7);
+  request(base + 32, load, {}, 0xffff, true, 3);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 2, b[i]);
+  until([] { return !cycles(InstallSite, "index", 1).empty(); });
+
+  // A younger resident row must wait for a dequeue before reading again.
+  const auto reads = [] {
+    return cycles(ReadSite, "index", 2).size() + cycles(DemandReadSite, "index", 2).size();
+  };
+  const auto before = reads();
+  for (unsigned i = 0; i < 6; ++i) {
+    eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 1);
+    tick_model();
+  }
+  CHECK(reads() == before);
+  response(Row{{a[0].words[0], a[0].words[1], 0, 0}}, 1);
+  eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 2);
+  response(Row{{b[0].words[0], b[0].words[1], 0, 0}}, 2);
+  response(a[2], 3);
+  CHECK(reads() == before + 1);
+  until([] { return core_out.pdrained; });
+  CHECK(!core_out.presponse.pvalid);
+}
+
 void check_full_forward_responses(const Line &a, const Line &b) {
   request(base, load, {}, 0xffff, true, 1);
   const auto ta = accept_request(base, 2);
@@ -2216,6 +2279,7 @@ int main() {
     check_last_slot_reserved(a);
     reset = 1; tick_model(); reset = 0;
     check_prefetch_probe_filters(a, b);
+    check_prefetch_publication_credit(a, b);
     reset = 1; tick_model(); reset = 0;
     for (bool second : {false, true}) {
       check_resident_handoff(a, b, second);
@@ -2282,6 +2346,8 @@ int main() {
     check_hit_after_forwarded_leader(a, b);
     reset = 1; tick_model(); reset = 0;
     check_same_set_replay(a, b);
+    reset = 1; tick_model(); reset = 0;
+    check_ordered_refill_credit(a, b);
     reset = 1; tick_model(); reset = 0;
     check_full_forward_responses(a, b);
     reset = 1; tick_model(); reset = 0;

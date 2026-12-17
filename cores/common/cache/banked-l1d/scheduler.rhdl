@@ -78,6 +78,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   interface prefetch_result(Valid(L1DPrefetchResult(ways, tag_width)), ~role: producer)
   interface update(Decoupled(L1DPermission(set_bits, way_bits)), ~role: consumer)
   interface publish(Decoupled(L1DPublish(set_bits, way_bits, tag_width)), ~role: consumer)
+  output publish_available: Bool
   interface gather(Decoupled(Bits(row_bits)), ~role: consumer)
   interface victim(Decoupled(Bits(row_bits)), ~role: consumer)
   interface snoop_data(Valid(Vec(ways, Bits(beat_bytes * 8))), ~role: producer)
@@ -102,6 +103,9 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   probe.ready <== Bool(#true)
   update.ready <== !(probe.valid & same_meta(probe.bits, update.bits.set))
   def publish_turn = !update.valid & !(probe.valid & same_meta(probe.bits, publish.bits.set))
+  // Ordered fills never yield to speculative demand. Expose their bank
+  // availability without putting demand arbitration on the reply-credit path.
+  publish_available <== publish_turn
 
   /* The bank must spend the next physical turn on its deferred write. */
   fun draining(row :: Bits) :~ Bool:

@@ -96,7 +96,7 @@ int main() {
     probe_in.pvalid = publish_in.pvalid = 1;
     probe_in.pbits = publish_in.pbits.pset = 1;
     publish_in.pbits.ptag = 0x123; publish_in.pbits.pstate = 2;
-    eval(); CHECK(probe_out.pready && !publish_out.pready); tick_model();
+    eval(); CHECK(probe_out.pready && !publish_available && !publish_out.pready); tick_model();
     probe_in.pvalid = 0;
     drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 4;
     drain_in.pbits.pmark_udirty = 1; drain_in.pbits.pmask = 1;
@@ -175,11 +175,11 @@ int main() {
     // Only the speculative scalar offer can read the old tag on a collision.
     publish_in.pvalid = 1; publish_in.pbits.ptag = 0x789;
     demand_in.pbits.pspeculative = 1;
-    eval(); CHECK(demand_out.pready && !publish_out.pready);
+    eval(); CHECK(demand_out.pready && publish_available && !publish_out.pready);
     tick_model(); eval();
     CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0x678);
     // Demand never drops valid. The held fill gets the next eligible edge.
-    CHECK(!demand_out.pready && publish_out.pready); tick_model();
+    CHECK(!demand_out.pready && publish_available && publish_out.pready); tick_model();
     publish_in.pvalid = 0;
     eval(); CHECK(demand_out.pready && !spec_result_out.pvalid); tick_model(); eval();
     CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0x789);
@@ -188,7 +188,7 @@ int main() {
     publish_in.pvalid = 1; publish_in.pbits.pset = 1;
     eval(); CHECK(publish_out.pready && demand_out.pready); tick_model();
     publish_in.pbits.pset = 0; publish_in.pbits.pprefetch = 0;
-    eval(); CHECK(publish_out.pready && !demand_out.pready); tick_model();
+    eval(); CHECK(publish_available && publish_out.pready && !demand_out.pready); tick_model();
     publish_in.pbits.pprefetch = 1; fill(0, 0x321);
     eval(); CHECK(fill_out.pready && publish_out.pready && !demand_out.pready);
     tick_model(); fill_in.pvalid = 0;
@@ -196,7 +196,7 @@ int main() {
     drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 1;
     eval(); CHECK(demand_out.pready && !publish_out.pready && !drain_out.pready);
     tick_model(); probe_in.pvalid = 1; probe_in.pbits = 0;
-    eval(); CHECK(probe_out.pready && !publish_out.pready && !demand_out.pready);
+    eval(); CHECK(probe_out.pready && !publish_available && !publish_out.pready && !demand_out.pready);
     tick_model(); probe_in.pvalid = 0;
     eval(); CHECK(publish_out.pready && !demand_out.pready && !drain_out.pready);
     tick_model(); drain_in.pvalid = 0;

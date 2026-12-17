@@ -788,6 +788,13 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   install_line <== misses.complete.fire() & publish_line
   def install_refill = install_line & completed.context.ordered
   def install_way = completed.context.way
+
+  /* Only a background install can yield to a speculative lookup. Predict
+     ordered reply credit before that choice; the transfer still owns state. */
+
+  def ordered_turn = misses.complete.valid & completed.context.ordered & completion_turn & (!publish_line ||| scheduler.publish_available)
+  assert(ordered_turn === complete_refill, "l1d_ordered_turn_matches_completion")
+
   service_requests.wake.valid <== misses.complete.fire() ||| clean_release
   service_requests.wake.bits <== mux(clean_release, clean_set, install_set)
   service_requests.installed_line.valid <== install_line
@@ -1508,10 +1515,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def resolved_load_hit = resolved_local.valid & resolved_load & resolved_hit & (!resolved_lr ||| resolved_state.is_unique())
   def resolved_failed_sc = resolved_local.valid & resolved_sc & !resolved_sc_authorized
   def immediate_data = resolved_load_hit ||| resolved_failed_sc
-  def refill_response = complete_refill & !miss_prefetch & !miss_replied
+  def reply_owed = !miss_prefetch & !miss_replied
+  def refill_response = complete_refill & reply_owed
   def refill_ack = refill_response & refill_access.is_store()
   def refill_data_reply = refill_response & !refill_access.is_store()
-  def ordered_data = replay_reply ||| maintenance_complete ||| immediate_data ||| local_mutation_complete ||| forward_row ||| refill_data_reply
+  def non_refill_data = replay_reply ||| maintenance_complete ||| immediate_data ||| local_mutation_complete ||| forward_row
+  def ordered_data = non_refill_data ||| refill_data_reply
   // A disjoint ordinary store may already have left the window for resolution
   // or acquisition. All other retained operations are ordering barriers.
   def bypass_load = service_requests.returned_load
@@ -1612,7 +1621,10 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // In the two-entry ACK FIFO a dequeue always leaves room, even on a
   // simultaneous enqueue. Only an actual write or refill ACK spends credit.
   next_ack_free <== store_acks.egress.fire() ||| (store_acks.ingress.ready & (!store_acks.count.any() ||| !store_acks.ingress.fire()))
-  next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!(ordered_data ||| row_read.valid ||| fresh_load) ||| !reply_count.any()))
+
+  def refill_claim = ordered_turn & reply_owed & !refill_access.is_store()
+  def reply_claimed = non_refill_data ||| refill_claim ||| row_read.valid ||| fresh_load
+  next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!reply_claimed ||| !reply_count.any()))
   when (data_reply.valid):
     assert(service_responses.ingress.ready, "l1d_data_reply_capacity")
   when (ack_reply.valid):

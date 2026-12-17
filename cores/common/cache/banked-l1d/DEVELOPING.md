@@ -66,6 +66,12 @@ do not defer publication. Queued bypass reads share the physical demand
 port but do not defer publication: their eligibility depends on retiring
 responses, which can themselves depend on a tag install.
 
+For next-cycle response credit, use the scheduler's `publish_available`
+before speculative deferral. It includes snoop and update conflicts. An
+ordered refill never yields, and a non-installing completion needs no
+metadata bank. Check this prediction against the ordered completion
+transfer. Only the transfer can enqueue a reply or release the MSHR.
+
 [The controller](cache.rhdl) reserves an ordered return entry before
 accepting a data-producing request. Retry a denied ordinary load lookup
 at ingress. At the return edge, recheck coherence and older aliases,
