@@ -507,7 +507,7 @@ bundle SuperscalarBranchResult():
   mispredicted: Bool
 
 /* Per-lane hazards and retirement policy survive even when a fault kills vector dispatch.
-   The operands, state snapshot, and translation certificate belong to the shared descriptor. */
+   The group retains vector state and translation metadata separately from the lane words. */
 bundle SuperscalarVectorLane():
   operation: Bool
   floating_point: Bool

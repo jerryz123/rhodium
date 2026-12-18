@@ -16,20 +16,19 @@ import:
   "pairing.rhdl" open
   "bundles.rhdl" open
 
-/* One continuing vector owns the MEM/WB snapshot. Its lane retains the identity
-   until the vector backend accepts an independent descriptor. */
+/* One continuing vector owns the MEM/WB snapshot. The owning lane supplies
+   instruction identity and operands until the backend takes its descriptor. */
 bundle SuperscalarVectorPayload(xlen :: XLen):
   precertified: Bool
   certificate: VectorFastCertificate(xlen)
   state: RiscvVectorState(xlen)
   control: VectorControl()
-  scalar: Bits(xlen.width)
-  stride_or_fpr: Bits(xlen.width)
   rounding_mode: RoundingMode
   pointer_masking: PointerMaskControl()
 
-  /* Restore the owning lane's PC and encoding, including the architectural vm bit. */
-  method descriptor(vector, pc :: Bits(xlen.width), instruction :: Bits(32)) :: VectorDescriptor(xlen):
+  /* Join group metadata with the tagged lane's instruction and operand words. */
+  method descriptor(vector, pc :: Bits(xlen.width), instruction :: Bits(32),
+                    scalar :: Bits(xlen.width), stride_or_fpr :: Bits(xlen.width)) :: VectorDescriptor(xlen):
     VectorDescriptor(xlen):
       pc: pc
       precertified: vector.precertified
@@ -37,8 +36,8 @@ bundle SuperscalarVectorPayload(xlen :: XLen):
       instruction: instruction
       state: vector.state
       control: vector.control
-      scalar: vector.scalar
-      stride_or_fpr: vector.stride_or_fpr
+      scalar: scalar
+      stride_or_fpr: stride_or_fpr
       masked: !instruction[25].into(Bool)
       rounding_mode: vector.rounding_mode
       pointer_masking: vector.pointer_masking

@@ -929,6 +929,18 @@ void shared_fp_operand() {
   extract(16, 7, UINT64_C(0x3ff0000000000000));
   extract(17, 7, UINT64_C(0x3ca0000000000000));
 
+  // The scalar store and vector splat need different right words at the same WB edge.
+  send(addi(1, 0, 0x580));
+  send(addi(14, 0, -17));
+  const auto store = (14u << 20) | (1 << 15) | (3 << 12) | 0x23; // sd x14,0(x1)
+  for (bool vector_first : {false, true}) {
+    const auto splat = vi(23, 0, vector_first ? 2 : 1, 5, 19);
+    words[0x580] = 0;
+    issue_pair(vector_first ? splat : store, vector_first ? store : splat);
+    CHECK(words[0x580] == UINT64_MAX - 16);
+    extract(19, 7, vector_first ? UINT64_C(0x3ca0000000000000) : UINT64_C(0x3ff0000000000000));
+  }
+
   // The same sum rounds up for vector FRM=RUP, but down for static scalar RNE.
   send(0x0021d073); // fsrmi x0,3
   const auto add = (1u << 25) | (2 << 20) | (1 << 15) | (3 << 7) | 0x53;

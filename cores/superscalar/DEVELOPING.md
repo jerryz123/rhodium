@@ -179,6 +179,7 @@ Each EX→MEM lane captures three XLEN words, selected for its own instruction:
 | CSR | rs1 or zero-extended immediate | CSR readback comes from WB | — |
 | Integer or FP divide/sqrt | First arithmetic operand | No early GPR result | Second arithmetic operand |
 | Vector configuration | AVL source | Forwardable VL | Register-supplied vtype |
+| Vector execution or memory | Forwarded scalar or base | No early GPR result | Scalar FPR or stride |
 
 An EX fault takes precedence over every use of `resolution.value`. MEM compares
 branch operands only for a live branch; same-group rewrites still select the
@@ -248,10 +249,13 @@ but cannot replace the older execution owner.
 
 MEM and WB each retain one `SuperscalarVectorPayload` for the group. Its lane
 tag advances with the surviving scalar token. Use that stage's tagged lane
-for the PC and instruction, including the vm bit: MEM needs the encoding for
-distributed memory routing, and WB supplies a complete descriptor to the
-independently buffered backend. Never use the merged retirement group as the
-source of this identity. Each stage forwards one successful vset result
+for the PC, instruction (including vm), and scalar or base in `address_or_left`.
+MEM uses the lane's `right` word for the stride or scalar FPR. On a surviving
+handoff, capture this word separately for WB: a paired scalar service can own
+`wb_service_right` on the same edge. MEM builds the descriptor for distributed
+memory routing; WB supplies it to the independently buffered backend. Never
+use the merged retirement group as the source of this identity.
+Each stage forwards one successful vset result
 independently: a vset and a vector can pair, so their state snapshots are
 not interchangeable.
 

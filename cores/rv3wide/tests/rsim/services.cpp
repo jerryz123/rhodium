@@ -323,6 +323,20 @@ int main() {
     CHECK(redirect_pc == skipped + 4 && redirect_target == skipped + 20);
     pc = redirect_target;
     const auto read = third(vi(16, 1, 0, 2, 9)); drain(); CHECK(lanes.at(read) == 2 && gprs[9] == 11);
+    // Distinct base and negative stride must survive a lane-three rejection.
+    // Reissue in lane zero after the older scalar prefix has retired.
+    send({addi(14, 0, -8)}); drain();
+    const auto strided = 0x0a000027u | (14u << 20) | (1u << 15) | (1u << 7); // vsse8.v v1,(x1),x14
+    const auto before_stride = stores;
+    fault_pc = pc + 8; fault_disposition = 2;
+    const auto rejected_store = third(strided); drain();
+    CHECK(redirect_target == rejected_store && !lanes.contains(rejected_store));
+    CHECK(lanes.at(rejected_store - 4) == 1 && stores == before_stride);
+    pc = redirect_target; fault_pc = 0; fault_disposition = 1;
+    send({strided}); drain(160);
+    CHECK(lanes.contains(rejected_store) && stores == before_stride + 4);
+    for (unsigned i = 0; i < 4; ++i) CHECK((words[0x100 - i * 8] & 0xff) == 11);
+
     // Retained vector memory may normalize retirement, but must preserve both older scalars.
     words[0x100] = 0x04030201;
     const auto load = third(0x02008087); drain(160); // vle8.v v1,(x1)

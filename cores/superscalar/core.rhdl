@@ -1016,10 +1016,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def ex_fp_divide = ex.control.fp.valid & (ex.control.fp.bits.execution.unit === FloatUnit.DivideSquareRoot)
     def ex_csr = ex_system.csr =/= RiscvCsrOperation.None
     def ex_address_or_left = priority_mux(~default: ex_address):
+      ex.operands.rewrite.vector_scalar: ex_alu_older.result
       ex.control.branch.resolver.enable: ex_target
       ex_fp_divide: ex_fp_request.left
       ex_csr & ex_system.immediate: instruction_field(fields.rs1, ex.fetched.instruction).zext(xlen.width)
-      ex_csr ||| ex_is_vector_config ||| (ex.control.muldiv.service === SuperscalarLongOperation.Divide): ex.operands.rs1
+      ex_csr ||| ex_is_vector_config ||| ex_is_vector ||| (ex.control.muldiv.service === SuperscalarLongOperation.Divide): ex.operands.rs1
 
     def ex_value = priority_mux(~default: ex_alu.result):
       ex_fault: ex_fault_value
@@ -1028,6 +1029,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       ex.control.writeback.link: ex_successor
 
     def ex_right = priority_mux(~default: ex.operands.rs2):
+      ex_is_vector & !ex.control.vector.memory: ex_fp_request.left[0..xlen.width]
       ex.control.fp.valid: ex_fp_request.right[0..xlen.width]
       ex.operands.rewrite.store_data: ex_alu_older.result
 
@@ -1037,8 +1039,6 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       certificate: ex_unproven.updated(~range: ex_vector_footprint.range)
       state: ex_vector_state
       control: ex_vector_control
-      scalar: mux(ex.operands.rewrite.vector_scalar, ex_alu_older.result, ex.operands.rs1)
-      stride_or_fpr: mux(ex.control.vector.memory, ex.operands.rs2, ex_fp_request.left[0..xlen.width])
       rounding_mode: ex_vector_rounding
       pointer_masking: ex_vector_masking
 
@@ -1364,8 +1364,13 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       partial <== mem_vector_handoff & mem_certified & vector_fast.needs_last
       partial
   | Bool(#false)
+  // WB drops lane-local right words. A paired scalar service can own wb_service_right.
+  def mem_vector_index = service_index(mem_descriptor_lane)
+  def mem_descriptor_owner :: SuperscalarResult(xlen, hypervisor) = mem_tokens[mem_vector_index]
+  reg wb_stride_or_fpr(Bits(xlen.width))
   when mem_vector_handoff:
     assert(mem_descriptor_lane === superscalar_service_lane(mem_vector_claims), "superscalar_mem_vector_handoff")
+    wb_stride_or_fpr <== mem_descriptor_owner.right
     wb_descriptor_lane <== mem_descriptor_lane
     wb_vector_payload <== mem_vector_payload.updated(~precertified: mem_certified & !vector_fast.needs_last, ~certificate: vector_fast.response.bits)
 
@@ -1375,8 +1380,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_direct_if_certified = if distributed_rows
   | block:
       reg direct(Bool)
-      def owner = service_index(mem_descriptor_lane)
-      def proven = mem_vector_payload.descriptor(mem_pcs[owner], mem_tokens[owner].fetched.instruction).updated(~precertified: Bool(#true))
+      def proposed = mem_vector_payload.descriptor(
+        mem_pcs[mem_vector_index], mem_descriptor_owner.fetched.instruction,
+        mem_descriptor_owner.address_or_left, mem_descriptor_owner.right
+      )
+      def proven = proposed.updated(~precertified: Bool(#true))
       when mem_vector_handoff:
         direct <== memory_route(xlen, profile.vector_length, proven, Bool(#true)) === MemoryRoute.Direct
 
@@ -1561,7 +1569,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   wb_vector_before_lookup <== wb_vector_offer & wb_vector.vector.memory & (wb_vector.vector.store ||| mem_memory.memory.access.store_fault_class())
   def wb_vector_pc = wb_live_pcs[service_index(wb_vector_lane)]
   def wb_vector_index = service_index(wb_descriptor_lane)
-  def wb_descriptor = wb_vector_payload.descriptor(wb_live_pcs[wb_vector_index], wb_live_group[wb_vector_index].fetched.instruction)
+  def wb_descriptor_owner :: SuperscalarResult(xlen, hypervisor) = wb_live_group[wb_vector_index]
+  def wb_descriptor = wb_vector_payload.descriptor(
+    wb_live_pcs[wb_vector_index], wb_descriptor_owner.fetched.instruction,
+    wb_descriptor_owner.address_or_left, wb_stride_or_fpr
+  )
   vector_fast.candidate <== wb_descriptor.certificate
   vector_fast.finish <== wb_vector_offer & wb_needs_last
   def wb_finished = wb_needs_last & vector_fast.last_page.valid
