@@ -100,7 +100,8 @@ moon run rhodium:examples
 ```
 
 `moon run rhodium:check-example-verilog` checks reference exports and backend-manifest
-coverage without invoking CIRCT. `moon run rhodium:examples` runs every non-formal example;
+coverage without invoking CIRCT. It excludes `tests/` subtrees, whose fixtures
+are owned by their test runners. `moon run rhodium:examples` runs every non-formal example;
 the Rosette-backed group remains separate as `moon run rhodium:examples-formal`.
 
 When author-visible compiler behavior changes, run its owning frontend or core

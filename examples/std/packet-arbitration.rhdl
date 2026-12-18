@@ -19,6 +19,8 @@ def verilog_reference = @str|<<{
 `ifndef _TYPESCOPE_rhodium_types
 `define _TYPESCOPE_rhodium_types
   typedef struct packed {logic head; logic tail; logic [7:0] payload; } VariableFlit;
+  typedef struct packed {logic [0:0][2:0] ordered; logic [2:0] mask; logic count; }
+    MultiSelection;
   typedef struct packed {logic valid; logic [2:0] grant; logic [1:0] index; }
     CircularPriorityChoice;
 `endif // _TYPESCOPE_rhodium_types

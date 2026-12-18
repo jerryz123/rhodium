@@ -28,6 +28,7 @@ done
 
 # Check declared program exports, not every circuit declared in the source:
 # target compilation emits only the selected top and its reachable definitions.
+# Test fixtures have their own manifests and are not runnable examples.
 status=0
 example_exports="$(bash tools/testing/circt/run.sh --list-example-exports)"
 while IFS= read -r source_file; do
@@ -70,6 +71,6 @@ while IFS= read -r source_file; do
     fi
   done < <(sed -n 's/^def \([A-Za-z0-9_]*verilog_reference\) = @str|<<{.*/\1/p' "$source_file")
 
-done < <(find "${source_roots[@]}" -type f \( -name '*.rhm' -o -name '*.rhdl' \) | sort)
+done < <(find "${source_roots[@]}" -type d -name tests -prune -o -type f \( -name '*.rhm' -o -name '*.rhdl' \) -print | sort)
 
 exit "$status"
