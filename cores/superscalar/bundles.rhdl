@@ -601,7 +601,6 @@ bundle SuperscalarResult(xlen :: XLen, hypervisor :: Boolean):
      The lane's existing successor tag avoids recoding or adding a PC adder. */
   method service_owner(result, pc :: Bits(xlen.width), service :: SuperscalarService(xlen)) :: SuperscalarServiceOwner(xlen, hypervisor):
     SuperscalarServiceOwner(xlen, hypervisor):
-      identity: result.fetched.identity(pc)
       instruction: result.fetched.instruction
       step: result.fetched.sequential_pc
       predicted: result.fetched.prediction.valid
@@ -613,6 +612,7 @@ bundle SuperscalarResult(xlen :: XLen, hypervisor :: Boolean):
       prediction_repair: result.branch.mispredicted
       rd: result.rd
       write: result.write
+      identity: result.fetched.identity(pc)
       service: service
 
 /* Carries only resolved training decisions; comparison controls end at MEM. */
@@ -652,8 +652,6 @@ bundle SuperscalarRetirementCommand(xlen :: XLen, hypervisor :: Boolean):
   /* Project the instruction before a capture or from a live retirement slot. */
   method boundary_instruction(result, pc :: Bits(xlen.width)) :: SuperscalarBoundaryInstruction(xlen):
     SuperscalarBoundaryInstruction(xlen):
-      pc: pc
-      raw_instruction: result.fetched.raw()
       next_pc: result.next_pc(pc)
       fetch_fault: result.fetched.fault
       rd: result.rd
@@ -663,6 +661,8 @@ bundle SuperscalarRetirementCommand(xlen :: XLen, hypervisor :: Boolean):
       store_data: result.operands.right
       fp: result.fp
       vector: result.vector.operation
+      pc: pc
+      raw_instruction: result.fetched.raw()
 
 
 /* Both split accesses and management operations re-drive a scalar request. */
@@ -690,7 +690,6 @@ tagged_union SuperscalarService(xlen :: XLen):
    Faults and data arrive at completion; frontend observation metadata survives,
    but fetch-fault state, execution operands, and inactive controls do not. */
 bundle SuperscalarServiceOwner(xlen :: XLen, hypervisor :: Boolean):
-  identity: SuperscalarInstructionIdentity(xlen)
   instruction: Bits(32)
   step: SuperscalarPcStep(xlen)
   predicted: Bool
@@ -702,6 +701,7 @@ bundle SuperscalarServiceOwner(xlen :: XLen, hypervisor :: Boolean):
   prediction_repair: Bool
   rd: Bits(5)
   write: Bool
+  identity: SuperscalarInstructionIdentity(xlen)
   service: SuperscalarService(xlen)
 
   /* Supplies a completed service to retirement; inactive dispatch controls cannot relaunch work. */
@@ -746,8 +746,6 @@ bundle SuperscalarServiceOwner(xlen :: XLen, hypervisor :: Boolean):
    is needed by the trap datapath; the remaining fields need no physical
    storage in a build without that observer. */
 bundle SuperscalarBoundaryInstruction(xlen :: XLen):
-  pc: Bits(xlen.width)
-  raw_instruction: Bits(32)
   next_pc: Bits(xlen.width)
   fetch_fault: Bool
   rd: Bits(5)
@@ -757,6 +755,8 @@ bundle SuperscalarBoundaryInstruction(xlen :: XLen):
   store_data: Bits(xlen.width)
   fp: SuperscalarFpControl()
   vector: Bool
+  pc: Bits(xlen.width)
+  raw_instruction: Bits(32)
 
 /* Holds a precise synchronous exception until older work drains. */
 bundle SuperscalarPendingTrap(xlen :: XLen, hypervisor :: Boolean):
@@ -765,6 +765,14 @@ bundle SuperscalarPendingTrap(xlen :: XLen, hypervisor :: Boolean):
   value: Bits(xlen.width)
   if hypervisor:
     guest: RiscvGuestFault()
+
+/* Keep identity and functional data at the low end of both payloads so
+   observation-only fields can disappear without leaving holes in the slot.
+   Rejected targets are classified after the redirect changes privilege. */
+tagged_union SuperscalarRetention(xlen :: XLen, hypervisor :: Boolean):
+  Service(SuperscalarServiceOwner(xlen, hypervisor))
+  Trap(SuperscalarPendingTrap(xlen, hypervisor))
+  RejectedTarget(Bits(xlen.width))
 
 /* Restarts unassembled fetch work without discarding already accepted instructions. */
 bundle SuperscalarFetchRepair(xlen :: XLen):
@@ -928,6 +936,7 @@ export:
   SuperscalarMemoryService
   SuperscalarSplitService
   SuperscalarPendingTrap
+  SuperscalarRetention
   SuperscalarBoundaryInstruction
   SuperscalarVectorLane
   SuperscalarBranchResult

@@ -87,9 +87,8 @@ import:
   lib("flow/main.rhdl") open
   lib("riscv/rtl/pointer-masking.rhdl") open
 
-/* Tracks one nonreplayable WB owner from older-work drain through service completion. */
-hardware_enum SuperscalarRetainedState:
-  Idle
+/* Tracks progress only while the WB retention slot owns a service. */
+hardware_enum SuperscalarServicePhase:
   Draining
   Ready
   Accepted
@@ -1452,11 +1451,16 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
      Hits retire directly; ordinary services allocate deferred owners. Split,
      management, and reservation waits retain context through final completion. */
 
-  reg wb_retained_state(~init: SuperscalarRetainedState.Idle)
-  def wb_retained_pending = wb_retained_state =/= SuperscalarRetainedState.Idle
-  def wb_retained_sent = wb_retained_state === SuperscalarRetainedState.Accepted
-  def wb_retained_ready = wb_retained_state === SuperscalarRetainedState.Ready
-  reg wb_retained_owner(SuperscalarServiceOwner(xlen, hypervisor))
+  def Retention = SuperscalarRetention(xlen, hypervisor)
+  inst wb_retention(OfferRegister(Retention))
+  def wb_held :: SuperscalarRetention(xlen, hypervisor) = wb_retention.egress.bits
+  def wb_service_view = wb_held.view(Retention.Service)
+  def wb_retained_owner :: SuperscalarServiceOwner(xlen, hypervisor) = wb_service_view.payload
+  def wb_retained_pending = wb_retention.egress.valid & wb_service_view.valid
+  def wb_fault_pending = wb_retention.egress.valid & !wb_service_view.valid
+  reg wb_service_phase(SuperscalarServicePhase)
+  def wb_retained_sent = wb_retained_pending & (wb_service_phase === SuperscalarServicePhase.Accepted)
+  def wb_retained_ready = wb_retained_pending & (wb_service_phase === SuperscalarServicePhase.Ready)
   reg wb_pending_locality(~init: RiscvMemoryLocality.Default)
   def Service = SuperscalarService(xlen)
   def wb_split_owner = wb_retained_owner.service.view(Service.Split)
@@ -1516,16 +1520,12 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_retained_result = wb_retained_owner.completed(scalar_split.response.bits.response.data, wb_retained_resolution)
 
 
-  /* Precise synchronous fault retention.
-     A fault already past RR is older than the interrupt marker and kills it.
-     Retain the faulting instruction independently of delayed service owners. */
-
-  inst wb_fault_retention(OfferRegister(SuperscalarPendingTrap(xlen, profile.hypervisor)))
-  def wb_fault_pending = wb_fault_retention.egress.valid
-  def wb_held_trap :: SuperscalarPendingTrap(xlen, profile.hypervisor) = wb_fault_retention.egress.bits
-  reg wb_pending_redirect(Bool)
-  wb_redirect_pending <== wb_fault_pending & wb_pending_redirect
-  wb_redirect_pc <== wb_held_trap.instruction.pc
+  /* A rejected target is a fetch fault in the new context, not an exception
+     on the instruction that issued the redirect. */
+  def wb_held_trap :: SuperscalarPendingTrap(xlen, hypervisor) = wb_held.view(Retention.Trap).payload
+  def wb_target_view = wb_held.view(Retention.RejectedTarget)
+  wb_redirect_pending <== wb_retention.egress.valid & wb_target_view.valid
+  wb_redirect_pc <== wb_target_view.payload
   wire wb_rejected_target: Bits(xlen.width)
   // Vector authorization retains the older instruction, not the scalar pipes.
   // On success its retirement may share the second slot with a simple scalar
@@ -1567,9 +1567,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   // New dispatch observes the live WB pipes, never the returned retained owner.
   // In particular, admission faults cannot feed back into their own request.
-  interrupt_idle_ready <== rr_pipeline_empty & wb_pc_known & !wb_retained_pending & !wb_fault_pending
+  interrupt_idle_ready <== rr_pipeline_empty & wb_pc_known & !wb_retention.egress.valid
   def wb_retirement_unblocked = !wb_fault_pending
-  def wb_dispatch_unblocked = !wb_retained_pending & wb_retirement_unblocked
+  def wb_dispatch_unblocked = !wb_retention.egress.valid
 
   /* Admission prefix: inspect live owners before any ready/fault outcome.
      Final retirement cannot qualify requests without creating feedback.
@@ -1773,7 +1773,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     locality: wb_split_owner.payload.locality
 
   def wb_retained_accepted = scalar_split.request.fire() ||| wb_management_accepted
-  def wb_retained_drained = (wb_retained_state === SuperscalarRetainedState.Draining) & wb_prior_drained
+  def wb_retained_drained = wb_retained_pending & (wb_service_phase === SuperscalarServicePhase.Draining) & wb_prior_drained
   def wb_capture_memory = SuperscalarMemoryService(xlen):
     memory: wb_retained_candidate.memory
     guest_access: wb_retained_candidate.guest_access
@@ -1788,15 +1788,13 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     wb_vector_capture: Service.Vector(wb_retained_candidate.vector)
     wb_wait_capture: Service.ReservationWait(wb_retained_candidate.system.wait)
     wb_management_capture: Service.Management(wb_capture_memory)
+  def wb_capture_owner = wb_retained_candidate.service_owner(wb_retained_candidate_pc, wb_capture_service)
   when wb_retained_capture:
-    wb_retained_state <== mux(wb_vector_capture, SuperscalarRetainedState.Accepted, SuperscalarRetainedState.Draining)
-    wb_retained_owner <== wb_retained_candidate.service_owner(wb_retained_candidate_pc, wb_capture_service)
-  elsewhen wb_retained_complete:
-    wb_retained_state <== SuperscalarRetainedState.Idle
+    wb_service_phase <== mux(wb_vector_capture, SuperscalarServicePhase.Accepted, SuperscalarServicePhase.Draining)
   elsewhen wb_retained_accepted:
-    wb_retained_state <== SuperscalarRetainedState.Accepted
+    wb_service_phase <== SuperscalarServicePhase.Accepted
   elsewhen wb_retained_drained:
-    wb_retained_state <== SuperscalarRetainedState.Ready
+    wb_service_phase <== SuperscalarServicePhase.Ready
 
   wb_wait.capture.valid <== wb_wait_capture
 
@@ -1988,30 +1986,37 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   // Existing fault retention carries that trap across the single-command boundary.
   def wb_defer_fault = wb_system & wb_vector_config & wb_explicit_fault
   def wb_hold_fault = wb_explicit_fault & (!wb_drained ||| wb_defer_fault)
-  def wb_target_instruction :: SuperscalarBoundaryInstruction(xlen) = literal(SuperscalarBoundaryInstruction(xlen), 0)
-  wb_fault_retention.update.valid <== wb_reject_target ||| wb_hold_fault
-  when (wb_reject_target ||| wb_hold_fault):
-    wb_pending_redirect <== wb_reject_target
+  def wb_fault_command = wb_drained & !wb_defer_fault & (wb_explicit_fault ||| wb_fault_pending)
 
-  wb_fault_retention.update.bits.instruction <== mux(
-    wb_reject_target,
-    wb_target_instruction.updated(~pc: wb_rejected_target, ~next_pc: wb_rejected_target, ~fetch_fault: Bool(#true)),
-    wb_selected.boundary_instruction(wb_selected_pc)
-  )
-
-  wb_fault_retention.update.bits.cause <== wb_selected.resolution.cause
-  wb_fault_retention.update.bits.value <== wb_selected.resolution.value
+  /* Completion consumes the old owner even when a late service fault or
+     rejected trap vector replaces it on the same edge. */
+  wire wb_trap: SuperscalarPendingTrap(xlen, hypervisor)
+  wb_trap.instruction <== wb_selected.boundary_instruction(wb_selected_pc)
+  wb_trap.cause <== wb_selected.resolution.cause
+  wb_trap.value <== wb_selected.resolution.value
   if profile.hypervisor
-  | wb_fault_retention.update.bits.guest <== wb_selected.resolution.guest
+  | wb_trap.guest <== wb_selected.resolution.guest
   | #void
 
-  wb_fault_retention.egress.ready <== wb_drained & !wb_defer_fault
-  def wb_fault_command = wb_drained & !wb_defer_fault & (wb_explicit_fault ||| wb_fault_pending)
+  wb_retention.egress.ready <== wb_retained_complete ||| wb_fault_command
+  wb_retention.update.valid <== wb_retained_capture ||| wb_hold_fault ||| wb_reject_target
+  wb_retention.update.bits <== priority_mux(~default: Retention.Service(wb_capture_owner)):
+    wb_reject_target: Retention.RejectedTarget(wb_rejected_target)
+    wb_hold_fault: Retention.Trap(wb_trap)
+
+  when (wb_retention.update.valid):
+    assert(!wb_retained_capture ||| !(wb_hold_fault ||| wb_reject_target), "superscalar_one_wb_retention_owner")
+    assert(!wb_retention.egress.valid ||| wb_retention.egress.ready, "superscalar_wb_retention_replace_on_release")
+
   def wb_configuration_before_fault = wb_valid[service_index(wb_system_lane)] & wb_vector_config & !any(for List (lane in 0..issue_width): (Bits(2)(lane) <= wb_system_lane) & wb_service_stop[lane])
   def select_service_stop = any(wb_service_stop) & !wb_configuration_before_fault
   def wb_command :: SuperscalarRetirementCommand(xlen, hypervisor) = mux(select_service_stop, wb_service_selected, wb_system_token)
   def wb_command_pc = mux(select_service_stop, wb_service_selected_pc, wb_system_token_pc)
-  def wb_boundary_instruction = mux(wb_fault_pending, wb_held_trap.instruction, wb_command.boundary_instruction(wb_command_pc))
+  def wb_target_instruction :: SuperscalarBoundaryInstruction(xlen) = literal(SuperscalarBoundaryInstruction(xlen), 0)
+  def wb_boundary_instruction = priority_mux(~default: wb_command.boundary_instruction(wb_command_pc)):
+    wb_redirect_pending: wb_target_instruction.updated(~pc: wb_redirect_pc, ~next_pc: wb_redirect_pc, ~fetch_fault: Bool(#true))
+    wb_fault_pending: wb_held_trap.instruction
+
   def wb_command_exception = wb_fault_pending ||| (wb_command.resolution.disposition === SuperscalarDisposition.Fault)
   wb_csrs.commit.valid <== wb_fault_command ||| wb_system
   wb_csrs.commit.bits <== RiscvCsrCommand(xlen):

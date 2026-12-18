@@ -392,9 +392,15 @@ would then feed back into the request that produced them. Retained split/CMO/WRS
 state remains local to WB and accepted work survives speculative flush.
 Retained vector authorization uses the same owner storage without continuously
 squashing the scalar pipes; only blocking retained operations retain that policy.
-The retained lifecycle is `Idle -> Draining -> Ready -> Accepted -> Idle`;
-completion can exit an earlier phase for a reservation wake or admission fault.
-Keep capture/completion priority and the registered drain edge unchanged.
+One `OfferRegister(SuperscalarRetention(...))` holds a service, a resolved
+trap, or a rejected redirect target. Occupancy blocks new service admission.
+Only a service uses the `Draining -> Ready -> Accepted` phase register; vector
+authorization starts accepted, and a reservation wake or admission fault can
+complete earlier. Keep the registered drain edge. A completing service can
+hand the slot directly to a trap or rejected successor without an idle cycle.
+Assert that service and fault captures are exclusive and that replacement
+always consumes the old owner. Independent delayed completions keep their
+own credits and may remain outstanding while a trap waits.
 `SuperscalarServiceOwner` retains the instruction/observation metadata,
 destination, and one tagged service: split access, cache management, reservation
 wait, or vector authorization. Only a split retains locality and FP scheduling
@@ -966,10 +972,10 @@ translation invalidation and FENCE.I clear target, RAS, and history state withou
 restarting direction-table warm-up.
 
 A nonrepresentable MEM redirect stops fetch without forwarding its target.
-Only successful WB branch retirement installs that target in the existing
-precise-trap record, marked by one redirect flag, so the link write survives and older faults can squash
-the branch. Invalid WB redirects, including xRET and trap vectors, use the same
-slot. Classify the exception in the following cycle's architectural context;
+Only successful WB branch retirement installs the full target as
+`RejectedTarget`, so the link write survives and older faults can squash
+the branch. Invalid WB redirects, including xRET and trap vectors, use the
+same variant. Classify the exception in the following cycle's architectural context;
 wait for older accepted work to drain before issuing its CSR command. Trap PC
 and value name the target, not the branch. A rejected trap-vector replacement
 wins over release of the previous target. Frontend admission accepts only
@@ -1386,14 +1392,14 @@ CHI-snoop wakeup; the fetch fixture checks real LR/STO/SC reservation retention
 and event-trace ownership. Profile and cosim-pass tests cover publication and
 instrumented elaboration. No WRS-specific SoC or CI lane is needed.
 
-The pending-trap register holds the faulting instruction identity and resolved
+The retention slot's `Trap` variant holds the faulting instruction identity and resolved
 synchronous cause/value independently of the speculative
 pipes. Only H profiles carry guest fault details. Do not retain a CSR operation,
 source operand, or branch execution record: a held exception enters the CSR bank
 as an explicit fault, never as a reissued instruction. The passive observation
 projection preserves the faulting instruction's next PC, fetch, memory, FP, and
 vector provenance without retaining those fields in an unobserved netlist.
-The separate service record still owns delayed operations that can retire.
+Keep observer-only fields above the functional payload in the packed union.
 An older accepted load paired with a younger fault
 retires once, preserves its completion owner, and delays trap entry until the
 completion credits, service, and unflushable completion pipe are all empty.
@@ -1640,7 +1646,7 @@ forwarding carries the new VL to dependent scalar work and configurations.
 WB selects the configuration's actual lane for CSR commands, GPR data, and
 write enables, without qualifying vector requests with final retirement feedback.
 EX-validated configurations must succeed at WB. A younger fault uses the existing
-fault-retention register for one extra cycle when an older configuration needs
+retention slot for one extra cycle when an older configuration needs
 the single CSR command port first. A trap behind an accepted older vector must
 also observe that cycle's admission, then drain it before entering the handler.
 Replays and retained vector memory discard

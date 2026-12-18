@@ -1319,6 +1319,36 @@ void supervisor_timer(std::uint8_t global_enable) {
 }
 
 void rejected_redirect_tests() {
+  // The same held service hands the WB slot to either a late load fault
+  // or a fetch fault on the first unrepresentable sequential PC, never both.
+  constexpr auto boundary = UINT64_C(0x4000000000);
+  for (bool fault : {false, true}) {
+    reset_core();
+    send(0x17000, imm(1, 0, 0x301), 0, 1);
+    drain();
+    const int before = split_requests;
+    split_fault = fault;
+    hold_split = true;
+    const auto epc = fault ? boundary - 4 : boundary;
+    const auto tval = fault ? UINT64_C(0x304) : boundary;
+    const unsigned cause = fault ? 13 : 1;
+    stop_at(epc, 0, 1, cause, tval);
+    send(boundary - 4, imm(10, 1, 0, 3, 3), 0, 1, !fault, 0);
+    until([&] { return split_active; });
+    for (int i = 0; i < 20; ++i) {
+      instructions_in.pbits = {};
+      tick();
+      CHECK(split_active && expected_redirects.size() == 1);
+    }
+    CHECK(split_requests == before + 1 && expected.size() == unsigned(!fault));
+    hold_split = false;
+    drain();
+    CHECK(split_requests == before + 1);
+    csr_access(0, 2, 11, 0, 0x341, epc);
+    csr_access(4, 2, 12, 0, 0x343, tval);
+    csr_access(8, 2, 13, 0, 0x342, cause);
+  }
+
   for (const auto target : {UINT64_C(0x0000200000000100), UINT64_C(0x8000000000000100)}) {
     for (unsigned mode = 0; mode < 4; ++mode) {
       const bool return_to_sv39 = mode != 0;
@@ -1338,22 +1368,27 @@ void rejected_redirect_tests() {
         expect_system(pc, UINT32_C(0x30200073));
         stop_at(target, 0, 1, cause, target);
         send(pc, UINT32_C(0x30200073), 0, 1, 0, 0);
+        drain();
       } else {
         // The jump may retire while an older accepted load still owes its result.
         hold_responses = true;
         send(pc, UINT32_C(0x00003283), 0, 1); pc += 4;
         until([&] { return response_count == 1; });
         const auto stores_before = stores;
+        const auto splits_before = split_requests;
         rejected_recovery_pc = pc;
         expected_branch_target[pc] = target;
         stop_at(target, 0, 1, 1, target);
-        send(pc, imm(7, 1, 0, 0, 0x67), store(2, 0, 0, 3), 2, 1, 0);
+        // Neither an aligned store nor a split service can pass the rejected jump.
+        const int offset = target >> 63 ? 1 : 0;
+        send(pc, imm(7, 1, 0, 0, 0x67), store(2, 0, offset, 3), 2, 1, 0);
         for (unsigned i = 0; i < 12; ++i) tick();
         CHECK(expected.empty() && expected_redirects.size() == 1 && response_count == 1);
-        CHECK(stores == stores_before && model[7] == pc + 4);
+        CHECK(stores == stores_before && split_requests == splits_before && model[7] == pc + 4);
         hold_responses = false;
+        drain();
+        CHECK(split_requests == splits_before && stores == stores_before);
       }
-      drain();
       rejected_recovery_pc = UINT64_MAX;
       csr_access(0, 2, 10, 0, 0x341, target);
       csr_access(4, 2, 11, 0, 0x343, target);
