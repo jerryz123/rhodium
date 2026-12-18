@@ -1,0 +1,32 @@
+#lang rhombus
+/* Specialize production CHI modules from scalar arguments for the generic proof runner. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "../protocol/params.rhdl".CHIFlitParams
+  "memory-controller.rhdl" open
+  "ram.rhdl".CHIRam
+  "dpi-memory.rhdl".CHIDPIMemory
+  lib("rhodium/language.rhm").index_width
+
+export ram dpi scheduler responses
+
+/* Keep the maximum transfer at one cache line across link widths. */
+fun ram_config(width :: PosInt, size :: PosInt, slots :: PosInt):
+  CHIRamConfig(CHIFlitParams(~data_width: width), size, ~max_outstanding: slots, ~max_transfer_bytes: 64)
+
+/* Two lines and two owners by default; vary the slot budget independently. */
+fun ram(width :: PosInt, size :: PosInt = 128, slots :: PosInt = 2):
+  CHIRam(ram_config(width, size, slots))
+
+/* Discover the real (3,1) controller under the DPI memory, without verifying the host store. */
+fun dpi(width :: PosInt):
+  CHIDPIMemory(ram_config(width, 256, 1), 0)
+
+/* Vary the credits independently of the two-bit slot identifier. */
+fun scheduler(rd :: PosInt, wd :: PosInt):
+  CHIRamOperationScheduler(CHIFlitParams(~data_width: 128), 2, rd, wd)
+
+/* Exercise the reversed lane budgets not instantiated by either native backend. */
+fun responses(rd :: PosInt, wd :: PosInt, width :: PosInt):
+  CHIRamResponseSubsystem(CHIFlitParams(~data_width: width), index_width(wd), rd, wd)

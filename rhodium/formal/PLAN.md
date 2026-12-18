@@ -151,26 +151,77 @@ example is work *within* a milestone, not a milestone of its own.
    eventual completion or a single theorem quantified over all parameters.
 
 6. **Compose two independently reserved response lanes (implemented per specialization).** The
-   [CHI scheduler spec](../../examples/formal/chi-ram-scheduler.rspl) spends
+   [CHI scheduler spec](../../chi/subordinate/memory-controller.rspl) spends
    each tagged backend return against a prior issue of its own direction.
    The backend may delay or reorder returns. Each lane must retire complete
    records in its own **return** order, without borrowing the other lane's
-   capacity. The [proof and mutant replay](tests/chi-ram-scheduler.rkt)
-   exercise read/write depths (1,3), (3,1), and (2,2). The parent sees two
+   capacity. The [proof matrix](../../chi/subordinate/formal.json)
+   exercises read/write depths (1,3), (3,1), and (2,2). The parent sees two
    CompletionQueue seals, not their FIFO storage. Backend memory semantics
    and eventual response are outside this theorem.
 
 7. **Close the backend exchange and prove issue-to-retirement order (implemented per specialization).** Both
    SRAM and DPI use the same [scheduled return path](../../chi/subordinate/memory-controller.rhdl).
-   Its [spec](../../examples/formal/chi-ram-scheduler.rspl) composes the
+   Its [spec](../../chi/subordinate/memory-controller.rspl) composes the
    scheduler seal with an unconditional one-edge metadata supplier. The
    outermost premise checks only input request directions. A reset cancels
    the pending issue; the external observer builds expected records from
    accepted requests and the return-edge raw data, never from observed return
-   metadata. The [regression](tests/chi-ram-scheduler.rkt) checks (1,3), the
+   metadata. The [matrix](../../chi/subordinate/formal.json) checks (1,3), the
    actual DPI occurrence at (3,1), and the actual SRAM occurrence at (2,2).
-   It substitutes a stale slot without disturbing credit, validity, or data. This does not certify
-   storage contents, CHI flit generation, or eventual retirement.
+   This does not certify storage contents, CHI flit generation, or eventual retirement.
+
+8. **Carry retirement safety to the CHI interface.** The
+   [response monitor](../../chi/subordinate/memory-controller.rspl) projects the
+   sealed backend's write history onto final beats only. Its read observer
+   checks the returned data and identity against the accepted operation, and
+   both slot observers use external handshakes, after RSP arbitration with
+   DBID traffic. The [proof](../../chi/subordinate/formal.json) covers independent
+   stalls, reset and final-beat release for multibeat operations.
+   This is not complete CHI flit conformance, storage correctness, or a liveness claim.
+
+9. **Prove CHI slot ownership across request and response boundaries.** The
+   [production RAM refinement](../../chi/subordinate/ram.rspl) uses the
+   [slot contract](../../chi/subordinate/subordinate-slots.rspl), response
+   contract and three queue contracts. Allocation must choose a free owner;
+   an external DBID transfer opens its write-data window, and only the final
+   read DAT or write Comp transfer frees it. The requester's ordinary write
+   DAT must name a granted, pending DataID. The [matrix](../../chi/subordinate/formal.json)
+   proves ownership at limits 1–3. The [rsim fixture](../../chi/tests/rsim/chi-ram.cpp)
+   fills two slots and checks that reuse waits until after the final transfer.
+
+10. **Connect masked storage contents to CHI readback.** The
+    [production RAM monitor](../../chi/subordinate/ram.rspl)
+    composes the response seal with the [shared-port RAM seal](../../rhodium/std/sync-ram.rspl).
+    It derives each beat address from the external request line and DataID
+    within the aligned RAM region. A read snapshots the most recent enabled write to each
+    byte; a stalled DAT must still transfer those bytes, not the current RAM
+    word. Reset forgets which bytes were written without zeroing the SRAM.
+    This is an inductive safety property, not a promise of eventual completion.
+
+11. **Lift masked readback to external CHI transactions.** The
+    [external monitor](../../chi/subordinate/ram.rspl)
+    expands accepted read REQs in DataID order and associates write REQs with
+    transferred DBIDs. It queues each accepted write-DAT's address, payload
+    and byte enables. The public contract admits whole-beat snapshots in a
+    consistent storage order. Only the refinement observes actual read/write
+    issue to resolve that order. The proof runs on production `CHIRam` with six
+    child contracts: slot custody, three queues, the response subsystem, and
+    the masked SRAM. The parent RTL connects their actual pins.
+    It predicts initialized bytes at read issue and checks them at DAT transfer.
+    The [matrix](../../chi/subordinate/formal.json) checks two outstanding
+    slots in 128 bytes of storage at 128, 256 and 512 bits per DAT.
+    The [masked_readback theorem](../../chi/subordinate/ram.rspl) uses only
+    the CHI-pin seal. A read after a completed masked write returns the
+    merged word, and the adjacent beat is unchanged. An overlapping read
+    may return either complete snapshot, never a mixture. The theorem
+    checks feasibility separately from safety for both snapshots.
+    The [rsim fixture](../../chi/tests/rsim/chi-ram.cpp) checks that an already
+    offered, stalled DAT keeps its original data through the younger Comp.
+    The requester premise uses only external CHI traffic: an aligned region,
+    supported requests within it, and legal write-DATs for outstanding DBIDs.
+    Native assertions are proof obligations under that premise. Unwritten
+    bytes, arbitration priority and eventual service are not guaranteed.
 
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone

@@ -21,6 +21,8 @@ hierarchy or per-directory facade.
 | [`subordinate-slots.rhdl`](subordinate-slots.rhdl) | Transaction occupancy, DBID association, and packet receipt |
 | [`memory-controller.rhdl`](memory-controller.rhdl) | Shared configuration, native multibeat scheduling, and request checks |
 | [`ram.rhdl`](ram.rhdl) | `SyncRam1RW` backend |
+| [`ram.rspl`](ram.rspl), [`memory-controller.rspl`](memory-controller.rspl), [`subordinate-slots.rspl`](subordinate-slots.rspl) | Optional contracts for the same-named RTL files; the controller spec includes the scheduler, return path, scheduled backend, and response subsystem |
+| [`ram-history.rspl`](ram-history.rspl) | Slot-custody checks and masked read prediction types for the controller |
 | [`trace.rhdl`](trace.rhdl) | Shared memory REQ, RSP, and DAT capture schemas |
 | [`dpi-memory.rhdl`](dpi-memory.rhdl), [`dpi/chi_memory.cc`](dpi/chi_memory.cc) | DPI bridge and bounded sparse native byte store |
 | [`single-beat-subordinate.rhdl`](single-beat-subordinate.rhdl) | Common one-outstanding MMIO phases and responses |
@@ -39,14 +41,24 @@ registers and does not change the allocator's valid-versus-transfer checks.
 
 `memory-controller.rhdl` owns the common `CHIRamConfig`, `CHIRamParams`,
 `CHIRamIdentity`, operation/completion payloads, and `build_chi_ram_controller`.
-`ram.rhdl` owns and exports only the `SyncRam1RW` backend. Import shared bindings
-from `memory-controller.rhdl`. `dpi-memory.rhdl` imports the controller directly and
+`ram.rhdl` owns `CHIRam` and its `connect_packet_sram` adapter. The
+[RAM proof](ram.rspl) cuts the storage and response occurrences on their actual
+pins and checks the address and mask wiring in this adapter. Import common controller
+bindings from `memory-controller.rhdl`. `dpi-memory.rhdl` imports the controller directly and
 owns the DPI ABI, access enable/reset policy, and model-status assertion.
 Both native backends select `~synchronous_read_data`: the binder consumes
 the issued operation and return-valid status enable and supplies the raw data
 word. Keep metadata retention and reset cancellation in `CHIRamReturnPath`,
 inside the common `CHIRamScheduledBackend` instance. Custom backends that
 own a Valid completion endpoint still use the original binder contract.
+Keep the RSP arbiter downstream of the completion router in both paths.
+`route_chi_ram_completions` owns this wiring: the synchronous subsystem
+exposes the post-arbitration handshakes to its RSPECL observer. The observer's
+only stateful cuts are the scheduled backend and the round-robin arbiter.
+The [proof matrix](formal.json) selects production specializations through
+[scalar factories](formal.rhm), never through test hardware. Discover the
+(3,1) return path under DPI memory, (2,2) under SRAM and (1,3) directly.
+The DPI host store is outside the controller proof.
 `dpi/chi_memory.{h,cc}` owns the bounded sparse byte store shared by DPI and
 native simulation adapters. Its process-local model ID is independent of the
 hardware NodeID. The reset-only initialization DPI supplies physical base and
@@ -126,6 +138,14 @@ behavioral benches in [`../tests/circt/`](../tests/circt/).
   for per-beat ancestry across stalled DAT and same-edge allocation handoff.
   Run `chi-ram-write-trace` for interleaved DAT, stalled
   DBID and Comp responses, and slot reuse.
+  Run `moon run rhodium:check--formal-chi` for production contracts and
+  terminal readback. The slots case checks the CHIRam contract alone; the
+  two-line width cases also require the masked readback theorem.
+  Keep symbolic masks, adjacent-beat preservation and overlapping snapshots
+  in [the theorem](ram.rspl). Run
+  `python3 tools/testing/rsim/run.py --fixture chi-ram` for slot reuse timing
+  and to check that a stalled DAT holds the old word across a masked write
+  to the same beat, even after Comp.
   Test public behavior, not incidental hierarchy or instance counts.
 - Range handling: RAM and BootROM top-of-address-space windows, plus the
   standard-library `transfer-range` arithmetic fixture.

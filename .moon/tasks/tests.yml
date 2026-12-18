@@ -30,7 +30,6 @@ fileGroups:
   test-formal:
     - "rhodium/formal/tests/engine-suite.rkt"
     - "rspecl/tests/suite.rkt"
-    - "rhodium/formal/tests/chi-ram-scheduler.rkt"
   test-formal-spec:
     - "rhodium/formal/tests/concrete-plan-test.rhm"
     - "examples/formal/tests/arbiter-queue-test.rspl"
@@ -85,6 +84,7 @@ fileGroups:
     - "examples/formal/**/*.{rhm,rhdl,rspl,rkt}"
     - "!examples/formal/tests/**/*"
   library-contracts:
+    - "chi/**/*.rspl"
     - "flow/**/*.rspl"
     - "rhodium/std/**/*.rspl"
   examples-rv5stage:
@@ -273,6 +273,7 @@ tasks:
       fi
       for suite in @files(test-formal); do tools/run-racket-tests.sh "$suite" || exit 1; done
       tools/rspecl-prove check --suite examples/formal/formal.json
+      tools/rspecl-prove check --suite chi/subordinate/formal.json
     inputs: []
     deps: ["check-boundaries", "racket-cache"]
     env: *test-env

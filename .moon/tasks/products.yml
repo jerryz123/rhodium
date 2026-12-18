@@ -167,8 +167,8 @@ tasks:
     command: noop
     deps: ["formal-test"]
     inputs:
-      - "@group(formal-chi-tests)"
       - "@group(formal-example-tests)"
+      - "@group(formal-chi)"
       - "rspecl/**/*"
       - "rhodium/formal/**/*"
       - "examples/formal/**/*"

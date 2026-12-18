@@ -126,7 +126,7 @@ specific goal by public integer parameter. For example, the
 [SoC inventory](../socs/configs/formal.json) explicitly defers large RAMs
 before proof expansion. A deferral cannot satisfy a required goal or
 supply child evidence. A parent still has to prove its dependencies.
-Standalone RAM cases do not inherit SoC limits.
+Standalone RAM and CHI cases do not inherit SoC limits.
 
 ### Select alternatives and correlated parameters
 
@@ -189,7 +189,8 @@ Rhombus scope; export helpers explicitly to share them. Call `Name(top)` on
 the matching elaborated specialization to get its cycle model. Port names,
 interface members and supported integer and Boolean parameters are lexical
 bindings. Read a structured parameter with the same field names as in RTL,
-for example `config.size_bytes` or `config.flit.data_width`. Fields exposed by `CircuitParameterFields`
+for example `config.size_bytes` or `config.flit.data_width` in
+[CHIRam](../chi/subordinate/ram.rspl). Fields exposed by `CircuitParameterFields`
 are specialization constants, not pins: a Boolean stays a Boolean and a
 width can be passed directly to `Bits`. A misspelled or unexposed field is
 an error when the spec or theorem binds; host config methods are not available.
@@ -306,7 +307,8 @@ and attach its result with `monitor helper(...)`, as
 `requires monitor helper(...)` for an input requirement. Both forms bind
 the helper's arguments to the current occurrence; a call does not share
 sampled pins with another contract. A local `monitor name(args...):` can
-instead read the enclosing ports directly.
+instead read the enclosing ports directly: the [slot manager](../chi/subordinate/subordinate-slots.rspl)
+uses one transition for its exchange requirement and its guarantee.
 
 If a primary `events:` block precedes the monitor, its declared
 events are lexical values: `.present` is Boolean and `.data` has the payload
@@ -321,7 +323,9 @@ select their source with `sample sampler as ev`; explicit selection also works i
 When monitors share pin observations but expose different contracts, declare
 them once in `observations name:` and use `sample name as ev` in each monitor.
 Each monitor keeps only the events it reads or publishes and the pins those
-events need. Reading an event does not publish it in the cycle model.
+events need. Reading an event does not publish it in the cycle model. For
+example, [CHIRam](../chi/subordinate/ram.rspl) checks stalled request offers in
+its requester assumption without adding those offers to its readback contract.
 
 ```rhombus
 guarantee "deliver-oldest" = !empty(q) && (delivered.data === front(q)) when delivered.present
@@ -436,10 +440,10 @@ name. It does not sample a value.
 
 In an RTL-bound `events:` or `sampler name:` block, a nested interface can be sampled
 by its logical RTL path even when its members occupy opposite physical
-directions. For example, use
-`event sent = bus.command.bits when bus.command.fire()` to record the payload only
+directions. For example, [CHIRam](../chi/subordinate/ram.rspl) uses
+`event req = port.req.bits when port.req.fire()` to record the payload only
 on a handshake (`valid && ready`). To check an offer before it transfers,
-read `bus.command.bits` under `bus.command.valid` in the monitor. Give the offer
+read `port.req.bits` under `port.req.valid` in the monitor. Give the offer
 its own event only if a contract consumer needs it. Neither form implicitly
 suppresses transfers during reset. This logical view
 uses RTL interface metadata; a detached flat pin schema alone does not supply it.
@@ -556,7 +560,10 @@ Proof hints say **how to check** the contract; they cannot grant it:
   `local memory storage`. Its value is a `Vec` whose depth and element
   layout come from the elaborated memory. The binding is resolved when
   checking the implementation, not by a consumer of its public seal.
-  Index the bound storage as `storage[i]`.
+  [Queue](../flow/queue.rspl) selects the register or RAM relation by depth
+  and uses a private helper to recover the live
+  words and the address immediately after them. [SyncRam1RW](../rhodium/std/sync-ram.rspl)
+  uses `storage[i]` for a cell and binds the registered read result separately.
 - A parent's `refinement:` names direct RTL occurrences with `child`, reads
   their public history directly, and proposes a `relate` expression. For example,
   `relate saved_a = rob.saved_a when has_a && rob.done_a` takes its types from
@@ -575,7 +582,7 @@ Proof hints say **how to check** the contract; they cannot grant it:
   fields, not raw RTL pins. They cannot be used as state relations. Private
   implementation signals still require explicit witnesses.
   In a parent's edge checks and covers, a named child also exposes its actual
-  RTL interface. For example, a parent can read
+  RTL interface. For example, [CHIRam](../chi/subordinate/ram.rspl) reads
   `transaction_slots.allocated.fire()` and `transaction_slots.allocated.bits.slot`.
   The elaborated occurrence supplies the directions, record layout, and widths.
   Reading a pin adds no guarantee about its value and does not add it to the
@@ -600,7 +607,7 @@ Proof hints say **how to check** the contract; they cannot grant it:
   A conditional bridge may use unconditional child seals: its relation reads its
   own registers, private requirement history, and declared public child histories.
   Input-only `requires` and exact forwarding retain their original restrictions.
-  In the [CHI scheduler](../examples/formal/chi-ram-scheduler.rspl),
+  In the [CHI scheduler](../chi/subordinate/memory-controller.rspl),
   `requirement.read_due` reads the scheduler's own premise history and
   `read_completions.requirement.unpaid` reads the read queue's premise history.
   Both take their types from the corresponding monitor. Neither is a register
@@ -612,7 +619,7 @@ Proof hints say **how to check** the contract; they cannot grant it:
   without an independent starting point do not qualify.
   The resulting parent seal still requires its declared external exchange.
 - Use `monitor exchange:` when a premise and a guarantee track **the same
-  history**.
+  history**, as in [CHISNTransactionSlots](../chi/subordinate/subordinate-slots.rspl).
   Write the `state` and `next` clauses once. Use `assume "name" = ...` for
   caller obligations and `guarantee "name" = ...` for hardware obligations.
   Both read the old state and actual pins. The checker verifies that the
@@ -637,6 +644,8 @@ Proof hints say **how to check** the contract; they cannot grant it:
   The invariant must still hold at reset and be preserved on each step.
   Only the cells actually read through `history` get this default: a child’s
   field or a same-named register does not map an otherwise unmapped monitor field.
+  [CHIRam](../chi/subordinate/ram.rspl) uses this to seal
+  masked readback without exposing the SRAM issue port.
 - At a child cut, proof ranges over **all** admitted choices, fresh at each
   occurrence and edge. For a trace client, `transaction-pin-machine` takes
   the seal, its exact RTL definition and public view. It returns an initial
@@ -644,12 +653,15 @@ Proof hints say **how to check** the contract; they cannot grant it:
   premise independently, then check the client conclusion for every allowed
   successor. In concrete rspecsim replay, `event_successors` advances a set
   of whole histories; an empty set rejects the trace.
-- Declare a named trace theorem alongside the contract it uses. A top-level
-  `theorem` exports its own name; a theorem inside a function stays local.
-  The [delivery trace regression](tests/delivery-trace.rspl) checks a terminal handshake and a parent output. The direct form has this shape:
+- Declare a named trace theorem alongside the contract it uses.
+  Trace parameter sorts may use the specialized ports, as in
+  [OfferRegister](../examples/formal/offer-register.rspl)'s `payload_type(update)`.
+  A top-level `theorem` exports its own name; a theorem inside a function stays local.
+  For example, [ram.rspl](../chi/subordinate/ram.rspl) exports both the
+  `CHIRam` contract and the `masked_readback` theorem. The declaration has this shape:
 
   ```rhombus
-  theorem delivered_word from Broadcast:
+  theorem masked_readback from CHIRam:
     traces (...):
       // Build the symbolic transactions, then return a list of cases.
       [trace_case(~start: reset_edge, ~idle_between: idle_edge, ~steps: transfers,
@@ -657,11 +669,11 @@ Proof hints say **how to check** the contract; they cannot grant it:
                   ~feasible_with: fields(~returned: expected))]
   ```
 
-  `from Broadcast` selects the public contract and the RTL declaration bound by
-  its `spec for`; the trace can use specialization parameters such as `width`
-  without importing the RTL again. `(prove-design top delivered_word)` first
-  proves `Broadcast` for that specialization, then checks the theorem using its seal.
-  If you already have that seal, `(prove-design top delivered_word #:from seal)`
+  `from CHIRam` selects the public contract and the RTL declaration bound by
+  its `spec for`; the trace can use specialization parameters such as `config`
+  without importing the RTL again. `(prove-design top masked_readback)` first
+  proves `CHIRam` for that specialization, then checks the theorem using its seal.
+  If you already have that seal, `(prove-design top masked_readback #:from seal)`
   reuses it. A mismatched seal is rejected without attempting a new proof. The theorem checks the
   terminal edge without stepping RTL. Each `trace_row` supplies public inputs and candidate outputs; nested
   `fields` use the elaborated RTL layout, with omitted pins driven to zero.
@@ -701,7 +713,7 @@ def beat = PendingWrite(~dest: index, ~data: payload, ~byte_enable: mask)
 ```
 
 With `waiting: Seq(PendingWrite, limit)`, the oldest payload is
-`front(waiting).data`.
+`front(waiting).data`. See the [external CHI readback spec](../chi/subordinate/ram.rspl).
 
 The public proof driver is `lib("rspecl/runner.rkt")`. Here is a complete
 parent driver. Save it as `series.rhm` and run

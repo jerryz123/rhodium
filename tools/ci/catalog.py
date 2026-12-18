@@ -450,6 +450,12 @@ def formal_tasks(tasks):
         tasks.nodes[task_id(key)]['tags'].extend(['ci-check', 'pool-formal', 'needs-rosette'])
         return key
 
+    # Give each CHI matrix case its own report, including each terminal readback width.
+    inventory = 'chi/subordinate/formal.json'
+    groups = ['language', 'library', 'formal-std', 'formal-flow', 'formal-chi', 'soc-hardware']
+    checks = [enroll('chi-' + entry['id'], inventory, entry, groups) for entry in cases(inventory)]
+    tasks.add('check:formal-chi', ['noop'], deps=checks)
+
     inventory = 'socs/configs/formal.json'
     for case in cases(inventory):
         soc = case['id']

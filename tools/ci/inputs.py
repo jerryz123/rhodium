@@ -182,12 +182,7 @@ def catalog_groups(paths=()):
         specs.update(group_specs(shape, core))
     # Resolve exclusions within their owner; a Moon negative glob can otherwise hide
     # a shared positive input on a different edge of the same check.
-    support = ['rspecl/tests/' + name for name in
-               ('record-pins.rkt', 'exchange-replay.rkt', 'stall-replay.rhm')]
-    specs['formal-chi-tests'] = ['examples/formal/chi-ram-scheduler.*',
-                                 'rhodium/formal/tests/chi-ram-scheduler.rkt',
-                                 'rhodium/formal/tests/scheduler-*', *support]
-    examples = ['examples/formal/**/*', '!examples/formal/chi-ram-scheduler.*']
+    examples = ['examples/formal/**/*']
     specs['formal-example-designs'] = [*examples, '!examples/formal/tests/**/*']
     specs['formal-example-tests'] = [*examples, 'rspecl/tests/**/*',
                                      'rhodium/std/tests/formal/**/*', 'flow/tests/formal/**/*']

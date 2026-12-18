@@ -55,24 +55,27 @@ void issue_request(std::uint8_t opcode, std::uint16_t txn_id,
   requests_in = {};
 }
 
+void offer_write_data(std::uint16_t dbid, std::uint8_t data_id,
+                      std::uint16_t byte_enable, uint128 data) {
+  request_data_in.pbits = {};
+  request_data_in.pbits.popcode = NON_COPY_BACK_WRITE_DATA;
+  request_data_in.pbits.psrc_uid = REQUESTER_ID;
+  request_data_in.pbits.ptgt_uid = RAM_ID;
+  request_data_in.pbits.ptxn_uid = dbid;
+  request_data_in.pbits.pdata_uid = data_id;
+  request_data_in.pbits.pbyte_uenable = byte_enable;
+  request_data_in.pbits.pdata = wide(data);
+  request_data_in.pvalid = 1;
+  eval();
+}
+
 void issue_write_data(std::uint16_t dbid, std::uint8_t data_id,
-                      std::uint16_t byte_enable, unsigned __int128 data) {
-  {
-    request_data_in.pbits = {};
-    request_data_in.pbits.popcode = NON_COPY_BACK_WRITE_DATA;
-    request_data_in.pbits.psrc_uid = REQUESTER_ID;
-    request_data_in.pbits.ptgt_uid = RAM_ID;
-    request_data_in.pbits.ptxn_uid = dbid;
-    request_data_in.pbits.pdata_uid = data_id;
-    request_data_in.pbits.pbyte_uenable = byte_enable;
-    request_data_in.pbits.pdata = wide(data);
-    request_data_in.pvalid = UINT64_C(1);
-    while (!request_data_out.pready)
-      tick_model();
+                      std::uint16_t byte_enable, uint128 data) {
+  offer_write_data(dbid, data_id, byte_enable, data);
+  while (!request_data_out.pready)
     tick_model();
-    request_data_in.pvalid = UINT64_C(0);
-    request_data_in.pbits = {};
-  }
+  tick_model();
+  request_data_in = {};
 }
 
 void wait_rsp() {
@@ -197,6 +200,62 @@ void check_slot_release() {
   accept_read(14, 0, 0xffff, 0);
 }
 
+// Hold the old DAT across a younger masked overwrite, including its Comp edge.
+void check_stalled_readback() {
+  constexpr std::uint64_t base = 0x80000000;
+  constexpr uint128 original =
+      (uint128(0x0011223344556677) << 64) | 0x8899aabbccddeeff;
+  constexpr uint128 patch =
+      (uint128(0xffeeddccbbaa9988) << 64) | 0x7766554433221100;
+  constexpr uint128 merged =
+      (uint128(0x0011223344556677) << 64) | 0x7766554433221100;
+  std::uint16_t dbid;
+  issue_request(WRITE_NO_SNP_FULL, 258, base, 4, 0);
+  accept_dbid(258, dbid);
+  issue_write_data(dbid, 0, 0xffff, original);
+  accept_comp(258, dbid);
+
+  issue_request(READ_NO_SNP, 263, base, 4, 1287);
+  wait_dat();
+  auto check_held = [&] {
+    eval();
+    CHECK(!response_data_in.pready && response_data_out.pvalid);
+    const auto &d = response_data_out.pbits;
+    CHECK(d.popcode == COMP_DATA && d.ptxn_uid == 1287 && d.pdata_uid == 0);
+    CHECK(d.pbyte_uenable == 0xffff && d.pdata == wide(original));
+  };
+  auto wait_held = [&](const auto &signal) {
+    check_held();
+    for (unsigned cycle = 0; !signal && cycle < 100; ++cycle) {
+      tick_model();
+      check_held();
+    }
+    CHECK(signal);
+  };
+  offer_request(WRITE_NO_SNP_PTL, 259, base, 4, 0);
+  wait_held(requests_out.pready);
+  tick_model();
+  requests_in = {};
+  responses_in.pready = 1;
+  wait_held(responses_out.pvalid);
+  accept_dbid(259, dbid);
+  offer_write_data(dbid, 0, 0x00ff, patch);
+  wait_held(request_data_out.pready);
+  tick_model();
+  request_data_in = {};
+  responses_in.pready = 1;
+  wait_held(responses_out.pvalid);
+  accept_comp(259, dbid);
+  check_held();
+  response_data_in.pready = 1;
+  eval();
+  CHECK(response_data_out.pvalid);
+  accept_read(1287, 0, 0xffff, original);
+
+  issue_request(READ_NO_SNP, 260, base, 4, 1284);
+  accept_read(1284, 0, 0xffff, merged);
+}
+
 std::uint16_t dbid_a;
 std::uint16_t dbid_b;
 bool saw_concurrent_allocation_data = 0;
@@ -217,27 +276,7 @@ void run_case() {
                 UINT64_C(1281));
   accept_read(UINT64_C(1281), UINT64_C(0), UINT64_C(65535), UINT64_C(0));
 
-  issue_request(WRITE_NO_SNP_FULL, UINT64_C(258), UINT64_C(2147483648),
-                UINT64_C(4), UINT64_C(0));
-  accept_dbid(UINT64_C(258), dbid_a);
-  issue_write_data(dbid_a, UINT64_C(0), UINT64_C(65535),
-                   ((uint128(UINT64_C(4822678189205111)) << 64) |
-                    UINT64_C(9843086184167632639)));
-  accept_comp(UINT64_C(258), dbid_a);
-
-  issue_request(WRITE_NO_SNP_PTL, UINT64_C(259), UINT64_C(2147483648),
-                UINT64_C(4), UINT64_C(0));
-  accept_dbid(UINT64_C(259), dbid_a);
-  issue_write_data(dbid_a, UINT64_C(0), UINT64_C(255),
-                   ((uint128(UINT64_C(18441921395520346504)) << 64) |
-                    UINT64_C(8603657889541918976)));
-  accept_comp(UINT64_C(259), dbid_a);
-
-  issue_request(READ_NO_SNP, UINT64_C(260), UINT64_C(2147483648), UINT64_C(4),
-                UINT64_C(1284));
-  accept_read(UINT64_C(1284), UINT64_C(0), UINT64_C(65535),
-              ((uint128(UINT64_C(4822678189205111)) << 64) |
-               UINT64_C(8603657889541918976)));
+  check_stalled_readback();
 
   issue_request(WRITE_NO_SNP_FULL, UINT64_C(261), UINT64_C(2147483648),
                 UINT64_C(6), UINT64_C(0));

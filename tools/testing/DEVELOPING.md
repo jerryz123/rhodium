@@ -209,9 +209,9 @@ separate wrapper invocations so they cannot inherit another test's term cache.
 [Example configurations](../../examples/formal/formal.json) select proof goals;
 test code is not a dependency of those proofs.
 
-Static engine, example, CHI regression and library checks live in
-[checks.yml](../../.moon/tasks/checks.yml). For additional SoC
-configurations, [the catalog](../ci/catalog.py) generates one endpoint
+Static engine, example and library checks live in
+[checks.yml](../../.moon/tasks/checks.yml). For [CHI configurations](../../chi/subordinate/formal.json) and
+SoC configurations, [the catalog](../ci/catalog.py) generates one endpoint
 per case. Use the model's hardware groups plus their companion spec groups
 when enrolling another configuration. For a new source owner, check both
 RTL and spec changes with `python3 -m tools.ci.actions --paths PATH`; spec

@@ -179,9 +179,9 @@ explains suite configuration, proof coverage and the explicit large-RAM budget.
 | `moon run rhodium:check--formal-engine` | Symbolic execution, interface checks, solver and refinement regressions |
 | `moon run rhodium:check--formal-examples` | Parameterized example contracts and named theorems |
 | `moon run rhodium:check--formal-regressions` | RSPECL discovery, independent oracles, mutants and replays |
-| `moon run rhodium:check--formal-chi-regressions` | CHI scheduler proofs and replays |
 | `moon run rhodium:check--formal-std` | Standalone RAM parameter sweep |
 | `moon run rhodium:check--formal-flow` | FIFO, completion and arbitration sweeps |
+| `moon run rhodium:check--formal-chi` | CHI lane credits, native SRAM/DPI response paths, slot limits, masked readback, adjacent-beat preservation and overlapping snapshots |
 | `moon run rhodium:check--formal-simple-rv5stage-rva23` | All discovered goals in a configured SoC; see [other enrollments](../../socs/configs/formal.json) |
 | `moon run rhodium:formal-test` | Probe Rosette and Z3, then run the equivalence, register-transition, replay, and fail-closed suite |
 | `moon run rhodium:examples-formal` | Run the optional formal example |

@@ -1,0 +1,97 @@
+#lang rspecl
+/* Define the RAM read snapshot shape and check per-slot custody across queued CHI operations. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "subordinate-slots.rspl" open
+
+/* A masked prediction for one future DAT transfer, independent of the CHI wire format. */
+fun expected_read(mask_t :: Bits, word_t :: Bits):
+  Record:
+    known: mask_t
+    data: word_t
+
+/* Enumerate only live FIFO records in public order. The caller guards each partial head. */
+fun visit(q :: SpecExpr, each :: Function):
+  def mutable rest = q
+  for (i in 0..q.type.capacity):
+    each(at_least(q, i + 1), front(rest))
+    rest := tail(rest)
+
+/* Check that every packet from the read expander through final retirement belongs to
+   its live external request. Both backend representations supply oldest-first metadata. */
+fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: SpecExpr, ~received_ids: received_ids :: SpecExpr,
+                   ~dbid_responses: dbid_responses :: SpecExpr, ~read_queue: read_queue :: SpecExpr, ~write_queue: write_queue :: SpecExpr,
+                   ~flight: flight :: SpecExpr, ~read_returns: read_returns :: SpecExpr, ~write_finals: write_finals :: SpecExpr,
+                   ~read_active: active :: SpecExpr, ~read_allocation: allocation :: SpecExpr, ~pending_ids: pending :: SpecExpr,
+                   ~slot_count: slot_count :: PosInt, ~data_width: data_width :: PosInt, ~request_type: request_type :: Bits):
+  def want = fun (r): expected_ids(r.address, r.size_or_num_req[0..3], data_width)
+  def highest = fun (mask, id):
+    def mutable last = Bits(2)(0)
+    for (j in 0..4): last := mux(flag(mask, j), j, last)
+    last === id
+  def result = MutableMap{}
+  def in_range = fun (x): x <= (slot_count - 1)
+  result["read_tags"] := all(read_queue, fun (x): !x.write && in_range(x.slot))
+  result["write_tags"] := all(write_queue, fun (x): x.write && in_range(x.slot))
+  result["flight_tag"] := all(flight, fun (x): in_range(x.slot))
+  result["return_tags"] := all(read_returns, fun (x): in_range(x.slot))
+  result["completed_tags"] := all(write_finals, fun (x): x.write && x.last && in_range(x.slot))
+  result["dbid_tags"] := all(dbid_responses, fun (x): (x.opcode === 6) && in_range(x.dbid_or_group_id))
+  def a_slot = allocation[(request_type.width + 1)..allocation.type.width]
+  result["generator"] := !active || (in_range(a_slot) && (pending =/= 0))
+  for (i in 0..slot_count):
+    // Walk each lane from the response backwards to the generator. Once the
+    // final token for this slot has been seen, no younger token may name it.
+    // Thus retiring it cannot strand work that still refers to its old owner.
+    def o = slot_owners[i]
+    def live = o.live
+    def write = o.write
+    def rec = o.request
+    def expected = want(rec)
+    def mask = received_ids[i]
+    def window = flag(grant_windows, i)
+    def mutable valid = #true
+    def mutable final_r = #false
+    def mutable final_w = #false
+    def mutable db = #false
+    def read_beat = fun (here, k, final):
+      def mutable member = #false
+      for (j in 0..4): member := member || ((k === j) && flag(expected, j))
+      valid := valid && (!here || (!final_r && live && !write && member && (final === highest(expected, k))))
+      final_r := final_r || (here && final)
+    def on_read = fun (present, x):
+      def here = present && (x.slot === i)
+      valid := valid && (!here || (x.request === rec))
+      read_beat(here, x.data_id, x.last)
+    def on_write = fun (present, x):
+      def here = present && (x.slot === i)
+      valid := valid && (!here || (!final_w && live && write && (x.request === rec)))
+      final_w := final_w || (here && x.last)
+    visit(read_returns, on_read)
+    visit(write_finals, on_write)
+    def in_flight = fun (present, x):
+      on_read(present && !x.write, x)
+      on_write(present && x.write, x)
+    visit(flight, in_flight)
+    visit(read_queue, on_read)
+    visit(write_queue, on_write)
+    def expanding = active && (a_slot === i)
+    valid := valid && (!expanding || (!final_r && live && !write && (allocation[0..request_type.width] === rec)))
+    for (j in 0..4):
+      def higher = for List (k in (j + 1)..4): flag(pending, k)
+      def mutable tail = #true
+      for (h in higher): tail := tail && !h
+      def here = expanding && flag(pending, j)
+      valid := valid && (!here || flag(expected, j))
+      read_beat(here, Bits(2)(j), tail)
+    def queued_grant = fun (present, x):
+      def here = present && (x.dbid_or_group_id === i)
+      valid := valid && (!here || (!db && !window && !final_w && live && write && (mask === 0)))
+      valid := valid && (!here || ((x.txn_id === rec.txn_id) && (x.tgt_id === rec.src_id)))
+      db := db || here
+    visit(dbid_responses, queued_grant)
+    // A read owns exactly one terminal token. A write owns exactly one of:
+    // queued DBID, open DAT window, or terminal write awaiting external Comp.
+    result["custody-" ++ to_string(i)] := valid && (final_r === (live && !write)) && ((db || window || final_w) === (live && write)) && (!final_w || (!window && (mask === expected))) && (!window || (mask =/= expected))
+  result
+export expected_read custody_checks

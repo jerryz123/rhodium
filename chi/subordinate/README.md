@@ -32,7 +32,7 @@ The [memory controller](memory-controller.rhdl) exports
 Each accepted packet reserves a slot in **its own lane** until the response
 transfers, including while that response is stalled. A backend return is
 routed by the returned operation's write bit, not by the current arbitration
-winner. The [executable contract](../../examples/formal/chi-ram-scheduler.rspl)
+winner. The [executable contract](memory-controller.rspl)
 checks the full returned record in arrival order within each lane. It requires
 well-tagged request offers and a prior unpaid issue of the tagged direction
 for every return; it does not promise a return time or verify memory contents.
@@ -44,6 +44,38 @@ edge (zero for writes). For this closed path each lane's retired records are
 therefore a prefix in **request acceptance order**, even across independent
 stalls. The caller supplies correctly tagged offers; correctness of the
 storage word itself is a separate property.
+
+`CHIRamResponseSubsystem` connects that ordered history to the CHI channels.
+Each transferred read beat produces a CompData carrying its return identity,
+DataID and data; only a final DAT transfer frees its slot. Intermediate write
+beats drain silently. A final write frees its slot on the **external Comp
+transfer**, not when the response is offered or when a competing DBID wins RSP.
+The [response contract](memory-controller.rspl) covers
+active edges and independent DAT/RSP stalls; it does not assert eventual service.
+The [slot-bank contract](subordinate-slots.rspl) tracks ownership. The
+[production RAM refinement](ram.rspl) composes
+it with the response and queue contracts: a stalled DBID does not authorize
+write data, and a live slot cannot be reused on its retirement edge. The final
+read DataID is computed from the retained REQ address, size and DAT width.
+
+For the SRAM backend, the same contract derives addresses from accepted REQs
+and write bytes from transferred DATs. It checks each initialized byte of a
+returned DAT against the state at read issue. A disabled byte lane retains its
+earlier value; an unwritten byte has no promised value. This property does not
+apply to the external DPI backend.
+Write data belongs to the request granted that DBID, even if another request
+is now on REQ. A read returns one whole-beat snapshot: it cannot mix bytes
+from opposite sides of a racing write. A later write can complete while a
+previously offered read is stalled. A parent uses only the CHI pins; its
+readback seal does not expose when storage issued. The end-to-end check
+targets `CHIRam` itself, with two outstanding slots, a 128-byte region at any
+aligned base, and 128-, 256-, or 512-bit DAT. It guarantees readback of
+initialized bytes for supported, aligned, in-range requests and legal write-DAT
+offers for granted DBIDs. The [masked_readback theorem](ram.rspl) checks the
+updated word and preservation of the adjacent beat. A read requested before
+the overwrite but transferred after completion may return the old or updated
+word; the public handshake history does not distinguish the two cases.
+It does not promise eventual response.
 
 ### Memory transfer tracing
 

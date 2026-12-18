@@ -13,8 +13,6 @@ fileGroups:
     - "rhodium/formal/*.{rkt,rhm}"
   formal-engine-tests:
     - "rhodium/formal/tests/**/*"
-    - "!rhodium/formal/tests/chi-ram-scheduler.rkt"
-    - "!rhodium/formal/tests/scheduler-*"
     - "examples/rtl/async-read-memory.rhdl"
     - "examples/rtl/multi-write-memory.rhdl"
   formal-std:
@@ -23,6 +21,10 @@ fileGroups:
   formal-flow:
     - "flow/formal.json"
     - "flow/**/*.rspl"
+  formal-chi:
+    - "chi/subordinate/formal.json"
+    - "chi/subordinate/formal.rhm"
+    - "chi/**/*.rspl"
   circt-inventory:
     - "tools/testing/circt/run.sh"
     - "tools/testing/circt/fixtures.txt"
@@ -121,18 +123,6 @@ tasks:
       - "@group(library)"
       - "@group(formal-std)"
       - "@group(formal-flow)"
-    deps: ["racket-cache"]
-    options: *formal-options
-  check--formal-chi-regressions:
-    tags: *formal-tags
-    command: "tools/run-racket-tests.sh rhodium/formal/tests/chi-ram-scheduler.rkt"
-    inputs:
-      - "@group(formal-runtime)"
-      - "@group(formal-chi-tests)"
-      - "@group(language)"
-      - "@group(library)"
-      - "@group(library-contracts)"
-      - "@group(soc-hardware)"
     deps: ["racket-cache"]
     options: *formal-options
   check--formal-std:

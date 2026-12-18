@@ -49,6 +49,11 @@ class CHIRamConfig(flit :: CHIFlitParams,
                    max_outstanding :: Int.in(1 ..= 1024),
                    max_transfer_bytes :: Pow2Int):
   implements StableCircuitParam
+  implements CircuitParameterFields
+
+  override property circuit_parameter_fields:
+    {"size_bytes": size_bytes, "max_outstanding": max_outstanding, "max_transfer_bytes": max_transfer_bytes,
+     "flit": {"data_width": flit.data_width}}
 
   property transfers: TransferSizes(1, max_transfer_bytes)
   property requests:
@@ -322,6 +327,48 @@ circuit CHIRamCompletionRouter(p :: CHIFlitParams,
       |> map_valid(beat => beat.memory_operation.slot)
       |> released
 
+/* Bind the shared CHI output path for scheduled and externally completed backends. */
+fun route_chi_ram_completions(p :: CHIFlitParams, slot_width :: PosInt, node_id :: Bits(p.node_id_width),
+                              read_lane :: Endpoint, write_lane :: Endpoint, dbid :: Endpoint):
+  inst router(CHIRamCompletionRouter(p, slot_width))
+  inst response_arbiter(RRArbiter(CHIRspFlit(p), 2))
+  router.node_id <== node_id
+  read_lane |> router.read_completion
+  write_lane |> router.write_completion
+  dbid |> response_arbiter.ingress[0]
+  router.write_response |> response_arbiter.ingress[1]
+  values(response_arbiter.egress, router.read_response, router.read_completed, router.write_completed)
+
+/* Turn ordered backend records into DAT/RSP transfers. DBID shares the real RSP arbiter;
+   its backpressure reaches the router before a final write can release its slot. */
+sync_circuit CHIRamResponseSubsystem(p :: CHIFlitParams, slot_width :: PosInt,
+                                     read_depth :: PosInt, write_depth :: PosInt):
+  def Operation = CHIRamMemoryOperation(p, slot_width)
+  interface read_request(Decoupled(Operation), ~role: consumer)
+  interface write_request(Decoupled(Operation), ~role: consumer)
+  interface issue(Valid(Operation), ~role: producer)
+  input node_id: Bits(p.node_id_width)
+  input read_data: Bits(p.data_width)
+  output returning: Bool
+  interface dbid(Decoupled(CHIRspFlit(p)), ~role: consumer)
+  interface rsp(Decoupled(CHIRspFlit(p)), ~role: producer)
+  interface dat(Irrevocable(CHIDatFlit(p)), ~role: producer)
+  interface read_completed(Valid(Bits(slot_width)), ~role: producer)
+  interface write_completed(Valid(Bits(slot_width)), ~role: producer)
+
+  inst backend(CHIRamScheduledBackend(p, slot_width, read_depth, write_depth))
+  backend.read_data <== read_data
+  returning <== backend.returning
+  read_request |> backend.read_request
+  write_request |> backend.write_request
+  backend.issue |> issue
+
+  def (rs, ds, rr, wr) = route_chi_ram_completions(p, slot_width, node_id, backend.read_response, backend.write_response, dbid)
+  rs |> rsp
+  ds |> dat
+  rr |> read_completed
+  wr |> write_completed
+
 /*
  * Builds transaction machinery in the caller's module. The backend factory
  * instantiates local storage and returns a binder for Valid issue/completion
@@ -339,6 +386,67 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
                              ~synchronous_read_data: synchronous_read_data :: Boolean = #false,
                              ~read_completion_depth: read_completion_depth :: PosInt = config.max_outstanding,
                              ~trace: trace :: maybe(String) = #false):
+  def (slots :: SlotEndpoints, dbid, read_done, write_done):
+    connect_chi_ram_transactions(config, identity.node_id, port.req, port.dat.request,
+                                 port.rsp, port.dat.response, backend, synchronous_read_data,
+                                 read_completion_depth, trace)
+  connect_chi_slot_notices(slots, index_width(config.max_outstanding), dbid, read_done, write_done)
+  monitor_chi_ram_request(config, identity.base_address, port.req.valid, port.req.bits)
+  def matched :: CHISNMatchedWrite(config.flit, index_width(config.max_outstanding)) = slots.matched_write.bits
+  monitor_chi_ram_write_data(config.flit, slots.matched_write.valid, matched.data, matched.request)
+
+/* Preserve the elaborated endpoint groups when returning the slot boundary from a helper. */
+class SlotEndpoints(allocated :: Endpoint, matched_write :: Endpoint, dbid_sent :: Endpoint,
+                    read_completed :: Endpoint, write_completed :: Endpoint)
+
+/* Elaborate the production transaction path independently of the storage implementation
+   and address/mask monitors. Return the slot instance and sources of its three irreversible notices. */
+fun connect_chi_ram_transactions(config :: CHIRamConfig, node_id :: Bits(config.flit.node_id_width),
+                                 req :: Endpoint, incoming_dat :: Endpoint, outgoing_rsp :: Endpoint, outgoing_dat :: Endpoint,
+                                 backend :: Function.of_arity(0), synchronous_read_data :: Boolean,
+                                 read_completion_depth :: PosInt, trace :: maybe(String)):
+  def p = config.flit
+  def limit = config.max_outstanding
+  def slot_width = index_width(limit)
+  inst memory_operations(if synchronous_read_data
+                         | CHIRamResponseSubsystem(p, slot_width, read_completion_depth, limit)
+                         | CHIRamOperationScheduler(p, slot_width, read_completion_depth, limit))
+  def connect_backend :: Function.of_arity(2) = backend()
+  def (endpoints :: SlotEndpoints, reads :: Endpoint, writes :: Endpoint, dbids :: Endpoint):
+    connect_chi_ram_ingress(config, node_id, req, incoming_dat, trace)
+  /* Shared backend issue and independent completion lanes. */
+
+  reads <=> memory_operations.read_request
+  writes <=> memory_operations.write_request
+  if synchronous_read_data
+  | memory_operations.read_data <== connect_backend(memory_operations.issue, memory_operations.returning)
+  | connect_backend(memory_operations.issue, memory_operations.completion)
+
+  /* CHI response arbitration and slot retirement.
+     DBID and final write Comp share RSP; reads use DAT independently.
+     Transaction retirement follows the corresponding final output transfer. */
+
+  def (rsp, dat, read_done, write_done):
+    if synchronous_read_data
+    | block:
+        memory_operations.node_id <== node_id
+        dbids |> memory_operations.dbid
+        values(memory_operations.rsp, memory_operations.dat, memory_operations.read_completed, memory_operations.write_completed)
+    | route_chi_ram_completions(p, slot_width, node_id, memory_operations.read_response,
+                                memory_operations.write_response, dbids)
+  def responses = if trace | rsp |> ram_response_event(p, trace ++ ".rsp") | rsp
+  responses |> outgoing_rsp
+  // Both endpoints transfer on the same DBID handshake. Without an RSP
+  // checkpoint, retain the DBID queue's ancestry before Comp joins the channel.
+  def dbid_source = if trace | responses | dbids
+  def read_data = if trace | dat |> ram_data_event(p, trace ++ ".txdat") | dat
+  read_data |> outgoing_dat
+  values(endpoints, dbid_source, read_done, write_done)
+
+/* Build request allocation, read expansion and the three ingress queues. Returned endpoints
+   are the very same transaction boundaries used by the production response and storage path. */
+fun connect_chi_ram_ingress(config :: CHIRamConfig, node_id :: Bits(config.flit.node_id_width),
+                            req :: Endpoint, incoming_dat :: Endpoint, trace :: maybe(String)):
   def p = config.flit
   def limit = config.max_outstanding
   def slot_width = index_width(limit)
@@ -352,13 +460,6 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
   inst dbid_responses(Queue(CHIRspFlit(p), limit))
   inst read_operations(Queue(MemoryOperation, limit))
   inst write_operations(Queue(MemoryOperation, limit))
-  inst memory_operations(if synchronous_read_data
-                         | CHIRamScheduledBackend(p, slot_width, read_completion_depth, limit)
-                         | CHIRamOperationScheduler(p, slot_width, read_completion_depth, limit))
-  def connect_backend :: Function.of_arity(2) = backend()
-  inst completion_router(CHIRamCompletionRouter(p, slot_width))
-  completion_router.node_id <== identity.node_id
-  inst response_arbiter(RRArbiter(CHIRspFlit(p), 2))
   inst transaction_slots(CHISNTransactionSlots(p, limit, ~trace: trace))
 
 
@@ -366,7 +467,7 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
      Reads retain a packet-expansion owner; writes retain their request in
      transaction_slots until associated DAT and final RSP complete. */
 
-  def requests = if trace | port.req |> ram_request_event(p, trace ++ ".req") | port.req
+  def requests = if trace | req |> ram_request_event(p, trace ++ ".req") | req
   def supported_requests = requests |> filter_flow(request):
     def request_opcode :: CHIReqOpcode = request.opcode
     request_opcode.supports_initial_transaction()
@@ -429,10 +530,10 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
 
   dbid_responses.ingress <=> (
     allocated_writes |> map_flow(allocated):
-      chi_sn_dbid_response(p, identity.node_id, allocated.request, allocated.slot)
+      chi_sn_dbid_response(p, node_id, allocated.request, allocated.slot)
   )
 
-  port.dat.request <=> transaction_slots.write_data
+  incoming_dat <=> transaction_slots.write_data
   write_operations.ingress <=> (
     transaction_slots.matched_write |> map_flow(matched):
       CHIRamMemoryOperation(p, slot_width):
@@ -446,46 +547,21 @@ fun build_chi_ram_controller(config :: CHIRamConfig,
   )
 
 
-  /* Shared backend issue and independent completion lanes. */
+  def endpoints = SlotEndpoints(transaction_slots.allocated, transaction_slots.matched_write, transaction_slots.dbid_sent,
+                                transaction_slots.read_completed, transaction_slots.write_completed)
+  values(endpoints, read_operations.egress, write_operations.egress, dbid_responses.egress)
 
-  read_operations.egress <=> memory_operations.read_request
-  write_operations.egress <=> memory_operations.write_request
-  if synchronous_read_data
-  | memory_operations.read_data <== connect_backend(memory_operations.issue, memory_operations.returning)
-  | connect_backend(memory_operations.issue, memory_operations.completion)
-
-  memory_operations.read_response <=> completion_router.read_completion
-  memory_operations.write_response <=> completion_router.write_completion
-
-
-  /* CHI response arbitration and slot retirement.
-     DBID and final write Comp share RSP; reads use DAT independently.
-     Transaction retirement follows the corresponding final output transfer. */
-
-  dbid_responses.egress |> response_arbiter.ingress[0]
-  completion_router.write_response |> response_arbiter.ingress[1]
-  def responses = if trace | response_arbiter.egress |> ram_response_event(p, trace ++ ".rsp") | response_arbiter.egress
-  responses |> port.rsp
-  // Both endpoints transfer on the same DBID handshake. Without an RSP
-  // checkpoint, retain the DBID queue's ancestry before Comp joins the channel.
-  def dbid_source = if trace | responses | dbid_responses.egress
+/* Only an accepted DBID opens a DAT window. The response contract supplies final-beat notices. */
+fun connect_chi_slot_notices(slots :: SlotEndpoints, slot_width :: PosInt, dbid_source :: Endpoint, read_done :: Endpoint, write_done :: Endpoint):
   observe_transfer(dbid_source)
     |> filter_valid(response => response.opcode === CHIRspOpcode.DBIDResp)
     |> map_valid(response => response.dbid_or_group_id[0..slot_width])
-    |> transaction_slots.dbid_sent
-
-  def read_data = if trace | completion_router.read_response |> ram_data_event(p, trace ++ ".txdat") | completion_router.read_response
-  read_data |> port.dat.response
-  completion_router.read_completed <=> transaction_slots.read_completed
-  completion_router.write_completed <=> transaction_slots.write_completed
-
-
-  /* Runtime protocol checks retain offer-time gating and assertion labels. */
-
-  monitor_chi_ram_request(config, identity.base_address, port.req.valid, port.req.bits)
-  monitor_chi_ram_write_data(p, transaction_slots.matched_write.valid, transaction_slots.matched_write.bits.data, transaction_slots.matched_write.bits.request)
+    |> slots.dbid_sent
+  read_done <=> slots.read_completed
+  write_done <=> slots.write_completed
 
 export:
+  CHIRamResponseSubsystem
   CHIRamReturnPath
   CHIRamScheduledBackend
   CHIRamOperationScheduler

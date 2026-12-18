@@ -61,10 +61,12 @@ An unused type descriptor or function never enters the model.
 Keep nondeterministic monitor choices separate from event properties. The
 implementation proof resolves every choice with a total, checked sampler on
 the actual cut. A child cut instead creates fresh choices per step; never
-store the resolver in a seal. The [trace checker](../../rspecl/trace-proof.rkt)
-discharges the requester premise and checks every admitted continuation on
-public pins. Exercise safety and feasibility separately in the
-[delivery trace regression](../../examples/formal/tests/broadcast.rkt).
+store the resolver in a seal. The [readback trace theorem](../../chi/subordinate/ram.rspl)
+declares symbolic transactions, a terminal DAT predicate and a separate feasibility witness.
+The [trace checker](../../rspecl/trace-proof.rkt) discharges the requester premise and
+checks every admitted continuation on CHIRam's public pins without an RTL cut. The width sweep
+belongs in [the suite](../../chi/subordinate/formal.json); check cycle timing
+in the [rsim fixture](../../chi/tests/rsim/chi-ram.cpp).
 Refinement checks and covers read `event.<name>.present` or `event.<name>.data`
 in edge IR. Register these inputs on property access using the public monitor's
 projection, never a diagnostic sampler, private witness, or state-only relation.
@@ -180,7 +182,10 @@ unconstrained. For a synchronous shared 1RW port, the stepper also allocates
 one resetless sampled read word. An enabled read captures the pre-edge cell;
 a write or disabled edge makes that sample unconstrained. Mask bit zero controls
 the least-significant granule. Reject separate synchronous read/write ports and
-non-aliasing clocks. The [transition regression](../std/tests/formal/sync-ram.rkt) checks masked writes with five-bit granules.
+non-aliasing clocks. The [standalone SyncRam1RW regression](../std/tests/formal/sync-ram.rkt)
+proves the library contract and checks masked writes with five-bit granules.
+The [CHI readback theorem](../../chi/subordinate/ram.rspl) checks byte masks,
+adjacent addresses and overlapping snapshots at the system boundary.
 For relational checks, `step_transition` accepts `#:unknowns` with one
 exact-width value per unspecified sample. Allocate these independently on the
 implementation side before coupling corresponding model choices; setting them
@@ -466,8 +471,8 @@ may supply facts (for example, one-edge metadata retention). Never include
 any still-conditional child's same-edge verdict in that query. Then use the
 discharged contracts to check the parent and successor
 relation. Cut only the declared sites; evaluate stateless glue and its active
-assertions as RTL. The [scheduler regression](tests/chi-ram-scheduler.rkt)
-exercises unequal lane depths and a live-winner return-routing fault.
+assertions as RTL. The [scheduler configurations](../../chi/subordinate/formal.json)
+check unequal lane depths under reordered returns and independent response stalls.
 
 ### Arbiter feeding a ShiftQueue
 

@@ -67,7 +67,7 @@ fail_matches "compilation must not import backends, frontend, analysis, or domai
   '^[[:space:]]+"[^"]*(backend|frontend|analysis|formal|std|flow|event|diagram)/' rhodium/compile
 fail_matches "pure host support must remain dependency-neutral" \
   '^[[:space:]]*(import[[:space:]]+)?(lib\()?"[^"]*(rhodium/|flow/|noc/|riscv/|chi/|rfpl/|cores/)' support
-for library in flow rhodium/std; do
+for library in chi flow rhodium/std; do
   fail_matches "library RTL and contracts must not import examples or test fixtures" \
     '^[[:space:]]*(import[[:space:]]+)?(lib\()?"([^"]*/)?(examples|tests)/' "$library"
 done
@@ -91,6 +91,8 @@ fail_matches "concrete emitters must not import compilation" \
   '^[[:space:]]+"[^"]*compile/' rhodium/backend/verilog.rhm
 fail_matches "formal engine must not import lowering, frontend, backend, or standard-library modules" \
   '(compile/|lowering/|frontend/|backend/|std/)' rhodium/formal
+fail_test_matches "keep RSPECL and design-specific proof regressions with their owners" \
+  '"([^"]*/)?(rspecl|examples/formal|flow|chi)/' rhodium/formal/tests
 fail_matches "diagram tooling must not import backend, formal, or standard-library modules" \
   '(backend/|formal/|std/)' rhodium/diagram
 fail_matches "core must not import optional diagram tooling" \

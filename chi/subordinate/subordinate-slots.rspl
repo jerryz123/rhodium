@@ -1,0 +1,133 @@
+#lang rspecl
+/* Tracks each CHI slot's owner, DBID grant and independently expected set of write DataIDs. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "subordinate-slots.rhdl" as rtl
+
+/* Lane zero is the least significant bit or bank element. */
+fun lane(bank :: SpecExpr, i :: Nat, width :: PosInt): bank[(i * width)..((i + 1) * width)]
+/* Test one slot or DataID bit in a packed history. */
+fun flag(x :: SpecExpr, i :: Nat): lane(x, i, 1) === 1
+/* Pack a logical predicate into a one-bit history lane. */
+fun bit(b :: SpecExpr): mux(b, Bits(1)(1), 0)
+/* Add the next higher lane without introducing a sentinel bit into lane zero. */
+fun above(hi :: SpecExpr, lo :: maybe(SpecExpr)): if lo | concat(hi, lo) | hi
+
+/* CHI names 16-byte chunks in a cache line. Wider physical beats use only their
+   first chunk's DataID. Decide membership per chunk, not from the RTL last flag. */
+fun expected_ids(address :: SpecExpr, size :: SpecExpr, width :: PosInt):
+  def mutable mask = #false
+  for (i in 0..4):
+    def stride = width div 128
+    def narrow:
+      cond
+      | stride == 1: address[4..6] === i
+      | stride == 2: address[5..6] === (i div 2)
+      | ~else: #true
+    def half = (size === 5) && (address[5..6] === (i div 2))
+    def selected = ((i mod stride) == 0) && ((size === 6) || half || narrow)
+    mask := above(bit(mux(selected, #true, #false)), mask)
+  mask
+
+/* Record one transferred DAT, idempotently, without using the implementation's receipt mask. */
+fun received(mask :: SpecExpr, id :: SpecExpr):
+  def mutable result = #false
+  for (j in 0..4):
+    result := above(bit(flag(mask, j) || (id === j)), result)
+  result
+
+/* A live slot owns a direction and the original external request, not an RTL register address. */
+fun slot_owner(request_type :: Bits):
+  Record:
+    live: Bool
+    write: Bool
+    request: request_type
+
+export lane flag bit above expected_ids received slot_owner
+
+spec for rtl.CHISNTransactionSlots:
+  def request = allocation.bits.request.type
+  def Owner = slot_owner(request)
+  def dw = write_data.bits.data.type.width
+  def owners_type = Vec(limit, Owner)
+  def windows_type = Bits(limit)
+  def masks_type = Vec(limit, Bits(4))
+  // The exchange restricts only the caller's offered DAT and notifications.
+  // Its history advances from previous transfers. It never assumes a free winner
+  // or the correctness of the saved payload or emitted last flag.
+  monitor exchange:
+    state owners: owners_type initially 0 as no_owners
+    state windows: windows_type initially 0 as closed
+    state receipts: masks_type initially 0 as cleared
+    let ordinary = write_data.valid && (write_data.bits.opcode =/= 0)
+    // The exchange also runs on arbitrary output offers; idle input bits never become an owner.
+    let candidate = record_view(mux(allocation.valid, allocation.bits, 0), allocation.bits.type)
+    def mutable free = #false
+    def mutable owns_free = #false
+    def mutable grant_ok = #false
+    def mutable read_ok = #false
+    def mutable write_ok = #false
+    def mutable match_ok = #false
+    def mutable output_ok = #false
+    def mutable next_o = #false
+    def mutable next_w = #false
+    def mutable next_m = #false
+    for (i in 0..limit):
+      def old = owners[i]
+      def live = old.live
+      def writing = old.write
+      def req = old.request
+      def mask = receipts[i]
+      def window = flag(windows, i)
+      def want = expected_ids(req.address, req.size_or_num_req[0..3], dw)
+      def after = received(mask, write_data.bits.data_id)
+      def mutable pending = #false
+      for (j in 0..4):
+        pending := pending || ((write_data.bits.data_id === j) && flag(want, j) && !flag(mask, j))
+      def addressed = write_data.bits.txn_id === i
+      def selected = live && writing && window && addressed && (write_data.bits.src_id === req.src_id) && pending
+      def last = after === want
+      def received_now = ordinary && write_data.ready && selected
+      def selected_slot = allocated.bits.slot === i
+      def claim = allocated.fire() && selected_slot
+      def release = (read_completed.valid && (read_completed.bits === i)) || (write_completed.valid && (write_completed.bits === i))
+      def grant = dbid_sent.valid && (dbid_sent.bits === i)
+      free := free || !live
+      owns_free := owns_free || (!live && selected_slot)
+      grant_ok := grant_ok || ((dbid_sent.bits === i) && live && writing && !window && (mask === 0))
+      read_ok := read_ok || ((read_completed.bits === i) && live && !writing)
+      write_ok := write_ok || ((write_completed.bits === i) && live && writing && !window && (mask === want))
+      match_ok := match_ok || selected
+      def same_packet = (matched_write.bits.data === write_data.bits) && (matched_write.bits.last === last)
+      output_ok := output_ok || (selected && (matched_write.bits.slot === i) && (matched_write.bits.request === req) && same_packet)
+      next_o := above(mux(release, 0, mux(claim, Owner(~live: #true, ~write: candidate.write, ~request: candidate.request), old)), next_o)
+      next_w := above(bit((window || grant) && !(received_now && last)), next_w)
+      next_m := above(mux(release || claim, 0, mux(received_now, after, mask)), next_m)
+    when (!reset):
+      assume "legal-dbids" = grant_ok when dbid_sent.valid
+      assume "legal-read-release" = read_ok when read_completed.valid
+      assume "legal-write-release" = write_ok when write_completed.valid
+      assume "legal-dat-offer" = match_ok when ordinary
+      guarantee "free-offer" = allocated.valid === (allocation.valid && free)
+      guarantee "allocate-once" = allocation.fire() === allocated.fire()
+      guarantee "free-winner" = owns_free && (allocated.bits.write === allocation.bits.write) && (allocated.bits.request === allocation.bits.request) when allocated.valid
+      guarantee "only-granted-data" = matched_write.valid === (ordinary && match_ok)
+      guarantee "data-transfer" = matched_write.fire() === (ordinary && write_data.ready)
+      guarantee "owner-and-last" = output_ok when matched_write.valid
+    next owners = mux(reset, no_owners, next_o)
+    next windows = mux(reset, closed, next_w)
+    next receipts = mux(reset, cleared, next_m)
+  refinement:
+    local occupancy from occupancy.owned: windows_type
+    local busy from awaiting_write_data.state: windows_type
+    local masks from received_write_data_ids: masks_type
+    invariant grants = busy === history.windows
+    for (i in 0..limit):
+      local word("write_requests[" ++ to_string(i) ++ "]"): request
+      def record = history.owners[i]
+      def live = record.live
+      def wr = live && record.write
+      invariant ("occupied-" ++ to_string(i)) = flag(occupancy, i) === live
+      invariant ("grant-live-" ++ to_string(i)) = !flag(history.windows, i) || wr
+      invariant ("retained-" ++ to_string(i)) = !wr || (word === record.request)
+      invariant ("receipts-" ++ to_string(i)) = !wr || (masks[i] === history.receipts[i])
