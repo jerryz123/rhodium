@@ -153,19 +153,23 @@ Delayed FP loads carry only the destination register and precision through memor
 the return path uses those fields to box and write the result.
 These are ownership boundaries, not extra pipeline stages or latency assumptions.
 
-EX, MEM, and WB each store one selected FP request for the group, not one per
-instruction. Scalar FP and vector instructions that read an FPR compete for
-one read bundle. RR captures the selected FPR in the EX request's left operand
-for a vector scalar source, without booking a scalar FP launch. Vector FRM and
-pointer masking are separate group snapshots: a vector-vector operation can
-issue alongside scalar FP with a different rounding mode.
+Scalar FP and vector instructions that read an FPR compete for one read
+bundle. RR selects each lane word independently: scalar FP uses frs1 and
+frs2 where required, so integer conversions and FP memory keep their GPR
+source or base. Vector `.vf` takes frs1 in its second word without booking
+a scalar FP launch. Vector FRM and pointer masking are separate group
+snapshots: a vector-vector operation can issue alongside scalar FP with a
+different rounding mode.
 The oldest transfer captures the group even when the owner is younger. Lane validity and the
 existing dispatch prefix still control launch and authorization. Killing a
 younger owner does not stall the group register or make its request valid for
 the older instruction. Bubbles need no payload reset or extra valid bit. Keep
 the three stage banks independent so adjacent FP groups retain full throughput.
 
-Only EX stores the full `FpExecutionRequest`. The canonical MEM/WB record is
+The shared `SuperscalarFpIssue` holds scheduling, control, rounding, and
+the third FMA source. EX builds `FpExecutionRequest` from that record, the
+selected pair of lane operands, and the instruction's rs1 field for FLI.
+The canonical MEM/WB record is
 `SuperscalarFpRetirement`: scheduling/destination, precision, operation, and
 rounding metadata, with no numeric operands. Fixed work already launched at EX
 and needs only authorization. Delayed and split FP loads retain their
@@ -209,8 +213,8 @@ origin. The lane banks retain their existing validity, flush, and cycle boundari
 
 The compact `SuperscalarExecute` and `SuperscalarResult` are the canonical
 pipeline payloads. `lane-pipe.rhdl` owns one flushable `ValidPipe` per lane
-and exposes scalar PC/successor views from the stage-owned prefix. FP requests
-stay in the group banks; consumers join them only at service boundaries.
+and exposes scalar PC/successor views from the stage-owned prefix. Consumers
+join group FP metadata with lane operands only at service boundaries.
 Do not introduce stored/full bundle pairs or materialize a whole record merely
 to expand a PC. Add fields deliberately to their actual storage owner.
 `SuperscalarRetirementCommand` is a narrower, combinational retirement/CSR
@@ -1415,8 +1419,8 @@ trap selection are reused, not copied into named-core control logic.
 `fp.rhdl` owns the FPR file and the shared execution service. The core selects
 `SuperscalarFp` or the stateless `SuperscalarFpDisabled` circuit at elaboration time;
 the enabled implementation has no disabled-mode branches. RR books its
-fixed-result calendar one cycle before EX and captures the selected slot's
-three operands in the EX payload. The booking owns the execution input even
+fixed-result calendar one cycle before EX and captures the two lane operands
+and the shared third operand together. The booking owns the execution input even
 when a flush suppresses its request, so variable-request readiness cannot feed
 back through same-cycle recovery. WB authorizes the resolved oldest successful
 prefix independently of CSR command-success feedback. Authorization travels
@@ -1478,7 +1482,7 @@ Both enable Zfa; the first selects Zfh and the late fixture selects Zfhmin.
 They share a public-interface bench covering both age slots, FPR dependencies,
 loads/stores, killed EX arithmetic, divide, flags, and illegal FS/rm. Alternating
 FP owners across paired and single issues, bubbles, and a fused operation check
-the group-owned operand snapshots. An older taken branch discards its younger
+the alignment of lane and group operands. An older taken branch discards its younger
 FP partner at MEM; a faulting older peer suppresses a younger native-width
 divide before a subsequent group replaces its shared request.
 Native sqrt and RTZ/dynamic-RUP divide cases check the compact retirement

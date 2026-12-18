@@ -105,7 +105,7 @@ bundle SuperscalarVectorPayload(xlen :: XLen):
       rounding_mode: vector.rounding_mode
       pointer_masking: vector.pointer_masking
 
-/* The group owns the full vector decode and FPR data; vset and hazards stay lane-local. */
+/* Each lane retains its operand pair; vector decode and the FMA addend are group-owned. */
 bundle SuperscalarExecute(xlen :: XLen, hypervisor :: Boolean):
   fetched: SuperscalarLaneInstruction(xlen, FetchFault(xlen, hypervisor))
   control: SuperscalarControl(SuperscalarVectorLane())
@@ -114,7 +114,7 @@ bundle SuperscalarExecute(xlen :: XLen, hypervisor :: Boolean):
   illegal: Bool
   virtual_instruction: Bool
 
-  /* The vector scalar operand and the integer rs1 operand come from the same read port. */
+  /* Restores the last lane's first operand from its shared return slot. */
   method with_rs1(token, word :: Bits(xlen.width)) :: SuperscalarExecute(xlen, hypervisor):
     token.updated(~operands: token.operands.updated(~rs1: word))
 

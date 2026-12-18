@@ -355,6 +355,14 @@ bundle SuperscalarFpSchedule():
   speculative: Bool
   direct: Bool
 
+/* EX takes the first two sources from the scheduled lane. Only fused operations
+   need a third word beyond the lane's ordinary operand pair. */
+bundle SuperscalarFpIssue(xlen :: XLen):
+  tag: SuperscalarFpSchedule()
+  control: FloatingPointControl()
+  third: Bits(xlen.width)
+  rounding_mode: RoundingMode
+
 /* Identifies a delayed result with a successful RV32 or canonical Sv39 PC. */
 bundle SuperscalarInstructionIdentity(xlen :: XLen):
   pc: Bits(compact_pc_width(xlen))
@@ -889,6 +897,7 @@ export:
   SuperscalarExecutionRewrite
   SuperscalarOperands
   SuperscalarFpSchedule
+  SuperscalarFpIssue
   SuperscalarFpRetirement
   superscalar_fp_retirement
   superscalar_fp_owner

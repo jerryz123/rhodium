@@ -311,6 +311,16 @@ int main() {
     third(vi(16, 9, 0, 2, 19)); drain();
     CHECK(gprs[19] == UINT64_C(0x4055000000000000));
 
+    // A vector-vector add leaves all FPR read ports to the lane-three FMA.
+    // The lane carries f4 and f3, while the group retains f1 as the addend.
+    const auto fused = (1u << 27) | (1u << 25) | (3u << 20) | (4u << 15) | (6u << 7) | 0x43u;
+    const auto fp_group = send({0x13, vi(0, 8, 9, 1, 10), fused}); drain(160);
+    CHECK(lanes.at(fp_group + 4) == 1 && lanes.at(fp_group + 8) == 2);
+    third(vi(16, 10, 0, 2, 19)); drain();
+    CHECK(gprs[19] == UINT64_C(0x405f800000000000)); // 42 + 84
+    third(fp(0x61, 19, 6, 0)); drain();
+    CHECK(gprs[19] == 48); // 3 * 2 + 42
+
     // Third-lane vector configuration and arithmetic use the same sequencer.
     const auto config = third(0xc0007057 | 4u << 15 | 6u << 7); drain();
     CHECK(lanes.at(config) == 2 && gprs[6] == 4);
