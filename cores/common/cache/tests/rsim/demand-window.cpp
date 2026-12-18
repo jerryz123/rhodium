@@ -35,6 +35,33 @@ int main() {
       eval(); CHECK(count == 3 && classified_count == (prefix == 3));
       lookup_id = id; eval();
       CHECK(!lookup_current && !returned_live);
+
+      // C, D, E remain in their original slots. Return a lookup from either
+      // cursor while switching issue independently, including coincident ranks.
+      const unsigned frontier = classified_count;
+      for (bool from_discovery : {false, true}) {
+        lookup_discovery = select_discovery = from_discovery;
+        eval();
+        const auto returning = issue_out.pbits;
+        const unsigned returned_rank = from_discovery ? frontier : 0;
+        CHECK(issue_out.pvalid && issue_request.pcontext == 3 + returned_rank);
+        for (bool discover : {false, true}) {
+          select_discovery = discover;
+          const unsigned rank = discover ? frontier : 0;
+          for (bool stale : {false, true}) {
+            lookup_id = stale ? id : returning;
+            lookup_in_flight = 1; eval();
+            const unsigned expected = rank + (!stale && rank == returned_rank);
+            CHECK(lookup_current == !stale);
+            CHECK(issue_out.pvalid && issue_offset == expected);
+            CHECK(issue_request.pcontext == 3 + expected);
+            // Read the issued ID back through the independent return port.
+            lookup_id = issue_out.pbits;
+            lookup_in_flight = 0; eval();
+            CHECK(lookup_request.pcontext == 3 + expected);
+          }
+        }
+      }
       for (unsigned tag : {3u, 4u, 5u}) {
         eval(); CHECK(egress_out.pvalid && egress_out.pbits.pcontext == tag);
         egress_in.pready = 1; tick_model();
@@ -45,9 +72,16 @@ int main() {
     classified = 1; tick_model(); classified = 0;
     select_discovery = 1; lookup_discovery = 1; eval();
     lookup_id = issue_out.pbits; // The discovery return names the second descriptor.
-    select_discovery = 0; lookup_in_flight = 1; eval();
+    lookup_in_flight = 1; eval();
+    CHECK(lookup_current && !issue_out.pvalid && issue_offset == count);
+    select_discovery = 0; eval();
     CHECK(lookup_current && issue_request.pcontext == 1 && lookup_request.pcontext == 2);
-    lookup_id = issue_out.pbits; lookup_discovery = 0; select_discovery = 1; eval();
+    // A live ID from the wrong rank cannot advance either cursor.
+    lookup_id = issue_out.pbits; eval();
+    CHECK(!lookup_current && issue_offset == 0 && issue_request.pcontext == 1);
+    select_discovery = 1; eval();
+    CHECK(!lookup_current && issue_offset == 1 && issue_request.pcontext == 2);
+    lookup_discovery = 0; eval();
     CHECK(lookup_current && issue_request.pcontext == 2 && lookup_request.pcontext == 1);
     lookup_in_flight = 0; lookup_discovery = 1; eval();
     lookup_id = issue_out.pbits; discovered_way_in.pvalid = 1;

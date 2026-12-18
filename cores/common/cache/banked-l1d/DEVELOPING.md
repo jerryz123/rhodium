@@ -394,7 +394,11 @@ A load requests the data bank with its lookup; a store needs permission,
 then a masked write and an ACK. An unrelated busy MSHR does not turn a
 completion lookup into a tag-only probe. Check the returned slot ID against
 the cursor named by the issued command, not the cursor selected this cycle.
-The next head may launch alongside retirement of its predecessor.
+Prepare the head and discovery slot IDs in parallel, then let reply credit
+select the ID for the shared descriptor read. A current in-flight lookup
+advances only the matching rank; at prefix zero both ranks match. A stale
+return advances neither. The next head may launch alongside retirement of
+its predecessor.
 
 When the head is blocked, the discovery cursor can attach an ordinary
 request to a covering MSHR, allocate a distinct miss, or remember a hit way

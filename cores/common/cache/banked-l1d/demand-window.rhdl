@@ -140,24 +140,38 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
     when (enqueue & (rank === survivors)): order[i] <== free_slot
     elsewhen (dequeue & shifted): order[i] <== two
     elsewhen (dequeue ||| shifted): order[i] <== one
-  // A returning command retains its own intent even if a different cursor wins today.
-  def return_rank = mux(lookup_discovery, prefix, Count(0))
-  def first_rank = mux(select_discovery, prefix, Count(0))
-  def current = (return_rank < occupancy) & (lookup_id === order[return_rank])
+
+
+  /* Prepare both issue IDs before response credit selects a cursor.
+     Validate the return against its original cursor. At prefix zero
+     both cursors name the head, so either choice skips the same return. */
+
+  def at_head = occupancy.any() & (lookup_id === head)
+  def at_frontier = (prefix < occupancy) & (lookup_id === next_class)
+  def current = mux(lookup_discovery, at_frontier, at_head)
   lookup_current <== current
-  def cursor = first_rank + (lookup_in_flight & current & (first_rank === return_rank)).as_bits().zext(Count.width)
+  def advance = lookup_in_flight & current
+  def coincident = !prefix.any()
+  def advance_head = advance & (!lookup_discovery ||| coincident)
+  def advance_discovery = advance & (lookup_discovery ||| coincident)
+
+  def head_rank = advance_head.as_bits().zext(Count.width)
+  def discovery_rank = prefix + advance_discovery.as_bits().zext(Count.width)
+  def head_slot = mux(advance_head, order[1], head)
+  def discovery_slot = order[discovery_rank]
+  def issue_slot = mux(select_discovery, discovery_slot, head_slot)
   classified_count <== prefix
-  issue_offset <== cursor
+  issue_offset <== mux(select_discovery, discovery_rank, head_rank)
+  issue.valid <== mux(select_discovery, discovery_rank < occupancy, head_rank < occupancy)
+  issue.bits <== issue_slot
   assert(prefix <= occupancy, "l1d_classified_prefix_within_window")
+
   // The queue, not a reusable MSHR number, owns each waiter. Distinct live
   // acquisitions reserve distinct sets, so completion wakes by set even on
   // discard. Only full-line publication can also certify a way for replay.
   reg waiting(~init: Bits(DemandEntries)(0).as_vec(Bool))
   reg known(~init: Bits(DemandEntries)(0).as_vec(Bool))
   reg ways(Vec(DemandEntries, Bits(way_width)))
-  def issue_slot = order[cursor]
-  issue.valid <== cursor < occupancy
-  issue.bits <== issue_slot
   // Classification stops at the first unallocated distinct miss. Older
   // prefix replays can still issue; a freed slot only authorizes a fresh read.
   reg sleeping(~init: Bool(#false))
