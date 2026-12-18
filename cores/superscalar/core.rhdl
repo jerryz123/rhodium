@@ -469,6 +469,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def rr_rs1 :: Vec(issue_width, Bits(5)) = vec(for List (lane in 0..issue_width): instruction_field(fields.rs1, rr_normalized[lane]))
   def rr_rs2 :: Vec(issue_width, Bits(5)) = vec(for List (lane in 0..issue_width): instruction_field(fields.rs2, rr_normalized[lane]))
   def rr_rd :: Vec(issue_width, Bits(5)) = vec(for List (lane in 0..issue_width): instruction_field(fields.rd, rr_head.entries[lane].instruction))
+
+  /* RR probes registered producers in age order, using this cycle's resolved
+     values and readiness. Recovery blocks issue and cancels transfers; it
+     need not remove writers from the forwarding and hazard comparisons. */
+
   def rr_wb_producers = for List (lane in 0..issue_width):
     def returned = wb_fp_gpr.valid & wb_fp_gpr.bits.tag.direct & (wb_fp_gpr.bits.tag.lane === Bits(2)(lane))
     def csr_returned = wb_csr_return[lane]
@@ -477,7 +482,13 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       ~result_ready: token.result_ready ||| returned ||| csr_returned
     ))
 
-  def rr_producers :: List.of(Endpoint) = rr_wb_producers ++ mem_results ++ ex_results
+  def rr_mem_producers = for List (lane in 0..issue_width):
+    mem_pipe[lane].egress |> map_valid(_token => mem_results[lane].bits)
+
+  def rr_ex_producers = for List (lane in 0..issue_width):
+    ex_pipe[lane].egress |> map_valid(_token => ex_results[lane].bits)
+
+  def rr_producers :: List.of(Endpoint) = rr_wb_producers ++ rr_mem_producers ++ rr_ex_producers
 
   /* Floating-point reads and destination interlocks.
      Read probes may repeat while RR waits; future fixed return capacity

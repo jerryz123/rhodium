@@ -120,6 +120,9 @@ readiness flags feed issue; data stays in the register-read datapath.
 Do not move bypass comparison ahead of address selection
 or construct six independent forwarding networks. Preserve oldest-to-youngest
 producer priority, including unavailable/replaying writers hiding older data.
+Use registered EX and MEM validity for RR probes with the resolved result bits,
+including same-cycle load hits. Recovery vetoes issue and cancels transfers;
+do not feed transfer cancellation back into the producer comparisons.
 Named `RV2WideIssue` and `RV3WideIssue` use these helpers and shared dependency
 predicates, but each owns its complete prefix grant. RV2Wide explicitly checks
 one pair; RV3Wide scans three candidates and arbitrates borrowed reads. Each lane owns a fixed write port.
