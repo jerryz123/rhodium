@@ -20,27 +20,7 @@ sync_circuit VecSearch():
 
 def program = elaborate(VecSearch())
 
-def verilog_reference = @str|<<{
-module VecSearch(
-  input        clock,
-               reset,
-  output [3:0] out
-);
-
-  wire [7:0][3:0] _GEN = '{4'h0, 4'hD, 4'h5, 4'h2, 4'hE, 4'hF, 4'h4, 4'h0};
-  reg  [2:0]      index;
-  always @(posedge clock) begin
-    if (reset)
-      index <= 3'h0;
-    else
-      index <= index + 3'h1;
-  end // always @(posedge)
-  assign out = _GEN[index];
-endmodule
-}>>|
-
 export:
   search_pattern
   VecSearch
   program
-  verilog_reference

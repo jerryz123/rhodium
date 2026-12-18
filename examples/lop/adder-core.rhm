@@ -16,18 +16,6 @@ builder.drive(sum, result)
 def finished_adder = builder.finish(adder)
 def program = DesignElaboration(design, adder)
 
-def verilog_reference = @str|<<{
-module Adder(
-  input  [7:0] a,
-               b,
-  output [7:0] sum
-);
-
-  assign sum = a + b;
-endmodule
-}>>|
-
 export:
   program
   design
-  verilog_reference

@@ -1,14 +1,13 @@
-<!-- Documents CIRCT fixtures, Verilator simulations, and example-owned Verilog goldens. -->
+<!-- Documents CIRCT lowering fixtures and Verilator simulations. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 # CIRCT tests
 
 Backend validation is split by the failure boundary it exercises. Host-side
 Rhombus tests check backend emission, diagnostics, and policies without
-invoking external tools. The fixture runner can then check selected designs
-with CIRCT, exact SystemVerilog references, and Verilator. Portable component
-behavior lives in the [rsim runner](../rsim/README.md); migrated
-examples retain their Verilog references here without duplicate SV benches.
+invoking external tools. The fixture runner lowers selected designs with CIRCT
+and uses Verilator to check observable behavior where a bench is available.
+Portable component behavior lives in the [rsim runner](../rsim/README.md).
 
 The [backend guide](../../../rhodium/backend/README.md) owns lowering architecture
 and operation contracts. The [example guide](../../../examples/README.md) owns the
@@ -17,18 +16,16 @@ each package owns its fixtures and benches, while the fixture manifest in
 [`fixtures.txt`](fixtures.txt) remains authoritative for
 fixture names, groups, exports, and available simulations.
 
-Contributors changing the manifest, fixtures, benches, or exact references
+Contributors changing the manifest, fixtures, or benches
 should read [`DEVELOPING.md`](DEVELOPING.md).
 
 ```mermaid
 flowchart LR
-    Example["Example export<br/>program and Verilog reference"] --> Materialize["Compile selected fixtures<br/>in one Rhombus process"]
+    Example["Example program export"] --> Materialize["Compile selected fixtures<br/>in one Rhombus process"]
     Direct["Package-local fixture<br/>program export or custom emitter"] --> Materialize
     Materialize --> MLIR["Rhodium CIRCT MLIR"]
     MLIR --> CIRCT["CIRCT verification<br/>and lowering"]
     CIRCT --> SV["ExportVerilog<br/>SystemVerilog"]
-    SV --> Golden{"Example-owned<br/>reference?"}
-    Golden -->|yes| Diff["Normalized exact diff"]
     SV --> Bench{"Behavioral<br/>testbench?"}
     Bench -->|yes| Verilator["Verilator build and run"]
     DPI["Optional DPI companion"] -.-> Verilator
@@ -72,7 +69,7 @@ The accepted groups are `language`, `std`, `protocols`, `cores`,
 `rfpl`. `cores` combines component emission/ABI checks and execution co-sim;
 `cores-execution` selects the datapath group. Core, cache, and vector behavior
 runs in the independent rsim lanes.
-The `std` golden-reference selection includes both `rhodium/std` foundations and the root-level
+The `std` group includes both `rhodium/std` foundations and the root-level
 [`flow/` library](../../../flow/README.md).
 A group selects every declared fixture in that group, not just the curated
 spine. `FIXTURE`, `FIXTURES`, and `--group` are mutually exclusive selectors;
@@ -91,11 +88,10 @@ The main targets differ in scope and stage:
 
 | Command | Selection and work performed |
 |---|---|
-| `moon run rhodium:circt-test` | Curated semantic spine; lower with CIRCT, compare example references when the CIRCT version permits it, and run available simulations |
-| `moon run rhodium:circt-verify-test` | Curated spine; materialize and lower only, with no golden comparison or simulation |
-| `moon run rhodium:verilator-test` | Curated fixtures that have simulations; lower, build, and run them without golden comparison |
-| `moon run rhodium:verilog-golden-test` | Every explicitly golden example fixture; require the pinned CIRCT version and compare each exact reference, with no simulation |
-| `moon run rhodium:circt-full-test` | Every declared example and package-local fixture; compare selected simple-example references with the pinned tool and run every available simulation |
+| `moon run rhodium:circt-test` | Curated semantic spine; lower with CIRCT and run available simulations |
+| `moon run rhodium:circt-verify-test` | Curated spine; materialize and lower without simulation |
+| `moon run rhodium:verilator-test` | Curated fixtures that have simulations; lower, build, and run them |
+| `moon run rhodium:circt-full-test` | Every declared example and package-local fixture; lower and run every available simulation |
 
 The default curated spine covers representative external behavior across the
 lowering families while avoiding every frontend and parameter variation.
@@ -108,7 +104,7 @@ FIXTURE=sync-memory-masked bash tools/testing/circt/run.sh --verify-only
 bash tools/testing/circt/run.sh --group protocols --simulate-only
 ```
 
-## Toolchain and exact-reference behavior
+## Toolchain
 
 Use the repository's [pinned Verilator setup](../../../README.md#requirements)
 for simulations. Verilator 5.020 miscompiles stimulus propagation in several
@@ -124,22 +120,8 @@ moon run rhodium:setup-circt
 ```
 
 The runner prefers `.tools/firtool-1.155.0/bin/circt-opt`, then a `circt-opt`
-on `PATH`; `CIRCT_OPT` overrides both. Selected simple-example references are
-exact output for CIRCT `firtool-1.155.0`. Before comparison, the runner strips temporary debug-path
-suffixes and generated-version noise, applies the repository's fixed lowering
-and prettification passes, and disables register and memory randomization.
-Everything else is compared exactly.
-
-With another CIRCT version, a normal, full, group, or explicit run still
-verifies lowering and runs selected simulations, but announces that it is
-skipping version-specific reference comparisons. `moon run rhodium:verilog-golden-test`
-instead fails on a version mismatch so a golden-only run cannot silently pass
-without comparing text.
-
-When a backend change intentionally changes generated SystemVerilog, update
-the affected reference only after diagnosing the diff. Reference ownership and
-the guarded update workflow are documented in
-[`DEVELOPING.md`](DEVELOPING.md#verilog-references).
+on `PATH`; `CIRCT_OPT` overrides both. The lowering and simulation pipeline
+disables register and memory randomization.
 
 ## Interpret failures by stage
 
@@ -153,14 +135,11 @@ the guarded update workflow are documented in
 - A `circt-opt` failure means the emitted MLIR did not parse, verify, or survive
   the selected lowering passes. Confirm the reported CIRCT version before
   attributing a pass-pipeline difference to Rhodium.
-- A golden diff means the pinned generated text changed. Decide whether the
-  backend change explains it before updating the example-owned reference.
 - A Verilator build failure usually isolates generated SystemVerilog,
   testbench, top-module, or DPI linkage. The runner prints the build log before
   removing its temporary directory.
-- A simulation failure is behavioral unless it is one of the runner's labeled
-  expected-assertion failures. Diagnose it independently from a passing exact
-  text comparison: a golden proves stable output, not correct behavior.
+- A simulation failure means the bench observed the wrong behavior, unless
+  the runner expected that specific assertion label.
 
 ## Fixture and artifact ownership
 
@@ -168,13 +147,7 @@ Fixture, bench, temporary-artifact, and generated-output ownership is now in
 [`DEVELOPING.md`](DEVELOPING.md#fixture-and-artifact-ownership). This heading is
 retained for existing links.
 
-## Verilog references
-
-Exact-reference ownership and update maintenance are now in
-[`DEVELOPING.md`](DEVELOPING.md#verilog-references). This heading is retained
-for existing links.
-
 ## Contributing backend tests
 
 See [`DEVELOPING.md`](DEVELOPING.md) to add or rename fixtures, maintain
-Verilator benches and DPI companions, update references, or change the runner.
+Verilator benches and DPI companions, or change the runner.

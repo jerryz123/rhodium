@@ -123,5 +123,5 @@ inventory is [rsim/fixtures.tsv](../tools/testing/rsim/fixtures.tsv).
 
 The traced Home workload lives with `rhodium/event/tests/circt/`; it validates
 runtime lineage and DPI descriptor integration. It is not a second untraced
-CHI behavior lane. Example-owned CHI Verilog references remain in CIRCT's
-manifest without behavioral tops.
+CHI behavior lane. Other CHI examples in the CIRCT manifest exercise lowering
+without a behavioral top.

@@ -100,95 +100,6 @@ def member_program = elaborate(NestedMemberAdapter(8))
 def deep_program = elaborate(DeepNestedAdapter(8))
 def hierarchy_program = elaborate(NestedInterfaceHierarchy(8))
 
-def verilog_reference = @str|<<{
-module NestedInterfaceAdapter(
-  input  struct packed {struct packed {logic valid; logic [7:0] bits; } command; logic enable; struct packed {logic ready; } response; }       ingress_in,
-  input  struct packed {struct packed {logic ready; } command; struct packed {logic valid; logic [7:0] bits; } response; logic [7:0] status; } egress_in,
-  output struct packed {struct packed {logic ready; } command; struct packed {logic valid; logic [7:0] bits; } response; logic [7:0] status; } ingress_out,
-  output struct packed {struct packed {logic valid; logic [7:0] bits; } command; logic enable; struct packed {logic ready; } response; }       egress_out
-);
-
-  assign ingress_out = egress_in;
-  assign egress_out = ingress_in;
-endmodule
-}>>|
-
-def member_verilog_reference = @str|<<{
-module NestedMemberAdapter(
-  input  struct packed {struct packed {logic valid; logic [7:0] bits; } command; logic enable; struct packed {logic ready; } response; }       ingress_in,
-  input  struct packed {struct packed {logic ready; } command; struct packed {logic valid; logic [7:0] bits; } response; logic [7:0] status; } egress_in,
-  output struct packed {struct packed {logic ready; } command; struct packed {logic valid; logic [7:0] bits; } response; logic [7:0] status; } ingress_out,
-  output struct packed {struct packed {logic valid; logic [7:0] bits; } command; logic enable; struct packed {logic ready; } response; }       egress_out
-);
-
-  assign ingress_out = egress_in;
-  assign egress_out = ingress_in;
-endmodule
-}>>|
-def deep_verilog_reference = @str|<<{
-module DeepNestedAdapter(
-  input  struct packed {struct packed {struct packed {logic valid; logic [7:0] bits; } command; logic enable; struct packed {logic ready; } response; } control; }                        peripheral_in,
-  input  struct packed {struct packed {struct packed {logic ready; } command; struct packed {logic valid; logic [7:0] bits; } response; logic [7:0] status; } control; logic interrupt; } host_in,
-  output struct packed {struct packed {struct packed {logic ready; } command; struct packed {logic valid; logic [7:0] bits; } response; logic [7:0] status; } control; logic interrupt; } peripheral_out,
-  output struct packed {struct packed {struct packed {logic valid; logic [7:0] bits; } command; logic enable; struct packed {logic ready; } response; } control; }                        host_out
-);
-
-  assign peripheral_out = host_in;
-  assign host_out = peripheral_in;
-endmodule
-}>>|
-def hierarchy_verilog_reference = @str|<<{
-module NestedInterfaceHierarchy(
-  input                                                                                                                                        valid,
-  input  [7:0]                                                                                                                                 bits_in,
-  input                                                                                                                                        enable,
-                                                                                                                                               response_ready,
-  input  struct packed {struct packed {logic ready; } command; struct packed {logic valid; logic [7:0] bits; } response; logic [7:0] status; } bus_in,
-  output                                                                                                                                       accepted,
-                                                                                                                                               response_valid,
-  output [7:0]                                                                                                                                 response_bits,
-                                                                                                                                               status,
-  output struct packed {struct packed {logic valid; logic [7:0] bits; } command; logic enable; struct packed {logic ready; } response; }       bus_out
-);
-
-  NestedInterfaceSource source (
-    .valid          (valid),
-    .bits_in        (bits_in),
-    .enable         (enable),
-    .response_ready (response_ready),
-    .bus_in         (bus_in),
-    .accepted       (accepted),
-    .response_valid (response_valid),
-    .response_bits  (response_bits),
-    .status         (status),
-    .bus_out        (bus_out)
-  );
-endmodule
-
-module NestedInterfaceSource(
-  input                                                                                                                                        valid,
-  input  [7:0]                                                                                                                                 bits_in,
-  input                                                                                                                                        enable,
-                                                                                                                                               response_ready,
-  input  struct packed {struct packed {logic ready; } command; struct packed {logic valid; logic [7:0] bits; } response; logic [7:0] status; } bus_in,
-  output                                                                                                                                       accepted,
-                                                                                                                                               response_valid,
-  output [7:0]                                                                                                                                 response_bits,
-                                                                                                                                               status,
-  output struct packed {struct packed {logic valid; logic [7:0] bits; } command; logic enable; struct packed {logic ready; } response; }       bus_out
-);
-
-  wire struct packed {logic valid; logic [7:0] bits; } _GEN =
-    '{valid: valid, bits: bits_in};
-  wire struct packed {logic ready; } _GEN_0 = '{ready: response_ready};
-  assign accepted = bus_in.command.ready;
-  assign response_valid = bus_in.response.valid;
-  assign response_bits = bus_in.response.bits;
-  assign status = bus_in.status;
-  assign bus_out = '{command: _GEN, enable: enable, response: _GEN_0};
-endmodule
-}>>|
-
 export:
   ControlPlane
   SystemPlane
@@ -201,7 +112,3 @@ export:
   member_program
   deep_program
   hierarchy_program
-  verilog_reference
-  member_verilog_reference
-  deep_verilog_reference
-  hierarchy_verilog_reference

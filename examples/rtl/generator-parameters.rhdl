@@ -40,69 +40,6 @@ def sync_defaults_program = elaborate(SyncDefaults())
 def sync_overrides_program = elaborate(SyncDefaults(6, ~extra: 2))
 def sync_typed_defaults_program = elaborate(SyncTypedDefaults())
 
-def ordinary_defaults_verilog_reference = @str|<<{
-module OrdinaryDefaults(
-  output [8:0] result
-);
-
-  assign result = 9'h0;
-endmodule
-}>>|
-def ordinary_overrides_verilog_reference = @str|<<{
-module OrdinaryDefaults(
-  output [6:0] result
-);
-
-  assign result = 7'h0;
-endmodule
-}>>|
-def ordinary_typed_defaults_verilog_reference = @str|<<{
-module OrdinaryTypedDefaults(
-  output [7:0] result
-);
-
-  assign result = 8'h0;
-endmodule
-}>>|
-def ordinary_required_keyword_verilog_reference = @str|<<{
-module OrdinaryRequiredKeyword(
-  output [8:0] result
-);
-
-  assign result = 9'h0;
-endmodule
-}>>|
-def sync_defaults_verilog_reference = @str|<<{
-module SyncDefaults(
-  input        clock,
-               reset,
-  output [6:0] result
-);
-
-  assign result = 7'h0;
-endmodule
-}>>|
-def sync_overrides_verilog_reference = @str|<<{
-module SyncDefaults(
-  input        clock,
-               reset,
-  output [7:0] result
-);
-
-  assign result = 8'h0;
-endmodule
-}>>|
-def sync_typed_defaults_verilog_reference = @str|<<{
-module SyncTypedDefaults(
-  input        clock,
-               reset,
-  output [6:0] result
-);
-
-  assign result = 7'h0;
-endmodule
-}>>|
-
 export:
   OrdinaryDefaults
   OrdinaryTypedDefaults
@@ -116,10 +53,3 @@ export:
   sync_defaults_program
   sync_overrides_program
   sync_typed_defaults_program
-  ordinary_defaults_verilog_reference
-  ordinary_overrides_verilog_reference
-  ordinary_typed_defaults_verilog_reference
-  ordinary_required_keyword_verilog_reference
-  sync_defaults_verilog_reference
-  sync_overrides_verilog_reference
-  sync_typed_defaults_verilog_reference

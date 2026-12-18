@@ -33,8 +33,7 @@ Contributors adding examples or maintaining generated references should read
 
 ## Run the examples
 
-Run every non-formal example and validate the exact Verilog references selected
-for compact lowering examples:
+Run every non-formal example:
 
 ```sh
 moon run rhodium:examples
@@ -355,14 +354,6 @@ for supported properties, solver setup, and limits.
 
 ## Generated Verilog
 
-Compact examples may colocate generated-Verilog references so their readable
-output acts as part of the example. Integration-scale examples instead rely on
-elaboration, CIRCT lowering, and behavioral tests without carrying large exact
-snapshots. `moon run rhodium:examples` checks manifest coverage and validates the references
-explicitly selected by the backend fixture manifest; it does not run CIRCT or
-Verilator.
-
-Reference naming, catalog maintenance, and the validation workflow are in the
-[example contributor guide](DEVELOPING.md#maintain-generated-verilog). The
-[backend test developer guide](../tools/testing/circt/DEVELOPING.md#verilog-references)
-owns exact comparison and update mechanics.
+`moon run rhodium:examples` runs the examples' own checks. Use the
+[CIRCT fixture runner](../tools/testing/circt/README.md#choose-the-smallest-useful-run)
+to lower a selected example and run its HDL bench when one is available.

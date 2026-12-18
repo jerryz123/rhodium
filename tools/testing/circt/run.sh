@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks CIRCT lowering, Verilog goldens, simulations, and event snapshot handoff.
+# Checks CIRCT lowering, simulations, and event snapshot handoff.
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
@@ -16,7 +16,7 @@ while IFS='|' read -r group kind spec; do
     direct) direct_fixture_specs+=("$spec") ;;
     *) echo "invalid CIRCT fixture kind: $kind" >&2; exit 1 ;;
   esac
-  IFS='|' read -r fixture top source program reference <<< "$spec"
+  IFS='|' read -r fixture top source _ <<< "$spec"
   group_members+=("$group|$fixture")
   if [[ "${1:-}" == --list-inputs ]]; then
     # Report ownership patterns without requiring the paths to still exist.
@@ -26,11 +26,9 @@ while IFS='|' read -r group kind spec; do
       printf '%s\t%s\n' "$group" "*/tests/circt/verilog/${fixture}_tb.sv" \
         "$group" "*/tests/circt/verilog/${fixture}_dpi.cpp"
     fi
-  elif [[ "${1:-}" == --list-example-exports && "$kind" == example ]]; then
-    printf '%s|%s|%s\n' "$source" "$program" "$reference"
   fi
 done < tools/testing/circt/fixtures.txt
-if [[ "${1:-}" == --list-inputs || "${1:-}" == --list-example-exports ]]; then
+if [[ "${1:-}" == --list-inputs ]]; then
   [[ $# == 1 ]] || { echo "$1 takes no arguments" >&2; exit 2; }
   exit 0
 fi
@@ -47,7 +45,7 @@ while (( $# > 0 )); do
       fixture_group="$2"
       shift 2
       ;;
-    --list-fixtures|--list-example-sources|--verify-only|--simulate-only|--golden-only|--full|--update-goldens)
+    --list-fixtures|--list-example-sources|--verify-only|--simulate-only|--full)
       if [[ "$mode" != run ]]; then
         echo "select at most one CIRCT test mode" >&2
         exit 2
@@ -56,50 +54,24 @@ while (( $# > 0 )); do
       shift
       ;;
     *)
-      echo "usage: $0 [--group language|std|protocols|cores|cores-components|cores-execution|cores-execution-datapath|rfpl] [--list-fixtures|--list-example-sources|--verify-only|--simulate-only|--golden-only|--full|--update-goldens]" >&2
+      echo "usage: $0 [--group language|std|protocols|cores|cores-components|cores-execution|cores-execution-datapath|rfpl] [--list-fixtures|--list-example-sources|--verify-only|--simulate-only|--full]" >&2
       exit 2
       ;;
   esac
 done
 fixture_scope=curated
-compare_goldens=true
-update_goldens=false
 simulate_fixtures=true
 simulation_only=false
-run_direct_fixtures=true
 case "$mode" in
-  run) ;;
-  --list-fixtures)
-    compare_goldens=false
-    simulate_fixtures=false
-    ;;
-  --list-example-sources)
+  run|--list-fixtures) ;;
+  --list-example-sources|--full)
     fixture_scope=all
-    compare_goldens=false
-    simulate_fixtures=false
     ;;
   --verify-only)
-    compare_goldens=false
     simulate_fixtures=false
     ;;
   --simulate-only)
-    compare_goldens=false
     simulation_only=true
-    ;;
-  --golden-only)
-    fixture_scope=all
-    simulate_fixtures=false
-    run_direct_fixtures=false
-    ;;
-  --full)
-    fixture_scope=all
-    ;;
-  --update-goldens)
-    fixture_scope=all
-    compare_goldens=false
-    update_goldens=true
-    simulate_fixtures=false
-    run_direct_fixtures=false
     ;;
   *)
     echo "unsupported CIRCT test mode: $mode" >&2
@@ -151,16 +123,6 @@ if [[ "$mode" != --list-fixtures && "$mode" != --list-example-sources ]]; then
     fi
   fi
 
-  golden_circt_version="firtool-1.155.0"
-  circt_version="$("$circt_opt" --version | sed -n 's/^CIRCT //p')"
-  if [[ "$compare_goldens" == true && "$circt_version" != "$golden_circt_version" ]]; then
-    if [[ "$mode" == --golden-only ]]; then
-      echo "Verilog goldens require CIRCT $golden_circt_version; found ${circt_version:-an unknown version}" >&2
-      exit 1
-    fi
-    compare_goldens=false
-    echo "CIRCT ${circt_version:-version unknown}: skipping version-specific Verilog golden comparisons"
-  fi
 fi
 
 owned_fixture_file() {
@@ -216,15 +178,11 @@ fixture_selected() {
 }
 
 example_fixture_selected() {
-  local fixture="$1"
-  local reference_export="$2"
+  local fixture="$1" top="$2"
 
   fixture_selected "$fixture" || return 1
-  if [[ "$mode" == --golden-only || "$mode" == --update-goldens ]]; then
-    [[ "$reference_export" != - ]]
-    return
-  fi
-  return 0
+  # Assertions has a separate expected-failure bench.
+  [[ "$simulation_only" == false || -n "$top" || "$fixture" == assertions ]]
 }
 
 fixture_in_group() {
@@ -244,7 +202,6 @@ direct_fixture_selected() {
   local top="$2"
 
   fixture_selected "$fixture" || return 1
-  [[ "$run_direct_fixtures" == true ]] || return 1
   if [[ "$simulation_only" == true && -z "$top" \
       && "$fixture" != credited-monitor \
       && "$fixture" != credited-monitor-overgrant ]]; then
@@ -275,45 +232,10 @@ build_verilator() {
   grep '^- Verilator:' "$build_log" >&2 || true
 }
 
-update_reference() {
-  local source_file="$1"
-  local reference_export="$2"
-  local verilog="$3"
-  local rewritten="$test_tmp_dir/updated-$(basename "$source_file")"
-  local marker="def $reference_export = @str|<<{"
-  local marker_count
-
-  marker_count="$(grep -Fxc "$marker" "$source_file" || true)"
-  if [[ "$marker_count" != 1 ]]; then
-    echo "$source_file must contain exactly one '$marker' line" >&2
-    exit 1
-  fi
-
-  awk -v marker="$marker" -v replacement="$verilog" '
-    $0 == marker {
-      print
-      while ((getline line < replacement) > 0) print line
-      replacing = 1
-      next
-    }
-    replacing && $0 == "}>>|" {
-      print
-      replacing = 0
-      next
-    }
-    !replacing { print }
-    END { if (replacing) exit 2 }
-  ' "$source_file" > "$rewritten"
-  mv "$rewritten" "$source_file"
-}
-
 prepare_example() {
   local fixture="$1"
-  local example="$2"
-  local reference_export="$3"
   local mlir="$test_tmp_dir/$fixture.mlir"
   local verilog="$test_tmp_dir/$fixture.sv"
-  local expected="$test_tmp_dir/$fixture.expected.sv"
   local has_firmem=false
   local -a circt_args=(
     --strip-debuginfo-with-pred='drop-suffix=.mlir'
@@ -339,56 +261,21 @@ prepare_example() {
   fi
   circt_args+=(--sv-mask-non-synthesizable='mode=ifdef macro=SYNTHESIS')
   circt_args+=(--export-verilog)
-  time_phase "$fixture" lowering "$circt_opt" "${circt_args[@]}" "$mlir" -o /dev/null \
-    | sed -e '1{/^\/\/ Generated by CIRCT /d;}' \
-          -e '/^\/\/ VCS coverage exclude_file$/d' \
-    | perl -0pe 's/\n+\z//' > "$verilog"
-
-  if [[ "$reference_export" == - ]]; then
-    return 0
-  fi
-
-  if [[ "$update_goldens" == true ]]; then
-    update_reference "$example" "$reference_export" "$verilog"
-    return 0
-  fi
-
-  if [[ "$compare_goldens" != true ]]; then
-    return 0
-  fi
-
-  if ! diff -u --label "$example:$reference_export" \
-      --label "generated $fixture Verilog" "$expected" "$verilog"; then
-    echo "$fixture Verilog differs from its example-owned reference" >&2
-    exit 1
-  fi
-}
-
-lower_example_fixture() {
-  local fixture="$1"
-  local example="$2"
-  local reference_export="${3:-verilog_reference}"
-
-  example_fixture_selected "$fixture" "$reference_export" || return 0
-  # Assertions retains an HDL failure bench after its positive behavior moves to rsim.
-  [[ "$simulation_only" == false || "$fixture" == assertions ]] || return 0
-  prepare_example "$fixture" "$example" "$reference_export"
+  time_phase "$fixture" lowering "$circt_opt" "${circt_args[@]}" "$mlir" -o /dev/null > "$verilog"
 }
 
 run_fixture() {
   local fixture="$1"
   local top="$2"
-  local example="$3"
-  local reference_export="${4:-verilog_reference}"
   local verilog="$test_tmp_dir/$fixture.sv"
   local object_dir="$test_tmp_dir/${fixture}_obj"
   local build_log="$test_tmp_dir/$fixture.verilator.log"
   local testbench
   local dpi_source
 
-  example_fixture_selected "$fixture" "$reference_export" || return 0
-  prepare_example "$fixture" "$example" "$reference_export"
-  [[ "$simulate_fixtures" == true ]] || return 0
+  example_fixture_selected "$fixture" "$top" || return 0
+  prepare_example "$fixture"
+  [[ "$simulate_fixtures" == true && -n "$top" ]] || return 0
   testbench="$(owned_fixture_file "verilog/${fixture}_tb.sv")"
   dpi_source="$(owned_fixture_file "verilog/${fixture}_dpi.cpp" false || true)"
 
@@ -560,19 +447,6 @@ fixture_declared() {
   return 1
 }
 
-fixture_has_golden() {
-  local wanted="$1"
-  local spec fixture reference_export
-  for spec in "${fixture_specs[@]}"; do
-    IFS='|' read -r fixture _ _ _ reference_export <<< "$spec"
-    if [[ "$fixture" == "$wanted" ]]; then
-      [[ "$reference_export" != - ]]
-      return
-    fi
-  done
-  return 1
-}
-
 for integration_fixture in "${integration_fixtures[@]}"; do
   if ! fixture_declared "$integration_fixture"; then
     echo "curated CIRCT fixture is not declared: $integration_fixture" >&2
@@ -585,16 +459,11 @@ for requested_fixture in ${FIXTURE:-} ${FIXTURES:-}; do
     echo "requested CIRCT fixture is not declared: $requested_fixture" >&2
     exit 1
   fi
-  if [[ "$mode" == --golden-only || "$mode" == --update-goldens ]] \
-      && ! fixture_has_golden "$requested_fixture"; then
-    echo "requested CIRCT fixture has no Verilog golden: $requested_fixture" >&2
-    exit 1
-  fi
 done
 
 if [[ "$mode" == --list-example-sources ]]; then
   for spec in "${fixture_specs[@]}"; do
-    IFS='|' read -r fixture _ example _ _ <<< "$spec"
+    IFS='|' read -r fixture _ example _ <<< "$spec"
     if fixture_selected "$fixture"; then
       printf '%s\n' "$example"
     fi
@@ -638,15 +507,9 @@ done
 
 materialize_args=()
 for spec in "${fixture_specs[@]}"; do
-  IFS='|' read -r fixture top example program_export reference_export <<< "$spec"
-  if example_fixture_selected "$fixture" "$reference_export" \
-      && [[ "$simulation_only" == false || -n "$top" || "$fixture" == assertions ]]; then
-    if [[ "$reference_export" != - \
-        && ( "$compare_goldens" == true || "$update_goldens" == true ) ]]; then
-      materialize_args+=(golden "$fixture" "$example" "$program_export" "$reference_export")
-    else
-      materialize_args+=(program "$fixture" "$example" "$program_export")
-    fi
+  IFS='|' read -r fixture top example program_export <<< "$spec"
+  if example_fixture_selected "$fixture" "$top"; then
+    materialize_args+=(program "$fixture" "$example" "$program_export")
   fi
 done
 
@@ -668,12 +531,8 @@ if (( ${#materialize_args[@]} > 0 )); then
 fi
 
 for spec in "${fixture_specs[@]}"; do
-  IFS='|' read -r fixture top example program_export reference_export <<< "$spec"
-  if [[ -n "$top" ]]; then
-    run_fixture "$fixture" "$top" "$example" "$reference_export"
-  else
-    lower_example_fixture "$fixture" "$example" "$reference_export"
-  fi
+  IFS='|' read -r fixture top _ <<< "$spec"
+  run_fixture "$fixture" "$top"
 done
 
 for spec in "${direct_fixture_specs[@]}"; do

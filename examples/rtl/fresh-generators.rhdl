@@ -18,14 +18,8 @@ def program = elaborate(Top(8))
 // Inspect the source inventory, including specializations not instantiated by the top.
 def design = program.design
 
-def verilog_reference = @str|<<{
-module Top();
-endmodule
-}>>|
-
 export:
   program
   Adder
   Top
   design
-  verilog_reference

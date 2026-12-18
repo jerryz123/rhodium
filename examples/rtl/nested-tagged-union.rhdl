@@ -31,25 +31,9 @@ circuit NestedTaggedUnion():
 
 def program = elaborate(NestedTaggedUnion())
 
-def verilog_reference = @str|<<{
-module NestedTaggedUnion(
-  input  [9:0] message,
-  input  [7:0] word,
-  output       nested_word_valid,
-  output [7:0] nested_word,
-  output [9:0] rebuilt
-);
-
-  assign nested_word_valid = message[9] & message[8];
-  assign nested_word = message[7:0];
-  assign rebuilt = {2'h3, word};
-endmodule
-}>>|
-
 export:
   InnerMessage
   OuterMessage
   nested_literal
   NestedTaggedUnion
   program
-  verilog_reference

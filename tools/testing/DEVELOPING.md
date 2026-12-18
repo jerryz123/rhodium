@@ -42,11 +42,10 @@ Rsim behavioral fixtures are selected from `rsim/fixtures.tsv`. The
 CI lanes cover standard-library/Flow and portable language behavior,
 reusable and standalone named-core components, protocols/controllers, and HardFloat. They require a
 C++20 compiler but neither CIRCT nor Verilator. Package changes select their
-rsim owners; shared rsim or orchestration changes select all rsim checks. HDL golden
+rsim owners; shared rsim or orchestration changes select all rsim checks. HDL
 and instrumentation lanes remain independently selected. Language behavior
 includes arithmetic, aggregates, hierarchy, synchronous clocking, memories,
-and assertion enable/reset behavior; the same examples retain their HDL
-goldens. RV2Wide core/FP, cache, RV3Wide fetch, prediction, BHT, and MMU
+and assertion enable/reset behavior. RV2Wide core/FP, cache, RV3Wide fetch, prediction, BHT, and MMU
 scoreboards, enabled-fetch tracing, and RV32 integration belong to the core lane. RV5Stage composed behavior has separate frontend, control,
 datapath, vector, memory, and cache groups, preserving the previous workload
 split without HDL dependencies. Use the fixture inventory to select a group;
@@ -96,8 +95,7 @@ outside the HDL-free rsim suite.
 - Prefer semantic structure, opcodes, and types over generated temporary names.
 - Use language-layer equivalence tests when syntax should lower to existing
   kernel or core meaning.
-- Update Verilog references only when backend output changes intentionally, and
-  review the example-source diff.
+- Check generated HDL through lowering, execution, and observable results.
 - Keep generated Racket, C++, CIRCT, SystemVerilog, and Verilator output out of
   version control.
 - Reserve broader suites for cross-layer, shared-infrastructure, or complete
@@ -283,7 +281,7 @@ Prepare the base catalog with `python3 -m tools.ci.catalog` before hosted select
 queries. Use Moon's native affected query to inspect a prepared local graph.
 Use Moon for first-party stage prerequisites and cached outputs. Use the managed
 Racket cache for all elaboration. Formal, trace, diagram, SRAM and physical-design tasks
-are available locally without enrolling new CI coverage; golden updates are explicit.
+are available locally without enrolling new CI coverage.
 
 Use task dependencies for commands that must execute first and file groups or direct inputs
 for source ownership. The commandless program and ACT suites collect their executable

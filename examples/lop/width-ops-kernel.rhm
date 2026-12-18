@@ -28,24 +28,6 @@ fun WidthOps8():
 
 def program = run_elaboration(fun (): WidthOps8())
 
-def verilog_reference = @str|<<{
-module WidthOps8(
-  input  [7:0]  a,
-  input  [3:0]  b,
-  output [11:0] joined,
-  output [3:0]  middle,
-                narrowed,
-  output [11:0] widened
-);
-
-  assign joined = {a, b};
-  assign middle = a[5:2];
-  assign narrowed = a[3:0];
-  assign widened = {4'h0, a};
-endmodule
-}>>|
-
 export:
   WidthOps8
   program
-  verilog_reference

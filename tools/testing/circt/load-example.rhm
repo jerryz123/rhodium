@@ -1,5 +1,5 @@
 #lang rhombus
-/* Compiles fixture programs and collects reference text and trace headers for external tests. */
+/* Compiles fixture programs and collects trace headers for external tests. */
 // SPDX-License-Identifier: Apache-2.0
 import:
   rhombus/cmdline open
@@ -11,7 +11,7 @@ import:
 
 def arguments = current_command_line()
 unless arguments.length() >= 2 && arguments[0] == "materialize"
-| error("expected materialize OUTPUT-DIRECTORY followed by program, golden, or emitter specifications")
+| error("expected materialize OUTPUT-DIRECTORY followed by program or emitter specifications")
 
 def output_directory = arguments[1]
 file.#{make-directory*}(output_directory)
@@ -30,13 +30,12 @@ fun materialize(remaining :: List):
   unless remaining.length() == 0
   | def kind = remaining[0]
     def count = match kind
-    | "golden": 5
     | "program": 4
     | "emitter": 3
     | ~else: 0
 
     unless count > 0 && remaining.length() >= count
-    | error("each fixture must be tagged as program, golden, or emitter with its required arguments")
+    | error("each fixture must be tagged as program or emitter with its required arguments")
 
     def fixture = remaining[1]
     def source = remaining[2]
@@ -55,9 +54,6 @@ fun materialize(remaining :: List):
     | def program = dynamic_require(source, rkt.#{string->symbol}(remaining[3]))
       def compiled = compile_program(program, circt_target)
       write_artifact(fixture ++ ".mlir", compiled.artifacts[0].content)
-      when kind == "golden"
-      | write_artifact(fixture ++ ".expected.sv", dynamic_require(source, rkt.#{string->symbol}(remaining[4])))
-
     report_materialization(fixture, started)
     materialize(remaining.drop(count))
 

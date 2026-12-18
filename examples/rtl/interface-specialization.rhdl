@@ -55,43 +55,6 @@ def reversed_program = elaborate(ReversedCapacityBridge())
 def nested_program = elaborate(NestedCapacityBridge())
 def width_adapter_program = elaborate(CapacityWidthAdapter())
 
-def verilog_reference = @str|<<{
-module CapacityBridge(
-  input  struct packed {logic [7:0] payload; } provided_in,
-  output struct packed {logic [7:0] payload; } required_out
-);
-
-  assign required_out = provided_in;
-endmodule
-}>>|
-def reversed_verilog_reference = @str|<<{
-module ReversedCapacityBridge(
-  input  struct packed {logic [7:0] payload; } provided_in,
-  output struct packed {logic [7:0] payload; } required_out
-);
-
-  assign required_out = provided_in;
-endmodule
-}>>|
-def nested_verilog_reference = @str|<<{
-module NestedCapacityBridge(
-  input  struct packed {struct packed {logic [7:0] payload; } link; } provided_in,
-  output struct packed {struct packed {logic [7:0] payload; } link; } required_out
-);
-
-  assign required_out = provided_in;
-endmodule
-}>>|
-def width_adapter_verilog_reference = @str|<<{
-module CapacityWidthAdapter(
-  input  struct packed {logic [7:0] payload; }  narrow_in,
-  output struct packed {logic [15:0] payload; } wide_out
-);
-
-  assign wide_out = '{payload: {8'h0, narrow_in.payload}};
-endmodule
-}>>|
-
 export:
   CapacityLink
   CapacityEnvelope
@@ -103,7 +66,3 @@ export:
   reversed_program
   nested_program
   width_adapter_program
-  verilog_reference
-  reversed_verilog_reference
-  nested_verilog_reference
-  width_adapter_verilog_reference

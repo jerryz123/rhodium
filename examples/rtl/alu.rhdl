@@ -21,22 +21,6 @@ circuit ALU(width :: PosInt):
 
 def program = elaborate(ALU(8))
 
-def verilog_reference = @str|<<{
-module ALU(
-  input  [7:0] a,
-               b,
-  input  [2:0] op,
-  output [7:0] result,
-  output       equal
-);
-
-  wire [7:0][7:0] _GEN = {{~a}, {~a}, {~a}, {a - b}, {a + b}, {a ^ b}, {a | b}, {a & b}};
-  assign result = _GEN[op];
-  assign equal = a == b;
-endmodule
-}>>|
-
 export:
   ALU
   program
-  verilog_reference

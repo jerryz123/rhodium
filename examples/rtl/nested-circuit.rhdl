@@ -20,28 +20,6 @@ circuit Incrementer(width :: PosInt):
 
 def program = elaborate(Incrementer(8))
 
-def verilog_reference = @str|<<{
-module Incrementer(
-  input  [7:0] value_in,
-  output [7:0] value_out
-);
-
-  Increment increment (
-    .value_in  (value_in),
-    .value_out (value_out)
-  );
-endmodule
-
-module Increment(
-  input  [7:0] value_in,
-  output [7:0] value_out
-);
-
-  assign value_out = value_in + 8'h1;
-endmodule
-}>>|
-
 export:
   Incrementer
   program
-  verilog_reference

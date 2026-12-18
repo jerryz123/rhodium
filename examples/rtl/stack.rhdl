@@ -41,50 +41,6 @@ sync_circuit Stack(depth :: PosInt):
 
 def program = elaborate(Stack(4))
 
-def verilog_reference = @str|<<{
-module Stack(
-  input         clock,
-                reset,
-                push,
-                pop,
-                en,
-  input  [31:0] data_in,
-  output [31:0] data_out
-);
-
-  wire        _GEN;
-  wire [1:0]  _sp_1to0;
-  wire        _GEN_0 = 1'h0;
-  reg  [31:0] stack_mem[0:3];
-  always_ff @(posedge clock) begin
-    if (_GEN_0) begin
-    end
-    else begin
-      if (_GEN)
-        stack_mem[_sp_1to0] <= data_in;
-    end
-  end // always_ff @(posedge)
-  reg  [2:0]  sp;
-  reg  [31:0] out;
-  wire        _GEN_1 = |sp;
-  wire        _GEN_2 = push & ~(sp[2]);
-  assign _sp_1to0 = sp[1:0];
-  assign _GEN = en & _GEN_2;
-  always @(posedge clock) begin
-    if (reset) begin
-      sp <= 3'h0;
-      out <= 32'h0;
-    end
-    else begin
-      sp <= en ? (_GEN_2 ? sp + 3'h1 : pop & _GEN_1 ? sp - 3'h1 : sp) : sp;
-      out <= en & _GEN_1 ? stack_mem[_sp_1to0 - 2'h1] : out;
-    end
-  end // always @(posedge)
-  assign data_out = out;
-endmodule
-}>>|
-
 export:
   Stack
   program
-  verilog_reference

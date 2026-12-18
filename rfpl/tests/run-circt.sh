@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verifies RFPL CIRCT lowering and its example-owned normalized Verilog output.
+# Exercises CIRCT lowering for the RFPL example.
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
@@ -16,4 +16,4 @@ if [[ ! -x "$circt_opt" ]]; then
 fi
 
 cd "$repo_dir"
-CIRCT_OPT="$circt_opt" bash tools/testing/circt/run.sh --group rfpl --golden-only
+CIRCT_OPT="$circt_opt" bash tools/testing/circt/run.sh --group rfpl --verify-only

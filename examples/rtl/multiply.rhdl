@@ -12,18 +12,6 @@ circuit Multiplier(width :: PosInt):
 
 def program = elaborate(Multiplier(8))
 
-def verilog_reference = @str|<<{
-module Multiplier(
-  input  [7:0] a,
-               b,
-  output [7:0] product
-);
-
-  assign product = a * b;
-endmodule
-}>>|
-
 export:
   Multiplier
   program
-  verilog_reference

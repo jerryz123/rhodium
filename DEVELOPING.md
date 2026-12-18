@@ -81,7 +81,7 @@ Choose the lowest package that owns the behavior before editing:
 | Comparison evidence or rubric | [`docs/comparisons/DEVELOPING.md`](docs/comparisons/DEVELOPING.md) |
 | Package graph or allowed dependency direction | [`rhodium/DEVELOPING.md`](rhodium/DEVELOPING.md) |
 | Test placement, CI ownership, or validation infrastructure | [`tools/testing/DEVELOPING.md`](tools/testing/DEVELOPING.md) |
-| CIRCT fixture, Verilator bench, or exact Verilog reference | [`tools/testing/circt/DEVELOPING.md`](tools/testing/circt/DEVELOPING.md) |
+| CIRCT fixture or Verilator bench | [`tools/testing/circt/DEVELOPING.md`](tools/testing/circt/DEVELOPING.md) |
 
 ## Contribution and provenance
 
@@ -258,11 +258,9 @@ guides. Link between the pair instead of duplicating their content.
 
 ## Maintain compatibility and generated artifacts
 
-Generated Verilog references are version-specific reviewed artifacts, not a
-general build artifact. Follow
-[`tools/testing/circt/DEVELOPING.md`](tools/testing/circt/DEVELOPING.md) before changing
-them. Other generated Racket, CIRCT, Verilator, simulation, and physical-flow
-outputs remain untracked.
+Generated Racket, CIRCT, Verilator, simulation, and physical-flow outputs remain
+untracked unless their owning guide defines a checked-in artifact. Validate
+generated SystemVerilog through lowering and behavioral simulation.
 
 Hardening work should favor clear diagnostics, deterministic output,
 property-based and differential testing, and an explicit public-IR

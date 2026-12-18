@@ -13,18 +13,6 @@ circuit Adder(width :: PosInt):
 
 def program = elaborate(Adder(8))
 
-def verilog_reference = @str|<<{
-module Adder(
-  input  [7:0] a,
-               b,
-  output [7:0] sum
-);
-
-  assign sum = a + b;
-endmodule
-}>>|
-
 export:
   Adder
   program
-  verilog_reference

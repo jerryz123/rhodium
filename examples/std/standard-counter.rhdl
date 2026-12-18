@@ -1,5 +1,5 @@
 #lang rhodium
-/* Materializes the standard ten-state counter and its readable Verilog reference. */
+/* Elaborates a ten-state counter from the standard library. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -7,32 +7,5 @@ import:
 
 def program = elaborate(Counter(10))
 
-def verilog_reference = @str|<<{
-module Counter(
-  input        clock,
-               reset,
-               enable,
-  output [3:0] value,
-  output       wrap
-);
-
-  reg  [3:0] state;
-  wire       _GEN = state == 4'h9;
-  `ifndef SYNTHESIS
-    counter_state_in_range:
-      assert property (@(posedge clock) disable iff (reset) state < 4'hA);
-  `endif // not def SYNTHESIS
-  always @(posedge clock) begin
-    if (reset)
-      state <= 4'h0;
-    else
-      state <= enable ? (_GEN ? 4'h0 : state + 4'h1) : state;
-  end // always @(posedge)
-  assign value = state;
-  assign wrap = enable & _GEN;
-endmodule
-}>>|
-
 export:
   program
-  verilog_reference

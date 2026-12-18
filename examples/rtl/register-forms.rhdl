@@ -22,37 +22,6 @@ sync_circuit RegisterForms():
 
 def program = elaborate(RegisterForms())
 
-def verilog_reference = @str|<<{
-module RegisterForms(
-  input        clock,
-               reset,
-  input  [7:0] data,
-               initial_0,
-  output [7:0] delayed,
-               reset_delayed,
-               explicit_delayed
-);
-
-  reg [7:0] inferred;
-  reg [7:0] inferred_reset;
-  reg [7:0] explicit;
-  always @(posedge clock) begin
-    inferred <= data;
-    explicit <= data;
-  end // always @(posedge)
-  always @(posedge clock) begin
-    if (reset)
-      inferred_reset <= initial_0;
-    else
-      inferred_reset <= data;
-  end // always @(posedge)
-  assign delayed = inferred;
-  assign reset_delayed = inferred_reset;
-  assign explicit_delayed = explicit;
-endmodule
-}>>|
-
 export:
   RegisterForms
   program
-  verilog_reference

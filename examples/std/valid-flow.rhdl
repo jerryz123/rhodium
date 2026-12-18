@@ -34,50 +34,6 @@ def program = elaborate(ValidMapForkChain())
 def accepted_program = elaborate(AcceptedFilteredValid())
 def decoupled_program = elaborate(CheckedValidToDecoupled())
 
-def verilog_reference = @str|<<{
-module ValidMapForkChain(
-  input  struct packed {logic valid; logic [7:0] bits; } ingress_in,
-  output struct packed {logic valid; logic [8:0] bits; } egress_0_out,
-                                                         egress_1_out
-);
-
-  wire struct packed {logic valid; logic [8:0] bits; } _GEN =
-    '{valid: ingress_in.valid, bits: {1'h0, ingress_in.bits}};
-  assign egress_0_out = _GEN;
-  assign egress_1_out = _GEN;
-endmodule
-}>>|
-
-def accepted_verilog_reference = @str|<<{
-module AcceptedFilteredValid(
-  input  struct packed {logic valid; logic [7:0] bits; } ingress_in,
-  output struct packed {logic ready; }                   ingress_out,
-  output struct packed {logic valid; logic [7:0] bits; } egress_out
-);
-
-  assign ingress_out = '{ready: 1'h1};
-  assign egress_out =
-    '{valid: (ingress_in.valid & ingress_in.bits[0]), bits: ingress_in.bits};
-endmodule
-}>>|
-
-def decoupled_verilog_reference = @str|<<{
-module CheckedValidToDecoupled(
-  input                                                  clock,
-                                                         reset,
-  input  struct packed {logic valid; logic [7:0] bits; } ingress_in,
-  input  struct packed {logic ready; }                   egress_in,
-  output struct packed {logic valid; logic [7:0] bits; } egress_out
-);
-
-  `ifndef SYNTHESIS
-    assert property (@(posedge clock) disable iff (reset)
-                       ~ingress_in.valid | egress_in.ready);
-  `endif // not def SYNTHESIS
-  assign egress_out = ingress_in;
-endmodule
-}>>|
-
 export:
   ValidMapForkChain
   AcceptedFilteredValid
@@ -85,6 +41,3 @@ export:
   program
   accepted_program
   decoupled_program
-  verilog_reference
-  accepted_verilog_reference
-  decoupled_verilog_reference

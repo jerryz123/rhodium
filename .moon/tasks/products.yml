@@ -326,24 +326,6 @@ tasks:
       - "vlsi/openlane/rhodium_lvs_smoke/**/*"
     deps: [wrapper-lint, lvs-wrapper-lint]
     options: { cache: false, runInCI: false }
-  goldens:
-    command: noop
-    deps: ["verilog-golden-test"]
-    inputs:
-      - "examples/**/*"
-      - "tools/testing/circt/**/*"
-      - "@group(language)"
-      - "@group(library)"
-      - "@group(compilation)"
-      - "@group(backend--circt)"
-      - "@group(circt-tool)"
-    options: *local-racket-options
-  update-goldens:
-    command: noop
-    deps: ["update-verilog-goldens"]
-    inputs:
-      - "tools/testing/circt/**/*"
-    options: *local-racket-options
   build-cosim-runtime:
     command: noop
     inputs:

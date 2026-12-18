@@ -57,35 +57,6 @@ circuit InstructionDecoder():
 
 def program = elaborate(InstructionDecoder())
 
-def verilog_reference = @str|<<{
-`ifndef _TYPESCOPE_rhodium_types
-`define _TYPESCOPE_rhodium_types
-  typedef struct packed {logic [3:0] opcode; logic mode; } Instruction;
-  typedef struct packed {logic [1:0] alu; logic write; } Control;
-`endif // _TYPESCOPE_rhodium_types
-module InstructionDecoder(
-  input  [4:0] encoded,
-  output [1:0] alu,
-  output       write
-);
-
-  logic [2:0]   __rhodium_decode_4_result;
-  always_comb begin
-    casez (encoded)
-      5'b0000z:
-        __rhodium_decode_4_result = 3'h2;
-      5'b0001z:
-        __rhodium_decode_4_result = {2'h2, 1'bx};
-      default:
-        __rhodium_decode_4_result = {2'h0, 1'bx};
-    endcase
-  end // always_comb
-  wire  Control _GEN = /*cast(bit)*/__rhodium_decode_4_result;
-  assign alu = _GEN.alu;
-  assign write = _GEN.write;
-endmodule
-}>>|
-
 export:
   Instruction
   AluOp
@@ -93,4 +64,3 @@ export:
   control_decode
   InstructionDecoder
   program
-  verilog_reference

@@ -43,52 +43,6 @@ circuit ReadyValidCompatibility():
 
 def program = elaborate(ReadyValidCompatibility())
 
-def verilog_reference = @str|<<{
-module ReadyValidCompatibility(
-  input  [7:0]                                           decoupled_payload,
-                                                         irrevocable_payload,
-  input  struct packed {logic valid; logic [7:0] bits; } irrevocable_in_in,
-  input  struct packed {logic ready; }                   decoupled_out_in,
-  input  struct packed {logic valid; logic [7:0] bits; } decoupled_in_in,
-  input  struct packed {logic ready; }                   decoupled_ctrl_out_in,
-  input  struct packed {logic valid; logic [7:0] bits; } irrevocable_data_in_in,
-  input  struct packed {logic ready; }                   irrevocable_ctrl_out_in,
-  input  struct packed {logic valid; }                   decoupled_ctrl_in_in,
-  input  struct packed {logic ready; }                   decoupled_extended_out_in,
-  input  struct packed {logic valid; }                   irrevocable_ctrl_in_in,
-  input  struct packed {logic ready; }                   irrevocable_extended_out_in,
-  output [7:0]                                           decoupled_split_payload,
-                                                         irrevocable_split_payload,
-  output struct packed {logic ready; }                   irrevocable_in_out,
-  output struct packed {logic valid; logic [7:0] bits; } decoupled_out_out,
-  output struct packed {logic ready; }                   decoupled_in_out,
-  output struct packed {logic valid; }                   decoupled_ctrl_out_out,
-  output struct packed {logic ready; }                   irrevocable_data_in_out,
-  output struct packed {logic valid; }                   irrevocable_ctrl_out_out,
-  output struct packed {logic ready; }                   decoupled_ctrl_in_out,
-  output struct packed {logic valid; logic [7:0] bits; } decoupled_extended_out_out,
-  output struct packed {logic ready; }                   irrevocable_ctrl_in_out,
-  output struct packed {logic valid; logic [7:0] bits; } irrevocable_extended_out_out
-);
-
-  assign decoupled_split_payload = decoupled_in_in.bits;
-  assign irrevocable_split_payload = irrevocable_data_in_in.bits;
-  assign irrevocable_in_out = decoupled_out_in;
-  assign decoupled_out_out = irrevocable_in_in;
-  assign decoupled_in_out = decoupled_ctrl_out_in;
-  assign decoupled_ctrl_out_out = '{valid: decoupled_in_in.valid};
-  assign irrevocable_data_in_out = irrevocable_ctrl_out_in;
-  assign irrevocable_ctrl_out_out = '{valid: irrevocable_data_in_in.valid};
-  assign decoupled_ctrl_in_out = decoupled_extended_out_in;
-  assign decoupled_extended_out_out =
-    '{valid: decoupled_ctrl_in_in.valid, bits: decoupled_payload};
-  assign irrevocable_ctrl_in_out = irrevocable_extended_out_in;
-  assign irrevocable_extended_out_out =
-    '{valid: irrevocable_ctrl_in_in.valid, bits: irrevocable_payload};
-endmodule
-}>>|
-
 export:
   ReadyValidCompatibility
   program
-  verilog_reference

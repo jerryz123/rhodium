@@ -16,28 +16,6 @@ sync_circuit ResetShiftRegister():
 
 def program = elaborate(ResetShiftRegister())
 
-def verilog_reference = @str|<<{
-module ResetShiftRegister(
-  input        clock,
-               reset,
-  input  [3:0] data_in,
-  input        shift,
-  output [3:0] data_out
-);
-
-  reg [3:0][3:0] stages;
-  always @(posedge clock) begin
-    if (reset)
-      stages <= '{4'h0, 4'h0, 4'h0, 4'h0};
-    else
-      stages <=
-        shift ? {{stages[2'h2]}, {stages[2'h1]}, {stages[2'h0]}, {data_in}} : stages;
-  end // always @(posedge)
-  assign data_out = stages[2'h3];
-endmodule
-}>>|
-
 export:
   ResetShiftRegister
   program
-  verilog_reference

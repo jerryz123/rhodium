@@ -27,27 +27,8 @@ circuit DontCare():
 
 def program = elaborate(DontCare())
 
-def verilog_reference = @str|<<{
-`ifndef _TYPESCOPE_rhodium_types
-`define _TYPESCOPE_rhodium_types
-  typedef struct packed {logic [3:0] upper; logic [3:0] lower; } Pair;
-`endif // _TYPESCOPE_rhodium_types
-module DontCare(
-  output [7:0] raw,
-  output Pair  typed,
-               patterned
-);
-
-  wire [7:0] _GEN = 8'bx;
-  assign raw = _GEN;
-  assign typed = /*cast(bit)*/_GEN;
-  assign patterned = /*cast(bit)*/{4'hA, _GEN[3:0]};
-endmodule
-}>>|
-
 export:
   Pair
   partial
   DontCare
   program
-  verilog_reference

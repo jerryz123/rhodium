@@ -1,5 +1,5 @@
 #lang rfpl
-// Annotates an existing Rhodium hierarchy and retains its generated Verilog golden.
+// Annotates an existing Rhodium hierarchy with a physical view.
 // SPDX-License-Identifier: Apache-2.0
 
 import:

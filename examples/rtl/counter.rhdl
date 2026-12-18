@@ -36,30 +36,8 @@ sync_circuit Counter():
 
 def program = elaborate(Counter())
 
-def verilog_reference = @str|<<{
-module Counter(
-  input        clock,
-               reset,
-               inc,
-  input  [3:0] amt,
-  output [7:0] tot
-);
-
-  reg  [7:0] x;
-  wire [8:0] _GEN = {1'h0, x} + {5'h0, amt};
-  always @(posedge clock) begin
-    if (reset)
-      x <= 8'h0;
-    else
-      x <= inc ? (_GEN[8] ? 8'h0 : _GEN[7:0]) : x;
-  end // always @(posedge)
-  assign tot = x;
-endmodule
-}>>|
-
 export:
   wrap_around
   counter
   Counter
   program
-  verilog_reference

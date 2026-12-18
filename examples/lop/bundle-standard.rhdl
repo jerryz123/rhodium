@@ -17,22 +17,7 @@ circuit BundleSwap(width :: PosInt):
 
 def program = elaborate(BundleSwap(8))
 
-def verilog_reference = @str|<<{
-`ifndef _TYPESCOPE_rhodium_types
-`define _TYPESCOPE_rhodium_types
-  typedef struct packed {logic [7:0] left; logic [7:0] right; } Pair;
-`endif // _TYPESCOPE_rhodium_types
-module BundleSwap(
-  input  Pair source,
-  output Pair result
-);
-
-  assign result = '{left: source.right, right: source.left};
-endmodule
-}>>|
-
 export:
   Pair
   BundleSwap
   program
-  verilog_reference

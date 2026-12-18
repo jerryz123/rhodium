@@ -15,24 +15,6 @@ circuit UnsignedComparisons(width :: PosInt):
 
 def program = elaborate(UnsignedComparisons(8))
 
-def verilog_reference = @str|<<{
-module UnsignedComparisons(
-  input  [7:0] a,
-               b,
-  output       lt,
-               gt,
-               le,
-               ge
-);
-
-  assign lt = a < b;
-  assign gt = b < a;
-  assign le = b >= a;
-  assign ge = a >= b;
-endmodule
-}>>|
-
 export:
   UnsignedComparisons
   program
-  verilog_reference

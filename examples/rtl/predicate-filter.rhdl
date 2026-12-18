@@ -47,21 +47,8 @@ def program = elaborate(
   SingleEvenFilter(Bits(8), SingleDigitPolicy(Bits(8)), LowBitSetPolicy(Bits(8)))
 )
 
-def verilog_reference = @str|<<{
-module SingleEvenFilter(
-  input  struct packed {logic valid; logic [7:0] bits; } ingress_in,
-  output struct packed {logic valid; logic [7:0] bits; } egress_out
-);
-
-  assign egress_out =
-    '{valid: (ingress_in.valid & ingress_in.bits < 8'hA & ingress_in.bits[0]),
-      bits: ingress_in.bits};
-endmodule
-}>>|
-
 export:
   SingleDigitPolicy
   LowBitSetPolicy
   SingleEvenFilter
   program
-  verilog_reference

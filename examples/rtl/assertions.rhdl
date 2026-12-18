@@ -15,27 +15,6 @@ sync_circuit Assertions():
 
 def program = elaborate(Assertions())
 
-def verilog_reference = @str|<<{
-module Assertions(
-  input clock,
-        reset,
-        always_condition,
-        request,
-        request_condition
-);
-
-  `ifndef SYNTHESIS
-    always_holds: assert property (@(posedge clock) disable iff (reset) always_condition);
-  `endif // not def SYNTHESIS
-  wire _GEN = ~(request & ~reset);
-  `ifndef SYNTHESIS
-    request_holds:
-      assert property (@(posedge clock) disable iff (_GEN) request_condition);
-  `endif // not def SYNTHESIS
-endmodule
-}>>|
-
 export:
   Assertions
   program
-  verilog_reference

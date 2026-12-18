@@ -22,19 +22,6 @@ circuit LayeredAdder(width :: PosInt, stages :: Nat):
 
 def program = elaborate(LayeredAdder(8, 3))
 
-def verilog_reference = @str|<<{
-module LayeredAdder(
-  input  [7:0] a,
-               b,
-  input        bypass,
-  output [7:0] sum
-);
-
-  assign sum = bypass ? a : a + b * 8'h3;
-endmodule
-}>>|
-
 export:
   LayeredAdder
   program
-  verilog_reference

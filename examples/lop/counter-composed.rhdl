@@ -28,39 +28,7 @@ sync_circuit CounterTop(width):
 
 def program = elaborate(CounterTop(8))
 
-def verilog_reference = @str|<<{
-module CounterTop(
-  input        clock,
-               reset,
-  output [7:0] count
-);
-
-  Counter counter (
-    .clock (clock),
-    .reset (reset),
-    .count (count)
-  );
-endmodule
-
-module Counter(
-  input        clock,
-               reset,
-  output [7:0] count
-);
-
-  reg [7:0] state;
-  always @(posedge clock) begin
-    if (reset)
-      state <= 8'h0;
-    else
-      state <= state + 8'h1;
-  end // always @(posedge)
-  assign count = state;
-endmodule
-}>>|
-
 export:
   Counter
   CounterTop
   program
-  verilog_reference

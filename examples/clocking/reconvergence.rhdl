@@ -45,58 +45,9 @@ check:
 
 print(report ++ "\n")
 
-def verilog_reference = @str|<<{
-module ReconvergentLevels(
-  input  clock,
-         reset,
-         asynchronous_left,
-         asynchronous_right,
-  output combined
-);
-
-  wire _right_sync_synchronized;
-  wire _left_sync_synchronized;
-  reg  sampled;
-  SyncLevel left_sync (
-    .clock        (clock),
-    .reset        (reset),
-    .level        (asynchronous_left),
-    .synchronized (_left_sync_synchronized)
-  );
-  SyncLevel right_sync (
-    .clock        (clock),
-    .reset        (reset),
-    .level        (asynchronous_right),
-    .synchronized (_right_sync_synchronized)
-  );
-  always @(posedge clock)
-    sampled <= _left_sync_synchronized ^ _right_sync_synchronized;
-  assign combined = sampled;
-endmodule
-
-module SyncLevel(
-  input  clock,
-         reset,
-         level,
-  output synchronized
-);
-
-  (* async_reg = "TRUE" *)
-  reg stage0;
-  (* async_reg = "TRUE" *)
-  reg stage1;
-  always @(posedge clock) begin
-    stage0 <= level;
-    stage1 <= stage0;
-  end // always @(posedge)
-  assign synchronized = stage1;
-endmodule
-}>>|
-
 export:
   clocked_program
   ReconvergentLevels
   clocked
   design
   report
-  verilog_reference

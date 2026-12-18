@@ -31,39 +31,6 @@ circuit InstructionFieldsFixture():
 
 def program = elaborate(InstructionFieldsFixture())
 
-def verilog_reference = @str|<<{
-module InstructionFieldsFixture(
-  input  [31:0] instruction,
-  output [4:0]  rd_value,
-                rs1_value,
-                rs2_value,
-  output [63:0] i_value,
-                s_value,
-                b_value,
-                u_value,
-                j_value,
-                shift_value
-);
-
-  wire [51:0] _GEN = {52{instruction[31]}};
-  assign rd_value = instruction[11:7];
-  assign rs1_value = instruction[19:15];
-  assign rs2_value = instruction[24:20];
-  assign i_value = {_GEN, instruction[31:20]};
-  assign s_value = {_GEN, instruction[31:25], instruction[11:7]};
-  assign b_value = {_GEN, instruction[7], instruction[30:25], instruction[11:8], 1'h0};
-  assign u_value = {{32{instruction[31]}}, instruction[31:12], 12'h0};
-  assign j_value =
-    {{44{instruction[31]}},
-     instruction[19:12],
-     instruction[20],
-     instruction[30:21],
-     1'h0};
-  assign shift_value = {58'h0, instruction[25:20]};
-endmodule
-}>>|
-
 export:
   InstructionFieldsFixture
   program
-  verilog_reference

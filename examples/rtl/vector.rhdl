@@ -55,66 +55,6 @@ def program = elaborate(VectorDatapath())
 def carry_program = elaborate(CarryEndpoints(4))
 def map_program = elaborate(VectorMap())
 
-def verilog_reference = @str|<<{
-module VectorDatapath(
-  input             clk,
-                    reset,
-  input  [1:0]      selector,
-  input  [3:0]      a,
-                    b,
-                    c,
-  input  [2:0][3:0] alternate,
-  output [2:0][3:0] assembled,
-                    selected,
-  output [3:0]      chosen,
-  output [11:0]     packed_0,
-  output [2:0][3:0] restored,
-                    reversed,
-                    state_out
-);
-
-  wire [1:0]      __rhodium_vector_index_19 = selector;
-  wire [2:0][3:0] _GEN = {{c}, {b}, {a}};
-  wire [2:0][3:0] _GEN_0 = selector == 2'h1 ? alternate : _GEN;
-  reg  [2:0][3:0] state;
-  always @(posedge clk) begin
-    if (reset)
-      state <= _GEN;
-    else
-      state <= _GEN_0;
-  end // always @(posedge)
-  assign assembled = _GEN;
-  assign selected = _GEN_0;
-  assign chosen = _GEN[__rhodium_vector_index_19];
-  assign packed_0 = /*cast(bit[11:0])*/_GEN;
-  assign restored = _GEN;
-  assign reversed = {{a}, {b}, {c}};
-  assign state_out = state;
-endmodule
-}>>|
-
-def carry_verilog_reference = @str|<<{
-module CarryEndpoints(
-  input  [4:0] carries,
-  output       first,
-               last
-);
-
-  assign first = carries[3'h0];
-  assign last = carries[3'h4];
-endmodule
-}>>|
-
-def map_verilog_reference = @str|<<{
-module VectorMap(
-  input  [2:0][3:0] lanes,
-  output [2:0]      occupied
-);
-
-  assign occupied = {{|lanes[2'h2]}, {|lanes[2'h1]}, {|lanes[2'h0]}};
-endmodule
-}>>|
-
 export:
   CarryEndpoints
   VectorMap
@@ -122,6 +62,3 @@ export:
   program
   carry_program
   map_program
-  verilog_reference
-  carry_verilog_reference
-  map_verilog_reference

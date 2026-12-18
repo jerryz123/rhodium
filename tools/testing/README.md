@@ -91,10 +91,8 @@ instead of sweeping every example:
 | Processor components | `moon run rhodium:examples-cores` |
 | RV5Stage | `moon run rhodium:examples-rv5stage` |
 
-`moon run rhodium:examples` runs every non-formal example. The optional Rosette example has
-its own `moon run rhodium:examples-formal` target. Use `moon run rhodium:check-example-verilog` when the
-only question is whether example designs have valid reference exports and
-backend-manifest coverage; that check does not invoke CIRCT or Verilator.
+`moon run rhodium:examples` runs every non-formal example. The optional formal
+examples have their own `moon run rhodium:examples-formal` target.
 
 ## Increase validation depth deliberately
 
@@ -135,18 +133,17 @@ standalone UART DPI C++ check.
 
 Use external checks when a change can affect CIRCT MLIR, generated
 SystemVerilog, or HDL-specific runtime behavior. The neutral CIRCT runner owns
-fixture selection, grouping, tool discovery, exact-reference policy, temporary
+fixture selection, grouping, tool discovery, temporary
 artifacts, and expected-failure simulations; packages own the selected
 emitters and benches. See the [CIRCT test guide](circt/README.md).
 
 | Target | External work |
 |---|---|
-| `moon run rhodium:circt-verify-test` | Lower the curated backend spine through CIRCT without golden comparison or simulation |
-| `moon run rhodium:circt-test` | Lower the curated spine, compare eligible references, and run available Verilator simulations |
-| `moon run rhodium:verilator-test` | Lower and simulate the curated fixtures that have benches, without golden comparison |
-| `moon run rhodium:verilog-golden-test` | Compare every example-backed fixture with its exact reference using the pinned CIRCT version |
-| `moon run rhodium:circt-full-test` | Lower every backend-manifest fixture, compare all eligible references, and run every available backend-manifest simulation |
-| `moon run rhodium:rfpl-circt-test` | Run RFPL's separately owned CIRCT and Verilog-reference fixture |
+| `moon run rhodium:circt-verify-test` | Lower the curated backend spine through CIRCT without simulation |
+| `moon run rhodium:circt-test` | Lower the curated spine and run available Verilator simulations |
+| `moon run rhodium:verilator-test` | Lower and simulate the curated fixtures that have benches |
+| `moon run rhodium:circt-full-test` | Lower every backend-manifest fixture and run every available backend-manifest simulation |
+| `moon run rhodium:rfpl-circt-test` | Run the RFPL example through CIRCT lowering |
 | `moon run rhodium:hardfloat-rsim-test` | Run HardFloat's rsim C++ fixtures |
 | `moon run rhodium:rv5stage-test` | Run RV5Stage host checks, then its focused backend fixture set |
 

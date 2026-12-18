@@ -16,30 +16,6 @@ sync_circuit VecShiftRegisterParam(n :: PosInt, w :: PosInt):
 
 def program = elaborate(VecShiftRegisterParam(4, 4))
 
-def verilog_reference = @str|<<{
-module VecShiftRegisterParam(
-  input        clock,
-               reset,
-  input  [3:0] data_in,
-  output [3:0] data_out
-);
-
-  reg [3:0][3:0] delays;
-  always @(posedge clock) begin
-    if (reset)
-      delays <= '{4'h0, 4'h0, 4'h0, 4'h0};
-    else begin
-      delays[2'h3] <= delays[2'h2];
-      delays[2'h2] <= delays[2'h1];
-      delays[2'h1] <= delays[2'h0];
-      delays[2'h0] <= data_in;
-    end
-  end // always @(posedge)
-  assign data_out = delays[2'h3];
-endmodule
-}>>|
-
 export:
   VecShiftRegisterParam
   program
-  verilog_reference

@@ -4,8 +4,8 @@
 # Developing Rhodium examples
 
 Read the [example guide](README.md) for the executable learning paths and
-authoritative example catalog. This guide is for contributors adding examples,
-changing their ownership, or maintaining generated references.
+authoritative example catalog. This guide is for contributors adding examples
+or changing their ownership.
 
 ## Choose an owner
 
@@ -35,10 +35,8 @@ package README defines the public contract; the example demonstrates it.
    comment and keep the example import path public.
 3. Add the example to the matching catalog section in [README.md](README.md)
    and to the owning example group in [Moon tests](../.moon/tasks/tests.yml).
-4. If the example exports an elaborated program, add or update its manifest entry
-   in [`../tools/testing/circt/run.sh`](../tools/testing/circt/run.sh). Generic
-   circuit generators need an explicit elaboration before they can own one exact
-   reference.
+4. For an example exercised by the CIRCT runner, add or update its entry in the
+   [fixture manifest](../tools/testing/circt/fixtures.txt).
 5. Run the owning example group before the complete non-formal catalog.
 
 Keep valid authoring programs here. Intentional frontend failures belong under
@@ -76,32 +74,16 @@ Run `moon run rhodium:check--formal-examples` for the proof matrix and
 `moon run rhodium:check--formal-regressions` for the regressions. Run
 `moon run rhodium:formal-spec-test` for concrete language and sampler tests.
 
-## Maintain generated Verilog
-
-Elaborated example programs colocate their exact generated-Verilog reference with
-the authoring source so a reviewer can see both sides of an intentional output
-change. The backend manifest owns export names, CIRCT grouping, optional
-Verilator tops, and reference eligibility.
-
-Do not hand-edit a reference to hide an unexplained diff. Follow the
-[backend reference workflow](../tools/testing/circt/DEVELOPING.md#verilog-references),
-use the pinned CIRCT version, update only the affected fixture, and review the
-example-source diff. Generated MLIR, temporary SystemVerilog, Verilator build
-trees, and logs remain untracked.
-
 ## Validate a change
 
 Run the narrow group named in the [example guide](README.md#run-the-examples).
 Useful maintenance checks are:
 
 ```sh
-moon run rhodium:check-example-verilog
 moon run rhodium:examples
 ```
 
-`moon run rhodium:check-example-verilog` checks reference exports and backend-manifest
-coverage without invoking CIRCT. It excludes `tests/` subtrees, whose fixtures
-are owned by their test runners. `moon run rhodium:examples` runs every non-formal example;
+`moon run rhodium:examples` runs every non-formal example;
 the Rosette-backed group remains separate as `moon run rhodium:examples-formal`.
 
 When author-visible compiler behavior changes, run its owning frontend or core

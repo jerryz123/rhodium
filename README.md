@@ -177,8 +177,7 @@ Run the language-oriented programming examples
 moon run rhodium:examples-lop
 ```
 
-Run all canonical examples, including CIRCT-backed SystemVerilog reference checks
-(requires the CIRCT setup above):
+Run the non-formal examples:
 
 ```sh
 moon run rhodium:examples

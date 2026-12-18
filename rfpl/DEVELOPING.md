@@ -67,7 +67,6 @@ moon run rhodium:rfpl-circt-test
 ```
 
 The first target runs RFPL boundaries, structural checks, invalid fixtures, and
-examples. The second runs the RFPL-owned CIRCT fixture and compares its
-example-owned normalized Verilog reference. It requires `circt-opt`; run
+examples. The second lowers the RFPL example through CIRCT. It requires `circt-opt`; run
 `moon run rhodium:setup-circt` or set `CIRCT_OPT` when needed. Repository wrappers provide
 the persistent worktree-specific `PLTCOMPILEDROOTS` unless one is supplied.

@@ -40,30 +40,8 @@ fun top():
 
 def program = elaborate(top())
 
-def verilog_reference = @str|<<{
-module HostWrapper(
-  input  [7:0] x,
-  output [7:0] y
-);
-
-  HostParameterized u (
-    .x (x),
-    .y (y)
-  );
-endmodule
-
-module HostParameterized(
-  input  [7:0] x,
-  output [7:0] y
-);
-
-  assign y = x;
-endmodule
-}>>|
-
 export:
   HostConfig
   HostParameterized
   HostWrapper
   program
-  verilog_reference

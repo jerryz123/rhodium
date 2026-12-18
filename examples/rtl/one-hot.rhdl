@@ -23,24 +23,7 @@ circuit OneHotRotate():
 
 def program = elaborate(OneHotRotate())
 
-def verilog_reference = @str|<<{
-module OneHotRotate(
-  input  [3:0] current,
-  output [3:0] next_grant,
-               current_bits,
-  output       is_last
-);
-
-  assign next_grant =
-    {2'h0, current[0], 1'h0} | {1'h0, current[1], 2'h0} | {current[2], 3'h0}
-    | {3'h0, current[3]};
-  assign current_bits = current;
-  assign is_last = current == 4'h8;
-endmodule
-}>>|
-
 export:
   Grant
   OneHotRotate
   program
-  verilog_reference

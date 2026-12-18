@@ -27,27 +27,6 @@ sync_circuit VecShiftRegister():
 
 def program = elaborate(VecShiftRegister())
 
-def verilog_reference = @str|<<{
-module VecShiftRegister(
-  input             clock,
-                    reset,
-  input  [3:0][3:0] ins,
-  input             load,
-                    shift,
-  output [3:0]      out
-);
-
-  reg [3:0][3:0] delays;
-  always @(posedge clock)
-    delays <=
-      load
-        ? ins
-        : shift ? {{delays[2'h2]}, {delays[2'h1]}, {delays[2'h0]}, {ins[2'h0]}} : delays;
-  assign out = delays[2'h3];
-endmodule
-}>>|
-
 export:
   VecShiftRegister
   program
-  verilog_reference

@@ -734,6 +734,6 @@ and differ only in whether the CIRCT call returns SSA results.
 
 Contributor ownership and the backend change workflow are in
 [`DEVELOPING.md`](DEVELOPING.md#validation). Commands and fixture selection are
-in the [backend test guide](../../tools/testing/circt/README.md); exact-reference and
-fixture maintenance are in its
+in the [backend test guide](../../tools/testing/circt/README.md); fixture
+maintenance is in its
 [`DEVELOPING.md`](../../tools/testing/circt/DEVELOPING.md).

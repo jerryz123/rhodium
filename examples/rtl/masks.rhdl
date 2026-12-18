@@ -23,30 +23,6 @@ circuit LaneSets(n :: PosInt):
 
 def program = elaborate(LaneSets(4))
 
-def verilog_reference = @str|<<{
-module LaneSets(
-  input  [3:0] requested,
-               available,
-               exact,
-               optional,
-  output [3:0] eligible,
-               exact_set,
-               optional_set,
-  output       any_eligible,
-  output [3:0] first_eligible
-);
-
-  wire [3:0] _GEN = requested & available;
-  wire [2:0] _GEN_0 = _GEN[2:0] | {_GEN[1:0], 1'h0};
-  assign eligible = _GEN;
-  assign exact_set = exact;
-  assign optional_set = optional;
-  assign any_eligible = |_GEN;
-  assign first_eligible = _GEN & {~(_GEN_0 | {_GEN_0[0], 2'h0}), 1'h1};
-endmodule
-}>>|
-
 export:
   LaneSets
   program
-  verilog_reference

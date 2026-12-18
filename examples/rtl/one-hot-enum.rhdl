@@ -33,27 +33,7 @@ circuit OneHotEnumSelect():
 
 def program = elaborate(OneHotEnumSelect())
 
-def verilog_reference = @str|<<{
-module OneHotEnumSelect(
-  input  [5:0] select,
-  input  [7:0] arithmetic_result,
-               shift_result,
-               compare_result,
-               xor_result,
-               or_result,
-               and_result,
-  output [7:0] result
-);
-
-  assign result =
-    arithmetic_result & {8{select[0]}} | shift_result & {8{select[1]}} | compare_result
-    & {8{select[2]}} | xor_result & {8{select[3]}} | or_result & {8{select[4]}}
-    | and_result & {8{select[5]}};
-endmodule
-}>>|
-
 export:
   ResultSelect
   OneHotEnumSelect
   program
-  verilog_reference

@@ -68,7 +68,7 @@ python3 tools/testing/rsim/run.py --group protocols
 That group also includes CHI and device fixtures and is broader than this
 directory. Use the [rsim test guide](../../tools/testing/rsim/README.md)
 to select individual fixtures. The [HDL test guide](../../tools/testing/circt/DEVELOPING.md)
-owns verification and golden-reference modes. Repository test wrappers provide
+owns lowering and HDL simulation. Repository test wrappers provide
 the persistent worktree-specific compiled root.
 
 For family-slot binding changes, select `noc-router-family` for generic routing

@@ -39,55 +39,9 @@ circuit ReadyValidHierarchy(width :: PosInt):
 def program = elaborate(ReadyValidAdapter(8))
 def hierarchy_program = elaborate(ReadyValidHierarchy(8))
 
-def verilog_reference = @str|<<{
-module ReadyValidAdapter(
-  input  struct packed {logic valid; logic [7:0] bits; } ingress_in,
-  input  struct packed {logic ready; }                   egress_in,
-  output struct packed {logic ready; }                   ingress_out,
-  output struct packed {logic valid; logic [7:0] bits; } egress_out
-);
-
-  assign ingress_out = egress_in;
-  assign egress_out = ingress_in;
-endmodule
-}>>|
-
-def hierarchy_verilog_reference = @str|<<{
-module ReadyValidHierarchy(
-  input                                                  valid,
-  input  [7:0]                                           bits_in,
-  input  struct packed {logic ready; }                   tx_in,
-  output                                                 accepted,
-  output struct packed {logic valid; logic [7:0] bits; } tx_out
-);
-
-  ReadyValidSource source (
-    .valid    (valid),
-    .bits_in  (bits_in),
-    .tx_in    (tx_in),
-    .accepted (accepted),
-    .tx_out   (tx_out)
-  );
-endmodule
-
-module ReadyValidSource(
-  input                                                  valid,
-  input  [7:0]                                           bits_in,
-  input  struct packed {logic ready; }                   tx_in,
-  output                                                 accepted,
-  output struct packed {logic valid; logic [7:0] bits; } tx_out
-);
-
-  assign accepted = tx_in.ready;
-  assign tx_out = '{valid: valid, bits: bits_in};
-endmodule
-}>>|
-
 export:
   ReadyValidAdapter
   ReadyValidSource
   ReadyValidHierarchy
   program
   hierarchy_program
-  verilog_reference
-  hierarchy_verilog_reference

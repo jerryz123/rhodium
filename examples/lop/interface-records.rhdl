@@ -24,22 +24,8 @@ circuit ReadyValidAdapter(width :: PosInt):
 
 def program = elaborate(ReadyValidAdapter(8))
 
-def verilog_reference = @str|<<{
-module ReadyValidAdapter(
-  input  struct packed {logic valid; logic [7:0] bits; } ingress_in,
-  input  struct packed {logic ready; }                   egress_in,
-  output struct packed {logic ready; }                   ingress_out,
-  output struct packed {logic valid; logic [7:0] bits; } egress_out
-);
-
-  assign ingress_out = egress_in;
-  assign egress_out = ingress_in;
-endmodule
-}>>|
-
 export:
   Forward
   Backward
   ReadyValidAdapter
   program
-  verilog_reference

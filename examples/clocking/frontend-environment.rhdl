@@ -57,36 +57,9 @@ check:
 
 print(report ++ "\n")
 
-def verilog_reference = @str|<<{
-module ClockingEnvironment(
-  input        destination_clock,
-               source_clock,
-  input  [7:0] local_data,
-               remote_data,
-  input        asynchronous_pin,
-  output [7:0] local_sample,
-               remote_sample,
-  output       pin_sample
-);
-
-  reg [7:0] local_state;
-  reg [7:0] remote_state;
-  reg       pin_state;
-  always @(posedge destination_clock) begin
-    local_state <= local_data;
-    remote_state <= remote_data;
-    pin_state <= asynchronous_pin;
-  end // always @(posedge)
-  assign local_sample = local_state;
-  assign remote_sample = remote_state;
-  assign pin_sample = pin_state;
-endmodule
-}>>|
-
 export:
   clocked_program
   ClockingEnvironment
   clocked
   design
   report
-  verilog_reference

@@ -44,81 +44,6 @@ def program = elaborate(CounterTop(8))
 def resetless_program = elaborate(ResetlessCounter(8))
 def explicit_clock_program = elaborate(ExplicitClockTop(8))
 
-def verilog_reference = @str|<<{
-module CounterTop(
-  input        clock,
-               reset,
-  output [7:0] count
-);
-
-  Counter counter (
-    .clock (clock),
-    .reset (reset),
-    .count (count)
-  );
-endmodule
-
-module Counter(
-  input        clock,
-               reset,
-  output [7:0] count
-);
-
-  reg [7:0] state;
-  always @(posedge clock) begin
-    if (reset)
-      state <= 8'h0;
-    else
-      state <= state + 8'h1;
-  end // always @(posedge)
-  assign count = state;
-endmodule
-}>>|
-
-def resetless_verilog_reference = @str|<<{
-module ResetlessCounter(
-  input        clock,
-               reset,
-  output [7:0] count
-);
-
-  reg [7:0] state;
-  always @(posedge clock)
-    state <= state + 8'h1;
-  assign count = state;
-endmodule
-}>>|
-def explicit_clock_verilog_reference = @str|<<{
-module ExplicitClockTop(
-  input        source_clock,
-               source_reset,
-  output [7:0] count
-);
-
-  Counter counter (
-    .clock (source_clock),
-    .reset (source_reset),
-    .count (count)
-  );
-endmodule
-
-module Counter(
-  input        clock,
-               reset,
-  output [7:0] count
-);
-
-  reg [7:0] state;
-  always @(posedge clock) begin
-    if (reset)
-      state <= 8'h0;
-    else
-      state <= state + 8'h1;
-  end // always @(posedge)
-  assign count = state;
-endmodule
-}>>|
-
 export:
   Counter
   CounterTop
@@ -127,6 +52,3 @@ export:
   program
   resetless_program
   explicit_clock_program
-  verilog_reference
-  resetless_verilog_reference
-  explicit_clock_verilog_reference

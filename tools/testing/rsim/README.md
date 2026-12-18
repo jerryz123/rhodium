@@ -76,8 +76,8 @@ RV5Stage composed core, control, vector, memory-routing, coherent-cache, and
 LR/SC workloads use separate `cores-execution-*`, `cores-vector-*`,
 `cores-memory`, and `cores-cache` groups. Each configuration keeps its complete
 scoreboard and parameter-specific workload.
-CIRCT and direct-SystemVerilog tests retain emitter diagnostics, exact Verilog
-references, backend differential checks, and foreign ABI/context and HDL scheduling
+CIRCT and direct-SystemVerilog tests retain emitter diagnostics, backend
+differential checks, and foreign ABI/context and HDL scheduling
 checks. Hardware and instrumentation semantics belong on rsim even when their
 implementation calls a foreign collector. The queue, pipeline, arbiter, demux,
 atomic-fork, broadcast, join, stall/offer, retained-owner/window, crossbar,
@@ -92,7 +92,7 @@ use the same direct path. Test-only clocked instrumentation samples nested publi
 component ports; it does not depend on generated C++ temporary names.
 When migrating a suite, preserve its independent oracle, reset/stall timing,
 parameter coverage, and expected assertion failures before retiring its SV
-bench and behavioral manifest entry. Example-owned Verilog goldens may remain.
+bench and behavioral manifest entry.
 
 The protocol/controller migration has no remaining rsim feature blocker in the
 ported inventory. The standalone FESVR MMIO requester runs through rsim too.

@@ -745,9 +745,8 @@ clocking, and assertion enable/reset behavior directly through C++ model ports.
 Keep HDL-specific assertion failure, DPI scheduling, emitter diagnostics, and
 formal/backend differential tests at their existing boundaries.
 
-Canonical example goldens are owned by the [CIRCT guide](../../tools/testing/circt/DEVELOPING.md#verilog-references),
-not by the direct runner. Explain intentional output changes before updating any
-checked-in reference.
+The [CIRCT guide](../../tools/testing/circt/DEVELOPING.md) owns example-backed
+lowering and HDL simulation fixtures.
 
 ## Validation
 

@@ -32,49 +32,6 @@ circuit SignedIntegers():
 
 def program = elaborate(SignedIntegers())
 
-def verilog_reference = @str|<<{
-module SignedIntegers(
-  input  [7:0]  a,
-                b,
-  input  [2:0]  amount,
-  input  [11:0] wide_amount,
-  output [7:0]  sum,
-                difference,
-                product,
-                left,
-                right,
-                right_wide,
-  output [11:0] widened,
-  output [3:0]  narrowed,
-  output        lt,
-                gt,
-                le,
-                ge,
-                eq,
-  output [7:0]  negative_one
-);
-
-  wire [7:0]  _GEN = {5'h0, amount};
-  wire [11:0] _GEN_0 = {{4{a[7]}}, a};
-  wire [11:0] _GEN_1 = $unsigned($signed($signed(_GEN_0) >>> wide_amount));
-  assign sum = a + b;
-  assign difference = a - b;
-  assign product = a * b;
-  assign left = a << _GEN;
-  assign right = $unsigned($signed($signed(a) >>> _GEN));
-  assign right_wide = _GEN_1[7:0];
-  assign widened = _GEN_0;
-  assign narrowed = a[3:0];
-  assign lt = $signed(a) < $signed(b);
-  assign gt = $signed(b) < $signed(a);
-  assign le = $signed(b) >= $signed(a);
-  assign ge = $signed(a) >= $signed(b);
-  assign eq = a == b;
-  assign negative_one = 8'hFF;
-endmodule
-}>>|
-
 export:
   SignedIntegers
   program
-  verilog_reference

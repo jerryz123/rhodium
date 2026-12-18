@@ -32,25 +32,8 @@ sync_circuit MonitoredProducer():
 
 def program = elaborate(MonitoredProducer())
 
-def verilog_reference = @str|<<{
-module MonitoredProducer(
-  input                                                  clock,
-                                                         reset,
-  input  struct packed {logic ready; }                   stream_in,
-  output struct packed {logic valid; logic [7:0] bits; } stream_out
-);
-
-  `ifndef SYNTHESIS
-    producer_ready_requires_valid:
-      assert property (@(posedge clock) disable iff (reset) ~stream_in.ready);
-  `endif // not def SYNTHESIS
-  assign stream_out = '{valid: 1'h0, bits: 8'h0};
-endmodule
-}>>|
-
 export:
   MonitoredWordStream
   monitor_word_stream
   MonitoredProducer
   program
-  verilog_reference

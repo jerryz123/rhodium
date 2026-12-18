@@ -26,39 +26,7 @@ circuit TwoAdders():
 
 def program = elaborate(TwoAdders())
 
-def verilog_reference = @str|<<{
-module TwoAdders(
-  input  [7:0] a,
-               b,
-               c,
-  output [7:0] sum0,
-               sum1
-);
-
-  Adder u0 (
-    .a   (a),
-    .b   (b),
-    .sum (sum0)
-  );
-  Adder u1 (
-    .a   (a),
-    .b   (c),
-    .sum (sum1)
-  );
-endmodule
-
-module Adder(
-  input  [7:0] a,
-               b,
-  output [7:0] sum
-);
-
-  assign sum = a + b;
-endmodule
-}>>|
-
 export:
   Adder
   TwoAdders
   program
-  verilog_reference

@@ -37,45 +37,9 @@ check:
 
 print(report ++ "\n")
 
-def verilog_reference = @str|<<{
-module SyncLevelTop(
-  input  clock,
-         reset,
-         asynchronous_level,
-  output synchronized_level
-);
-
-  SyncLevel synchronizer (
-    .clock        (clock),
-    .reset        (reset),
-    .level        (asynchronous_level),
-    .synchronized (synchronized_level)
-  );
-endmodule
-
-module SyncLevel(
-  input  clock,
-         reset,
-         level,
-  output synchronized
-);
-
-  (* async_reg = "TRUE" *)
-  reg stage0;
-  (* async_reg = "TRUE" *)
-  reg stage1;
-  always @(posedge clock) begin
-    stage0 <= level;
-    stage1 <= stage0;
-  end // always @(posedge)
-  assign synchronized = stage1;
-endmodule
-}>>|
-
 export:
   clocked_program
   SyncLevelTop
   clocked
   design
   report
-  verilog_reference
