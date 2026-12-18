@@ -14,6 +14,9 @@ Request lookup{}, commit_owner{};
 bool lookup_live = false, proof_pending = false, slow = false, safe = true;
 bool guest_fault = false;
 bool fast_enabled = false, fast_current = true;
+bool reject_last_page = false;
+using FastRange = std::remove_cvref_t<decltype(vector_fast_out.prequest.pbits)>;
+FastRange mem_range{}, wb_range{};
 unsigned proof_epoch = 0;
 unsigned fast_checks = 0;
 unsigned cycle = 0, stores = 0, proof_count = 0, deferred_count = 0;
@@ -275,7 +278,7 @@ void settle() {
   vector_fast_in.presponse.pbits.plast_uppn = vector_fast_in.presponse.pbits.pppn;
   vector_fast_in.pneeds_ulast = (vector_fast_out.prequest.pbits.pfirst >> 12) !=
                                 (vector_fast_out.prequest.pbits.plast >> 12);
-  vector_fast_in.plast_upage.pvalid = vector_fast_out.pfinish && fast_current;
+  vector_fast_in.plast_upage.pvalid = vector_fast_out.pfinish && fast_current && !reject_last_page;
   vector_fast_in.plast_upage.pbits = (vector_fast_out.pcandidate.prange.plast >> 12) + 2;
   vector_fast_in.presponse.pbits.pinvalidation_uepoch = proof_epoch;
   for (unsigned lane = 0; lane < 2; ++lane) {
@@ -398,7 +401,11 @@ void step() {
     for (const auto *port : {&memory_stage_0_out, &memory_stage_1_out})
       if (port->pvalid) memory_cycles.try_emplace(port->pbits.ppc, cycle);
     CHECK(!split_out.prequest.pvalid);
-    if (vector_fast_out.prequest.pvalid) ++fast_checks;
+    if (vector_fast_out.prequest.pvalid) {
+      ++fast_checks;
+      mem_range = vector_fast_out.prequest.pbits;
+    }
+    if (vector_fast_out.pfinish) wb_range = vector_fast_out.pcandidate.prange;
   }
   const bool proof_accept = vector_precheck_out.prequest.pvalid && vector_precheck_in.prequest.pready;
   const bool proof_return = vector_precheck_in.presponse.pvalid && vector_precheck_out.presponse.pready;
@@ -754,9 +761,30 @@ void vector_memory_fast_path() {
   send(store);
   run(60);
   CHECK(fast_checks == checks_before + 1 && proof_count == windows_before);
+  for (auto span : {mem_range, wb_range}) {
+    CHECK(span.pfirst == 0x1000 - bytes && span.plast == 0x1000 + bytes - 1 && span.pstore);
+  }
   CHECK(retirement_cycles.at(crossing_pc) == memory_cycles.at(crossing_pc) + 1);
   CHECK(words[0x3000] == 0x01230123 && words[0x2000] == 0);
   CHECK((words[0x2000 - bytes] >> ((bytes - 4) * 8)) == 0x01230123);
+
+  // Carry across multiple VPN bits, retaining the sign-extended LUI on RV64.
+  // A missing second translation must abandon both mappings and use the window.
+  send(0x800100b7); // lui x1,0x80010
+  send(addi(1, 1, -4));
+  constexpr auto boundary = bytes == 8 ? UINT64_C(0xffffffff80010000) : UINT64_C(0x80010000);
+  const auto rejected_pc = next_pc;
+  reject_last_page = true;
+  send(store);
+  run(100);
+  reject_last_page = false;
+  for (auto span : {mem_range, wb_range}) {
+    CHECK(span.pfirst == boundary - bytes && span.plast == boundary + bytes - 1 && span.pstore);
+  }
+  CHECK(proof_count == windows_before + 1);
+  CHECK(retirement_cycles.at(rejected_pc) > memory_cycles.at(rejected_pc) + 1);
+  CHECK(words[boundary] == 0x01230123);
+  CHECK((words[boundary - bytes] >> ((bytes - 4) * 8)) == 0x01230123);
   fast_enabled = false;
 }
 void paired_vector_configurations() {

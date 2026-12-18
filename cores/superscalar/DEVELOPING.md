@@ -1558,7 +1558,12 @@ EX forms a conservative byte range from the forwarded vector state,
 scalar base/stride, and vstart using shared vector footprint geometry. Its
 `vector_fast_eligible` flag qualifies only that proposed range; the descriptor's
 `precertified` remains false until the full range has been checked.
-Only `certificate.range` is meaningful before that capture. MEM uses the DTLB's
+Only `certificate.range` is meaningful before that capture. For eligible
+footprints, MEM and WB each retain both byte offsets, a crossing bit, and one
+full VPN. MEM anchors the first page and WB anchors the last so neither DTLB
+probe waits for page arithmetic. Reconstruct the opposite endpoint only for
+same-page or adjacent-page spans; never truncate high Bare address bits or
+infer physical adjacency from virtual adjacency. MEM uses the DTLB's
 independent probe with demand-accurate permissions/A/D/PBMT. WB demand, fallback
 page proof, and ordinary lookups keep the demand port; certification replaces
 only an optional data-prefetch probe. Suppress that hint rather than forwarding
