@@ -1624,13 +1624,18 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // line. Credit the hit that actually supplies the reply, not a tag probe.
   queued_load_hit <== service_responses.ingress.fire() & (replay_reply ||| slow_row ||| (resolved_load_hit & (resolved_access === CacheOperation.Load)))
   queued_hit_line <== mux(slow_row, row_address, load_source.address.zext(width))[offset_width..physical_width]
-  def reply_count = service_responses.count
-  // In the two-entry ACK FIFO a dequeue always leaves room, even on a
-  // simultaneous enqueue. Only an actual write or refill ACK spends credit.
-  next_ack_free <== store_acks.egress.fire() ||| (store_acks.ingress.ready & (!store_acks.count.any() ||| !store_acks.ingress.fire()))
 
-  def refill_claim = ordered_turn & reply_owed & !refill_access.is_store()
-  def reply_claimed = non_refill_data ||| refill_claim ||| row_read.valid ||| fresh_load
+  /* Predict both FIFO claims before speculative publication arbitration.
+     A store hit spends credit only on its write grant. A dequeue from
+     either two-entry FIFO leaves room even with a simultaneous enqueue. */
+
+  def refill_claim = ordered_turn & reply_owed
+  def ack_claimed = store_hit_write ||| (refill_claim & refill_access.is_store())
+  assert(ack_claimed === store_acks.ingress.fire(), "l1d_ack_claim_matches_enqueue")
+  next_ack_free <== store_acks.egress.fire() ||| (store_acks.ingress.ready & (!store_acks.count.any() ||| !ack_claimed))
+
+  def reply_count = service_responses.count
+  def reply_claimed = non_refill_data ||| (refill_claim & !refill_access.is_store()) ||| row_read.valid ||| fresh_load
   next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!reply_claimed ||| !reply_count.any()))
   when (data_reply.valid):
     assert(service_responses.ingress.ready, "l1d_data_reply_capacity")

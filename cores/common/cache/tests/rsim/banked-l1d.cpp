@@ -1366,6 +1366,51 @@ void check_store_during_publication(const Line &a, const Line &b) {
   snoop_dirty_line(trigger, dirty, 0x5a);
 }
 
+void check_refill_ack_credit(const Line &a, const Line &b, bool pop_on_install) {
+  constexpr unsigned other = base + 64, younger = base + 16;
+  // Keep one ACK queued, then stall the second store at CompAck.
+  request(base, store, a[0], 0xffff, true, 1);
+  refill(base, 7, a);
+  until([] { return core_out.presponse.pvalid; });
+  chi_in.prequester_uresponses.pready = 0;
+  request(other, store, b[0], 0xffff, true, 2);
+  refill(other, 7, a);
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+  request(younger, store, b[1], 0xffff, true, 3);
+  for (unsigned i = 0; i < 4; ++i) {
+    eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 1);
+    tick_model();
+  }
+  CHECK(cycles(InstallSite, "index", 1).empty());
+  chi_in.prequester_uresponses.pready = 1;
+  tick_model();
+
+  // A speculative lookup cannot defer an ordered install. A simultaneous
+  // dequeue is the only way the younger hit can still have ACK space.
+  pipeline_lookup_in.pbits = {};
+  pipeline_lookup_in.pbits.paddress = other;
+  pipeline_lookup_in.pbits.paccess = load;
+  pipeline_lookup_in.pvalid = 1;
+  core_in.presponse.pready = pop_on_install;
+  eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 1);
+  tick_model();
+  core_in.presponse.pready = 0;
+  pipeline_lookup_in.pvalid = 0;
+  CHECK(cycles(InstallSite, "index", 1).size() == 1);
+  for (unsigned i = 0; i < 8; ++i) {
+    eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == (pop_on_install ? 2 : 1));
+    tick_model();
+  }
+  CHECK(cycles(ResolveSite, "address", younger).size() == (pop_on_install ? 1u : 0u));
+  if (!pop_on_install) response({}, 1);
+  response({}, 2);
+  response({}, 3);
+  until([] { return core_out.pdrained; });
+  CHECK(!core_out.presponse.pvalid && cycles(ResolveSite, "address", younger).size() == 1);
+  hit(other, load, b[0]);
+  hit(younger, load, b[1]);
+}
+
 void check_store_ack_credits(const Line &a, const Line &b) {
   request(base, load);
   const auto warm = accept_request(base, 2);
@@ -2293,6 +2338,10 @@ int main() {
     check_concurrent_data_and_ack(a, b);
     reset = 1; tick_model(); reset = 0;
     check_store_ack_credits(a, b);
+    for (bool pop : {false, true}) {
+      reset = 1; tick_model(); reset = 0;
+      check_refill_ack_credit(a, b, pop);
+    }
     for (bool retry : {false, true}) {
       for (bool cold : {false, true}) {
         reset = 1; tick_model(); reset = 0;
