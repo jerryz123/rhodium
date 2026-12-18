@@ -4,7 +4,7 @@
 
 (require racket/match (only-in racket/base [equal? same-schema?] [eq? same?])
          "spec-engine.rkt" (only-in "wiring.rhm" wrapper_wiring leaf_protocol))
-(provide (struct-out monitor-site) (struct-out guarded-site) (struct-out combinational-site)
+(provide (struct-out monitor-site) (struct-out guarded-site)
          open-monitor-sites check-monitor-refinement! check-monitor-edge! monitor-allowed? monitor-goals equivalent-value?
          hint-edge (rename-out [related? projection-related?]))
 
@@ -12,21 +12,17 @@
 ;; Neither a descriptor nor successful use of this low-level checker is reusable evidence.
 (struct monitor-site (definition layout visible advance))
 (struct guarded-site monitor-site (premises))
-(struct combinational-site (definition layout model))
 
 #| Open the parent only. An arbitrary physical output at each occurrence is one shared
    net for all its RTL sinks. Return per-site pin pairs, not any child implementation state. |#
-(define (open-monitor-sites top layout bool sites check! #:combinational [comb (hash)] #:parent-premises [premises (hash)]
+(define (open-monitor-sites top layout bool sites check! #:parent-premises [premises (hash)]
                             #:check-links [check-links void] #:edge-reads [reads (hash)])
   #| Reject a same-shaped substitute before interpreting the recorded port layout. |#
   (define (layout-at name definition)
-    (define actor (hash-ref comb name #f))
     (define site (hash-ref sites name #f))
-    (unless (cond [actor (same? definition (combinational-site-definition actor))]
-                  [site (same? definition (monitor-site-definition site))]
-                  [else #f])
+    (unless (and site (same? definition (monitor-site-definition site)))
       (error 'transaction-cut "transaction evidence does not match the RTL occurrence: ~a" name))
-    (if actor (combinational-site-layout actor) (monitor-site-layout site)))
+    (monitor-site-layout site))
   ;; An extra observed output is an arbitrary open net, not a stronger child guarantee.
   (define graph (wrapper_wiring top layout
                   (for/hash ([(k s) sites])
@@ -34,7 +30,6 @@
                     (values k (append (monitor-site-visible s)
                                       (for/list ([p (in-hash-keys reads)] #:when (string-prefix? p prefix))
                                         (string->immutable-string (substring p (string-length prefix))))))) layout-at bool
-                  (for/hash ([(k actor) comb]) (values k (combinational-site-model actor)))
                   (for/hash ([(k s) sites] #:when (same-schema? (leaf_protocol (monitor-site-definition s)) "combinational"))
                     (values k #t))))
   (define locals (hash-ref graph "children"))
@@ -152,10 +147,10 @@
 
 #| Check the projection against the public monitor for every legal combination of child steps.
    Each advance allocates independent abstract state, even when two sites use the same evidence. |#
-(define (check-monitor-refinement! check! top layout bool sites monitor sample relation checks #:combinational [comb (hash)]
+(define (check-monitor-refinement! check! top layout bool sites monitor sample relation checks
                                    #:parent-premises [premises (hash)] #:check-links [check-links void])
   (define-values (inputs outputs locals pin-pairs allowed)
-    (open-monitor-sites top layout bool sites check! #:combinational comb #:parent-premises premises
+    (open-monitor-sites top layout bool sites check! #:parent-premises premises
                         #:check-links check-links #:edge-reads (hash-ref checks "inputs")))
   #| Child histories must be disjoint; neither declaration order nor equal field names can alias them. |#
   (define (join a b)

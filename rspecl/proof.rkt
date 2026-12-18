@@ -5,7 +5,7 @@
 (require racket/match (only-in racket/base [eq? same?] [equal? same-schema?])
          "rtl-boundary.rhm" "../rhodium/formal/spec-engine.rkt"
          (only-in "../rhodium/formal/refinement.rkt" check-cycle-monitor! check-refinement-phase! check-rtl-exchange!
-                  check-batch-total! symbolic-wrapper-cut certified-combinational-site)
+                  check-batch-total! symbolic-wrapper-cut)
          "../rhodium/formal/transaction-induction.rkt"
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot input_premise_snapshot monitor_projection)
          (only-in "../rhodium/formal/wiring.rhm" leaf_protocol)
@@ -253,10 +253,6 @@
       (seal-premises source))
     #:requirement (seal-requirement source)))
 
-#| Admit only unconditional, stateless cycle evidence as a driver for each named RTL occurrence. |#
-(define (combinational-sites drivers)
-  (for/hash ([(site proof) (in-hash drivers)]) (values site (certified-combinational-site proof))))
-
 #| Specialize the declaration on the actual top; consume only its checked current-input predicates. |#
 (define (declared-premises top specification)
   (if specification (input_premise_snapshot (specification top)) (hash)))
@@ -264,7 +260,7 @@
 #| Lift an identical public monitor across a wrapper. Discharge every input premise at the actual
    occurrence before using the child's theorem. Equal batches and identical initial/update rules
    imply identical histories by induction, without executing the child's cycle model. |#
-(define (prove-forwarded-transaction top contract site child expected #:combinational [drivers (hash)]
+(define (prove-forwarded-transaction top contract site child expected
                                      #:requires [required-view #f])
   ;; A bare view requests an unconditional proof. A bound declaration supplies exactly
   ;; its named input predicates; its cycle outputs, updates and relation are never used.
@@ -287,13 +283,12 @@
     (when req
       (check-refinement-phase! 'forward-requirement #t
         (batch-goals (sample-required req external) (sample-required child-req (first (hash-ref pins site)))))))
-  (define comb (combinational-sites drivers))
   (certify-view top view
     (lambda (_model monitor layout _ins _outs sample-parent)
       (unless (same-schema? monitor (seal-monitor child)) (error 'transaction "expected identical public monitor"))
       (define-values (inputs outputs _edges pins allowed)
         (open-monitor-sites top layout Bool (hash site binding) check-refinement-phase!
-                            #:combinational comb #:parent-premises premises #:check-links check-required-wiring))
+                            #:parent-premises premises #:check-links check-required-wiring))
       (match-define (list ci co) (hash-ref pins site))
       (define inside (sample (seal-sampler child) (seal-ins child) (seal-outs child) ci co))
       (define-values (outside ok) (sample-parent inputs outputs))
@@ -372,7 +367,7 @@
 
 #| Bind each sealed child monitor at its exact RTL occurrence and prove the parent projection
    by induction over independent child histories and the actual wiring. |#
-(define (prove-transaction top view children #:child-site [implementation-site #f] #:combinational [drivers (hash)]
+(define (prove-transaction top view children #:child-site [implementation-site #f]
                            #:under [parent-spec #f] #:requires [required-view #f] #:suppliers [links (hash)]
                            #:resolve [resolver #f])
   (define premises (declared-premises top parent-spec))
@@ -384,7 +379,7 @@
   (define evidence (if single-evidence? (hash (car sites) children) children))
   (unless (and (hash? evidence) (same-schema? (sort (hash-keys evidence) string<?) (sort sites string<?)))
     (error 'refinement "expected evidence for each declared occurrence"))
-  (when (and required-view (or (positive? (hash-count links)) (positive? (hash-count drivers)) parent-spec))
+  (when (and required-view (or (positive? (hash-count links)) parent-spec))
     (error 'transaction "cannot combine a local temporal requirement with supplier links or current-edge premises"))
   (define req (and required-view (input-history-requirement required-view)))
   (when (and implementation-site (positive? (hash-count links))) (error 'transaction "history links require named occurrences"))
@@ -419,12 +414,12 @@
                         (unless (boolean? (observation-value obs)) (error 'transaction "expected a Boolean choice"))
                         (hash-set args k (observation-value obs))) (&& ok (edge-defined edge))))
             (values batch ok)))
-      (if (or req (and (null? sites) (zero? (hash-count drivers)) (not parent-spec)
+      (if (or req (and (null? sites) (not parent-spec)
                        (equal? (leaf_protocol top) "single-clock-reset")))
           (check-rtl-exchange! top layout (clocked_pin_schema top) monitor sample-proof relation checks
                                (and req (input-history-at req (shared_history view))) bindings clocked_pin_schema #:discharge obligations)
           (check-monitor-refinement! check-refinement-phase! top layout Bool bindings monitor sample-proof relation checks
-                                #:combinational (combinational-sites drivers) #:parent-premises premises
+                                #:parent-premises premises
                                 #:check-links check-links))
       premises)
     #:requirement req #:resolved? (and resolver #t)))

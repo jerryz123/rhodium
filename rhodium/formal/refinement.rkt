@@ -1,26 +1,20 @@
 #lang rosette
-#| Proves leaf and parent refinement across verified child boundaries and admits their results at exact RTL child occurrences. |#
+#| Certifies RTL cycle leaves and checks their transaction projections and pin exchanges. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match (only-in racket/base [equal? host-equal?] [eq? host-eq?])
          "engine.rkt" "spec-engine.rkt" "transaction-induction.rkt" (only-in "snapshot.rhm" formal_snapshot cut_snapshot)
          (only-in "spec.rhm" spec_snapshot monitor_projection)
-         (only-in "fifo-monitor.rhm" fifo_monitor projected_fifo_capacity)
-         (only-in "fifo-view.rhm" fifo_view_parts fifo_view_layout fifo_view_bool)
-         (only-in "wiring.rhm" cut_parts leaf_protocol leaf_layout check_fifo_series_wiring))
-(provide prove-leaf prove-parent prepare-proved-wiring proved-child-model symbolic-cut-state proved-edge-at view-agrees? pack-pins unpack-pins)
+         (only-in "wiring.rhm" leaf_protocol leaf_layout))
+(provide prove-leaf view-agrees? pack-pins unpack-pins)
 (provide exn:fail:input-contract? exn:fail:input-contract-goal exn:fail:input-contract-inputs)
 (provide check-batch-total! check-cycle-monitor! (rename-out [check-phase check-refinement-phase!]))
-(provide certified-combinational-site)
 (provide check-rtl-exchange!)
-(provide symbolic-wrapper-cut symbolic-fifo-cut fifo-cut-inputs fifo-cut-outputs fifo-cut-locals fifo-cut-batch fifo-cut-domain)
-(provide derive-fifo-transactions prove-fifo-transactions compose-fifo-series prove-fifo-wrapper fifo-transactions-for? fifo-transactions-capacity fifo-transactions-width
-         fresh-fifo-history fifo-allows? (struct-out fifo-history) (struct-out fifo-events))
+(provide symbolic-wrapper-cut)
 
 ;; Private constructors. These are live elaboration identities, not transferable certificates.
 ;; A conditional result carries its current-input premises in the exact model snapshot.
-(struct refinement-result (definition model protocol layout spec))
-(struct proved-cut (definition layout graph models))
+(struct refinement-result (definition model protocol layout))
 (struct exn:fail:input-contract exn:fail (goal inputs) #:transparent)
 
 #| Pack the public logical samples in declared physical member order. |#
@@ -173,7 +167,7 @@
      (unless (zero? (hash-count (edge-state spec))) (error 'prove-leaf "expected a stateless model"))
      (check-phase 'combinational allowed
                   (cons (cons 'domain (edge-legal spec)) common))])
-  (refinement-result definition model protocol layout spec-model))
+  (refinement-result definition model protocol layout))
 
 #| Induct directly over a clocked implementation and an independent exchange monitor.
    Admission reads the actual output pins, never outputs predicted by the consumer spec.
@@ -279,165 +273,6 @@
     (when (hash-has-key? h k) (error 'exchange "duplicate child history: ~a" k))
     (hash-set h k v)))
 
-#| A publicly steppable plan requires child contracts to hold without any caller assumptions. |#
-(define (prepare-proved-wiring cut results)
-  (admit-wiring cut results #f))
-
-#| Bind input predicates and cared output values to the cut's actual external signature. |#
-(define (check-parent-schema! graph model)
-  (unless (host-equal? (hash-ref graph "inputs") (hash-ref model "inputs"))
-    (error 'prove-parent "parent input schema mismatch"))
-  (for ([(k field) (hash-ref model "outputs")])
-    (unless (host-equal? (hash-ref (hash-ref graph "output-types") k #f) (second (second field)))
-      (error 'prove-parent "parent output schema mismatch: ~a" k))))
-
-#| Match exact occurrence evidence, then discharge ordered goals. A cut admitted under a
-   parent contract stays private to the proof of that same snapshot. |#
-(define (admit-wiring cut results parent)
-  (define-values (definition layout graph definitions layouts locals) (cut_parts cut))
-  (when parent (check-parent-schema! graph parent))
-  (when (and (list? results) (ormap fifo-transactions? results))
-    (error 'prepare-proved-wiring "transaction-only evidence cannot supply cycle pins"))
-  (unless (and (list? results) (andmap refinement-result? results))
-    (error 'prepare-proved-wiring "expected completed refinement results"))
-  (define models
-    (for/hash ([(site definition) definitions])
-      (define candidates (filter (lambda (r) (host-eq? definition (refinement-result-definition r))) results))
-      (when (null? candidates)
-        (error 'prepare-proved-wiring "no evidence for RTL specialization at ~a" site))
-      (define target (hash-ref (hash-ref graph "children") site))
-      (define protocol (leaf_protocol definition))
-      (define matched (findf (lambda (r) (and (host-equal? protocol (refinement-result-protocol r))
-                                              (host-equal? (hash-ref layouts site) (refinement-result-layout r))
-                                              (host-equal? target (refinement-result-model r)))) candidates))
-      (unless matched (error 'prepare-proved-wiring "evidence does not cover contract at ~a" site))
-      (values site (refinement-result-model matched))))
-  (define all (for/fold ([all models]) ([(site rtl) locals]) (hash-set all site rtl)))
-  (when (for/or ([model (hash-values models)]) (positive? (hash-count (hash-ref model "assumptions"))))
-    (discharge-wired-inputs!
-     graph all (lambda (inputs legal goals)
-                 (define domain (if parent (&& legal (allowed-inputs? parent inputs)) legal))
-                 (check-phase 'child-input domain goals #:inputs inputs))))
-  (proved-cut definition layout graph all))
-
-#| Access the admitted operational model for one occurrence, e.g. to allocate its abstract state. |#
-(define (proved-child-model plan site) (hash-ref (proved-cut-models plan) site))
-
-#| Allocate one independent abstract state per child and the actual local RTL register fields, if any. |#
-(define (symbolic-cut-state plan)
-  (for/hash ([(site model) (proved-cut-models plan)]) (values site (symbolic-spec-state model))))
-
-#| Step an admitted cut without inspecting child RTL or accepting replacement models from the caller. |#
-(define (proved-edge-at plan states inputs)
-  (wired-edge-at (proved-cut-graph plan) (proved-cut-models plan) states inputs))
-
-#| Prove a synchronous parent from an unrestricted plan, or discharge a raw cut with
-   child evidence inside this proof. Only the full parent contract can leave as evidence. |#
-(define (prove-parent cut spec-model observe #:relation relation #:child-evidence [results #f])
-  (clean-vc!)
-  (define model (spec_snapshot spec-model))
-  (define plan (cond [results (admit-wiring cut results model)]
-                     [else (check-parent-schema! (proved-cut-graph cut) model) cut]))
-  (define spec (symbolic-spec-edge model))
-  (define states (symbolic-cut-state plan))
-  (define-values (pins edges settled) (proved-edge-at plan states (edge-inputs spec)))
-  (define after (for/hash ([(site e) edges]) (values site (edge-next e))))
-  (define-values (outputs events) (observe pins (edge-inputs spec)))
-  ;; The observer defines care and transfers, but cannot replace a physical value on a cared pin.
-  (define physical (for/hash ([(k field) outputs])
-                     (values k (observation (observation-care field) (hash-ref pins k)))))
-  (define common
-    (list (cons 'children
-                (for/fold ([ok settled]) ([e (hash-values edges)])
-                  (&& ok (edge-legal e) (edge-defined e) (spec-state-legal? (edge-next e)))))
-          (cons 'defined (edge-defined spec))
-          (cons 'outputs (view-agrees? outputs (edge-outputs spec)))
-          (cons 'physical-pins (view-agrees? physical (edge-outputs spec)))
-          (cons 'transfers (view-agrees? events (edge-events spec)))))
-  (check-synchronous! model spec (andmap spec-state-legal? (hash-values states))
-                      (relation states (edge-state spec)) (relation after (edge-next spec)) common
-                      #:allowed-inputs (allowed-inputs? model (edge-inputs spec)))
-  (refinement-result (proved-cut-definition plan) model "single-clock-reset" (proved-cut-layout plan) spec-model))
-
-;; Only certification can construct evidence. No child states, transition plan, or cycle pins escape.
-(struct fifo-transactions (definition layout ingress egress capacity width sampler monitor))
-(struct fifo-history (count slots) #:transparent)
-(struct fifo-events (reset accepted? accepted retired? retired) #:transparent)
-
-#| Match the exact run-local definition and ordered endpoint mapping, not just width and capacity. |#
-(define (fifo-transactions-for? result view)
-  (define-values (definition ingress egress width sampler) (fifo_view_parts view))
-  (and (fifo-transactions? result) (host-eq? definition (fifo-transactions-definition result))
-       (host-equal? (fifo_view_layout view) (fifo-transactions-layout result))
-       (host-equal? ingress (fifo-transactions-ingress result))
-       (host-equal? egress (fifo-transactions-egress result))
-       (= width (fifo-transactions-width result))
-       (host-equal? (spec_snapshot sampler) (fifo-transactions-sampler result))))
-
-#| Allocate a candidate pending sequence; only its live prefix participates in the contract. |#
-(define (fresh-fifo-history result)
-  (define-symbolic* count integer?)
-  (fifo-history count (for/list ([i (in-range (fifo-transactions-capacity result))])
-                        (define-symbolic* word (bitvector (fifo-transactions-width result)))
-                        word)))
-
-#| Create a candidate contract; only successful certification returns it to callers. |#
-(define (candidate-fifo view capacity [monitor #f])
-  (define-values (definition ingress egress width sampler) (fifo_view_parts view))
-  (fifo-transactions definition (fifo_view_layout view) ingress egress capacity width
-                     (spec_snapshot sampler) (or monitor (spec_snapshot (fifo_monitor capacity width)))))
-
-#| Publish an oracle result only for the passive sampler and endpoints it checked. |#
-(define (checked-fifo-result view candidate)
-  (unless (fifo-transactions-for? candidate view) (error 'fifo-transactions "proof does not match the sampled FIFO interface"))
-  candidate)
-
-#| Interpret the declared passive sampler. Its pin-domain predicates are obligations on the
-   sampled hardware, never constraints on the cycle states or inputs the solver explores. |#
-(define (sampled-fifo-batch contract pins)
-  (define sampler (fifo-transactions-sampler contract))
-  (define e (spec-edge-at sampler (hash) pins))
-  (define events (edge-events e))
-  (define accepted (hash-ref events "accepted"))
-  (define retired (hash-ref events "retired"))
-  (values (fifo-events (observation-care (hash-ref events "reset"))
-                       (observation-care accepted) (observation-value accepted)
-                       (observation-care retired) (observation-value retired))
-          (&& (edge-legal e) (edge-defined e)
-              (allowed-inputs? sampler pins))))
-
-#| Apply the same monitor as rspecsim. Bridge mathematical occupancies to finite sequence
-   counts without admitting wraparound, and compare only the successor's live prefix. |#
-(define (fifo-allows? evidence old events next)
-  (define capacity (fifo-transactions-capacity evidence))
-  (define width (fifo-transactions-width evidence))
-  (match-define (fifo-events reset push in pop out) events)
-  (match-define (fifo-history n slots) old)
-  (match-define (fifo-history m new-slots) next)
-  (unless (and (integer? n) (integer? m) (= capacity (length slots) (length new-slots))
-               (andmap boolean? (list reset push pop))
-               (andmap (bitvector width) (list* in out (append slots new-slots))))
-    (error 'fifo-transactions "mistyped FIFO history or events"))
-  (define count-width (integer-length capacity))
-  (define count (for/fold ([v (bv 0 count-width)]) ([i (in-range 1 (add1 capacity))])
-                  (if (= n i) (bv i count-width) v)))
-  (define e (spec-edge-at (fifo-transactions-monitor evidence) (hash "q" (sequence-value count slots))
-                          (hash "reset" reset "push" push "in" in "pop" pop "out" out)))
-  (match-define (sequence-value after words) (hash-ref (edge-next e) "q"))
-  (&& (|| reset (<= 0 n capacity)) (edge-defined e)
-      (observation-value (hash-ref (edge-outputs e) "allowed"))
-      (= m (bitvector->natural after))
-      (for/fold ([ok #t]) ([i (in-naturals)] [actual new-slots] [expected words])
-        (&& ok (=> (< i m) (bveq actual expected))))))
-
-#| Only a sealed, unconditional stateless cycle proof can supply a combinational driver in a transaction cut. |#
-(define (certified-combinational-site proof)
-  (unless (and (refinement-result? proof) (host-equal? "combinational" (refinement-result-protocol proof))
-               (zero? (hash-count (hash-ref (refinement-result-model proof) "assumptions")))
-               (zero? (hash-count (hash-ref (refinement-result-model proof) "state"))))
-    (error 'transaction-cut "expected unconditional combinational cycle evidence"))
-  (combinational-site (refinement-result-definition proof) (refinement-result-layout proof) (refinement-result-spec proof)))
-
 #| Match the certified specialization and protocol. Only an issuer retaining pin premises may weaken a conditional proof. |#
 (define (certified-cycle-model cycle definition layout [retain? #f] [protocol "single-clock-reset"])
   (unless (and (refinement-result? cycle) (host-eq? definition (refinement-result-definition cycle))
@@ -528,140 +363,6 @@
                           obligations)])
   (hash-ref model "assumptions"))
 
-#| Preserve the FIFO event API and canonical history monitor; induction is protocol independent. |#
-(define (derive-fifo-transactions cycle view relation)
-  (define-values (definition ingress egress width sampler) (fifo_view_parts view))
-  (define layout (fifo_view_layout view))
-  (define model (certified-cycle-model cycle definition layout))
-  (define capacity
-    (if (string? relation)
-        (match (hash-ref (hash-ref model "state") relation #f)
-          [(list "seq" n (list "bits" w)) #:when (= width w) n]
-          [_ (error 'derive-fifo-transactions "expected a cycle-spec sequence of FIFO words: ~a" relation)])
-        (projected_fifo_capacity relation width)))
-  (define monitor (fifo_monitor capacity width))
-  (define contract (candidate-fifo view capacity (spec_snapshot monitor)))
-  (define outs (append (map second ingress) (list (first egress) (third egress))))
-  (define ins (remove* outs (hash-keys (hash-ref (fifo-transactions-sampler contract) "inputs"))))
-  (check-cycle-monitor! cycle definition layout monitor (if (string? relation) (hash "q" relation) relation) ins outs
-                        (lambda (inputs outputs) (fifo-monitor-batch contract inputs outputs)))
-  (checked-fifo-result view contract))
-
-#| Prove a FIFO projection of an admitted synchronous cut using its bound transaction view.
-   The proof author supplies the state abstraction, never the handshakes. |#
-(define (prove-fifo-transactions plan capacity view project)
-  (unless (exact-positive-integer? capacity) (error 'fifo-transactions "expected positive capacity"))
-  (define contract (candidate-fifo view capacity))
-  (unless (and (host-eq? (fifo-transactions-definition contract) (proved-cut-definition plan))
-               (host-equal? (fifo_view_layout view) (proved-cut-layout plan)))
-    (error 'fifo-transactions "view does not match the RTL cut"))
-  (define ingress (single-ingress (fifo-transactions-ingress contract)))
-  (define egress (fifo-transactions-egress contract))
-  (define-symbolic* rst offered consuming boolean?)
-  (define-symbolic* word (bitvector (fifo-transactions-width contract)))
-  (define states (symbolic-cut-state plan))
-  (define inputs (hash "reset" rst (first ingress) offered (third ingress) word (second egress) consuming))
-  (define-values (pins edges settled) (proved-edge-at plan states inputs))
-  (define sample (for/fold ([m inputs]) ([(k v) pins]) (hash-set m k v)))
-  (define-values (events sample-ok) (sampled-fifo-batch contract sample))
-  (define next (for/hash ([(site e) edges]) (values site (edge-next e))))
-  (define legal (andmap spec-state-legal? (hash-values states)))
-  (define goals
-    (list (cons 'sampler sample-ok)
-          (cons 'children (for/fold ([ok settled]) ([e (hash-values edges)])
-                            (&& ok (edge-legal e) (edge-defined e) (spec-state-legal? (edge-next e)))))
-          (cons 'event-relation (fifo-allows? contract (project states) events (project next)))))
-  (check-phase 'transaction-reset (&& legal rst) goals)
-  (check-phase 'transaction-step (&& legal (! rst)) goals)
-  (checked-fifo-result view contract))
-
-#| Direct cuts and the internal series handoff consume a single ingress handshake. |#
-(define (single-ingress lanes)
-  (unless (= (length lanes) 1) (error 'fifo-wiring "expected a single FIFO ingress"))
-  (first lanes))
-
-#| Only sealed FIFO evidence may supply occurrence identity and endpoints for a handoff proof. |#
-(define (check-series-wiring! top layout ingress egress a front b back)
-  (unless (and (fifo-transactions? front) (fifo-transactions? back))
-    (error 'fifo-series "transaction evidence does not match the RTL occurrences"))
-  #| Project only concrete interface metadata, never the symbolic transition or issuance authority. |#
-  (define (endpoint child)
-    (hash "definition" (fifo-transactions-definition child) "layout" (fifo-transactions-layout child)
-          "width" (fifo-transactions-width child) "ingress" (fifo-transactions-ingress child)
-          "egress" (fifo-transactions-egress child)))
-  (check_fifo_series_wiring top layout ingress egress a (endpoint front) b (endpoint back)))
-
-#| Place the downstream live prefix before the upstream live prefix; padding is unobservable.
-   Splitting at concrete offsets keeps projection total even for arbitrary pre-reset counts. |#
-(define (series-history downstream upstream)
-  (match-define (fifo-history n back) downstream)
-  (match-define (fifo-history m front) upstream)
-  (fifo-history (+ n m)
-                (for/fold ([slots (append back front)]) ([split (in-range (length back))])
-                  (if (= split n) (append (take back split) front (drop back split)) slots))))
-
-#| Build an edge, not evidence. Match both opaque contracts to actual occurrences and verify all
-   member drivers before sharing the handoff. The two child history transitions remain independent. |#
-(define (fifo-series-edge view front-site front back-site back)
-  (define-values (top ingress egress width sampler) (fifo_view_parts view))
-  (check-series-wiring! top (fifo_view_layout view) ingress egress front-site front back-site back)
-  (unless (= width (fifo-transactions-width front)) (error 'fifo-series "parent payload width mismatch"))
-  (define capacity (+ (fifo-transactions-capacity front) (fifo-transactions-capacity back)))
-  (define contract (candidate-fifo view capacity))
-  (define a (fresh-fifo-history front))
-  (define b (fresh-fifo-history back))
-  (define an (fresh-fifo-history front))
-  (define bn (fresh-fifo-history back))
-  (define-symbolic* reset boolean?)
-  #| Unconstrained observations, not offers driven by a child model. |#
-  (define (fresh-link)
-    (define-symbolic* valid ready boolean?)
-    (define-symbolic* payload (bitvector width))
-    (list valid ready payload))
-  (define lanes (for/list ([_ ingress]) (fresh-link)))
-  (define handoff (fresh-link))
-  (define out (fresh-link))
-  #| Bind independent ingress triples and the shared handoff only after checking their physical drivers. |#
-  (define (sample child inputs outgoing)
-    (define pins (append (append* (fifo-transactions-ingress child)) (fifo-transactions-egress child)))
-    (sampled-fifo-batch child (for/fold ([m (hash "reset" reset)]) ([k pins] [v (append (append* inputs) outgoing)])
-                                (hash-set m k v))))
-  (define-values (front-batch front-ok) (sample front lanes handoff))
-  (define-values (back-batch back-ok) (sample back (list handoff) out))
-  (define-values (parent-batch parent-ok) (sample contract lanes out))
-  ;; Every issuance path proves its own sampler domain. Only sealed child results supply
-  ;; these guarantees at matched occurrences. Never assume the parent's domain or arbiter policy.
-  (define child-domain (&& front-ok back-ok))
-  (check-phase 'series-samplers child-domain (list (cons 'defined parent-ok)))
-  (define allowed (&& child-domain (fifo-allows? front a front-batch an) (fifo-allows? back b back-batch bn)))
-  (values contract a b an bn parent-batch reset allowed))
-
-#| Handwritten induction: combine live child prefixes in retirement order on both sides of the edge. |#
-(define (compose-fifo-series view front-site front back-site back)
-  (define-values (contract a b an bn parent-batch reset allowed) (fifo-series-edge view front-site front back-site back))
-  (define parent-step
-    (fifo-allows? contract (series-history b a) parent-batch (series-history bn an)))
-  (define goals (list (cons 'external-history parent-step)))
-  (check-phase 'series-reset (&& reset allowed) goals)
-  (check-phase 'series-step (&& (! reset) allowed) goals)
-  (checked-fifo-result view contract))
-
-#| Feed the canonical FIFO monitor its dense batch while retaining the sampler's domain obligation. |#
-(define (fifo-monitor-batch contract inputs outputs)
-  (define-values (batch ok) (sample-cut-pins contract inputs outputs))
-  (match-define (fifo-events reset push in pop out) batch)
-  (values (hash "reset" reset "push" push "in" in "pop" pop "out" out) ok))
-
-;; One symbolic edge, not a refinement certificate. Only parent pins/local edges and the
-;; verified child's transfer batch/domain escape; there is no child cycle state.
-(struct fifo-cut (inputs outputs locals batch domain))
-
-#| Read one passive batch from the physical drivers of this occurrence, sharing their values. |#
-(define (sample-cut-pins evidence inputs outputs)
-  (sampled-fifo-batch evidence
-    (for/hash ([k (hash-keys (hash-ref (fifo-transactions-sampler evidence) "inputs"))])
-      (values k (hash-ref inputs k (lambda () (hash-ref outputs k)))))))
-
 #| Sample both sides of an exact one-child RTL boundary. Child outputs are arbitrary;
    execute and prove defined only the parent wiring and registers. Issues no evidence. |#
 (define (symbolic-wrapper-cut top layout bool site expected child-layout visible)
@@ -669,43 +370,3 @@
     (open-monitor-sites top layout bool (hash site (monitor-site expected child-layout visible #f)) check-phase))
   (match-define (list ci co) (hash-ref pins site))
   (values inputs outputs edges ci co))
-
-#| Sample the verified FIFO on its actual occurrence without opening its cycle implementation. |#
-(define (symbolic-fifo-cut top layout bool site child)
-  (unless (fifo-transactions? child) (error 'fifo-wrapper "expected FIFO transaction evidence"))
-  (define-values (inputs outputs edges ci co)
-    (symbolic-wrapper-cut top layout bool site (fifo-transactions-definition child) (fifo-transactions-layout child)
-                          (hash-keys (hash-ref (fifo-transactions-sampler child) "inputs"))))
-  (define-values (inside child-ok) (sample-cut-pins child ci co))
-  (fifo-cut inputs outputs edges inside child-ok))
-
-#| Transfer an opaque FIFO theorem through a single wrapper whose RTL preserves entire event
-   batches. The bounded history is the child's transaction history, not operational state. |#
-(define (prove-fifo-wrapper view site child)
-  (define-values (top ingress egress width sampler) (fifo_view_parts view))
-  (unless (and (fifo-transactions? child) (= width (fifo-transactions-width child)))
-    (error 'fifo-wrapper "expected matching-width FIFO transaction evidence"))
-  (match-define (fifo-cut inputs outputs _ inside child-ok)
-    (symbolic-fifo-cut top (fifo_view_layout view) (fifo_view_bool view) site child))
-  (define reset (hash-ref inputs "reset"))
-  (define result (candidate-fifo view (fifo-transactions-capacity child)))
-  (define-values (outside parent-ok) (sample-cut-pins result inputs outputs))
-  #| Inactive payload is unconstrained. An active transfer must agree in both directions. |#
-  (define (same-transfer? fires word)
-    (&& (equal? (fires inside) (fires outside))
-        (=> (fires inside) (bveq (word inside) (word outside)))))
-  (define goals
-    (list (cons 'sampler-domain parent-ok)
-          (cons 'epoch (equal? (fifo-events-reset inside) (fifo-events-reset outside)))
-          (cons 'accepted (same-transfer? fifo-events-accepted? fifo-events-accepted))
-          (cons 'retired (same-transfer? fifo-events-retired? fifo-events-retired))))
-  (check-phase 'wrapper-reset (&& reset child-ok) goals)
-  (check-phase 'wrapper-step (&& (! reset) child-ok) goals)
-  ;; Same capacity, monitor, and live history. Transport every allowed child successor.
-  (define old (fresh-fifo-history child))
-  (define next (fresh-fifo-history child))
-  (define allowed (&& child-ok (fifo-allows? child old inside next)))
-  (define history (list (cons 'external-history (fifo-allows? result old outside next))))
-  (check-phase 'wrapper-history-reset (&& reset allowed) history)
-  (check-phase 'wrapper-history-step (&& (! reset) allowed) history)
-  (checked-fifo-result view result))

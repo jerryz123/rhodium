@@ -4,8 +4,8 @@
 
 (require racket/match)
 (provide fresh-event-sample checked-event-sample monitor-event-inputs
-         symbolic-spec-edge symbolic-spec-state spec-initial-state fresh-fields spec-state-legal? spec-edge-at spec-offers-at spec-pin-at wired-edge-at
-         spec-input-assumptions discharge-wired-inputs!
+         symbolic-spec-edge symbolic-spec-state spec-initial-state fresh-fields spec-state-legal? spec-edge-at spec-pin-at wired-edge-at
+         spec-input-assumptions
          (struct-out edge) (struct-out sequence-value) (struct-out observation))
 
 ;; Only the prefix of slots below count denotes a value; unused slots are unconstrained.
@@ -161,13 +161,6 @@
     (values (hash-set obs name (observation (result-value care) (result-value payload)))
             (&& ok (result-defined care) (=> (result-value care) (result-defined payload))))))
 
-#| Resolve cycle offers before wiring the full sample. An output referencing an unavailable
-   input fails closed rather than imposing a same-edge fixed-point assumption. |#
-(define (spec-offers-at snapshot state available)
-  (check-fields (hash-ref snapshot "state") state)
-  (check-fields (hash-ref snapshot "inputs") available #t)
-  (view (hash-ref snapshot "outputs") state available))
-
 #| Settle one scheduled output with its care and payload dependencies. An uncared
    wire is a fresh physical value, shared by all consumers of this evaluation. |#
 (define (spec-pin-at snapshot port state available)
@@ -203,9 +196,8 @@
     (define pred (interpret expr (hash) inputs))
     (values name (&& (result-defined pred) (result-value pred)))))
 
-#| Read only requested physical nets, sharing each offer (including uncared values) across fanout.
-   The proof reader checks the source site's contract before consulting its output semantics. |#
-(define (make-wire-reader graph children states inputs before-offer)
+#| Execute local RTL in dependency order. All sinks of an uncared offer share one choice. |#
+(define (wired-edge-at graph children states inputs)
   (check-fields (hash-ref graph "inputs") inputs)
   (define expected (hash-ref graph "children"))
   (unless (and (= (hash-count children) (hash-count expected))
@@ -229,53 +221,13 @@
     (hash-ref! nets source
                (lambda ()
                  (match-define (list site port deps) (hash-ref offers source))
-                 (before-offer site)
                  (define-values (v safe)
                    (spec-pin-at (hash-ref children site) port (hash-ref states site) (bind site deps)))
                  (set! defined (&& defined safe))
                  v)))
-  #| A complete edge includes the definedness of unused output offers as well. |#
-  (define (settle-all!)
-    (for ([row (hash-ref graph "order")]) (offer (pin-name (first row) (second row)))))
-  (values wire bind (lambda () defined) settle-all!))
-
-#| Recover all current input reads of a checked predicate, including reads inside conditional branches. |#
-(define (predicate-ports expr)
-  (match-define (list* op _ datum children) expr)
-  (if (equal? op "input") (list datum) (append-map predicate-ports children)))
-
-#| Discharge each occurrence on the same unrestricted sample. Demand upstream proofs first;
-   a site becomes usable only after the checker returns successfully for all its predicates. |#
-(define (discharge-wired-inputs! graph children check!)
-  (define inputs (fresh-fields (hash-ref graph "inputs")))
-  (define states (for/hash ([(site child) children]) (values site (symbolic-spec-state child))))
-  (define legal (andmap spec-state-legal? (hash-values states)))
-  (define status (make-hash))
-  #| Visiting an active occurrence means its own guarantee is needed before its premises hold. |#
-  (define (admit! site)
-    (case (hash-ref status site #f)
-      [(done) (void)]
-      [(visiting) (error 'child-input "circular same-edge input contract at ~a" site)]
-      [else
-       (define model (hash-ref children site))
-       (define predicates (hash-ref model "assumptions"))
-       (unless (zero? (hash-count predicates))
-         (hash-set! status site 'visiting)
-         (define ports (remove-duplicates (append-map predicate-ports (hash-values predicates))))
-         (define goals (spec-input-assumptions model (bind site ports)))
-         (check! inputs legal
-                 (cons (cons 'upstream-defined (defined?))
-                       (for/list ([name (sort (hash-keys goals) string<?)])
-                         (cons (format "~a/~a" site name) (hash-ref goals name))))))
-       (hash-set! status site 'done)]))
-  (define-values (_ bind defined? _all) (make-wire-reader graph children states inputs admit!))
-  (for-each admit! (sort (hash-keys children) string<?)))
-
-#| Execute the graph on matching snapshots. This low-level step is not a proof of its input contracts. |#
-(define (wired-edge-at graph children states inputs)
-  (define-values (wire bind defined? settle-all!) (make-wire-reader graph children states inputs void))
-  (settle-all!)
+  ;; Unused local outputs must also be defined.
+  (for ([row (hash-ref graph "order")]) (offer (pin-name (first row) (second row))))
   (values (for/hash ([p (hash-ref graph "outputs")]) (values p (wire p)))
           (for/hash ([(site child) children])
             (values site (spec-edge-at child (hash-ref states site) (bind site (hash-keys (hash-ref child "inputs"))))))
-          (defined?)))
+          defined))

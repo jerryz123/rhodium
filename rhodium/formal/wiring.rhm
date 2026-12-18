@@ -10,7 +10,7 @@ import:
   "port-types.rhm".leaf_layout
   "port-types.rhm".port_leaves
 
-export wiring_cut series_wiring check_fifo_series_wiring wrapper_wiring bind_wiring proof_cut cut_parts leaf_protocol leaf_layout
+export wiring_cut wrapper_wiring bind_wiring leaf_protocol leaf_layout
 
 /* The first proof profiles have unrestricted traffic: clockless, or one named rising-edge clock. */
 fun leaf_protocol(top :: Module):
@@ -64,75 +64,20 @@ fun layout_reader(top :: Module, top_layout :: PairList, child_layout :: Functio
             visit(p.name, p.type)
   read_port
 
-/* Extract a direct, two-occurrence wiring cut with the supplied physical layouts. */
-fun series_wiring(top :: Module, top_layout :: PairList, child_layout :: Function.of_arity(2)):
-  def values(children, wires, _) = extract_cut(top, layout_reader(top, top_layout, child_layout), #false)
-  unless children.length() == 2 | error("expected two FIFO occurrences")
-  values(children, wires)
-
-/* Verify the complete physical handoff from concrete endpoint descriptors; this check never issues evidence. */
-fun check_fifo_series_wiring(top :: Module, layout :: PairList, ingress :: PairList, egress :: PairList,
-                             a :: ReadableString.to_string, front :: Map, b :: ReadableString.to_string, back :: Map):
-  def mismatch = "transaction evidence does not match the RTL occurrences"
-  when a == b | error(mismatch)
-  def descriptors = {a: front, b: back}
-  /* Release a child layout only to the occurrence of its exact definition. */
-  fun layout_at(site :: String, m :: Module):
-    def child = descriptors.get(site, #false)
-    unless child && child["definition"] === m | error(mismatch)
-    child["layout"]
-  def pins = MutableList[]
-  for (direction in layout):
-    for ((_, members) in direction):
-      for (member in members): pins.add(member[0])
-  def endpoints = MutableList["reset"]
-  for (lane in ingress):
-    for (p in lane): endpoints.add(p)
-  for (p in egress): endpoints.add(p)
-  unless front["width"] == back["width"] && ingress.length() == front["ingress"].length()
-         && pins.snapshot().sort() == endpoints.snapshot().sort()
-         && !(pins.snapshot().find(fun (p): p.starts_with(a ++ ".") || p.starts_with(b ++ ".")))
-  | error("incompatible FIFO endpoints")
-  def values(_, wires) = series_wiring(top, layout, layout_at)
-  /* Qualify all three endpoint members at their RTL occurrence. */
-  fun at(site :: String, members :: PairList):
-    for PairList (p in members): site ++ "." ++ p
-  /* Forward valid and data; reverse ready. */
-  fun link(from :: PairList, to :: PairList):
-    let PairList[fv, fr, fd] = from
-    let PairList[tv, tr, td] = to
-    check_driver(wires, tv, fv)
-    check_driver(wires, fr, tr)
-    check_driver(wires, td, fd)
-  for (site in [a,b]):
-    for (p in ["clock","reset"]): check_driver(wires, site ++ "." ++ p, p)
-  for (lane in ingress, f in front["ingress"]): link(lane, at(a, f))
-  unless back["ingress"].length() == 1 | error("expected a single FIFO ingress")
-  link(at(a, front["egress"]), at(b, back["ingress"][0]))
-  link(at(b, back["egress"]), egress)
-  unless wires.length() == 4 + 3 * (2 + ingress.length()) | error("unexpected parent or child wiring")
-
-/* Require the exact extracted driver, not an equivalent value or a coincident transfer. */
-fun check_driver(wires :: Map, sink :: String, source :: String):
-  def actual = wires.get(sink, #false)
-  unless actual == source | error("expected " ++ sink ++ " driven by " ++ source ++ ", got " ++ to_string(actual))
-
 /* Open the declared transaction occurrences: child outputs are independent graph inputs and child inputs
    are observed sinks. Only actual parent-local RTL is executed, never a child transition. */
 fun wrapper_wiring(top :: Module, top_layout :: PairList, visible :: Map, child_layout :: Function.of_arity(2),
-                   bool :: HardwareType, comb :: Map = {}, clockless_monitors :: Map = {}):
-  // Both profiles are clockless, but only cycle evidence supplies an executable graph actor.
-  def read = layout_reader(top, top_layout, child_layout, comb ++ clockless_monitors)
+                   bool :: HardwareType, clockless_monitors :: Map = {}):
+  def read = layout_reader(top, top_layout, child_layout, clockless_monitors)
   def inputs = MutableMap{}
   def outputs = MutableMap{}
-  when comb.keys().find(visible.has_key) | error("overlapping monitor and combinational sites")
-  def sites = visible.keys() ++ comb.keys()
+  def sites = visible.keys()
   when local_site in sites | error("reserved transaction occurrence")
   /* Keep the full environment, but do not expose hidden child outputs to the local graph. */
   fun boundary(at :: maybe(String), m :: Module, p :: Port, visit :: Function.of_arity(2)):
     /* Declare each open net in the direction seen from outside the local graph. */
     fun member(name :: String, type :: HardwareType):
-      unless clock_type(type) || comb.has_key(at)
+      unless clock_type(type)
       | block:
           when !at && (sites ++ [local_site]).find(fun (site): name.starts_with(site ++ "."))
           | error("ambiguous wrapper endpoint: " ++ name)
@@ -151,7 +96,7 @@ fun wrapper_wiring(top :: Module, top_layout :: PairList, visible :: Map, child_
         unless wires[site ++ ".clock"] == "clock" && wires[site ++ ".reset"] == "reset"
         | error("expected direct parent clock/reset at " ++ site)
         data_wires := data_wires.remove(site ++ ".clock")
-  composition_snapshot(make_composition(inputs.snapshot(), outputs.snapshot(), locals ++ comb, data_wires))
+  composition_snapshot(make_composition(inputs.snapshot(), outputs.snapshot(), locals, data_wires))
 
 /* For proof cuts, retain supported parent operations as one derived local actor. Never visit child bodies. */
 fun extract_cut(top :: Module, read_port :: Function.of_arity(4), bool :: maybe(HardwareType)):
@@ -204,33 +149,6 @@ fun extract_cut(top :: Module, read_port :: Function.of_arity(4), bool :: maybe(
 /* Substitute by exact definition identity, checking sampled member types and direct clocking. */
 fun bind_wiring(top :: Module, bindings :: Map, bool :: HardwareType, interface_prefixes :: Function.of_arity(1)):
   def values(children, wires) = wiring_cut(top, interface_prefixes)
-  link_cut(top, bindings, bool, interface_prefixes, children, wires)
-
-/* A run-local cut carries the actual child definitions alongside the graph built from that same cut. */
-class ProofCut(top :: Module, layout :: PairList, graph :: Map, definitions :: Map, layouts :: Map, locals :: Map)
-
-/* Build an unproved candidate without snapshotting the child implementations. */
-fun proof_cut(top :: Module, bindings :: Map, bool :: HardwareType, interface_prefixes :: Function.of_arity(1)):
-  def prefixes = MutableMap.by(===){}
-  /* Use the same captured naming map to decode the wires and to identify the expected sampled view. */
-  fun fields(module_def :: Module):
-    unless prefixes.has_key(module_def) | prefixes[module_def] := interface_prefixes(module_def)
-    prefixes[module_def]
-  def values(children, wires, locals) = extract_cut(top, prefix_reader(fields), bool)
-  def model = link_cut(top, bindings, bool, fields, children, wires, locals)
-  for ((site, child) in children):
-    when leaf_protocol(child) == "single-clock-reset" && wires.get(site ++ ".reset", #false) != "reset"
-    | error("expected direct parent reset at " ++ site)
-  def layouts = for Map ((site, child) in children): values(site, leaf_layout(child, fields(child)))
-  ProofCut(top, leaf_layout(top, fields(top)), composition_snapshot(model), children, layouts,
-           for Map ((site, rtl) in locals): values(site, spec_snapshot(rtl)))
-
-/* Only a cut constructed from a completed RTL parent may enter evidence preflight. */
-fun cut_parts(cut :: ProofCut): values(cut.top, cut.layout, cut.graph, cut.definitions, cut.layouts, cut.locals)
-
-/* Check a single extraction before constructing either a concrete model or a proof candidate. */
-fun link_cut(top :: Module, bindings :: Map, bool :: HardwareType, interface_prefixes :: Function.of_arity(1),
-             children :: Map, wires :: Map, locals :: Map = {}):
   def names = MutableSet{}
   def clocks = MutableSet{}
   /* Keep each public sample, omitting only the named rising-edge clock. */
@@ -280,10 +198,8 @@ fun link_cut(top :: Module, bindings :: Map, bool :: HardwareType, interface_pre
     unless seen.length() == model.inputs.length() + model.outputs.length()
     | error("spec pin missing from RTL signature: " ++ site)
     values(site, model)
-  for ((site, model :: LeafModel) in locals):
-    for (key in model.outputs.keys()): names.add(site ++ "." ++ key)
   def connected = for Map (sink in wires.keys().filter(~keep: fun (k :: String): !(k in clocks))):
     def source = wires[sink]
     unless source in names | error("parent uses an unmodeled child output or clock: " ++ source)
     values(sink, source)
-  make_composition(inputs, outputs, models ++ locals, connected)
+  make_composition(inputs, outputs, models, connected)
