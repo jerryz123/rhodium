@@ -17,12 +17,11 @@ def WriteEntries = 16
 def DemandIndex = Bits(index_width(DemandEntries))
 def WriteIndex = Bits(index_width(WriteEntries))
 
-/* Carries predecoded operand and reply requirements through arbitration.
-   Only the request fields survive admission into the window. */
+/* Carries the source's operand requirement through arbitration so admission
+   need not decode the winning request's access type. */
 bundle DemandAdmission(Request :: DataType):
   request: Request
   write_operand: Bool
-  return_ticket: Bool
 
 /* Describes an ordered demand even before its hit way or miss slot is known. */
 bundle DemandDescriptor(address_width :: PosInt, Context :: DataType):
@@ -111,7 +110,6 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def writing = ingress.bits.write_operand
   when (ingress.valid):
     assert(writing === has_operand(request.access), "l1d_admission_operand_matches_access")
-    assert(ingress.bits.return_ticket === (request.access =/= CacheOperation.Store), "l1d_admission_ticket_matches_access")
 
   read_room <== occupancy < Count(DemandEntries)
   write_room <== read_room & (write_count < WriteCount(WriteEntries))

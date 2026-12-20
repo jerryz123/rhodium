@@ -8,7 +8,6 @@ int main() {
       ingress_in.pvalid = 1;
       auto &offer = ingress_in.pbits;
       offer.pwrite_uoperand = store;
-      offer.preturn_uticket = !store;
       offer.prequest.pcontext = tag;
       offer.prequest.paddress = 0x1000 + 64 * tag;
       offer.prequest.paccess = store ? 2 : 1;

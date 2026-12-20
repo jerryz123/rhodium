@@ -715,7 +715,7 @@ void check_demand_window(const Line &a, Line b) {
     req.pbits.paccess = op; req.pvalid = virtual_lookup_in.pvalid = 1;
     virtual_lookup_in.pbits = req.pbits.paddress;
     for (unsigned stall = 0; stall < 3; ++stall) {
-      eval(); CHECK(!core_out.prequest.pready);
+      eval(); CHECK(!core_out.prequest.pready && !core_out.presponse.pvalid);
       tick_model();
     }
     req.pvalid = virtual_lookup_in.pvalid = 0;
@@ -2208,11 +2208,26 @@ void check_serial_return_credit(const Line& a, const Line& b, unsigned op) {
   const Row old{{a[0].words[0], a[0].words[1], 0, 0}};
   response(old);
 
-  // Fill only the return queue with captured hits. The serial write needs
-  // both a free operand and a data ticket, unlike an ordinary store.
+  // Fill only the return queue with captured hits. SC and AMO need both
+  // resources; a plain store on the same serial path needs only an operand.
   for (unsigned i = 0; i < replay_slots; ++i)
     request(base + 16*(i%4), load, {}, 0xffff, true, i);
   tick_model();
+  if (op == store) {
+    // Non-default locality forces the serial route. Its ACK can displace
+    // the stalled load offer without taking or releasing a data ticket.
+    const auto start = test_cycles;
+    request(base, store, b[0], 0xffff, true, 0x71, doubleword, atomic_swap, 1);
+    CHECK(test_cycles == start + 1);
+    until([] { return core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0x71; });
+    response({}, 0x71);
+    eval(); CHECK(cached_load_blocked);
+    for (unsigned i = 0; i < replay_slots; ++i) response(a[i%4], i);
+    until([] { return core_out.pdrained; });
+    hit(base, load, b[0]);
+    return;
+  }
+
   auto &req = core_in.prequest;
   req.pbits = {};
   req.pbits.paddress = virtual_lookup_in.pbits = base;
@@ -2258,10 +2273,18 @@ void check_full_return_queue(const Line& a, const Line& b) {
   pipeline_lookup_in.pbits.paddress = src;
   pipeline_lookup_in.pbits.paccess = load;
   pipeline_lookup_in.pvalid = 1;
-  for (unsigned i = 0; i < replay_slots; ++i)
+  for (unsigned i = 0; i < replay_slots - 1; ++i)
     request(src + 16*(i%4), load, {}, 0xffff, true, i);
   pipeline_lookup_in.pvalid = 0;
-  tick_model(); tick_model();
+
+  // The last hit consumes the final ticket on the same edge that a younger
+  // store takes the window ingress. It must not generate a second ticket.
+  request(src + 48, load, {}, 0xffff, true, replay_slots - 1);
+  const auto last = test_cycles;
+  const auto hits = cycles(RowHitSite, "address", src + 48).size();
+  request(base + 48, store, b[3], 0xffff, true, 0xd2);
+  CHECK(test_cycles == last + 1);
+  CHECK(cycles(RowHitSite, "address", src + 48).size() == hits + 1);
   eval(); CHECK(cached_load_blocked && !cached_store_blocked);
   // Withhold store ownership throughout. Stream eight queued hits, then
   // drop ready mid-burst and check every remaining context and payload.
@@ -2277,13 +2300,13 @@ void check_full_return_queue(const Line& a, const Line& b) {
   core_in.presponse.pready = 0;
   // With the sink blocked again, reuse return slots freed by the hits.
   pipeline_lookup_in.pvalid = 1;
-  request(base + 32, store, b[2], 0xffff, true, 0xd2);
+  request(base + 32, store, b[2], 0xffff, true, 0xd3);
   for (unsigned i = 0; i < 7; ++i)
     request(src + 16*(i%4), load, {}, 0xffff, true, 0x80+i);
   pipeline_lookup_in.pvalid = 0;
   for (unsigned i = 8; i < replay_slots; ++i) response(a[i%4], i);
   for (unsigned i = 0; i < 7; ++i) response(a[i%4], 0x80+i);
-  // A same-line read must wait for all three stores, and the later cold
+  // A same-line read must wait for all four stores, and the later cold
   // load must not pass that read even if it acquires its line independently.
   request(base + 32, load, {}, 0xffff, true, 0xdf);
   request(cold, load, {}, 0xffff, true, 0xe0);
@@ -2292,7 +2315,7 @@ void check_full_return_queue(const Line& a, const Line& b) {
     tick_model();
   }
   for (unsigned i = 0; i < 4; ++i) refill_packet(owner, i, 2, b[i]);
-  response({}, 0xd0); response({}, 0xd1); response({}, 0xd2);
+  for (unsigned tag = 0xd0; tag <= 0xd3; ++tag) response({}, tag);
   response(b[2], 0xdf);
   refill(cold, 2, a); response(a[0], 0xe0);
   until([] { return core_out.pdrained; });
@@ -2402,7 +2425,7 @@ int main() {
       reset = 1; tick_model(); reset = 0;
       check_spill_handoff(a, b, alias);
     }
-    for (auto op : {amo, sc}) {
+    for (auto op : {store, amo, sc}) {
       reset = 1; tick_model(); reset = 0;
       check_serial_return_credit(a, b, op);
     }

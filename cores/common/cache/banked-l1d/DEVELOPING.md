@@ -396,13 +396,17 @@ neither resource. Both use registered capacity. Check the full physical byte add
 before admitting a demand. Window ports and descriptors carry only the width
 required by cacheable data regions; zero-extend for wider tag comparisons.
 
-Decode operand and deferred return-ticket requirements **before** arbitrating
-the spill, queued store and serial offers. Keep both bits with their request:
-a plain store needs only an operand, SC and AMO need both, and all remaining
-window requests need only a ticket. The winning offer checks registered
-capacity; a blocked spill cannot yield to the waiting store. Allocate the
-operand and publish the deferred ticket only on the window transfer. The
-earlier reservation at core acceptance covers both deferred and captured hits.
+Carry the predecoded operand requirement through window arbitration. Generate
+deferred return tickets in parallel: the highest-priority load spill needs
+registered descriptor credit, and a serial non-store already has exclusive
+access and credit at admission. SC and AMO need both an operand and a ticket.
+Plain stores use only the ACK queue for replies, even on the serial path.
+
+Check that a deferred ticket coincides exactly with a non-store window
+transfer. A blocked spill cannot yield to a waiting store or issue a ticket.
+A captured hit can coincide with a store transfer, but never with a deferred
+ticket. The earlier reservation at core acceptance covers both kinds of data
+return; only a data reply releases it.
 
 The service port chooses between **completion** and **discovery**. Prefer
 the ordered head when its predecessor, set and reply capacity permit it.
@@ -520,8 +524,9 @@ ordinary classification/replay path.
 Run `cache-demand-window` for stalls with exhausted write operands, full-window
 release and reuse, and simultaneous head retirement, interior-load release,
 enqueue, and classification at the removal boundary.
-Use `cache-banked-l1d` to check a blocked spill, store handoff, and SC/AMO
-admission with the operand pool or the return queue independently full.
+Use `cache-banked-l1d` to check a blocked spill, a store handoff as the last
+hit fills the return queue, serial store ACKs with no free data tickets,
+and SC/AMO admission with the operand pool or return queue independently full.
 The `cache-banked-l1d` fixture holds A and B outstanding while counting C's tag reads, then frees either slot and checks one fresh read and correct slot reuse. It checks
 ordered data and contexts under backpressure. It also fills the replay window
 behind a held store, recycles interior slots while the reply sink is stalled,
