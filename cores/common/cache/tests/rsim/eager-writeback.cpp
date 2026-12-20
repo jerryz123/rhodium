@@ -167,8 +167,25 @@ int main() {
 
     auto finish_clean = [&](unsigned txn, unsigned other_way = 0) {
       rsp.pbits.ptxn_uid = txn; rsp.pvalid = 1;
-      until([] { return chi_out.presponses.pready; }); tick_model(); rsp.pvalid = 0;
+      until([] { return chi_out.presponses.pready; });
+      auto &lookup = pipeline_lookup_in;
       if (other_way) {
+        // Read the sibling in the same set on the WriteCleanFull grant.
+        lookup.pbits = {};
+        lookup.pbits.paddress = other_way + 16;
+        lookup.pbits.paccess = load;
+        lookup.pbits.pwidth = doubleword;
+        lookup.pbits.praw_ubeat = 1;
+        lookup.pbits.pbyte_umask = 0xffff;
+        lookup.pvalid = 1;
+        eval(); CHECK(chi_out.presponses.pready);
+      }
+      tick_model(); rsp.pvalid = lookup.pvalid = 0;
+      if (other_way) {
+        pipeline_in.prequest = lookup; pipeline_in.prequest.pvalid = 1;
+        eval(); CHECK(pipeline_out.presponse.pvalid && pipeline_out.presponse.pbits.poutcome == 1);
+        CHECK(pipeline_out.presponse.pbits.pdata == other[1]);
+        tick_model(); pipeline_in.prequest.pvalid = 0;
         // Holding DAT back must not pin unrelated bytes after the permission change.
         until([] { return chi_out.prequest_udata.pvalid; });
         hit(other_way + 48, load, other[3]);

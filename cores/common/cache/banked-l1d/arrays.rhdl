@@ -19,9 +19,8 @@ bundle BankWrite(address_width :: PosInt, way_width :: PosInt, beat_bytes :: Pow
   data: Bits(8 * beat_bytes)
   mask: Bits(beat_bytes)
 
-/* One logical row bank, one 1RW SRAM per way. A concurrent read borrows
-   the write cycle. Repay it unconditionally next cycle, accepting a new
-   write into the vacated slot but no read until the slot is empty. */
+/* One 1RW SRAM per way. An exact-row refill owns just its way; a read
+   of another row borrows the write turn and repays it next cycle. */
 sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: CacheConfig):
   def ways = cache.ways
   def address_width = index_width(depth)
@@ -32,35 +31,39 @@ sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: Ca
   reg pending(~init: Bool(#false))
   reg saved(Write)
   def reading = port.request.valid
+  def split = reading & incoming.valid & (port.request.bits.address === incoming.bits.address)
   busy <== pending
   when reading:
     assert(!pending & !port.request.bits.write, "l1d_bank_read_available")
-    assert(!incoming.valid ||| (port.request.bits.address =/= incoming.bits.address), "l1d_bank_disjoint_read_write")
+    assert(!split ||| incoming.bits.mask.all(), "l1d_bank_split_full_row")
 
-  def defer = incoming.valid & (reading ||| pending)
+  def defer = incoming.valid & ((reading & !split) ||| pending)
   pending <== defer
   when defer:
     saved <== incoming.bits
 
-  def writing = pending ||| (incoming.valid & !reading)
+  def writing = pending ||| (incoming.valid & !reading) ||| split
   def write = mux(pending, saved, incoming.bits)
   def address = mux(reading, port.request.bits.address, write.address)
   def rows = for List (way in 0..ways):
     inst bank(SyncRam1RW(depth, Bits(8), beat_bytes))
-    bank.port.request.valid <== reading ||| (writing & (write.way === Bits(cache.way_width)(way)))
+    def write_way = writing & (write.way === Bits(cache.way_width)(way))
+    bank.port.request.valid <== reading ||| write_way
     bank.port.request.bits <== ReadWriteRequest(address_width, Bits(8), beat_bytes):
       address: address
-      write: writing
+      write: write_way
       data: write.data.as_vec(Bits(8))
       mask: write.mask.into(Mask(beat_bytes))
 
-    if way == 0 | port.response.valid <== bank.port.response.valid | #void
     for List (byte in 0..beat_bytes): bank.port.response.bits[byte]
 
+  reg read_valid(~init: Bool(#false))
+  read_valid <== reading
+  port.response.valid <== read_valid
   port.response.bits <== vec(for List (lane in 0..(ways * beat_bytes)): rows[lane div beat_bytes][lane % beat_bytes])
 
-/* Suppress a colliding dirty read. The logical reader supplies the marked
-   bit on return, so a disabled SRAM output is never interpreted as state. */
+/* Suppress a colliding dirty read. Its reader forwards the store mark or
+   cleaner clear on return instead of using the disabled SRAM output. */
 sync_circuit BankDirtyWay(depth :: PosInt):
   input(read_valid, write_valid, value, bypass): Bool
   input(read_set, write_set): Bits(index_width(depth))
@@ -70,7 +73,6 @@ sync_circuit BankDirtyWay(depth :: PosInt):
     write
 
   assert(bypass === (read_valid & write_valid & (read_set === write_set)), "l1d_dirty_bypass_matches_granted_read")
-  when bypass: assert(value, "l1d_concurrent_dirty_write_sets_bit")
 
   dirty.read.enable <== (read_valid & !bypass).as_bits()
   dirty.read.address <== read_set
@@ -100,6 +102,7 @@ sync_circuit BankResidentStates(depth :: PosInt, ways :: PosInt):
   interface port(ResidentPort(index_width(depth), ways), ~role: responder)
   input dirty_set: Bits(index_width(depth))
   input dirty_ways: Mask(ways)
+  input clear_dirty: Bool
   input read_marked_set: Bool
   inst permissions(SyncRam1RW(depth, Bool, ways))
   def req = port.request.bits
@@ -126,7 +129,7 @@ sync_circuit BankResidentStates(depth :: PosInt, ways :: PosInt):
     dirty.read_set <== req.address
     dirty.write_valid <== mark ||| replace_way
     dirty.write_set <== mux(mark, dirty_set, req.address)
-    dirty.value <== mark ||| state.is_dirty()
+    dirty.value <== mux(mark, !clear_dirty, state.is_dirty())
     port.response.bits.modified[way] <== dirty.modified
 
 /* Route pre-granted operations to independent 1RW SRAMs. A state reader
@@ -205,6 +208,8 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
   output draining: Vec(4, Bool)
   input dirty_set: Bits(cache.set_width)
   input dirty_ways: Mask(cache.ways)
+  input clean_set: Bits(cache.set_width)
+  input clean_ways: Mask(cache.ways)
   def tag_ports = for List (_bank in 0..tag_banks):
     inst tag_bank(SyncRam1RW(sets_per_bank, Bits(tag_width), cache.ways))
     tag_bank.port
@@ -215,16 +220,20 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
 
   def readers = [states, demand_states, probe_states, prefetch_states]
   reg forwarded(Vec(readers.length(), Mask(cache.ways)))
-  def read_aliases = for List (port :: Endpoint in readers, i in 0..readers.length()):
+  reg cleared(Vec(readers.length(), Mask(cache.ways)))
+  def read_aliases :: List.of(Vec(2, Bool)) = for List (port :: Endpoint in readers, i in 0..readers.length()):
     def same_set = port.request.bits.address === dirty_set
+    def same_clean = port.request.bits.address === clean_set
     forwarded[i] <== mux(same_set, dirty_ways, Mask(cache.ways)(0))
-    port.request.valid & !port.request.bits.write & same_set
+    cleared[i] <== mux(same_clean, clean_ways, Mask(cache.ways)(0))
+    def read = port.request.valid & !port.request.bits.write
+    vec(read & same_set, read & same_clean)
 
   /* Merge dirty marks after selecting the returning bank. The trailing
      state-replacement port only writes and has no forwarding register. */
   fun decode_state(i :: Nat, result :: ResidentWays(cache.ways)):
     def modified :: Bits = if i < readers.length()
-    | result.modified.as_bits() ||| forwarded[i].as_bits()
+    | (result.modified.as_bits() ||| forwarded[i].as_bits()) & !cleared[i].as_bits()
     | result.modified.as_bits()
 
     def states = for List (way in 0..cache.ways):
@@ -236,12 +245,18 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
     vec(states)
 
   // Only a granted alias may suppress a physical SRAM read.
-  def read_marked_set = vec(read_aliases).any()
+  def read_marked_set = any(for List (alias in read_aliases): alias[0])
+  def read_cleaned_set = any(for List (alias in read_aliases): alias[1])
   def state_ports = for List (b in 0..tag_banks):
     inst state_bank(BankResidentStates(sets_per_bank, cache.ways))
-    state_bank.read_marked_set <== read_marked_set
-    state_bank.dirty_set <== (dirty_set >> index_width(tag_banks))[0..index_width(sets_per_bank)]
-    state_bank.dirty_ways <== mux(dirty_set[0..index_width(tag_banks)] === Bits(index_width(tag_banks))(b), dirty_ways, Mask(cache.ways)(0))
+    def bank = Bits(index_width(tag_banks))(b)
+    def marking = dirty_set[0..index_width(tag_banks)] === bank
+    def cleaning = clean_ways.any() & (clean_set[0..index_width(tag_banks)] === bank)
+    assert(!(cleaning & marking & dirty_ways.any()), "l1d_one_dirty_update_per_bank")
+    state_bank.clear_dirty <== cleaning
+    state_bank.read_marked_set <== mux(cleaning, read_cleaned_set, read_marked_set)
+    state_bank.dirty_set <== (mux(cleaning, clean_set, dirty_set) >> index_width(tag_banks))[0..index_width(sets_per_bank)]
+    state_bank.dirty_ways <== mux(cleaning, clean_ways, mux(marking, dirty_ways, Mask(cache.ways)(0)))
     state_bank.port
 
 

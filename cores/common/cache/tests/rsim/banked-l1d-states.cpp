@@ -12,7 +12,7 @@ int main() {
 
     auto cycle = [&](bool service, unsigned s, bool demand, unsigned d,
                      unsigned mark_set, unsigned marks, unsigned replace = 0,
-                     int probe = -1, int prefetch = -1) {
+                     int probe = -1, int prefetch = -1, unsigned clears = 0) {
       auto &sr = states_in.prequest;
       auto &dr = demand_states_in.prequest;
       auto &pr = probe_states_in.prequest;
@@ -27,6 +27,8 @@ int main() {
       sr.pbits.pmask = replace;
       dirty_set = mark_set;
       dirty_ways = marks;
+      clean_set = mark_set ^ 1;
+      clean_ways = clears;
       for (unsigned w = 0; w < ways; ++w) {
         const auto clean = ((s ^ w) & 1) ? shared_clean : unique_clean;
         sr.pbits.pdata[w] = clean;
@@ -35,9 +37,13 @@ int main() {
           auto &state = expected[mark_set][w];
           state = (state == shared_clean || state == shared_dirty) ? shared_dirty : unique_dirty;
         }
+        if (clears & (1u << w)) {
+          auto &state = expected[clean_set][w];
+          state = (state == shared_clean || state == shared_dirty) ? shared_clean : unique_clean;
+        }
       }
       tick_model();
-      dirty_ways = 0;
+      dirty_ways = clean_ways = 0;
       sr = {}; dr = {}; pr = {}; pf = {};
       eval();
       auto check = [&](const auto &response, bool read, unsigned set) {
@@ -52,6 +58,12 @@ int main() {
     };
 
     for (unsigned s = 0; s < sets; ++s) cycle(true, s, false, s, 0, 0, 15);
+    // Clear an owned way while another bank receives a dirty mark. Verify
+    // the immediate collision, a same-bank nonalias, and both retained bits.
+    cycle(false, 0, false, 0, 1, 10);
+    cycle(true, 0, true, 1, 0, 1, 0, -1, -1, 2);
+    cycle(true, 0, true, 5, 0, 4, 0, -1, -1, 8);
+    cycle(true, 1, true, 0, 0, 0);
     // All four readers rotate banks. Forward partial marks to a different
     // client each cycle, then observe the bits retained by the dirty RAM.
     for (unsigned i = 0; i < 4; ++i) {

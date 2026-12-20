@@ -336,6 +336,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   reg retry_admission(~init: Bool(#false))
   def spec_offer = !retry_admission & pipeline_lookup.valid & (hit_path_available ||| (hit_under_miss & spec_load_offer) ||| independent_demand)
   def spec_read_grant = spec_offer & scheduler.demand.ready
+  // The refill writes its own SRAM while the sibling ways return data.
+  // Keep the exclusion with the read even if the MSHR releases meanwhile.
+  reg spec_filling(Mask(ways))
   reg spec_read_independent(~init: Bool(#false))
   spec_read_independent <== spec_read_grant & independent_demand
   spec_read_valid <== spec_read_grant
@@ -371,7 +374,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   wire spec_outcome: CachePipelineOutcome
   wire spec_reason: CachePipelineReason
   def spec_load = spec_access === CacheOperation.Load
-  def spec_pinned = reserved_way(spec_phys_set, spec_hit_way.index)
+  def spec_fill_conflict = spec_load & (spec_filling.as_bits() & spec_tag_matches.as_bits()).any()
+  def spec_pinned = reserved_way(spec_phys_set, spec_hit_way.index) ||| spec_fill_conflict
   // Ordinary accesses to the one outstanding line become authorized waiters.
   // They do not consume a partial refill: authorization queues them, and the transaction
   // path performs a fresh authoritative lookup after installation completes.
@@ -1737,6 +1741,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def update_snoop_state = snoop.update.valid & !snoop.update.bits.invalidate
   scheduler.update.valid <== update_snoop_state ||| misses.cleaner_grant
   scheduler.update.bits <== L1DPermission(set_width, way_width):
+    clean_only: misses.cleaner_grant
     set: mux(misses.cleaner_grant, clean_set, snoop.update.bits.address[offset_width..tag_start])
     way: mux(misses.cleaner_grant, clean_target.way, snoop_way)
     state: mux(misses.cleaner_grant, CHICacheState.UniqueClean, snoop.update.bits.state)
@@ -1787,6 +1792,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   scheduler.victim_data |> victim_gather.returned
 
   def refill_install_address = packet_set ++ refill_row
+  def same_row_fill = refill_install_word & (refill_install_address === pipeline_lookup.bits.address[row_offset_width..tag_start])
+  spec_filling <== mux(same_row_fill, cache_way_mask(cache, packet_way), Mask(ways)(0))
   scheduler.fill.bits <== CacheStoreBufferEntry(data_address_width, way_width, beat_bytes):
     row_number: refill_install_address
     way: packet_way

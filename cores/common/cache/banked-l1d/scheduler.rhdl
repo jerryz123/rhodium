@@ -53,11 +53,12 @@ bundle L1DPublish(set_bits :: PosInt, way_bits :: PosInt, tag_bits :: PosInt):
   state: CHICacheState
   prefetch: Bool
 
-/* Snoop permission changes do not rewrite the tag. */
+/* A snoop replaces permission. A cleaner only clears an owned dirty bit. */
 bundle L1DPermission(set_bits :: PosInt, way_bits :: PosInt):
   set: Bits(set_bits)
   way: Bits(way_bits)
   state: CHICacheState
+  clean_only: Bool
 
 /* Grant whole actions in resource order. Metadata, dirty writes and row
    banks have independent conflicts; writers and service reads share their
@@ -107,6 +108,9 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   probe.ready <== Bool(#true)
   update.ready <== !(probe.valid & same_meta(probe.bits, update.bits.set))
+  def clean = update.fire() & update.bits.clean_only
+  when clean:
+    assert(update.bits.state === CHICacheState.UniqueClean, "l1d_clean_keeps_unique")
   def publish_turn = !update.valid & !(probe.valid & same_meta(probe.bits, publish.bits.set))
   // Ordered fills never yield to speculative demand. Expose their bank
   // availability without putting demand arbitration on the reply-credit path.
@@ -140,15 +144,16 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
     (gather.fire() & (gather.bits === row)) ||| (victim.valid & victim_turn & (victim_row === row))
 
   fill.ready <== !reading_row(fill.bits.row_number)
-  /* A different row of the filling bank can still be read this cycle. */
-  fun line_traffic(row :: Bits) :~ Bool:
-    reader_busy(row) ||| (fill.fire() & (fill.bits.row_number === row))
+  /* Only speculative loads can discard the filling way on tag resolution.
+     Other readers still require every way of the requested row. */
+  fun line_traffic(command :: L1DRead(row_bits)) :~ Bool:
+    reader_busy(command.row) ||| (!command.speculative & fill.fire() & (fill.bits.row_number === command.row))
 
   /* Only the scalar speculative lookup would replay the pipeline on denial.
      Give it one opportunity; an authorized request waits behind the install. */
   reg install_owed(~init: Bool(#false))
   def demand_tag = demand.valid & demand.bits.speculative & !demand.bits.skip_tags & same_meta(demand.bits.row[row_offset..row_bits], publish.bits.set)
-  def yield_install = publish.bits.prefetch & !install_owed & demand_tag & !(demand.bits.with_data & line_traffic(demand.bits.row))
+  def yield_install = publish.bits.prefetch & !install_owed & demand_tag & !(demand.bits.with_data & line_traffic(demand.bits))
   publish.ready <== publish_turn & !yield_install
   when (!publish.valid ||| publish.fire()):
     install_owed <== Bool(#false)
@@ -158,7 +163,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   /* A dirty mark uses a separate write port and bypasses same-set reads,
      but not a full state replacement in its bank. */
   fun replacing(set :: Bits) :~ Bool:
-    (update.fire() & same_meta(update.bits.set, set)) ||| (publish.fire() & same_meta(publish.bits.set, set))
+    (update.fire() & !clean & same_meta(update.bits.set, set)) ||| (publish.fire() & same_meta(publish.bits.set, set))
 
   /* Reserve the masked data write together with any necessary dirty mark. */
   fun write_fits(command :: CacheStoreBufferEntry(row_bits, way_bits, beat_bytes)) :~ Bool:
@@ -182,7 +187,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
     def row = command.row
     def set = row[row_offset..row_bits]
     def meta_busy = replacing(set) ||| (probe.fire() & same_meta(probe.bits, set))
-    def row_busy = line_traffic(row) ||| (writing & (write.row_number === row))
+    def row_busy = line_traffic(command) ||| (writing & (write.row_number === row))
     (command.skip_tags ||| !meta_busy) & !(command.with_data & row_busy)
 
   issue.ready <== lookup_fits(issue.bits)
@@ -279,7 +284,9 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
     |> trace_valid_event("dcache/install.tags", ~fields: r):
          index: r.address
   ) |> banks.publish_tags.request
-  banks.change_state.request.valid <== publish.fire() ||| update.fire()
+  banks.clean_set <== update.bits.set
+  banks.clean_ways <== mux(clean, cache_way_mask(cache, update.bits.way), Mask(ways)(0))
+  banks.change_state.request.valid <== publish.fire() ||| (update.fire() & !clean)
   banks.change_state.request.bits <== ReadWriteRequest(set_bits, CHICacheState, ways):
     address: mux(update.fire(), update.bits.set, publish.bits.set)
     write: Bool(#true)

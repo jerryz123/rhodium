@@ -9,14 +9,15 @@ for the bank geometry, shared CHI engines, and fixture commands.
 ## Dirty-state forwarding
 
 Each logical state reader (service, demand/bypass, snoop and prefetch) captures
-the dirty-way mask when its full set matches the store, or zero otherwise.
-Do not gate this register with the grant. The registered read-bank selector
-and response valid identify which return can use it. A denied or squashed
-reader's mask cannot affect another reader, even in the same bank.
+the store's dirty mark and the eager cleaner's clear as separate way masks.
+Each mask is zero unless its full set matches. Do not gate these registers
+with the grant. The registered read-bank selector and response valid identify
+which return can use them. A store and a clean may update different banks
+together, but each bank accepts only one dirty write per cycle.
 
 Suppress a physical dirty SRAM read only for a granted collision in that
 set and way. Keep the permission and dirty bits separate through the bank
-return mux: apply the reader's mask before encoding the CHI state, since a
+return mux: apply the reader's masks before encoding the CHI state, since a
 suppressed SRAM output is undefined. A full state replacement owns the bank
 port and cannot collide with a read in that bank.
 
@@ -38,10 +39,15 @@ CHI port width. Only admitted fills may write a shortened tag. Speculative
 lookups, snoops and predictor probes compare against a zero-extended bank
 tag; permission and prefetch feedback still use the original physical address.
 
-Each [data bank](arrays.rhdl) accepts a read and a write together only
-at different row indices. Snoop gather wins a read collision with the
-victim reader; refill wins a write collision with a store. The read uses
-the 1RW SRAM immediately. The bank saves the write's local index, way,
+Snoop gather wins a read collision with the victim reader; refill wins a
+write collision with a store. For a speculative load and a full-row refill at
+the same index, the [data bank](arrays.rhdl) writes the filling way and
+reads the other ways immediately. Keep the filling mask with the lookup
+through physical tag resolution. Never use the writing SRAM's output,
+even if its MSHR has released. Authorized reads still need every way.
+
+For different indices in the same bank, the read uses the 1RW SRAM
+immediately. The bank saves the write's local index, way,
 bytes and mask and drains them unconditionally next cycle. Block every
 reader of that bank during drain, including snoops. A new write can replace
 the draining one. With no read or pending write, write directly to SRAM.
@@ -329,6 +335,8 @@ gather cursor until the read transfers. Evictions and snoops do not yield.
 
 Before a copyback grant, snoops may downgrade or invalidate the line. Only a
 grant for a still-UniqueDirty line changes local permission to UniqueClean.
+Use the dirty clear port, not a full permission replacement: ownership
+does not change, and another way can hit on the grant edge.
 The granted line remains protected until the last data packet transfers;
 release neither invalidates the way nor starts a refill. The
 `cache-eager-writeback` rsim fixture exercises a racing

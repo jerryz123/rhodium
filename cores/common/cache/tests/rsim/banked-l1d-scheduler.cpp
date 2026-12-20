@@ -196,6 +196,16 @@ int main() {
     tick_model(); eval(); CHECK(prefetch_result_out.pvalid && !(prefetch_result_out.pbits.pclean & 1));
     prefetch_in.pvalid = drain_in.pvalid = 0;
     lookup(demand_in, 0);
+    demand_in.pbits.pspeculative = 1;
+    tick_model(); eval(); CHECK(spec_result_out.pbits.pstates[0] == 4); // UniqueDirty
+    // A cleaner clears just the dirty bit. Its grant forwards the new
+    // state to the simultaneous reader and persists in the dirty SRAM.
+    update_in.pvalid = update_in.pbits.pclean_uonly = 1;
+    eval(); CHECK(update_out.pready && demand_out.pready);
+    tick_model(); update_in.pvalid = update_in.pbits.pclean_uonly = 0;
+    eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.pstates[0] == 2);
+    CHECK(spec_result_out.pbits.ptags[0] == 0x456);
+    tick_model(); eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.pstates[0] == 2);
     publish_in.pvalid = 1; publish_in.pbits.pprefetch = 1;
     // Authorized lookup waits for publication, then reads the installed tag.
     publish_in.pbits.ptag = 0x678;
@@ -214,15 +224,18 @@ int main() {
     publish_in.pvalid = 0;
     eval(); CHECK(demand_out.pready && !spec_result_out.pvalid); tick_model(); eval();
     CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0x789);
-    // No deferral for a disjoint bank, a demand fill, or a demand already
-    // denied its row by a refill.
+    // No deferral for a disjoint bank or a demand fill.
     publish_in.pvalid = 1; publish_in.pbits.pset = 1;
     eval(); CHECK(publish_out.pready && demand_out.pready); tick_model();
     publish_in.pbits.pset = 0; publish_in.pbits.pprefetch = 0;
     eval(); CHECK(publish_available && publish_out.pready && !demand_out.pready); tick_model();
+    // The speculative reader can take the other way on the refill edge.
+    // It still borrows only one publication turn and leaves no drain debt.
     publish_in.pbits.pprefetch = 1; fill(0, 0x321);
-    eval(); CHECK(fill_out.pready && publish_out.pready && !demand_out.pready);
+    eval(); CHECK(fill_out.pready && !publish_out.pready && demand_out.pready);
     tick_model(); fill_in.pvalid = 0;
+    eval(); CHECK(!writes_pending && publish_out.pready && !demand_out.pready);
+    tick_model();
     // A deferred tag write does not offer its dirty-state port to a store.
     drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 1;
     eval(); CHECK(demand_out.pready && !publish_out.pready && !drain_out.pready);
@@ -289,5 +302,18 @@ int main() {
     tick_model(); fill_in.pvalid = 0;
     eval(); CHECK(demand_out.pready && !spec_result_out.pvalid); tick_model(); eval();
     CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[1].words[0] == 0x604);
+    // Split the exact row between the filling way and the reader, in
+    // both directions. A second read sees the new data without a bubble.
+    demand_in.pbits.pspeculative = 1;
+    for (unsigned way : {1u, 0u}) {
+      fill_in.pbits.pway = way;
+      fill(4, 0x700 + way);
+      eval(); CHECK(fill_out.pready && demand_out.pready);
+      tick_model(); fill_in.pvalid = 0;
+      eval(); CHECK(spec_result_out.pvalid && !writes_pending && demand_out.pready);
+      CHECK(spec_result_out.pbits.prows[1-way].words[0] == (way ? 0x157 : 0x701));
+      tick_model(); eval();
+      CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[way].words[0] == 0x700 + way);
+    }
   });
 }

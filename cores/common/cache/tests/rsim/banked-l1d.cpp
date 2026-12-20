@@ -1664,6 +1664,13 @@ void check_way_under_miss(const Line &a, const Line &b, bool store_miss) {
     response({}, 1);
   } else {
     refill_packet(read, 0, 1, a[0]);
+    // The incoming row writes the victim way. Read the sibling on the
+    // very same edge and check both the returned bytes and actual grants.
+    hit(sibling, load, b[0]);
+    const auto fills = cycles(FillSite, "index", 0);
+    const auto reads = cycles(DemandReadSite, "index", 0);
+    CHECK(!fills.empty() && !reads.empty());
+    CHECK(*std::max_element(fills.begin(), fills.end()) == *std::max_element(reads.begin(), reads.end()));
     response(a[0], 1); response(b[2], 2);
     for (unsigned i = 1; i < 4; ++i) refill_packet(read, i, 1, a[i]);
   }
