@@ -419,8 +419,11 @@ still in the ordered window can discard a line this way.
 
 [`demand-window.rhdl`](demand-window.rhdl) holds descriptors in 24 fixed slots.
 A packed list of five-bit slot IDs gives their acceptance order. A normal head
-transfer and an interior load reply may release distinct slots on one edge;
-compact only their IDs, then append any newly accepted ID. Reuse is from the
+transfer and an interior load reply may release distinct slots on one edge.
+Prepare the free ID at the registered tail independently of ingress. Select
+row data from the shift distance alone; use enqueue only to enable the
+unshifted tail. A shift without enqueue can leave a speculative ID beyond
+the live prefix. Only ranks below occupancy own descriptors. Reuse is from the
 registered free mask, not that edge's releases. Prewrite the selected free
 descriptor whenever there is room, even on idle or stalled cycles. Only
 `ingress.fire()` publishes the ID, records its nomination and allocates any

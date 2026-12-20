@@ -184,6 +184,43 @@ int main() {
     egress_in.pready = 0;
     eval(); CHECK(!count && !egress_out.pvalid && write_room);
 
+    // Release the head and the first load behind a run of stores. Sweep
+    // every depth and reachable interior rank, including a tail load.
+    for (unsigned depth = 2; depth <= 24; ++depth) {
+      for (unsigned rank = 1; rank < depth && rank <= slots; ++rank) {
+        for (unsigned i = 0; i < depth; ++i) push(i + 1, i < rank);
+        eval();
+        CHECK(row_candidate_out.pvalid && bypass_load.pcontext == rank + 1);
+        const auto head = issue_out.pbits;
+        const auto interior = row_candidate_out.pbits;
+        bypass_return_in.pbits = interior;
+        bypass_return_in.pvalid = bypass_complete = egress_in.pready = 1;
+        const bool store = rank < slots;
+        drive(depth + 1, store);
+        check_head(1, true);
+        CHECK(bool(ingress_out.pready) == (depth < 24));
+        CHECK(returned_live && returned_load.pcontext == rank + 1);
+        tick_model();
+        ingress_in.pvalid = bypass_return_in.pvalid = bypass_complete = egress_in.pready = 0;
+        eval();
+        CHECK(count == depth - 2 + (depth < 24) && !returned_live);
+        bypass_return_in.pbits = head;
+        eval(); CHECK(!returned_live);
+        if (depth == 24) push(depth + 1, store);
+
+        egress_in.pready = 1;
+        for (unsigned i = 1; i < depth; ++i) {
+          if (i == rank) continue;
+          check_head(i + 1, i < rank);
+          tick_model();
+        }
+        check_head(depth + 1, store);
+        tick_model();
+        egress_in.pready = 0;
+        eval(); CHECK(!count && !egress_out.pvalid);
+      }
+    }
+
     // Reclaim B on the same edge as A retires and E enters. Cover B
     // before, at, and beyond the original classification frontier.
     for (unsigned prefix : {0u, 1u, 2u, 3u}) {

@@ -136,22 +136,29 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def next_class = order[prefix]
   classification_id <== next_class
   def extended = prefix + classified.as_bits().zext(Count.width)
-  def head_drop = dequeue.as_bits().zext(Count.width)
-  def survivors = occupancy - head_drop - reclaim.as_bits().zext(Count.width)
   def remove_first = dequeue & extended.any()
   def remove_row = reclaim & (returned_rank < extended)
   prefix <== extended - remove_first.as_bits().zext(Count.width) - remove_row.as_bits().zext(Count.width)
   assert(!(dequeue & reclaim & (head === returning)), "l1d_descriptor_released_once")
   assert(!reclaim ||| (bypass_return.valid & live[returning]), "l1d_reclaim_live_return")
+
+
+  /* Prepare the free ID at the registered tail without waiting for admission.
+     A shift may copy it into padding; only an enqueue makes that row live. */
+
+  def at_tail = for Array (i in 0..DemandEntries): occupancy === Count(i)
+  def source = for Array (i in 0..DemandEntries): mux(at_tail[i], free_slot, order[i])
+
   for (i in 0..DemandEntries):
-    def rank = Count(i)
-    def after_head = rank + head_drop
-    def shifted = reclaim & (after_head >= returned_rank)
-    def one = order[math.min(i + 1, DemandEntries - 1)]
-    def two = order[math.min(i + 2, DemandEntries - 1)]
-    when (enqueue & (rank === survivors)): order[i] <== free_slot
-    elsewhen (dequeue & shifted): order[i] <== two
-    elsewhen (dequeue ||| shifted): order[i] <== one
+    // A head release moves the interior removal boundary left by one.
+    def shift = dequeue ||| (reclaim & (returned_rank <= Count(i)))
+    def shift_two = dequeue & reclaim & (returned_rank <= Count(i + 1))
+    def write_row = shift ||| (enqueue & at_tail[i])
+    def next_id = priority_mux(~default: free_slot):
+      shift_two: if i + 2 < DemandEntries | source[i + 2] | free_slot
+      shift: if i + 1 < DemandEntries | source[i + 1] | free_slot
+
+    when write_row: order[i] <== next_id
 
 
   /* Prepare both issue IDs before response credit selects a cursor.
@@ -314,6 +321,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
       write_slot: write_tail
       raw_beat: if raw | request.raw_beat | Bool(#false)
 
+  def survivors = occupancy - dequeue.as_bits().zext(Count.width) - reclaim.as_bits().zext(Count.width)
   occupancy <== survivors + enqueue.as_bits().zext(Count.width)
 
 
