@@ -48,7 +48,7 @@ even if its MSHR has released. Authorized reads still need every way.
 
 For different indices in the same bank, the read uses the 1RW SRAM
 immediately. The bank saves the write's local index, way,
-bytes and mask. Drain on the first unused turn or after two additional
+bytes and mask. Drain on the first unused turn or after three additional
 speculative scalar reads, whichever comes first. An incoming write or
 waiting gather, victim or service data read in that bank forces a drain.
 Only an actual read grant can postpone it. Register the local row match
@@ -71,8 +71,10 @@ return route with the actual transfer, including when a lookup is canceled.
 
 A background fill yields its first eligible tag-publication opportunity to
 a speculative scalar pipeline lookup in the same metadata bank, unless
-row traffic already excludes that lookup. One owed-turn bit prevents repeated
-deferral under sustained demand. Snoop/update priority and demand-fill
+row traffic already excludes that lookup. Use the same bank lending decision
+for tag arbitration and data admission: a buffered write that can yield does
+not exclude the lookup. One owed-turn bit prevents repeated deferral under
+sustained demand. Snoop/update priority and demand-fill
 publication are unchanged. Fresh authorized accesses, including vector rows,
 do not defer publication. Queued bypass reads share the physical demand
 port but do not defer publication: their eligibility depends on retiring

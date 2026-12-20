@@ -816,8 +816,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def completed = misses.complete.bits
   def install_set = completed.context.address[offset_width..(offset_width + set_width)]
   // The live row belongs to the captured packet, even on a packet handoff.
-  // Publish only after the bank accepts the row. A deferred SRAM write
-  // excludes every reader of that bank on the publication edge.
+  // Publish only after the bank accepts the row. If the physical write
+  // is deferred, the bank forwards its bytes to any granted scalar read.
   def writing_install_set = refill_packet_live & (packet_set === install_set)
   def background_done = completed.context.prefetch
   def publish_line = completed.context.install

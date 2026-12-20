@@ -20,7 +20,7 @@ bundle BankWrite(address_width :: PosInt, way_width :: PosInt, beat_bytes :: Pow
   mask: Bits(beat_bytes)
 
 /* One 1RW SRAM per way. An exact-row refill owns just its way. A buffered
-   write can yield two more reads, forwarding its bytes until it drains. */
+   write can yield three more reads, forwarding its bytes until it drains. */
 sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: CacheConfig):
   def ways = cache.ways
   def address_width = index_width(depth)
@@ -34,7 +34,7 @@ sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: Ca
   def reading = port.request.valid
   def split = reading & incoming.valid & (port.request.bits.address === incoming.bits.address)
   busy <== pending
-  can_lend <== pending & !incoming.valid & (borrowed < Bits(2)(2))
+  can_lend <== pending & !incoming.valid & (borrowed < Bits(2)(3))
   when reading:
     assert((!pending ||| can_lend) & !port.request.bits.write, "l1d_bank_read_available")
     assert(!split ||| incoming.bits.mask.all(), "l1d_bank_split_full_row")

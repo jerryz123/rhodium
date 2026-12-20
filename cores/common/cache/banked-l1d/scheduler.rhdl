@@ -149,11 +149,20 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
       ||| (victim.fire() & same_row_bank(victim_row, row))
       ||| (!command.speculative & fill.fire() & (fill.bits.row_number === row))
 
+  // Decide once for both tag and data arbitration. Only speculative demand
+  // can borrow a turn, so bypass eligibility never feeds publication.
+  def service = issue.bits
+  def demand_row = demand.bits.row
+  def waiting = (gather.valid & same_row_bank(gather.bits, demand_row))
+    ||| (victim.valid & same_row_bank(victim_row, demand_row))
+    ||| (issue.valid & service.with_data & same_row_bank(service.row, demand_row))
+  def lend = scalar_load & !waiting & banks.can_lend[demand_row[0..2]]
+
   /* Only the scalar speculative lookup would replay the pipeline on denial.
      Give it one opportunity; an authorized request waits behind the install. */
   reg install_owed(~init: Bool(#false))
   def demand_tag = demand.valid & demand.bits.speculative & !demand.bits.skip_tags & same_meta(demand.bits.row[row_offset..row_bits], publish.bits.set)
-  def yield_install = publish.bits.prefetch & !install_owed & demand_tag & !(demand.bits.with_data & line_traffic(demand.bits, Bool(#false)))
+  def yield_install = publish.bits.prefetch & !install_owed & demand_tag & !(demand.bits.with_data & line_traffic(demand.bits, lend))
   publish.ready <== publish_turn & !yield_install
   when (!publish.valid ||| publish.fire()):
     install_owed <== Bool(#false)
@@ -192,18 +201,11 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   issue.ready <== lookup_fits(issue.bits, Bool(#false))
   def servicing = issue.fire()
-  def service = issue.bits
   // A queued bypass uses the spare demand port but cannot defer publication:
   // its eligibility already depends on responses retiring on this edge.
   def reader = mux(demand.valid, demand.bits, bypass.bits)
   def service_set = service.row[row_offset..row_bits]
   def reader_set = reader.row[row_offset..row_bits]
-  // Only a speculative scalar read can delay a drain. Stop lending as
-  // soon as an ordered reader needs the bank, even before it can fire.
-  def waiting = (gather.valid & same_row_bank(gather.bits, reader.row))
-    ||| (victim.valid & same_row_bank(victim_row, reader.row))
-    ||| (issue.valid & service.with_data & same_row_bank(service.row, reader.row))
-  def lend = scalar_load & !waiting & banks.can_lend[reader.row[0..2]]
   def reader_fits = lookup_fits(reader, lend)
   def meta_collision = !service.skip_tags & !reader.skip_tags & same_meta(service_set, reader_set)
   def row_collision = service.with_data & reader.with_data & same_row_bank(service.row, reader.row)
