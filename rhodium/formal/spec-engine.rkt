@@ -55,15 +55,50 @@
                        (literal element (if (< i (length data)) (list-ref data i)
                                             (if (equal? element '("bool")) #f 0)))))]))
 
-#| Evaluate a node to a total solver term plus the condition under which that term denotes a value. |#
-(define (interpret expr state inputs)
-  (match-define (list* op type data children) expr)
-  (define args (for/list ([child children]) (interpret child state inputs)))
+#| Snapshot nodes are immutable and shared by identity. Keep the cache local to
+   these bindings so a different edge, pin offer or choice gets fresh results. |#
+(define (make-evaluator state inputs)
+  (define cache (make-hasheq))
+  #| Memoize the value and its definedness together, only when demanded. |#
+  (define (run expr)
+    (hash-ref! cache expr (lambda () (interpret expr run state inputs))))
+  run)
+
+#| Skip inactive operands when a trace supplies a concrete decision. A symbolic
+   decision still needs both terms, with definedness guarded by the decision.
+   In either case the decision itself must be defined. |#
+(define (interpret expr run state inputs)
+  (match expr
+    [(list "state" _ name) (result (hash-ref state name) #t)]
+    [(list "input" _ name) (result (hash-ref inputs name) #t)]
+    [(list "and" _ _ left right)
+     (define lhs (run left))
+     (define p (result-value lhs))
+     (if (and (concrete? p) (not p))
+         lhs
+         (let ([rhs (run right)])
+           (result (&& p (result-value rhs))
+                   (&& (result-defined lhs) (=> p (result-defined rhs))))))]
+    [(list "if" _ _ test yes no)
+     (define guard (run test))
+     (define p (result-value guard))
+     (cond
+       [(concrete? p)
+        (define chosen (run (if p yes no)))
+        (result (result-value chosen) (&& (result-defined guard) (result-defined chosen)))]
+       [else
+        (define t (run yes))
+        (define f (run no))
+        (result (if p (result-value t) (result-value f))
+                (&& (result-defined guard) (if p (result-defined t) (result-defined f))))])]
+    [(list* op type data children)
+     (interpret-strict op type data (for/list ([child children]) (run child)))]))
+
+#| Combine already evaluated operands and their domain obligations for a strict operation. |#
+(define (interpret-strict op type data args)
   (define vals (map result-value args))
   (define all-defined (andmap result-defined args))
   (match (cons op vals)
-    [(list "state") (result (hash-ref state data) #t)]
-    [(list "input") (result (hash-ref inputs data) #t)]
     [(list "literal") (result (literal type data) #t)]
     [(list "watched-address") (result (watched-address data) #t)]
     [(list "guarded" predicate value) (result value (&& predicate all-defined))]
@@ -79,11 +114,6 @@
     [(list "count" (sequence-value n _)) (result n all-defined)]
     [(list "bits-slice" word) (result (extract (+ data (second type) -1) data word) all-defined)]
     [(list "not" p) (result (! p) all-defined)]
-    [(list "and" p q)
-     (result (&& p q) (&& (result-defined (first args)) (=> p (result-defined (second args)))))]
-    [(list "if" p t f)
-     (result (if p t f) (&& (result-defined (first args))
-                            (if p (result-defined (second args)) (result-defined (third args)))))]
     [(list "sequence-concat" (sequence-value n older) (sequence-value m younger))
      (define capacity (+ (length older) (length younger)))
      (define wide (bitvector (integer-length capacity)))
@@ -175,10 +205,10 @@
              k (hash-ref schema k #f) (type-of v)))))
 
 #| Compute care, value and definedness from the same pre-edge environment. |#
-(define (view fields state inputs)
+(define (view fields run)
   (for/fold ([obs (hash)] [ok #t]) ([(name pair) fields])
-    (define care (interpret (first pair) state inputs))
-    (define payload (interpret (second pair) state inputs))
+    (define care (run (first pair)))
+    (define payload (run (second pair)))
     (values (hash-set obs name (observation (result-value care) (result-value payload)))
             (&& ok (result-defined care) (=> (result-value care) (result-defined payload))))))
 
@@ -188,7 +218,7 @@
   (check-fields (hash-ref snapshot "state") state)
   (check-fields (hash-ref snapshot "inputs") available #t)
   (define field (hash-ref (hash-ref snapshot "outputs") port))
-  (define-values (obs ok) (view (hash port field) state available))
+  (define-values (obs ok) (view (hash port field) (make-evaluator state available)))
   (define offer (hash-ref obs port))
   (values (if (observation-care offer) (observation-value offer) (fresh (second (second field)))) ok))
 
@@ -196,10 +226,9 @@
 (define (spec-edge-at snapshot state inputs)
   (check-fields (hash-ref snapshot "state") state)
   (check-fields (hash-ref snapshot "inputs") inputs)
-  #| Every observer and update reads the same pre-edge bindings. |#
-  (define (run expr) (interpret expr state inputs))
-  (define-values (outputs out-ok) (view (hash-ref snapshot "outputs") state inputs))
-  (define-values (events event-ok) (view (hash-ref snapshot "events") state inputs))
+  (define run (make-evaluator state inputs))
+  (define-values (outputs out-ok) (view (hash-ref snapshot "outputs") run))
+  (define-values (events event-ok) (view (hash-ref snapshot "events") run))
   (define-values (next next-ok)
     (for/fold ([after state] [ok #t]) ([(name expr) (hash-ref snapshot "updates")])
       (define rhs (run expr))
@@ -213,8 +242,9 @@
 
 #| Evaluate named scalar input predicates without asserting them in the ambient VC. |#
 (define (spec-input-assumptions model inputs)
+  (define run (make-evaluator (hash) inputs))
   (for/hash ([(name expr) (hash-ref model "assumptions")])
-    (define pred (interpret expr (hash) inputs))
+    (define pred (run expr))
     (values name (&& (result-defined pred) (result-value pred)))))
 
 #| Settle the actual wires without advancing state. Until a child's input contract is

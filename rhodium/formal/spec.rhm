@@ -430,6 +430,7 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
 
 /* Forward cycle events, accepting republication only for the same typed payload and care. */
 fun merge_cycle_events(base :: Map, local :: Map):
+  def snapshot_expr = expression_snapshotter()
   for ((name, field :: Observed) in local):
     when base.has_key(name)
     | block:
@@ -512,17 +513,36 @@ fun snapshot_type(type :: SpecType):
   | type is_a SpecBits: PairList["bits", type.width]
   | type is_a SpecSeq: PairList["seq", type.capacity, snapshot_type(type.element)]
 
-/* Copy a checked expression into the plain-data snapshot consumed by both engines. */
-fun snapshot_expr(expr :: Expr):
-  def data = if expr.datum is_a List | PairList[& expr.datum] | expr.datum
-  PairList[expr.op, snapshot_type(expr.type), data, & expr.args.map(snapshot_expr)]
+/* Preserve authored sharing and intern independently built copies within one snapshot.
+   Child IDs keep hashing local to each node. Only the immutable lists escape. */
+fun expression_snapshotter():
+  def copied = MutableMap.by(===){}
+  def nodes = MutableMap{}
+  /* Associate each checked expression with its canonical ID and plain-data node. */
+  fun visit(expr :: Expr):
+    unless copied.has_key(expr)
+    | block:
+        def type = snapshot_type(expr.type)
+        def data = if expr.datum is_a List | PairList[& expr.datum] | expr.datum
+        def children = expr.args.map(visit)
+        def key = [expr.op, type, data, children.map(fun (c): c[0])]
+        unless nodes.has_key(key)
+        | nodes[key] := [nodes.length(), PairList[expr.op, type, data, & children.map(fun (c): c[1])]]
+        copied[expr] := nodes[key]
+    copied[expr]
+  fun (expr): visit(expr)[1]
+
+/* Copy named predicates or updates with the same node identities as the other model fields. */
+fun snapshot_bindings(fields :: Map, snapshot_expr :: Function):
+  for Map ((name, expr) in fields): values(name, snapshot_expr(expr))
 
 /* Export just the validated current-input predicates; no cycle outputs or state are premises. */
 fun input_premise_snapshot(model :: Model):
-  for Map ((name, expr) in model.assumptions): values(name, snapshot_expr(expr))
+  snapshot_bindings(model.assumptions, expression_snapshotter())
 
 /* Include the declared start for reset proofs without constraining a symbolic old state. */
 fun spec_snapshot(model :: Model):
+  def snapshot_expr = expression_snapshotter()
   /* Preserve the instantiated sort of each named input or state field. */
   fun schema(fields :: Map):
     for Map ((name, type) in fields): values(name, snapshot_type(type))
@@ -533,8 +553,8 @@ fun spec_snapshot(model :: Model):
   {"inputs": schema(model.inputs), "state": schema(model.state),
    "initial": for Map ((k, v) in model.initial): values(k, if v is_a List | PairList[& v] | v),
    "outputs": view(model.outputs), "events": view(model.events),
-   "assumptions": input_premise_snapshot(model),
-   "updates": for Map ((name, expr) in model.updates): values(name, snapshot_expr(expr))}
+   "assumptions": snapshot_bindings(model.assumptions, snapshot_expr),
+   "updates": snapshot_bindings(model.updates, snapshot_expr)}
 
 /* Ordinary execution diagnoses a partial operation; relational replay discards only that alternative. */
 Parameter.def undefined_step = fun (message): error(message)

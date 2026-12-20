@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "../../rhodium/formal/spec-engine.rkt")
-(provide check_guard check_concat check_membership check_any check_subtraction check_vec)
+(provide check_guard check_short_circuit check_sharing check_concat check_membership check_any check_subtraction check_vec)
 
 ;; The spare selector must be reachable, not removed from the solver's input domain.
 (define (check_vec snapshot total?)
@@ -52,11 +52,44 @@
                    (equal? (take (sequence-value-slots actual) (+ n m)) words)))
     (check-true (unsat? (solve (assert (&& row (! ok))))))))
 
+;; Sequence results are freshly allocated on evaluation. Identity here checks
+;; that the same computation served both observations and the state update.
+(define (check_sharing snapshot)
+  (define initial (spec-initial-state snapshot))
+  (define (push state bit) (spec-edge-at snapshot state (hash "gate" bit)))
+  (define first (push initial #t))
+  (define next (hash-ref (edge-next first) "q"))
+  (check-true (edge-defined first))
+  (check-eq? next (observation-value (hash-ref (edge-outputs first) "preview")))
+  (check-eq? next (observation-value (hash-ref (edge-events first) "sent")))
+  (check-equal? (sequence-value-slots next) '(#t))
+  (define other (push initial #f))
+  (check-equal? (sequence-value-slots (hash-ref (edge-next other) "q")) '(#f))
+  ;; Neither observation cares, but the same append is demanded by the update.
+  (check-false (edge-defined (push (edge-next first) #f))))
+
 (define (check_guard snapshot)
   (define e (symbolic-spec-edge snapshot))
   (define gate (hash-ref (edge-inputs e) "gate"))
+  (for ([enabled? '(#f #t)])
+    (define concrete-edge
+      (spec-edge-at snapshot (spec-initial-state snapshot)
+                    (hash-set (edge-inputs e) "gate" enabled?)))
+    (check-equal? (edge-defined concrete-edge) (not enabled?)))
   (check-true (sat? (solve (assert (&& (edge-legal e) (! (edge-defined e)))))))
   (check-true (unsat? (solve (assert (&& (edge-legal e) (! (equal? (edge-defined e) (! gate)))))))))
+
+;; Only the gate is available. Reading the inactive pin would fail its lookup.
+(define (check_short_circuit snapshot)
+  (define (offer port gate)
+    (define-values (value ok) (spec-pin-at snapshot port (hash) (hash "gate" gate)))
+    (list value ok))
+  (check-equal? (offer "and" #f) '(#f #t))
+  (check-equal? (offer "yes" #t) '(#t #t))
+  (check-equal? (offer "no" #f) '(#t #t))
+  ;; Even when its payload is concrete, an undefined decision must fail the edge.
+  (check-false (second (offer "bad_and" #f)))
+  (check-false (second (offer "bad_if" #f))))
 
 ;; Exhaust the legal counts of a two-slot word sequence with independent, arbitrary slots.
 (define (check_membership snapshot)
