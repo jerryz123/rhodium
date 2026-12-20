@@ -451,18 +451,18 @@ fun validate(t :: PairList, v :: String):
         println("    }")
   | ~else: r.void()
 
-/* Mark the entire outputs-only path together. An unmarked intermediate
+/* Mark each small tick path as a unit. An unmarked intermediate
    wrapper can still force state and sample objects across a call boundary. */
 fun inline_hint(cost :: Nat): if cost <= inline_budget | "[[gnu::always_inline]] " | ""
 
-/* Both ticks stage the successor. Leave the public event-producing tick
-   under the host compiler's own call-site policy. */
+/* Both entry points share the same cost estimate and staged successor. */
 fun begin_tick(inputs :: Map, cost :: Nat):
+  def hint = inline_hint(cost)
   println("  struct Edge { Outputs outputs; Events events; };\n  Inputs inputs{};")
-  println("  Edge tick() { return advance<Edge>(); }")
-  r.printf("  ~aOutputs tick_outputs() { return advance<Outputs>(); }\nprivate:\n", inline_hint(cost))
+  r.printf("  ~aEdge tick() { return advance<Edge>(); }\n", hint)
+  r.printf("  ~aOutputs tick_outputs() { return advance<Outputs>(); }\nprivate:\n", hint)
   println("  State state_{};\n  static Outputs& output_fields(Outputs& outputs) { return outputs; }\n  static Outputs& output_fields(Edge& edge) { return edge.outputs; }")
-  r.printf("  template<class Sample> ~aSample advance() {\n", inline_hint(cost))
+  r.printf("  template<class Sample> ~aSample advance() {\n", hint)
   for ((k, t) in inputs): validate(t, "inputs." ++ cpp_id(k))
   println("    State next{};")
 
