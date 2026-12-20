@@ -93,13 +93,26 @@ at ingress. At the return edge, recheck coherence and older aliases,
 including a store still at ingress. Capture a safe hit's bytes in its
 return entry; otherwise enqueue the descriptor for replay and mark the
 entry to consume a slow reply. Only the oldest entry may deliver data.
+
+A returning ordinary load has already used its banks. Allow a
+speculative scalar load of another set to launch even if the older load
+spills. Check the returning and incoming requests separately. A waiting
+store still blocks this overlap.
+
+An authorized load can borrow the service lane alongside a speculative
+lookup on admission or retry. Require separate tag and row banks and no
+service offer, even if the service offer would stall. Otherwise, the
+speculative read wins on first admission and the authorized load wins on
+retry. Register the granted route: the borrowed return belongs to the
+ingress ticket, never the service window. Simultaneous hits update PLRU
+with each set's own way.
+
 A waiting store can enqueue alongside a captured hit, but cannot pass
 an older spill. If a new load replaces that spill, preserve the waiting
 store's priority over the new load.
 
 Registered demand-window occupancy selects the service lookup payload
-before the issue decision. An occupied window owns the port even when
-the head is blocked. Software hints can only issue from an empty window;
+before the issue decision. Software hints can only issue from an empty window;
 drop an ineligible hint rather than holding it across an ownership change.
 The selected address alone never grants a bank read.
 

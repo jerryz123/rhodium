@@ -1330,10 +1330,11 @@ void check_head_load_during_compack(const Line &a, const Line &b, bool same_set)
   const auto tags_before = cycles(DemandTagSite, "index", (base / 64) % 4).size();
   const auto service_before = cycles(TagSite, "index", (base / 64) % 4).size();
   pipeline_lookup_in.pbits = {};
-  pipeline_lookup_in.pbits.paddress = base + 128;
+  pipeline_lookup_in.pbits.paddress = base + 128 + 16; // Same data bank as base+16.
   pipeline_lookup_in.pbits.paccess = load;
   pipeline_lookup_in.pvalid = 1;
   request(base+16, load, {}, 0xffff, true, 2);
+  eval(); CHECK(cached_load_blocked);
   tick_model(); pipeline_lookup_in.pvalid = 0;
   for (unsigned i = 0; i < 12; ++i) {
     eval(); CHECK(chi_out.prequester_uresponses.pvalid);
@@ -2154,6 +2155,83 @@ void check_scalar_load_order(const Line& a, const Line& b) {
   until([] { return core_out.pdrained; });
 }
 
+enum class ReturningLoad { Hit, SameSet, Miss };
+
+void check_scalar_during_load_return(const Line& a, const Line& b, ReturningLoad mode) {
+  constexpr unsigned scalar = base+64;
+  const bool same_set = mode == ReturningLoad::SameSet;
+  const unsigned older = same_set ? scalar+256 : base+128;
+  if (mode != ReturningLoad::Miss) {
+    request(older, load); refill(older, 2, a); response(a[0]);
+  }
+  request(scalar, load); refill(scalar, 2, b); response(b[0]);
+  request(base, load); refill(base, 2, a); response(a[0]);
+
+  // A returning row and its replacement straddle the scalar EX lookup.
+  // The replacement borrows the service lane or takes the idle demand lane.
+  request(older+32, load, {}, 0xffff, true, 1);
+  const auto accepted = test_cycles;
+  auto &lookup = pipeline_lookup_in;
+  lookup.pbits = {};
+  lookup.pbits.paddress = scalar+8;
+  lookup.pbits.paccess = load;
+  lookup.pbits.pwidth = doubleword;
+  lookup.pbits.pbyte_umask = 0xff00;
+  lookup.pvalid = 1;
+  const auto service_reads = cycles(TagSite, "index", 0).size();
+  request(base+48, load, {}, 0xffff, true, 2);
+  CHECK(test_cycles == accepted+1);
+  CHECK(cycles(TagSite, "index", 0).size() == service_reads + !same_set);
+  pipeline_in.prequest = lookup;
+  eval(); CHECK(!cached_load_blocked && pipeline_out.presponse.pvalid);
+  CHECK(pipeline_out.presponse.pbits.poutcome == (same_set ? 3 : 1));
+  const Row upper{{b[0].words[2], b[0].words[3], 0, 0}};
+  if (!same_set) CHECK(pipeline_out.presponse.pbits.pdata == upper);
+
+  lookup.pvalid = 0;
+  tick_model(); pipeline_in.prequest.pvalid = 0;
+  if (mode == ReturningLoad::Miss) {
+    const auto txn = accept_request(older, 2);
+    eval(); CHECK(!core_out.presponse.pvalid);
+    for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 1, a[i]);
+  }
+  response(a[2], 1); response(a[3], 2);
+  if (mode != ReturningLoad::Miss) CHECK(cycles(RowHitSite, "address", older+32).size() == 1);
+  CHECK(cycles(RowHitSite, "address", base+48).size() == 1);
+  eval(); CHECK(core_out.pdrained && !core_out.presponse.pvalid);
+}
+
+void check_paired_load_retry(const Line& a, const Line& b, bool conflict) {
+  constexpr unsigned scalar = base+64;
+  request(scalar, load); refill(scalar, 2, b); response(b[0]);
+  request(base, load); refill(base, 2, a); response(a[0]);
+  auto &lookup = pipeline_lookup_in;
+  lookup.pbits = {};
+  lookup.pbits.paddress = scalar+8;
+  lookup.pbits.paccess = load;
+  lookup.pbits.pwidth = doubleword;
+  lookup.pbits.pbyte_umask = 0xff00;
+  lookup.pvalid = 1;
+  // Same data bank on admission: the scalar hit wins, the load is retained.
+  const auto service_reads = cycles(TagSite, "index", 0).size();
+  request(base, load, {}, 0xffff, true, 3);
+  pipeline_in.prequest = lookup;
+  lookup.pbits.paddress = scalar + (conflict ? 8 : 24);
+  eval(); CHECK(cached_load_blocked && pipeline_out.presponse.pvalid);
+  CHECK(pipeline_out.presponse.pbits.poutcome == 1);
+  tick_model();
+  CHECK(cycles(TagSite, "index", 0).size() == service_reads + !conflict);
+  pipeline_in.prequest = lookup;
+  lookup.pvalid = 0;
+  eval(); CHECK(!cached_load_blocked && pipeline_out.presponse.pvalid);
+  CHECK(pipeline_out.presponse.pbits.poutcome == (conflict ? 3 : 1));
+  const Row upper{{b[1].words[2], b[1].words[3], 0, 0}};
+  if (!conflict) CHECK(pipeline_out.presponse.pbits.pdata == upper);
+  tick_model(); pipeline_in.prequest.pvalid = 0;
+  response(a[0], 3);
+  eval(); CHECK(core_out.pdrained && !core_out.presponse.pvalid);
+}
+
 void check_store_admission(const Line& a, const Line& b, bool retry, bool cold, bool alias_head) {
   constexpr unsigned src = base + 64;
   // In the four-set cache a different tag can still conflict with the
@@ -2169,7 +2247,7 @@ void check_store_admission(const Line& a, const Line& b, bool retry, bool cold, 
   request(base+16, store, b[1], 0xffff, true, 2);
   for (unsigned i = 0; i < 4; ++i) tick_model();
   pipeline_lookup_in.pbits = {};
-  pipeline_lookup_in.pbits.paddress = base+128;
+  pipeline_lookup_in.pbits.paddress = base+128+32;
   pipeline_lookup_in.pbits.paccess = load;
   pipeline_lookup_in.pvalid = retry;
   request(src+32, load, {}, 0xffff, true, 3);
@@ -2442,6 +2520,14 @@ int main() {
     check_older_load_barrier(a);
     reset = 1; tick_model(); reset = 0;
     check_scalar_load_order(a, b);
+    for (auto mode : {ReturningLoad::Hit, ReturningLoad::SameSet, ReturningLoad::Miss}) {
+      reset = 1; tick_model(); reset = 0;
+      check_scalar_during_load_return(a, b, mode);
+    }
+    for (bool conflict : {false, true}) {
+      reset = 1; tick_model(); reset = 0;
+      check_paired_load_retry(a, b, conflict);
+    }
     reset = 1; tick_model(); reset = 0;
     check_concurrent_data_and_ack(a, b);
     reset = 1; tick_model(); reset = 0;

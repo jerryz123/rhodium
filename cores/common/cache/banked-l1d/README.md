@@ -22,8 +22,11 @@ cache line has just one tag. Each lookup needs all its required banks in
 the same cycle.
 
 The fresh-demand path can read alongside the older service/replay path when
-their banks and ordering constraints permit. A speculative conflict replays;
-an accepted, authorized request is never sent back to the caller. Dirty victim reads and refill writes
+their banks and ordering constraints permit. When service has no lookup,
+an authorized load can use that lane alongside a speculative scalar load
+if their tag and data banks differ. A conflict favors the scalar lookup
+on admission and the authorized load on retry. An accepted, authorized
+request is never sent back to the caller. Dirty victim reads and refill writes
 use the row banks directly. A held outgoing CHI data beat does not reserve
 the SRAM bank, but its victim stays protected until copyback finishes.
 An ordinary load can hit a different way of a set being refilled or
@@ -145,7 +148,9 @@ display paths; queries using the original event labels in track descriptions sti
 Trace names describe actions. `dcache/demand.access` is the speculative hit
 decision. `dcache/service.lookup` is an authorized lookup (or prefetch), and
 an ordinary ordered load hit can return its SRAM data at `dcache/replay.hit`.
-`dcache/row.hit` marks a load that used the store bypass.
+`dcache/row.hit` marks an admission hit or a queued bypass hit. An admission
+hit can use the service lane without generating a `dcache/service.lookup`
+event because it never enters the service window.
 Transactions needing a retained decision go through `dcache/service.resolve`.
 A fresh authorized hit can resolve without a second lookup; an ordered load
 forwarded from the installing row cites `dcache/refill.data` instead. These are not

@@ -22,6 +22,38 @@ int main() {
     // A scalar load can borrow one bank turn from an eager clean. Keep
     // the load stream active and the clean row stable through the grant.
     fill_in.pvalid = 0;
+    // Rows 0 and 5 have independent tag and row banks. A service offer
+    // takes precedence even when its own bank is temporarily unavailable.
+    lookup(demand_in, 0);
+    demand_in.pbits.pspeculative = 1;
+    admission_in.pvalid = 1;
+    admission_in.pbits.prow = 5;
+    lookup(issue_in, 6);
+    gather_in.pvalid = 1; gather_in.pbits = 2;
+    eval(); CHECK(!issue_out.pready && !admission_out.pready && demand_out.pready);
+    gather_in.pvalid = 0;
+    eval(); CHECK(issue_out.pready && !admission_out.pready && demand_out.pready);
+    tick_model(); issue_in.pvalid = 0;
+    for (bool retry : {false, true}) {
+      admission_in.pbits.pretry = retry;
+      eval(); CHECK(admission_out.pready && demand_out.pready);
+      tick_model(); eval();
+      CHECK(!service_result_out.pvalid && row_result_out.pvalid && spec_result_out.pvalid);
+      CHECK(row_result_out.pbits.prows[0].words[0] == 0x105);
+      CHECK(spec_result_out.pbits.prows[0].words[0] == 0x100);
+    }
+    // First collide only on tags (set 4 vs set 0), then only on data.
+    for (unsigned row : {17u, 4u}) {
+      admission_in.pbits.prow = row;
+      admission_in.pbits.pretry = 0;
+      eval(); CHECK(demand_out.pready && !admission_out.pready);
+      tick_model(); eval(); CHECK(spec_result_out.pvalid && !row_result_out.pvalid);
+      admission_in.pbits.pretry = 1;
+      eval(); CHECK(!demand_out.pready && admission_out.pready);
+      tick_model(); eval(); CHECK(!spec_result_out.pvalid && row_result_out.pvalid);
+    }
+    admission_in = {};
+    demand_in = {};
     victim_in.pvalid = 1;
     victim_in.pbits.prow = 4;
     victim_in.pbits.peager = 1;
@@ -94,8 +126,8 @@ int main() {
     eval(); CHECK(bypass_out.pready);
     tick_model();
     bypass_in.pvalid = 0; lookup(demand_in, 0);
-    eval(); CHECK(demand_out.pready && spec_result_out.pvalid);
-    CHECK(spec_result_out.pbits.prows[0].words[0] == 0x104);
+    eval(); CHECK(demand_out.pready && row_result_out.pvalid && !spec_result_out.pvalid);
+    CHECK(row_result_out.pbits.prows[0].words[0] == 0x104);
     tick_model(); eval();
     CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x100);
 

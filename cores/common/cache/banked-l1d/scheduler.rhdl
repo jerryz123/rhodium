@@ -21,6 +21,11 @@ bundle L1DRead(row_bits :: PosInt):
   skip_tags: Bool
   speculative: Bool
 
+/* A denied authorized load has priority over the next scalar lookup. */
+bundle L1DAdmissionRead(row_bits :: PosInt):
+  row: Bits(row_bits)
+  retry: Bool
+
 /* Only an eager clean can lend its read turn to a speculative load. */
 bundle L1DVictimRow(row_bits :: PosInt):
   row: Bits(row_bits)
@@ -74,9 +79,11 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   def Return = L1DReadResult(ways, tag_width, beat_bytes)
   def Write = CacheStoreBufferEntry(row_bits, way_bits, beat_bytes)
   interface demand(Decoupled(Read), ~role: consumer)
+  interface admission(Decoupled(L1DAdmissionRead(row_bits)), ~role: consumer)
   interface bypass(Decoupled(Read), ~role: consumer)
   interface issue(Decoupled(Read), ~role: consumer)
   interface spec_result(Valid(Return), ~role: producer)
+  interface row_result(Valid(Return), ~role: producer)
   interface service_result(Valid(Return), ~role: producer)
   interface probe_result(Valid(Return), ~role: producer)
   interface probe(Decoupled(Bits(set_bits)), ~role: consumer)
@@ -126,7 +133,18 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   // The reader holds its cursor until grant. Lend at most one available
   // turn per row so a continuous stream of hits cannot pin a CHI transaction.
   reg clean_owed(~init: Bool(#false))
-  def scalar_load = demand.valid & demand.bits.speculative & demand.bits.with_data
+  // Both lanes must have distinct banks. A new load yields on conflict;
+  // a retry takes the demand lane instead. Never displace a service offer.
+  def admitted = L1DRead(row_bits):
+    row: admission.bits.row
+    with_data: Bool(#true)
+    skip_tags: Bool(#false)
+    speculative: Bool(#false)
+
+  def distinct_tags = !same_meta(admitted.row[row_offset..row_bits], demand.bits.row[row_offset..row_bits])
+  def pair = admission.valid & demand.valid & !issue.valid & distinct_tags & !same_row_bank(admitted.row, demand.bits.row)
+  def solo = admission.valid & (!demand.valid ||| (admission.bits.retry & !pair))
+  def scalar_load = demand.valid & !solo & demand.bits.speculative & demand.bits.with_data
   def yield_clean = victim.bits.eager & !clean_owed & scalar_load & same_row_bank(demand.bits.row, victim_row)
   victim.ready <== victim_turn & !yield_clean
   when (!victim.valid ||| victim.fire()):
@@ -151,17 +169,17 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   // Decide once for both tag and data arbitration. Only speculative demand
   // can borrow a turn, so bypass eligibility never feeds publication.
-  def service = issue.bits
+  def service = mux(pair, admitted, issue.bits)
   def demand_row = demand.bits.row
   def waiting = (gather.valid & same_row_bank(gather.bits, demand_row))
     ||| (victim.valid & same_row_bank(victim_row, demand_row))
-    ||| (issue.valid & service.with_data & same_row_bank(service.row, demand_row))
+    ||| (issue.valid & issue.bits.with_data & same_row_bank(issue.bits.row, demand_row))
   def lend = scalar_load & !waiting & banks.can_lend[demand_row[0..2]]
 
   /* Only the scalar speculative lookup would replay the pipeline on denial.
      Give it one opportunity; an authorized request waits behind the install. */
   reg install_owed(~init: Bool(#false))
-  def demand_tag = demand.valid & demand.bits.speculative & !demand.bits.skip_tags & same_meta(demand.bits.row[row_offset..row_bits], publish.bits.set)
+  def demand_tag = demand.valid & !solo & demand.bits.speculative & !demand.bits.skip_tags & same_meta(demand.bits.row[row_offset..row_bits], publish.bits.set)
   def yield_install = publish.bits.prefetch & !install_owed & demand_tag & !(demand.bits.with_data & line_traffic(demand.bits, lend))
   publish.ready <== publish_turn & !yield_install
   when (!publish.valid ||| publish.fire()):
@@ -199,20 +217,22 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
     def row_busy = line_traffic(command, lend) ||| (writing & (write.row_number === row))
     (command.skip_tags ||| !meta_busy) & !(command.with_data & row_busy)
 
-  issue.ready <== lookup_fits(issue.bits, Bool(#false))
-  def servicing = issue.fire()
+  def service_fits = lookup_fits(service, Bool(#false))
+  issue.ready <== !pair & service_fits
+  def servicing = (issue.valid ||| pair) & service_fits
   // A queued bypass uses the spare demand port but cannot defer publication:
   // its eligibility already depends on responses retiring on this edge.
-  def reader = mux(demand.valid, demand.bits, bypass.bits)
+  def reader = mux(solo, admitted, mux(demand.valid, demand.bits, bypass.bits))
   def service_set = service.row[row_offset..row_bits]
   def reader_set = reader.row[row_offset..row_bits]
   def reader_fits = lookup_fits(reader, lend)
   def meta_collision = !service.skip_tags & !reader.skip_tags & same_meta(service_set, reader_set)
   def row_collision = service.with_data & reader.with_data & same_row_bank(service.row, reader.row)
   def read_ready = reader_fits & !(servicing & (meta_collision ||| row_collision))
-  demand.ready <== read_ready
-  bypass.ready <== !demand.valid & read_ready
-  def read_grant = demand.fire() ||| bypass.fire()
+  admission.ready <== (pair & service_fits) ||| (solo & read_ready)
+  demand.ready <== !solo & read_ready
+  bypass.ready <== !demand.valid & !admission.valid & read_ready
+  def read_grant = demand.fire() ||| bypass.fire() ||| (solo & read_ready)
 
   /* Check the prefetch bank in parallel with the reader grant. If service
      denies the reader on tags, it already owns that same bank. Only a row
@@ -220,7 +240,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   def prefetch_set = prefetch.bits.set
   def service_tag = !service.skip_tags & same_meta(service_set, prefetch_set)
-  def reader_tag = (demand.valid ||| bypass.valid) & reader_fits & !reader.skip_tags & same_meta(reader_set, prefetch_set)
+  def reader_tag = (solo ||| demand.valid ||| bypass.valid) & reader_fits & !reader.skip_tags & same_meta(reader_set, prefetch_set)
   def foreground_tag = mux(servicing, service_tag ||| (reader_tag & !row_collision), reader_tag)
   def coherence_tag = (probe.fire() & same_meta(probe.bits, prefetch_set)) ||| (publish.fire() & same_meta(publish.bits.set, prefetch_set))
   def state_conflict = prefetch.bits.with_state & update.fire() & same_meta(update.bits.set, prefetch_set)
@@ -235,7 +255,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   /* Translate one granted lookup to its synchronous ports, with a distinct
      registered result route for each client regardless of next-cycle grants. */
-  fun lookup(grant :: Bool, command :: L1DRead(row_bits), no_array_return :: Bool, tag :: Endpoint, state :: Endpoint, data :: Endpoint, result :: Endpoint, tag_label :: String, data_label :: String):
+  fun lookup(grant :: Bool, command :: L1DRead(row_bits), tag :: Endpoint, state :: Endpoint, data :: Endpoint, tag_label :: String, data_label :: String):
     def set = command.row[row_offset..row_bits]
     def metadata = grant & !command.skip_tags
     (inject_interface(Valid(Tag), ~valid: metadata, ~bits: tag_read.updated(~address: set))
@@ -250,17 +270,29 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
             index: r.address
             write: r.write
     ) |> data.request
-    result.valid <== tag.response.valid ||| data.response.valid ||| no_array_return
-    result.bits <== L1DReadResult(ways, tag_width, beat_bytes):
+    L1DReadResult(ways, tag_width, beat_bytes):
       tags: tag.response.bits
       states: state.response.bits
       rows: data.response.bits.as_bits().as_vec(Bits(beat_bytes * 8))
       with_data: data.response.valid
 
-  reg service_proof_only(~init: Bool(#false))
-  service_proof_only <== servicing & service.skip_tags & !service.with_data
-  lookup(servicing, service, service_proof_only, banks.tags, banks.states, banks.data, service_result, "dcache/arrays.tags", "dcache/arrays.data")
-  lookup(read_grant, reader, Bool(#false), banks.demand_tags, banks.demand_states, banks.demand_data, spec_result, "dcache/demand.tags", "dcache/demand.data")
+  def service_data = lookup(servicing, service, banks.tags, banks.states, banks.data, "dcache/arrays.tags", "dcache/arrays.data")
+  def demand_data = lookup(read_grant, reader, banks.demand_tags, banks.demand_states, banks.demand_data, "dcache/demand.tags", "dcache/demand.data")
+  // Register client ownership, including tagless proofs with no SRAM return.
+  reg borrowed(~init: Bool(#false))
+  reg service_valid(~init: Bool(#false))
+  reg demand_valid(~init: Bool(#false))
+  reg row_valid(~init: Bool(#false))
+  borrowed <== pair & service_fits
+  service_valid <== issue.fire()
+  demand_valid <== demand.fire()
+  row_valid <== admission.fire() ||| bypass.fire()
+  service_result.valid <== service_valid
+  service_result.bits <== service_data
+  spec_result.valid <== demand_valid
+  spec_result.bits <== demand_data
+  row_result.valid <== row_valid
+  row_result.bits <== mux(borrowed, service_data, demand_data)
   banks.prefetch_tags.request.valid <== prefetch.fire()
   banks.prefetch_tags.request.bits <== tag_read.updated(~address: prefetch_set)
   banks.prefetch_states.request.valid <== prefetch.fire() & prefetch.bits.with_state

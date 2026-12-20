@@ -334,7 +334,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   reg first_read(~init: Bool(#false))
   wire independent_demand: Bool
   reg retry_admission(~init: Bool(#false))
-  def spec_offer = !retry_admission & pipeline_lookup.valid & (hit_path_available ||| (hit_under_miss & spec_load_offer) ||| independent_demand)
+  def spec_offer = pipeline_lookup.valid & (hit_path_available ||| (hit_under_miss & spec_load_offer) ||| independent_demand)
   def spec_read_grant = spec_offer & scheduler.demand.ready
   // The refill writes its own SRAM while the sibling ways return data.
   // Keep the exclusion with the read even if the MSHR releases meanwhile.
@@ -1613,7 +1613,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def row_clear = mux(fresh_load, !held_alias & service_requests.incoming_disjoint & fresh_safe, service_requests.returned_live & row_safe(row_address))
   def row_matches = for List (w in 0..ways):
     valid_lines[row_set][w] & mux(row_known, service_requests.returned_known & (service_requests.returned_way === Bits(way_width)(w)),
-                                  (scheduler.spec_result.bits.tags[w] === row_tag) & scheduler.spec_result.bits.states[w].into(CHICacheState).is_valid())
+                                  (scheduler.row_result.bits.tags[w] === row_tag) & scheduler.row_result.bits.states[w].into(CHICacheState).is_valid())
   def row_way = priority_encoder_oh(vec(row_matches))
   // Classifying a resident ordinary load cannot replace the line or change its
   // permissions. Its row need not match the row returning on the demand port.
@@ -1622,7 +1622,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def certified_conflict = row_known & ((resolved_valid & (retained_set === row_set)) ||| classify_conflict)
   def row_current = row_read.valid & row_clear & !certified_conflict
   def resident_row = row_way.valid & !reserved_way(row_set, row_way.index)
-  def row_hit = (row_current ||| (fresh_load & row_clear)) & resident_row & scheduler.spec_result.valid & scheduler.spec_result.bits.with_data
+  def row_hit = (row_current ||| (fresh_load & row_clear)) & resident_row & scheduler.row_result.valid & scheduler.row_result.bits.with_data
   def row_reply = row_hit & (fresh_load ||| (!ordered_data & service_responses.ingress.ready & !(service_requests.returned_at_head & retire_head)))
   def captured_hit = row_reply & fresh_load
   service_requests.bypass_complete <== row_reply & !fresh_load
@@ -1641,7 +1641,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     missed_id <== row_read.bits
   elsewhen (service_requests.releases[missed_id] ||| !row_candidate.valid ||| (missed_id =/= row_candidate.bits)):
     row_missed <== Bool(#false)
-  def bypass_row = row_way.mux(for List (w in 0..ways): scheduler.spec_result.bits.rows[w], ~default: Bits(beat_width)(0))
+  def bypass_row = row_way.mux(for List (w in 0..ways): scheduler.row_result.bits.rows[w], ~default: Bits(beat_width)(0))
   inst bypass_format(LoadGen(xlen, beat_bytes))
   bypass_format.data <== bypass_row
   bypass_format.address <== row_address
@@ -1768,29 +1768,29 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   service_requests.reserve_set.bits <== misses.allocate.bits.target.address[offset_width..tag_start]
 
   def live = core.request.bits.into(PhysicalMemoryBeatReq(xlen, Context, beat_bytes))
-  def first_turn = retry_admission ||| (capture.valid & !pipeline_lookup.valid)
-  def demand_address = mux(retry_admission, front_req.address.zext(width), mux(first_turn, live.address, pipeline_lookup.bits.address))
-  def demand_set = demand_address[offset_width..(offset_width + set_width)]
-  def demand_load = retry_admission ||| mux(first_turn, live.access === CacheOperation.Load, spec_load_offer)
-  def fresh_offer = first_turn & (demand_load ||| (stores.empty & !snoop_pending & !reserved_set(demand_set) & !miss_active & !pending_mutation_valid))
+  def store_lookup = capture.valid & front_store & !pipeline_lookup.valid & stores.empty & !snoop_pending & !reserved_set(live.address[offset_width..tag_start]) & !miss_active & !pending_mutation_valid
+  def demand_address = mux(store_lookup, live.address, pipeline_lookup.bits.address)
+  scheduler.admission.valid <== retry_admission ||| (capture.valid & front_load & (!pipeline_lookup.valid ||| spec_load_offer))
+  scheduler.admission.bits.row <== mux(retry_admission, first_req.address[row_offset_width..tag_start], live.address[row_offset_width..tag_start])
+  scheduler.admission.bits.retry <== retry_admission
   def probe_address = service_requests.bypass_load.address.zext(width)
   def probe_turn = !row_read.valid ||| row_reply
-  bypass_offer <== !first_read & !fresh_offer & !pipeline_lookup.valid & row_candidate.valid & row_safe(probe_address) & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & past_store(probe_address))) & probe_turn & !(row_missed & (missed_id === row_candidate.bits)) & next_reply_free
-  scheduler.demand.valid <== fresh_offer ||| spec_offer
-  scheduler.demand.bits <== read_command(demand_address, demand_load).updated(~speculative: spec_offer)
+  bypass_offer <== !first_read & !scheduler.admission.valid & !store_lookup & !pipeline_lookup.valid & row_candidate.valid & row_safe(probe_address) & (!service_requests.bypass_at_head ||| ((miss_active ||| resolved_valid) & past_store(probe_address))) & probe_turn & !(row_missed & (missed_id === row_candidate.bits)) & next_reply_free
+  scheduler.demand.valid <== store_lookup ||| spec_offer
+  scheduler.demand.bits <== read_command(demand_address, spec_load_offer).updated(~speculative: spec_offer)
   scheduler.bypass.valid <== bypass_offer
   scheduler.bypass.bits <== read_command(probe_address, Bool(#true)).updated(~skip_tags: service_requests.candidate_known)
   row_known <== scheduler.bypass.fire() & service_requests.candidate_known
-  first_read <== fresh_offer & scheduler.demand.ready
-  when (capture.valid & front_load):
-    retry_admission <== !(fresh_offer & scheduler.demand.ready)
-  elsewhen (first_turn & scheduler.demand.ready):
-    retry_admission <== Bool(#false)
+  first_read <== scheduler.admission.fire() ||| (store_lookup & scheduler.demand.ready)
+  retry_admission <== (retry_admission ||| (capture.valid & front_load)) & !scheduler.admission.fire()
   // A speculative load may pass ordinary ordered requests only in other
   // sets. Committed store bytes are checked again at physical resolution.
   service_requests.probe_set <== spec_index_set
   def incoming_clear = !core.request.valid ||| (live.access.is_load_or_store() & (live.address[offset_width..(offset_width + set_width)] =/= spec_index_set))
-  independent_demand <== !ingress_busy & incoming_clear & spec_load_offer & !snoop_pending & !maintenance_active & !pending_mutation_valid & (!miss_active ||| miss_allows_hits) & (!resolved_valid ||| (resolved_access.is_load_or_store() & (spec_index_set =/= retained_set))) & (!read_tag.egress.valid ||| (lookup_request.access.into(CacheOperation).is_load_or_store() & (spec_index_set =/= lookup_set))) & service_requests.independent
+  // A disjoint load may be returning or retrying. The scheduler enforces
+  // retry priority on bank collisions. Stores still own admission.
+  def admission_clear = !pending_store_admission & (!front_valid ||| ((first_req.access === CacheOperation.Load) & (first_set =/= spec_index_set)))
+  independent_demand <== admission_clear & incoming_clear & spec_load_offer & !snoop_pending & !maintenance_active & !pending_mutation_valid & (!miss_active ||| miss_allows_hits) & (!resolved_valid ||| (resolved_access.is_load_or_store() & (spec_index_set =/= retained_set))) & (!read_tag.egress.valid ||| (lookup_request.access.into(CacheOperation).is_load_or_store() & (spec_index_set =/= lookup_set))) & service_requests.independent
   (victim_gather.read |> map_flow(row => L1DVictimRow(data_address_width)):
     row: copyback_set ++ row
     eager: clean_copyback
@@ -1975,7 +1975,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     row_reply: row_way.index
     pipeline_replacement_touch: spec_hit_way.index
     capture_first: first_way.index
-  def states = mux(spec_touch, scheduler.spec_result.bits.states, scheduler.service_result.bits.states)
+  def states = mux(row_reply, scheduler.row_result.bits.states, mux(spec_touch, scheduler.spec_result.bits.states, scheduler.service_result.bits.states))
   // Tagless replays still touch PLRU, but have no full-set dirty snapshot
   // from which to nominate a new cleaner victim.
   def nominate = mux(spec_touch, !(row_reply & row_known), !service_known & (replay_reply ||| (transaction.fire() & lookup_hit_way.valid)))
@@ -1990,12 +1990,13 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     def index = Bits(set_width)(s)
     def installed = install_line & (!completed.context.ordered ||| miss_allocation) & (install_set === index)
     def serviced = transaction_replacement_touch & (service_touch_set === index)
-    def touched = (pipeline_replacement_touch & (spec_phys_set === index)) ||| (row_reply & (row_set === index))
+    def row_touch = row_reply & (row_set === index)
+    def touched = (pipeline_replacement_touch & (spec_phys_set === index)) ||| row_touch
     def original = replacement_state[s]
     def after_install = mux(installed, plru_touch(ways, original, install_way), original)
     def after_service = mux(serviced, plru_touch(ways, after_install, service_touch_way), after_install)
     when (installed ||| serviced ||| touched):
-      replacement_state[s] <== mux(touched, plru_touch(ways, after_service, mux(row_reply, row_way.index, spec_hit_way.index)), after_service)
+      replacement_state[s] <== mux(touched, plru_touch(ways, after_service, mux(row_touch, row_way.index, spec_hit_way.index)), after_service)
 
   /* CHI transport and probe admission.
      Arbiter input order defines fixed priority. New probes may be deferred,
