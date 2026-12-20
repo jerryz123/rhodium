@@ -19,9 +19,40 @@ int main() {
       fill(i, 0x100+i);
       eval(); CHECK(fill_out.pready); tick_model();
     }
+    // A scalar load can borrow one bank turn from an eager clean. Keep
+    // the load stream active and the clean row stable through the grant.
+    fill_in.pvalid = 0;
+    victim_in.pvalid = 1;
+    victim_in.pbits.prow = 4;
+    victim_in.pbits.peager = 1;
+    lookup(demand_in, 0);
+    demand_in.pbits.pspeculative = 1;
+    fill(4, 0x404);
+    eval(); CHECK(demand_out.pready && !victim_out.pready && !fill_out.pready);
+    tick_model(); fill_in.pvalid = 0;
+    eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x100);
+    CHECK(!victim_data_out.pvalid && !demand_out.pready && victim_out.pready);
+    tick_model(); eval();
+    CHECK(!spec_result_out.pvalid && victim_data_out.pvalid);
+    CHECK(victim_data_out.pbits[0].words[0] == 0x104);
+    // Neither unrelated banks nor tag-only reads need to delay a clean.
+    lookup(demand_in, 1);
+    eval(); CHECK(demand_out.pready && victim_out.pready);
+    lookup(demand_in, 0, false);
+    eval(); CHECK(demand_out.pready && victim_out.pready);
+    // Authorized reads cannot borrow a turn, nor can a speculative read
+    // displace a dirty eviction.
+    lookup(demand_in, 0);
+    demand_in.pbits.pspeculative = 0;
+    eval(); CHECK(!demand_out.pready && victim_out.pready);
+    demand_in.pbits.pspeculative = 1;
+    victim_in.pbits.peager = 0;
+    eval(); CHECK(!demand_out.pready && victim_out.pready);
+    demand_in.pbits.pspeculative = 0;
+
     // Three independent row operations plus a lookup on the fourth bank.
     gather_in.pvalid = victim_in.pvalid = 1;
-    gather_in.pbits = 0; victim_in.pbits = 1;
+    gather_in.pbits = 0; victim_in.pbits.prow = 1;
     fill(2, 0x202); lookup(demand_in, 3);
     eval();
     CHECK(gather_out.pready && victim_out.pready && fill_out.pready && demand_out.pready);
@@ -237,7 +268,7 @@ int main() {
     eval(); CHECK(issue_out.pready && drain_out.pready); tick_model();
     issue_in.pvalid = 0;
     gather_in.pvalid = victim_in.pvalid = 1;
-    gather_in.pbits = 0; victim_in.pbits = 4;
+    gather_in.pbits = 0; victim_in.pbits.prow = 4;
     drain_in.pbits.pmask = 2; drain_in.pbits.pdata.words[0] = 0x5600;
     eval(); CHECK(!gather_out.pready && !victim_out.pready && drain_out.pready);
     tick_model(); drain_in.pvalid = 0;

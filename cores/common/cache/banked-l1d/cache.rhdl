@@ -770,7 +770,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def copyback_request = misses.reader.request
   def writeback_complete = copyback_request.valid & copyback_request.bits.release
   def copyback_set = copyback_request.bits.address[offset_width..(offset_width + set_width)]
-  def clean_release = cleaning & writeback_complete & (clean_set === copyback_set)
+  def clean_copyback = cleaning & (clean_set === copyback_set)
+  def clean_release = clean_copyback & writeback_complete
   def snoop_invalidates = snoop.update.valid & snoop.update.bits.invalidate
   def snoop_update_set = snoop.update.bits.address[offset_width..(offset_width + set_width)]
   misses.probe.valid <== snoop.lookup.valid & (snoop.lookup.bits === snoop.lookup.bits[0..width].zext(snoop_width))
@@ -1743,7 +1744,10 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   service_requests.probe_set <== spec_index_set
   def incoming_clear = !core.request.valid ||| (live.access.is_load_or_store() & (live.address[offset_width..(offset_width + set_width)] =/= spec_index_set))
   independent_demand <== !ingress_busy & incoming_clear & spec_load_offer & !snoop_pending & !maintenance_active & !pending_mutation_valid & (!miss_active ||| miss_allows_hits) & (!resolved_valid ||| (resolved_access.is_load_or_store() & (spec_index_set =/= retained_set))) & (!read_tag.egress.valid ||| (lookup_request.access.into(CacheOperation).is_load_or_store() & (spec_index_set =/= lookup_set))) & service_requests.independent
-  victim_gather.read |> map_flow(row => copyback_request.bits.address[offset_width..(offset_width + set_width)] ++ row) |> scheduler.victim
+  (victim_gather.read |> map_flow(row => L1DVictimRow(data_address_width)):
+    row: copyback_set ++ row
+    eager: clean_copyback
+  ) |> scheduler.victim
   scheduler.victim_data |> victim_gather.returned
 
   def refill_install_address = packet_set ++ refill_row

@@ -313,6 +313,10 @@ Loads may probe the set and return a valid hit in any way except the pinned
 way. The scheduler still arbitrates the actual metadata and data banks.
 Same-set replacement waits for release. The victim reader chooses a waiting eviction
 before the cleaner, but a granted packet stream keeps the reader until release.
+On a same-bank conflict with a speculative scalar load, an eager-clean row
+yields once. Keep the row reserved against writes and grant it the next
+available read turn even under sustained load traffic. Do not advance the
+gather cursor until the read transfers. Evictions and snoops do not yield.
 
 Before a copyback grant, snoops may downgrade or invalidate the line. Only a
 grant for a still-UniqueDirty line changes local permission to UniqueClean.

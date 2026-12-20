@@ -128,6 +128,8 @@ the current PLRU victim before issuing a `WriteCleanFull`. At most one clean
 is in flight. It writes the bytes to Home without evicting the line or giving
 up exclusive write permission. An ordinary load can hit another way in the
 same set while the clean is outstanding, provided the required banks are free.
+A speculative scalar load can take one read turn ahead of a competing
+eager-clean row. This priority does not extend to evictions or snoops.
 
 In RV3Wide Perfetto traces, expand `dcache/request` to follow an access,
 `dcache/arrays/{tags,data}` to inspect simultaneous SRAM use, or

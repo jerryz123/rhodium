@@ -21,6 +21,11 @@ bundle L1DRead(row_bits :: PosInt):
   skip_tags: Bool
   speculative: Bool
 
+/* Only an eager clean can lend its read turn to a speculative load. */
+bundle L1DVictimRow(row_bits :: PosInt):
+  row: Bits(row_bits)
+  eager: Bool
+
 /* A synchronous return belongs only to the client whose lookup transferred. */
 bundle L1DReadResult(ways :: PosInt, tag_bits :: PosInt, row_bytes :: Pow2Int):
   tags: Vec(ways, Bits(tag_bits))
@@ -80,7 +85,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   interface publish(Decoupled(L1DPublish(set_bits, way_bits, tag_width)), ~role: consumer)
   output publish_available: Bool
   interface gather(Decoupled(Bits(row_bits)), ~role: consumer)
-  interface victim(Decoupled(Bits(row_bits)), ~role: consumer)
+  interface victim(Decoupled(L1DVictimRow(row_bits)), ~role: consumer)
   interface snoop_data(Valid(Vec(ways, Bits(beat_bytes * 8))), ~role: producer)
   interface victim_data(Valid(Vec(ways, Bits(beat_bytes * 8))), ~role: producer)
   interface fill(Decoupled(Write), ~role: consumer)
@@ -112,15 +117,27 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
     banks.draining[row[0..2]]
 
   gather.ready <== !draining(gather.bits)
-  victim.ready <== !draining(victim.bits) & !(gather.fire() & same_row_bank(gather.bits, victim.bits))
+  def victim_row = victim.bits.row
+  def victim_turn = !draining(victim_row) & !(gather.fire() & same_row_bank(gather.bits, victim_row))
+  // The reader holds its cursor until grant. Lend at most one available
+  // turn per row so a continuous stream of hits cannot pin a CHI transaction.
+  reg clean_owed(~init: Bool(#false))
+  def scalar_load = demand.valid & demand.bits.speculative & demand.bits.with_data
+  def yield_clean = victim.bits.eager & !clean_owed & scalar_load & same_row_bank(demand.bits.row, victim_row)
+  victim.ready <== victim_turn & !yield_clean
+  when (!victim.valid ||| victim.fire()):
+    clean_owed <== Bool(#false)
+  elsewhen (victim_turn & yield_clean):
+    clean_owed <== Bool(#true)
 
   /* Snoop and victim reads reserve a read port, not the write lane. */
   fun reader_busy(row :: Bits) :~ Bool:
-    draining(row) ||| (gather.fire() & same_row_bank(gather.bits, row)) ||| (victim.fire() & same_row_bank(victim.bits, row))
+    draining(row) ||| (gather.fire() & same_row_bank(gather.bits, row)) ||| (victim.fire() & same_row_bank(victim_row, row))
 
-  /* Never sample a row concurrently with its replacement or mutation. */
+  /* Keep the exact row reserved against writes even when lending a read.
+     Speculative lookup must not feed store-drain credit or refill ready. */
   fun reading_row(row :: Bits) :~ Bool:
-    (gather.fire() & (gather.bits === row)) ||| (victim.fire() & (victim.bits === row))
+    (gather.fire() & (gather.bits === row)) ||| (victim.valid & victim_turn & (victim_row === row))
 
   fill.ready <== !reading_row(fill.bits.row_number)
   /* A different row of the filling bank can still be read this cycle. */
@@ -271,16 +288,16 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
 
   /* A held CHI packet does not hold a row bank. Only a read handshake
      starts a return; the gatherer has already reserved packet space. */
-  fun read_row(source :: Endpoint, port :: Endpoint, sink :: Endpoint, label :: String):
-    (inject_interface(Valid(Data), ~valid: source.fire(), ~bits: row_read.updated(~address: source.bits))
+  fun read_row(granted :: Bool, row :: Bits, port :: Endpoint, sink :: Endpoint, label :: String):
+    (inject_interface(Valid(Data), ~valid: granted, ~bits: row_read.updated(~address: row))
       |> trace_valid_event(label, ~fields: r):
            index: r.address
     ) |> port.request
     sink.valid <== port.response.valid
     sink.bits <== port.response.bits.as_bits().as_vec(Bits(beat_bytes * 8))
 
-  read_row(gather, banks.gather, snoop_data, "dcache/snoop.data")
-  read_row(victim, banks.victim, victim_data, "dcache/victim.data")
+  read_row(gather.fire(), gather.bits, banks.gather, snoop_data, "dcache/snoop.data")
+  read_row(victim.fire(), victim_row, banks.victim, victim_data, "dcache/victim.data")
 
   (inject_interface(Valid(Write), ~valid: writing, ~bits: write)
     |> trace_valid_event("dcache/store.data", ~fields: r):
@@ -293,4 +310,4 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   banks.dirty_set <== write.row_number[row_offset..row_bits]
   banks.dirty_ways <== mux(writing & write.mark_dirty, cache_way_mask(cache, write.way), Mask(ways)(0))
 
-export L1DResourceScheduler L1DPrefetchResult L1DRead L1DReadResult L1DPublish L1DPermission
+export L1DResourceScheduler L1DPrefetchResult L1DRead L1DVictimRow L1DReadResult L1DPublish L1DPermission
