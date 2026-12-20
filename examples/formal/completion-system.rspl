@@ -4,7 +4,6 @@
 
 import "completion-system.rhdl" as rtl
 import lib("flow/completion-queue.rspl") open
-import rhombus.bits as bits
 
 /* A delayed word takes priority. A concurrent issue replaces it for the next edge. */
 fun produce(issued :: SpecExpr, data :: SpecExpr, defer :: SpecExpr, saved :: SpecExpr):
@@ -42,7 +41,7 @@ spec for rtl.CompletionProducer:
       event completion = completed.bits when completed.valid
     monitor = reservation(exchange, depth)
     refinement:
-      relate unpaid = mux(!empty(saved), Bits(bits.length(depth))(1), 0)
+      relate unpaid = mux(!empty(saved), Count(depth)(1), 0)
 
 spec for rtl.CompletionSystem:
   child bridge: CompletionQueue

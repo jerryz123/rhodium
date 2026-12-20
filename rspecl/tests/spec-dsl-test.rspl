@@ -1360,6 +1360,25 @@ check:
   (3 + 1 <= 4) ~is #true
   (#false =/= #true) ~is #true
 
+// Count includes capacity even at power-of-two depths. A simultaneous transfer holds the old count.
+for (capacity in [1, 2, 3, 4, 17], width in [1, 2, 2, 3, 5]):
+  check:
+    Count(capacity).width ~is width
+    Count(capacity).width ~is seq_count(Seq(Bool, capacity)([])).type.width
+def transfers = {"count": Count(4), "push": Bool, "pop": Bool}
+def updated = count_update(input_ref("count", transfers["count"]),
+                           ~push: input_ref("push", Bool), ~pop: input_ref("pop", Bool))
+fun after_transfer(n, push, pop):
+  read_result(updated, transfers, {"count": n, "push": push, "pop": pop})
+check:
+  after_transfer(3, #true, #false) ~is 4
+  after_transfer(1, #false, #true) ~is 0
+  after_transfer(4, #true, #true) ~is 4
+  after_transfer(0, #false, #false) ~is 0
+  Count(0) ~throws "PosInt"
+  count_update(logical, ~push: #true, ~pop: #false) ~throws "packed count"
+  count_update(unit, ~push: unit, ~pop: #false) ~throws "boolean expression"
+
 // Host ranges lower to exactly the old slice node, including its one-bit packed type.
 def sample_word = input_ref("x", Bits(4))
 check:

@@ -4,12 +4,14 @@
 
 import:
   rhombus
+  rhombus.bits as bits
   rhombus/meta open
   "../../support/expression-operators.rhm" open
   "spec.rhm" open
 
 export:
-  SpecExpr Bool mux concat append any all map contains seq_update seq_concat seq_count bits_slice bits_add bits_ule ! && || operand
+  SpecExpr Bool Count count_update mux concat append any all map contains seq_update seq_concat seq_count
+  bits_slice bits_add bits_ule ! && || operand
   === =/= < <= > >= + - watched_address current_watched_address signed_product sign_extend
   rename:
     SpecBits as Bits
@@ -22,6 +24,9 @@ export:
     seq_tail as tail
 
 def Bool = SpecBool()
+
+/* Match the width of seq_count, including the full state when capacity is a power of two. */
+fun Count(capacity :: PosInt): SpecBits(bits.length(capacity))
 
 /* Lift host Boolean literals at spec boundaries; the IR constructors check operand types. */
 fun operand(v :: Boolean || SpecExpr): if v is_a Boolean | literal(Bool, v) | v
@@ -155,6 +160,12 @@ fun map(seq :: SpecExpr, transform :: Function.of_arity(1)):
 
 /* Compare a Boolean or packed word against the live entries of a bounded sequence. */
 fun contains(seq :: SpecExpr, item :: Boolean || SpecExpr): seq_contains(seq, operand(item))
+
+/* Count accepted transfers. Simultaneous transfers cancel and the caller controls admission. */
+fun count_update(count :: SpecExpr, ~push: push :: Boolean || SpecExpr, ~pop: pop :: Boolean || SpecExpr):
+  unless count.type is_a SpecBits | error("count_update expects a packed count")
+  def one = SpecBits(count.type.width)(1)
+  count + mux(push, one, 0) - mux(pop, one, 0)
 
 /* Apply accepted pop and push decisions to old state. Check append capacity after the pop,
    and demand its item only on a selected append with room. */

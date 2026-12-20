@@ -4,35 +4,28 @@
 
 import lib("flow/completion-queue.rhdl") as rtl
 import lib("flow/queue.rspl").Queue
-import rhombus.bits as bits
 
-/* Update a reservation count on unmatched events; simultaneous acquisition and release cancel. */
-fun balance(n :: SpecExpr, acquire :: SpecExpr, release :: SpecExpr):
-  mux(acquire, mux(release, n, n + 1), mux(release, n - 1, n))
-
-export balance reservation bridge_monitor
+export reservation bridge_monitor
 
 /* A completion spends a prior issue, or the issue on this edge. This is safety, not eventual return. */
 fun reservation(samples :: Function, depth :: PosInt):
-  def size = Bits(bits.length(depth))
   monitor:
     sample samples as ev
     publish []
     let rst = ev.reset.present
     let start = ev.issue.present
     let finish = ev.completion.present
-    state unpaid: size initially 0 as zero
+    state unpaid: Count(depth) initially 0 as zero
     guarantee "reserved-completion" = (unpaid =/= zero) || start when !rst && finish
     // Saturation never grants an extra credit and does not constrain the bridge's own issue output.
     let grow = start && (finish || (unpaid =/= depth))
-    next unpaid = mux(rst, zero, balance(unpaid, grow, finish))
+    next unpaid = mux(rst, zero, count_update(unpaid, ~push: grow, ~pop: finish))
 
 /* Track reservations separately from completed words: a stalled valid response still owns its slot. */
 fun bridge_monitor(reset :: SpecExpr, request :: Endpoint, issue :: Endpoint, completion :: Endpoint,
                    response :: Endpoint, depth :: PosInt, pipe :: Boolean):
-  def size = Bits(bits.length(depth))
   monitor:
-    state reserved: size initially 0 as zero
+    state reserved: Count(depth) initially 0 as zero
     state responses: Seq(response.bits.type, depth) initially [] as cleared
     let retire = response.fire()
     let accept = request.fire()
@@ -43,7 +36,7 @@ fun bridge_monitor(reset :: SpecExpr, request :: Endpoint, issue :: Endpoint, co
       guarantee "response-valid" = response.valid === (!empty(responses))
       guarantee "response-payload" = response.bits === front(responses) when response.valid
       guarantee "space-for-completion" = !full(responses) || retire when completion.valid
-    next reserved = mux(reset, zero, balance(reserved, accept, retire))
+    next reserved = mux(reset, zero, count_update(reserved, ~push: accept, ~pop: retire))
     let rest = mux(retire, tail(responses), responses)
     next responses = mux(reset, cleared, mux(completion.valid, append(rest, completion.bits), rest))
 
@@ -51,7 +44,7 @@ spec for rtl.CompletionQueue:
   child completed: Queue
 
   cycle:
-    state reserved: Bits(bits.length(depth)) initially 0
+    state reserved: Count(depth) initially 0
     state responses: Seq(completion.bits.type, depth) initially [] as vacant
     let valid = !empty(responses)
     let retire = valid && response.ready
@@ -65,10 +58,10 @@ spec for rtl.CompletionQueue:
     // Model storage acceptance even for an invalid completion. The independent
     // exchange proof establishes that a permitted completion always fits.
     let store = completion.valid && (!full(responses) || (pipe && retire))
-    next reserved = mux(reset, 0, balance(reserved, accept, retire))
+    next reserved = mux(reset, 0, count_update(reserved, ~push: accept, ~pop: retire))
     next responses = mux(reset, vacant, seq_update(responses, ~pop: retire, ~push: store, ~item: completion.bits))
     refinement:
-      register outstanding: Bits(bits.length(depth))
+      register outstanding: Count(depth)
       relate reserved = outstanding
       relate responses = completed.q
       pin rst from reset
@@ -88,8 +81,7 @@ spec for rtl.CompletionQueue:
     requires exchange reservation(exchange, depth)
     monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
     refinement:
-      def size = Bits(bits.length(depth))
-      local (outstanding): size
+      local (outstanding): Count(depth)
       let unpaid = requirement.unpaid
       // The inequality rules out modular wrap in the accounting equality.
       invariant accounted = (unpaid <= outstanding) && (outstanding === (unpaid + seq_count(completed.q)))

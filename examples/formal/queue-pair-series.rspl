@@ -5,13 +5,6 @@
 import "queue-pair-series.rhdl" as rtl
 import lib("examples/formal/contracts/fifo.rspl") open
 
-/* Slot i is occupied exactly when the count exceeds i. A lone push or pop shifts
-   that threshold by one; simultaneous transfers preserve every occupancy flag. */
-fun occupied_after(slots :: List, i :: Nat, push :: SpecExpr, pop :: SpecExpr):
-  def lower = if i == 0 | #true | slots[i - 1]
-  def higher = if i + 1 == slots.length() | #false | slots[i + 1]
-  mux(push, mux(pop, slots[i], lower), mux(pop, higher, slots[i]))
-
 spec for rtl.QueuePairSeries:
   def front_capacity = 2 * front_depth
   def back_capacity = 2 * back_depth
@@ -20,41 +13,40 @@ spec for rtl.QueuePairSeries:
   child back: fifo_contract(back_capacity, width)
 
   cycle:
-    // Only the boundary changes the payload history. Each stage tracks which slots hold words.
+    // Only external transfers change the payload history. The counts follow ingress → a → b → c → d → egress.
     state pending: Seq(ingress.bits.type, capacity) initially [] as cleared
-    // The four stages run from a at the ingress to d at the egress.
-    state a[front_depth]: Bool initially #false
-    state b[front_depth]: Bool initially #false
-    state c[back_depth]: Bool initially #false
-    state d[back_depth]: Bool initially #false
+    state a: Count(front_depth) initially 0
+    state b: Count(front_depth) initially 0
+    state c: Count(back_depth) initially 0
+    state d: Count(back_depth) initially 0
 
-    let push = ingress.valid && !a[front_depth - 1]
-    let ab = a[0] && !b[front_depth - 1]
-    let bc = b[0] && !c[back_depth - 1]
-    let cd = c[0] && !d[back_depth - 1]
-    let pop = d[0] && egress.ready
+    // Each handoff uses pre-edge occupancy. A full stage cannot refill on its departure edge.
+    let room = a < front_depth
+    let valid = d > 0
+    let push = ingress.valid && room
+    let ab = (a > 0) && (b < front_depth)
+    let bc = (b > 0) && (c < back_depth)
+    let cd = (c > 0) && (d < back_depth)
+    let pop = valid && egress.ready
 
-    observe ingress.ready = !a[front_depth - 1] when !reset
-    observe egress.valid = d[0] when !reset
-    observe egress.bits = front(pending) when !reset && d[0]
+    observe ingress.ready = room when !reset
+    observe egress.valid = valid when !reset
+    observe egress.bits = front(pending) when !reset && valid
+
     next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: ingress.bits))
-    for (i in 0..front_depth):
-      next a[i] = !reset && occupied_after(a, i, push, ab)
-      next b[i] = !reset && occupied_after(b, i, ab, bc)
-    for (i in 0..back_depth):
-      next c[i] = !reset && occupied_after(c, i, bc, cd)
-      next d[i] = !reset && occupied_after(d, i, cd, pop)
+    next a = mux(reset, 0, count_update(a, ~push: push, ~pop: ab))
+    next b = mux(reset, 0, count_update(b, ~push: ab, ~pop: bc))
+    next c = mux(reset, 0, count_update(c, ~push: bc, ~pop: cd))
+    next d = mux(reset, 0, count_update(d, ~push: cd, ~pop: pop))
 
     refinement:
       // Each child exposes two ordered sequences. Drain downstream first.
       relate pending = seq_concat(seq_concat(back.downstream, back.upstream),
                                   seq_concat(front.downstream, front.upstream))
-      for (i in 0..front_depth):
-        relate a[i] = at_least(front.upstream, i + 1)
-        relate b[i] = at_least(front.downstream, i + 1)
-      for (i in 0..back_depth):
-        relate c[i] = at_least(back.upstream, i + 1)
-        relate d[i] = at_least(back.downstream, i + 1)
+      relate a = seq_count(front.upstream)
+      relate b = seq_count(front.downstream)
+      relate c = seq_count(back.upstream)
+      relate d = seq_count(back.downstream)
 
       pin rst from reset
       pin offered from egress.valid

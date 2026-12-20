@@ -4,9 +4,7 @@
 
 import "memory-controller.rhdl" as rtl
 import lib("flow/completion-queue.rspl").CompletionQueue
-import lib("flow/completion-queue.rspl").balance
 import lib("flow/rr-arbiter.rspl").RRArbiter
-import rhombus.bits as bits
 
 /* Check the whole offered head even when stalled; an empty history must not offer a response. */
 fun oldest(words :: SpecExpr, word :: SpecExpr, valid :: SpecExpr):
@@ -28,22 +26,20 @@ fun advance_lane(reset :: SpecExpr, reserved :: SpecExpr, queue :: SpecExpr, iss
                  ready :: SpecExpr, returning :: SpecExpr, result :: SpecExpr):
   def pop = !empty(queue) && ready
   def store = returning && !full(queue)
-  values(mux(reset, 0, balance(reserved, issue, pop)),
+  values(mux(reset, 0, count_update(reserved, ~push: issue, ~pop: pop)),
          mux(reset, queue.type([]), seq_update(queue, ~pop: pop, ~push: store, ~item: result)))
 
 spec for rtl.CHIRamOperationScheduler:
   def result = completion.bits.type
   def rd = read_completion_depth
   def wd = write_completion_depth
-  def rc = Bits(bits.length(rd))
-  def wc = Bits(bits.length(wd))
   child read_completions: CompletionQueue
   child write_completions: CompletionQueue
 
   cycle:
     state turn: Bool initially #false
-    state reserved_r: rc initially 0
-    state reserved_w: wc initially 0
+    state reserved_r: Count(rd) initially 0
+    state reserved_w: Count(wd) initially 0
     state pending_r: Seq(result, rd) initially []
     state pending_w: Seq(result, wd) initially []
     def values(take_r, take_w, winner) = arbitrate(read_request, write_request, reserved_r, reserved_w, rd, wd, turn)
@@ -89,8 +85,8 @@ spec for rtl.CHIRamOperationScheduler:
     // Returns spend a prior credit of their own direction; latency and payload are unconstrained.
     monitor backend():
       publish []
-      state read_due: rc initially 0 as rz
-      state write_due: wc initially 0 as wz
+      state read_due: Count(rd) initially 0 as rz
+      state write_due: Count(wd) initially 0 as wz
       let write_return = completion.valid && completion.bits.memory_operation.write
       let read_return = completion.valid && !write_return
       let write_issue = issue.valid && issue.bits.write
@@ -100,13 +96,16 @@ spec for rtl.CHIRamOperationScheduler:
         guarantee "write-tag" = write_request.bits.write when write_request.valid
         guarantee "read-return-credit" = read_due =/= rz when read_return
         guarantee "write-return-credit" = write_due =/= wz when write_return
-      next read_due = mux(reset, rz, balance(read_due, read_issue && (read_return || (read_due =/= rd)), read_return))
-      next write_due = mux(reset, wz, balance(write_due, write_issue && (write_return || (write_due =/= wd)), write_return))
+      // At capacity a return can replace one debt on the same edge.
+      let grow_read = read_issue && (read_return || (read_due =/= rd))
+      let grow_write = write_issue && (write_return || (write_due =/= wd))
+      next read_due = mux(reset, rz, count_update(read_due, ~push: grow_read, ~pop: read_return))
+      next write_due = mux(reset, wz, count_update(write_due, ~push: grow_write, ~pop: write_return))
     requires exchange backend()
     monitor:
       publish []
-      state reads: rc initially 0 as rz
-      state writes: wc initially 0 as wz
+      state reads: Count(rd) initially 0 as rz
+      state writes: Count(wd) initially 0 as wz
       state read_q: Seq(result, rd) initially [] as re
       state write_q: Seq(result, wd) initially [] as we
       let pop_r = read_response.fire()
@@ -123,8 +122,8 @@ spec for rtl.CHIRamOperationScheduler:
         guarantee "write-retirement-reserved" = writes =/= wz when pop_w
         guarantee "read-oldest" = oldest(read_q, read_response.bits, read_response.valid)
         guarantee "write-oldest" = oldest(write_q, write_response.bits, write_response.valid)
-      next reads = mux(reset, rz, balance(reads, read_request.fire(), pop_r))
-      next writes = mux(reset, wz, balance(writes, write_request.fire(), pop_w))
+      next reads = mux(reset, rz, count_update(reads, ~push: read_request.fire(), ~pop: pop_r))
+      next writes = mux(reset, wz, count_update(writes, ~push: write_request.fire(), ~pop: pop_w))
       next read_q = mux(reset, re, seq_update(read_q, ~pop: pop_r, ~push: completion.valid && !to_write, ~item: completion.bits))
       next write_q = mux(reset, we, seq_update(write_q, ~pop: pop_w, ~push: to_write, ~item: completion.bits))
     refinement:
@@ -194,8 +193,6 @@ fun accounted(n :: SpecExpr, q :: SpecExpr, due :: SpecExpr, depth :: PosInt):
 spec for rtl.CHIRamScheduledBackend:
   def op = read_request.bits.type
   def Completion = payload_type(read_response)
-  def rc = Bits(bits.length(read_depth))
-  def wc = Bits(bits.length(write_depth))
   child scheduler: CHIRamOperationScheduler
   child feedback: CHIRamReturnPath
 
@@ -204,8 +201,8 @@ spec for rtl.CHIRamScheduledBackend:
   cycle:
     state flight: Seq(op, 1) initially [] as vacant
     state turn: Bool initially #false
-    state reserved_r: rc initially 0
-    state reserved_w: wc initially 0
+    state reserved_r: Count(rd) initially 0
+    state reserved_w: Count(wd) initially 0
     state pending_r: Seq(Completion, rd) initially []
     state pending_w: Seq(Completion, wd) initially []
     def values(take_r, take_w, winner) = arbitrate(read_request, write_request, reserved_r, reserved_w, rd, wd, turn)
@@ -281,8 +278,8 @@ spec for rtl.CHIRamScheduledBackend:
       let wu = scheduler.requirement.write_due
       def read_pipe = lane_flight(pipe, #false)
       def write_pipe = lane_flight(pipe, #true)
-      invariant read_credit = ru === mux(empty(read_pipe), rc(0), 1)
-      invariant write_credit = wu === mux(empty(write_pipe), wc(0), 1)
+      invariant read_credit = ru === mux(empty(read_pipe), Count(rd)(0), 1)
+      invariant write_credit = wu === mux(empty(write_pipe), Count(wd)(0), 1)
       invariant read_count = accounted(scheduler.reads, scheduler.read_q, ru, read_depth)
       invariant write_count = accounted(scheduler.writes, scheduler.write_q, wu, write_depth)
       relate flight = pipe

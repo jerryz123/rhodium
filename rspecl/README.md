@@ -425,8 +425,16 @@ batch still holds the entire history.
 Use `signed_product(a, b)` for a full-width two's-complement product and
 `sign_extend(word, width)` for non-narrowing signed extension. Both return packed bits.
 
+Use `Count(capacity)` for an occupancy that can reach a positive capacity.
+It returns the smallest unsigned `Bits` type that includes the full count.
+For example, `Count(4)` is `Bits(3)`. In the
+[queue series](../examples/formal/queue-pair-series.rspl), each stage counts
+accepted transfers with `count_update(n, ~push: incoming, ~pop: outgoing)`.
+Simultaneous transfers cancel. Arithmetic wraps at the word width, so the
+caller must guard against overflow and underflow.
+
 For sequences use `front`, `tail`, `append`,
-`seq_concat`, or `seq_count` (the live length, wide enough for capacity). Guard partial
+`seq_concat`, or `seq_count` (the live length with type `Count(capacity)`). Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `guarantee` example, and the
 [ordinary FIFO helper](../examples/formal/contracts/fifo.rspl) for a sequence monitor that different modules reuse.

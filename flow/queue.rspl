@@ -25,7 +25,6 @@ fun circular_sequence(cells :: SpecExpr, head :: SpecExpr, count :: SpecExpr):
 
 spec for rtl.Queue:
   def word = ingress.bits.type
-  def size = Bits(bits.length(depth))
 
   cycle:
     state q: Seq(word, depth) initially [] as vacant
@@ -47,7 +46,7 @@ spec for rtl.Queue:
         def vacant = Seq(word, 1)([])
         relate q = mux(occupied, append(vacant, payload), vacant)
       | register memory storage
-        register occupancy: size
+        register occupancy: Count(depth)
         def pointer = Bits(bits.length(depth - 1))
         register rd("read_pointer.state"): pointer
         register wr("write_pointer.state"): pointer
