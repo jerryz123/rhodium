@@ -2,12 +2,12 @@
 #| Proves specialized RSPECL leaves against RTL and composes their seals at direct child occurrences. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/match racket/string "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt"
+(require racket/match racket/string "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt" "cycle-proof.rkt"
          (submod "proof.rkt" cycle-evidence)
          (only-in "../rhodium/frontend/layers/bool.rhm" Bool)
-         (only-in "../rhodium/formal/refinement.rkt" prove-leaf prove-composition check-refinement-phase!
+         (only-in "../rhodium/formal/refinement.rkt" prove-leaf prove-composition check-refinement-phase! view-agrees?
                   call-with-refinement-solver)
-         (only-in "../rhodium/formal/transaction-induction.rkt" projection-related?)
+         (only-in "../rhodium/formal/transaction-induction.rkt" equivalent-value?)
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot)
          "../rhodium/formal/spec-engine.rkt")
 (provide prove-design make-design-prover (rename-out [prove-design prove_design]) child_definition)
@@ -60,23 +60,47 @@
                              (&& domain (observation-value v)) '()))
   (inductive-theorem top))
 
-#| Logical Booleans may arrive as one physical bit; never truncate a wider pin or register. |#
-(define (typed sort v)
-  (match sort
-    [(list "bool") (cond [(boolean? v) v] [((bitvector 1) v) (bveq v (bv 1 1))]
-                         [else (error 'prove-design "expected Boolean pin or register")])]
-    [(list "bits" w) (unless ((bitvector w) v) (error 'prove-design "expected ~a physical bits" w)) v]))
-
 #| Evaluate stateless hint IR on exactly its declared hardware sources. |#
 (define (sample model lookup)
   (spec-edge-at model (hash)
     (for/hash ([(k sort) (hash-ref model "inputs")])
       (values k (typed sort (lookup k))))))
 
+#| Compare a pulse with silence on the same old state and every other input. A vacuous
+   trigger, undefined alternative, or change to a cared observation or successor fails. |#
+(define (check-reference model laws)
+  (match-define (list claims inert) laws)
+  (define e (symbolic-spec-edge model))
+  (define old (edge-state e))
+  (define pins (edge-inputs e))
+  (define domain (&& (edge-legal e) (andmap values (hash-values (spec-input-assumptions model pins)))))
+  (define predicates (spec-edge-at claims old pins))
+  (define triggers (spec-edge-at inert old pins))
+  (check-refinement-phase! 'reference domain
+    (cons (cons 'defined (&& (edge-defined e) (edge-defined predicates) (edge-defined triggers)))
+          (for/list ([(name o) (edge-outputs predicates)])
+            (cons name (=> (observation-care o) (observation-value o))))))
+  (for ([(name o) (edge-events predicates)])
+    (check-refinement-phase! name (&& domain (observation-value o)) '()))
+  (for ([(pin o) (edge-outputs triggers)])
+    (define pulse (hash-ref pins pin))
+    (unless (boolean? pulse) (error 'reference "inert requires a Boolean input: ~a" pin))
+    (define inputs (hash-set pins pin #f))
+    (define quiet (spec-edge-at model old inputs))
+    (check-refinement-phase! pin (&& domain pulse (observation-value o))
+      (list (cons 'legal (andmap values (hash-values (spec-input-assumptions model inputs))))
+            (cons 'defined (edge-defined quiet))
+            (cons 'outputs (view-agrees? (edge-outputs e) (edge-outputs quiet)))
+            (cons 'events (view-agrees? (edge-events e) (edge-events quiet)))
+            (cons 'successor (for/fold ([ok #t]) ([(k v) (edge-next e)])
+                               (&& ok (equivalent-value? v (hash-ref (edge-next quiet) k)))))))))
+
 #| Decode boundary observations identically for a physical leaf and a wired composition. |#
 (define (cycle-adapters cycle view hints [root #f])
-  (match-define (list relation physical) hints)
+  (match-define (list relation physical side laws)
+    (match hints [(list rel pins) (list rel pins #f #f)] [_ hints]))
   (define model (spec_snapshot cycle))
+  (when laws (check-reference model laws))
   (define-values (sampler _monitor _ins _outs) (transaction_parts view))
   (define events (spec_snapshot sampler))
   #| A parent can read its own registers and named child cycle state, never child registers. |#
@@ -88,12 +112,18 @@
          [(list* "cycle" site path) (hash-ref (hash-ref state site) (string-join path "."))]
          [(list* "local" path) (typed sort (hash-ref (hash-ref state "@local") (string-join path ".")))])]))
   #| Bind a physical state relation at the old or successor edge. |#
-  (define (related state abstract)
-    (define projection
-      (spec-edge-at relation (hash)
-        (for/hash ([(k sort) (hash-ref relation "inputs")])
-          (values k (state-value state k sort)))))
-    (projection-related? projection #t abstract))
+  (define (project state)
+    (spec-edge-at relation (hash)
+      (for/hash ([(k sort) (hash-ref relation "inputs")])
+        (values k (state-value state k sort)))))
+  #| Check side conditions against actual pre-edge wires and next register inputs. |#
+  (define (checks ports inputs before after)
+    (spec-edge-at side (hash)
+      (for/hash ([(k sort) (hash-ref side "inputs")])
+        (values k
+          (cond [(string-prefix? k "@next.") (state-value after (substring k 6) sort)]
+                [(and relation (hash-has-key? (hash-ref relation "inputs") k)) (state-value before k sort)]
+                [else (typed sort (hash-ref inputs k (lambda () (hash-ref ports k))))])))))
   #| Compute care and event payloads independently of expected values, on the pre-edge RTL sample. |#
   (define (observe ports inputs old)
     #| Both maps describe the same edge; pin names are disjoint across directions. |#
@@ -113,12 +143,12 @@
     (values outs (for/hash ([k (hash-keys (hash-ref model "events"))])
                    (values k (hash-ref (edge-events transfers) k)))
             (&& (edge-defined actual) (edge-defined transfers))))
-  (values observe (and relation related)))
+  (values observe (and relation project) (and side checks)))
 
 #| Only leaves open an RTL transition and name its register bank. |#
 (define (prove-rtl-cycle top root cycle view hints)
-  (define-values (observe related) (cycle-adapters cycle view hints root))
-  (prove-leaf top cycle interface_prefixes observe #:relation related))
+  (define-values (observe project checks) (cycle-adapters cycle view hints root))
+  (prove-leaf top cycle interface_prefixes observe #:projection project #:checks checks))
 
 ;; Keep the failing occurrence with a counterexample so a child failure cannot
 ;; accidentally satisfy an expected parent obligation with the same label.
@@ -217,6 +247,15 @@
                       (and (or direct-trace? (member (car plan) '("project" "induction"))) (eq? children automatic-children)))
             (error 'prove-design "#:from requires a projected monitor or sealed theorem and cannot be combined with #:children"))
           (match plan
+            [(list "transition" model bindings (list mapping invariants history interval))
+             (check-sites (hash-keys bindings))
+             (unless (hash-empty? choices) (error 'prove-design "transition children require nominal proofs"))
+             (prove-transition definition spec model mapping invariants history interval
+               (for/hash ([(site binding) bindings])
+                 (match-define (list child constructor) binding)
+                 (define proof (if (eq? children automatic-children)
+                                   (visit child constructor) (hash-ref children site)))
+                 (values site (checked-cycle child constructor proof))))]
             [(list "induction" base build)
              (prove-observer definition (source-seal definition base)
                              (base definition #:transaction_view #t) build)]

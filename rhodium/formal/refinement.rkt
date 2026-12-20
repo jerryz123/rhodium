@@ -206,28 +206,54 @@
 
 #| Every permitted reset must establish the start and relation from arbitrary old RTL state.
    Check the non-reset domain separately so a reset-only contract cannot pass preservation. |#
-(define (check-synchronous! model spec old-domain related-old related-next common
+(define (check-synchronous! model spec old-domain old after project observe ports valid checks
                             #:allowed-inputs [allowed #t] #:admit-children [admit void])
   (define reset (hash-ref (edge-inputs spec) "reset"))
   (unless (boolean? reset) (error 'refinement "expected Boolean synchronous reset"))
   (define next (edge-next spec))
+  (define projection (project old))
+  (define related-old (projection-related? projection #t (edge-state spec)))
+  (define related-next (projection-related? (project after) #t next))
+  (define side (and checks (checks ports (edge-inputs spec) old after)))
+  (define extra
+    (if side
+        (cons (cons 'checks-defined (&& (edge-defined side) (edge-legal side)))
+              (for/list ([(name o) (edge-outputs side)])
+                (cons name (=> (observation-care o) (observation-value o)))))
+        '()))
   (define start (for/fold ([ok #t]) ([(k type) (hash-ref model "state")])
-                  (&& ok (at-start? (hash-ref next k) type (hash-ref (hash-ref model "initial") k)))))
+                  (define seed (hash-ref (hash-ref model "initial") k))
+                  (&& ok (or (eq? seed 'arbitrary) (at-start? (hash-ref next k) type seed)))))
   (define legal (&& old-domain (edge-legal spec) allowed))
-  (define goals (list* (cons 'successor related-next) (cons 'legal-next (spec-state-legal? next)) common))
+  ;; Reset readback sees the pre-edge projection, not unrelated fresh abstract words.
+  ;; Prove reset updates from the original independent states, without any old invariant.
+  (define prior
+    (for/hash ([(k o) (edge-outputs projection)])
+      (values k (if (observation-care o) (observation-value o) (hash-ref (edge-state spec) k)))))
+  (define on-reset (spec-edge-at model prior (edge-inputs spec)))
+  #| Share the successor requirements, but sample the corresponding old state for each phase. |#
+  (define (goals sample)
+    (list* (cons 'successor related-next) (cons 'legal-next (spec-state-legal? next))
+           (append (cycle-obligations sample ports observe valid old) extra)))
   (define base (&& legal reset))
   (define step (&& legal (! reset) related-old))
   ;; Child predicates are obligations on both domains. They never restrict either query.
   (admit (|| base step))
-  (check-phase 'reset base (cons (cons 'initial start) goals))
-  (check-phase 'preservation step goals))
+  (check-phase 'reset base
+    (list* (cons 'initial start)
+           (cons 'projection (&& (edge-defined projection) (edge-defined spec) (edge-legal on-reset)))
+           (goals on-reset)))
+  (check-phase 'preservation step (goals spec))
+  (when side
+    (for ([(name o) (edge-events side)])
+      (check-phase name (&& (|| base step) (observation-care o) (observation-value o)) '()))))
 
 #| Take the snapshot of the definition being certified. The binding supplies trusted physical
    observation care and event decoding and, for synchronous leaves, an abstraction relation. |#
-(define (prove-leaf definition spec-model prefixes observe #:relation [relation #f])
+(define (prove-leaf definition spec-model prefixes observe #:projection [project #f] #:checks [checks #f])
   (clean-vc!)
   (define protocol (leaf_protocol definition))
-  (unless (if relation (equal? protocol "single-clock-reset") (equal? protocol "combinational"))
+  (unless (if project (equal? protocol "single-clock-reset") (equal? protocol "combinational"))
     (error 'prove-leaf "exactly the clocked profile requires a state relation"))
   (define snapshot (formal_snapshot definition))
   (define model (spec_snapshot spec-model))
@@ -236,17 +262,18 @@
   (define allowed (allowed-inputs? model inputs))
   (define layout (leaf_layout definition (prefixes definition)))
   (define packed (pack-pins (first layout) inputs))
-  (define plan (and relation (prepare_transition_snapshot snapshot "clock")))
+  (define plan (and project (prepare_transition_snapshot snapshot "clock")))
   (define old (and plan (symbolic_transition_state plan)))
   (define rtl (if plan (step_transition plan old packed) (combinational_sample snapshot packed)))
   (define ports (unpack-pins (second layout) (transition_step_outputs rtl)))
-  (define common (cycle-obligations spec ports observe (transition_step_validity rtl) old))
   (cond
     [plan
-     (check-synchronous! model spec #t (relation old (edge-state spec))
-                         (relation (transition_step_state rtl) (edge-next spec)) common #:allowed-inputs allowed)]
+     (check-synchronous! model spec #t old (transition_step_state rtl) project observe ports
+                         (transition_step_validity rtl) checks #:allowed-inputs allowed)]
     [else
      (unless (zero? (hash-count (edge-state spec))) (error 'prove-leaf "expected a stateless model"))
+     (when checks (error 'prove-leaf "edge checks require a clocked design"))
+     (define common (cycle-obligations spec ports observe (transition_step_validity rtl) old))
      (check-phase 'combinational allowed
                   (cons (cons 'domain (edge-legal spec)) common) #:inputs inputs)])
   (refinement-result definition model protocol layout spec-model))
@@ -321,7 +348,7 @@
     (define pin (string->immutable-string (string-append site ".reset")))
     (unless (host-equal? (hash-ref (hash-ref graph "wires") pin #f) "reset")
       (error 'cycle-view "expected direct parent reset at ~a" site)))
-  (define-values (observe related) (build (make-immutable-hash (hash->list models))))
+  (define-values (observe project checks) (build (make-immutable-hash (hash->list models))))
   (define model (spec_snapshot spec-model))
   (define spec (symbolic-spec-edge model))
   (define inputs (edge-inputs spec))
@@ -334,8 +361,7 @@
                   (&& ok (edge-legal e) (edge-defined e) (spec-state-legal? (edge-next e)))))
   (define ports (unpack-pins (second layout) (pack-pins (second layout) pins)))
   (check-synchronous! model spec (andmap spec-state-legal? (hash-values old))
-                      (related old (edge-state spec)) (related next (edge-next spec))
-                      (cycle-obligations spec ports observe valid old)
+                      old next project observe ports valid checks
                       #:allowed-inputs (allowed-inputs? model inputs)
                       #:admit-children (lambda (domain) (admit-cycle-inputs! graph children old inputs domain)))
   (refinement-result definition model "single-clock-reset" layout spec-model))
@@ -461,7 +487,7 @@
       (define src (refinement-result-source proof))
       (unless (host-equal? child (spec_snapshot src)) (error 'exchange "changed child cycle model"))
       (values site src)))
-  (define-values (observe related) (build children))
+  (define-values (observe project checks) (build children))
   (define spec (spec-edge-at model (symbolic-spec-state model) inputs))
   (define steps
     (for/hash ([(site child) children])
@@ -489,9 +515,8 @@
               ([ob (transition_step_obligations rtl)] #:when (host-equal? (hash-ref ob "kind") "domain"))
       (&& ok (hash-ref ob "condition"))))
   (check-synchronous! model spec wired
-    (related (state old edge-state) (edge-state spec))
-    (related (state (transition_step_state rtl) edge-next) (edge-next spec))
-    (cycle-obligations spec pins observe valid (state old edge-state)))
+    (state old edge-state) (state (transition_step_state rtl) edge-next)
+    project observe pins valid checks)
   (refinement-result definition model "single-clock-reset" layout source))
 
 
@@ -591,7 +616,7 @@
     [else
      (check-monitor-edge! (lambda (phase premise goals) (check-phase (format "cycle-view-~a" phase) premise goals))
                           monitor batch (hash-ref inputs "reset") domain
-                          (project (edge-state e)) (project (edge-next e)) (project (spec-initial-state model))
+                          (project (edge-state e)) (project (edge-next e)) (project (spec-initial-state model #:arbitrary? #t))
                           obligations)])
   (hash-ref model "assumptions"))
 

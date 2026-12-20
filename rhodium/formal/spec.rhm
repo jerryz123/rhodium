@@ -20,6 +20,7 @@ export:
   rename: same_type as spec_type_equal
   SpecBool SpecBits SpecRecord SpecVec SpecSeq record_layout record_view record_field vector_from_cells
   literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
+  signed_product sign_extend
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec merge_cycle_events include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
   cycle_state_projection input_premise_snapshot
@@ -205,6 +206,17 @@ fun bits_add(left :: Expr, right :: Expr):
   unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
   Expr("bits-add", SpecBits(left.type.width), [left, right])
 
+/* Interpret both words as two's-complement integers and retain the full product. */
+fun signed_product(left :: Expr, right :: Expr):
+  unless left.type is_a SpecBits && right.type is_a SpecBits | error("expected two packed words")
+  Expr("signed-product", SpecBits(left.type.width + right.type.width), [left, right])
+
+/* Preserve the signed value at an explicit, non-narrowing destination width. */
+fun sign_extend(word :: Expr, width :: PosInt):
+  unless word.type is_a SpecBits && width >= word.type.width
+  | error("sign extension requires a packed word and a non-narrowing width")
+  Expr("sign-extend", SpecBits(width), [word])
+
 /* Subtract modulo the common unsigned word width, without implicitly sizing constants. */
 fun bits_sub(left :: Expr, right :: Expr):
   unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
@@ -370,11 +382,14 @@ class Model(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, events 
             assumptions :: Map)
 
 /* Check exact bindings so absent samples and extra fields cannot silently affect a run. */
-fun check_bindings(schema :: Map, bindings :: Map):
+fun check_bindings(schema :: Map, bindings :: Map, ~allow_arbitrary: allow_arbitrary :: Boolean = #false):
   unless bindings.length() == schema.length() | error("expected exact spec bindings")
   for ((name, type) in schema):
     unless bindings.has_key(name) | error("missing spec binding: " ++ name)
-    check_value(type, bindings[name])
+    if bindings[name] === #'arbitrary
+    | unless allow_arbitrary && (type is_a SpecBits || type is_a SpecBool)
+      | error("arbitrary state needs an explicit Boolean or packed value: " ++ name)
+    | check_value(type, bindings[name])
 
 /* Resolve every reference, including in untaken branches, and check update result types. */
 fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, events :: Map, updates :: Map,
@@ -382,7 +397,7 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
   for (schema in [inputs, state]):
     for ((name, type) in schema):
       unless name is_a String && type is_a SpecType | error("invalid spec declaration")
-  check_bindings(state, initial)
+  check_bindings(state, initial, ~allow_arbitrary: #true)
   /* Link expression leaves against declarations rather than guessing from sample values. */
   fun link(expr :: Expr):
     when expr.op == "input" || expr.op == "state"

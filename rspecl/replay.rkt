@@ -62,7 +62,7 @@
   (define physical
     (and (equal? (leaf_protocol top) "combinational")
          (match (declaration top #:proof_plan #t)
-           [(list "leaf" _ _ _ _ (list _ pins)) (and (positive? (hash-count (hash-ref pins "events"))) pins)]
+           [(list "leaf" _ _ _ _ (list* _ pins _)) (and (positive? (hash-count (hash-ref pins "events"))) pins)]
            [_ #f])))
   (if physical
       (lambda (pins)

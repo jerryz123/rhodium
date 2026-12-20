@@ -25,7 +25,12 @@ export prepare_replay
 
 /* Sample pre-edge outputs and events together before committing the next state. */
 fun cycle_stepper(model :: ir.LeafModel || ir.Composition):
-  def mutable state = model.initial
+  // Match the concrete RTL stepper's zero-filled registers. Proofs use independent symbolic words.
+  def mutable state:
+    if model is_a ir.LeafModel
+    | for Map ((k, seed) in model.initial):
+        values(k, if seed === #'arbitrary | (if model.state[k] is_a ir.SpecBool | #false | 0) | seed)
+    | model.initial
   fun (inputs):
     def edge = ir.step_spec(model, state, inputs)
     state := edge.next_state

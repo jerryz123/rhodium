@@ -89,6 +89,44 @@ template<class Word> unsigned word_bit(const Word& word, std::size_t i) {
   else return (word[i / 8] >> (i % 8)) & 1u;
 }
 
+// Extend from the declared sign bit, not the sign bit of the storage type.
+template<class Result, std::size_t From, std::size_t To, class Word>
+Result extend_signed(const Word& x) {
+  static_assert(From <= To);
+  if constexpr (std::is_integral_v<Result>) {
+    const auto sign = UINT64_C(1) << (From - 1);
+    return Result(((std::uint64_t(x) ^ sign) - sign) & (UINT64_MAX >> (64 - To)));
+  } else {
+    Result result{};
+    for (std::size_t i = 0; i < To; ++i)
+      result[i / 8] |= word_bit(x, std::min(i, From - 1)) << (i % 8);
+    return result;
+  }
+}
+
+// Multiply sign-extended residues modulo 2^(A+B), including a partial high byte.
+template<class Result, std::size_t A, std::size_t B, class Left, class Right>
+Result product_signed(const Left& left, const Right& right) {
+  constexpr auto width = A + B;
+  const auto a = extend_signed<Result, A, width>(left);
+  const auto b = extend_signed<Result, B, width>(right);
+  if constexpr (std::is_integral_v<Result>) {
+    return Result((std::uint64_t(a) * b) & (UINT64_MAX >> (64 - width)));
+  } else {
+    Result result{};
+    for (std::size_t i = 0; i < result.size(); ++i) {
+      unsigned carry = 0;
+      for (std::size_t j = 0; i + j < result.size(); ++j) {
+        const unsigned sum = result[i + j] + a[i] * b[j] + carry;
+        result[i + j] = Byte(sum);
+        carry = sum >> 8;
+      }
+    }
+    if constexpr (width % 8) result.back() &= (1u << (width % 8)) - 1;
+    return result;
+  }
+}
+
 // Join at the low operand's exact bit width, without copying any host padding.
 template<class Result, std::size_t HighWidth, std::size_t LowWidth, class High, class Low>
 Result word_concat(const High& high, const Low& low) {

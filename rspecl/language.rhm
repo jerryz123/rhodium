@@ -924,10 +924,53 @@ fun cycle_projections(context :: maybe(CycleBoundary), models :: maybe(Map), rea
       inherited ++ explicit
   | ~else: explicit
 
+/* A solver predicate must be Boolean, even when its value is only one bit wide. */
+fun checked_predicates(fields :: Map):
+  for ((key, field :: ir.Observed) in fields):
+    unless field.value.type is_a ir.SpecBool
+    | error("expected a Boolean predicate for " ++ key)
+  fields
+
+/* Check one-edge properties on the reference alone, without assuming any RTL invariant. */
+expr.macro 'cycle_laws($cycle): $line; ...':
+  def values(_, _, _, record, emit, declarations) = model_body()
+  def checks = MutableMap{}
+  def covers = MutableMap{}
+  def quiet = MutableMap{}
+  for (line in [line, ...]):
+    match line
+    | 'successor $(id :: Identifier) from $(field :: Identifier)':
+        def key = field_name(field)
+        emit('def $id = $(cycle) . updates.get($key, ir.state_ref($key, $(cycle) . state[$key]))')
+    | 'output $(id :: Identifier) from $path ...':
+        emit('def $id = $(cycle) . outputs[$(field_name('$path ...'))]')
+    | 'event $(id :: Identifier) from $(field :: Identifier)':
+        emit('def $id = $(cycle) . events[$(field_name(field))]')
+    | 'check $(n :: Identifier) = $rhs ...':
+        record(checks, field_name(n), observation('$rhs ...'), line)
+    | 'cover $(n :: Identifier) = $rhs ...':
+        record(covers, field_name(n), 'observed($rhs ...)', line)
+    | 'inert $(pin :: Identifier) when $guard ...':
+        record(quiet, field_name(pin), 'observed($guard ...)', line)
+    | ~else: emit(line)
+  let [decl, ...] = declarations()
+  'block:
+     $decl
+     ...
+     def model = $cycle
+     def claims = ir.make_spec(model.inputs, model.state, model.initial,
+                               checked_predicates($(map_expr(checks))), checked_predicates($(map_expr(covers))), {})
+     def inert = ir.make_spec(model.inputs, model.state, model.initial, checked_predicates($(map_expr(quiet))), {}, {})
+     PairList[ir.spec_snapshot(claims), ir.spec_snapshot(inert)]'
+
 /* Project registers and certified child state separately from boundary care and transfers. */
 expr.macro 'rtl_relation($cycle, $top, $ports, $sync, $context, $models, ($site, ...)): $line; ...':
   def values(_, _, _, record, emit, declarations) = model_body()
   def regs = MutableMap{}
+  def successors = MutableMap{}
+  def edge_checks = MutableMap{}
+  def covers = MutableMap{}
+  def mutable laws = #false
   def pins = MutableMap{}
   def states = MutableMap{}
   def checks = MutableMap{}
@@ -1001,6 +1044,19 @@ expr.macro 'rtl_relation($cycle, $top, $ports, $sync, $context, $models, ($site,
   for (line in [line, ...]):
     match line
     | 'for ($(args :: Group), ...): $items; ...': emit(elaboration_loop(line, physical_line))
+    | 'reference: $law; ...':
+        when laws | syntax_meta.error("duplicate reference checks", line)
+        laws := 'cycle_laws($cycle): $law; ...'
+    | 'successor $(id :: Identifier) from $(n :: Identifier)':
+        def source = register_prefix ++ field_name(n)
+        unless regs.has_key(source) | syntax_meta.error("expected a declared local register", line)
+        def key = "@next." ++ source
+        def sort = record(successors, key, regs[source], line)
+        emit('def $id = ir.input_ref($key, $sort)')
+    | 'check $(n :: Identifier) = $rhs ...':
+        record(edge_checks, field_name(n), observation('$rhs ...'), line)
+    | 'cover $(n :: Identifier) = $rhs ...':
+        record(covers, field_name(n), 'observed($rhs ...)', line)
     | 'register $(n :: Identifier): $t ...':
         def key = register_prefix ++ field_name(n)
         def sort = record(regs, key, '($t ...)', line)
@@ -1032,7 +1088,14 @@ expr.macro 'rtl_relation($cycle, $top, $ports, $sync, $context, $models, ($site,
      for (key in sources.keys()):
        when pins.has_key(key) | error("ambiguous cycle pin and state: " ++ key)
      def physical = ir.make_spec(pins ++ sources, {}, {}, $(all_cares(cares)), $(all_transfers(transfers)), {})
-     boundary.checked_cycle_hints($cycle, rel, physical, $sync)'
+     def hints = boundary.checked_cycle_hints($cycle, rel, physical, $sync)
+     def edge = $(if edge_checks.length() + covers.length() + successors.length() == 0
+                  | '#false'
+                  | 'ir.spec_snapshot(ir.make_spec(physical.inputs ++ $(map_expr(successors)), {}, {},
+                                                   checked_predicates($(map_expr(edge_checks))),
+                                                   checked_predicates($(map_expr(covers))), {}))')
+     def laws = $(laws || '#false')
+     if edge || laws | PairList[hints[0], hints[1], edge, laws] | hints'
 
 /* Collect lexical event declarations into the same stateless set for helpers and bound ports. */
 expr.macro 'events: $line; ...':
@@ -1153,6 +1216,46 @@ fun qualify_events(fields :: Map, guard :: Boolean || SpecExpr):
   for Map ((key, field :: ir.Observed) in fields):
     values(key, observed(field.value, condition && field.care))
 
+def arbitrary_seed = #'arbitrary
+
+/* Capture maps and properties in the lexical scope of the reference model.
+   The solver receives only checked expressions, never a user proof callback. */
+expr.macro 'cycle_hints: $line; ...':
+  def mappings = Syntax.make_temp_id("mappings")
+  def invariants = Syntax.make_temp_id("invariants")
+  def history = Syntax.make_temp_id("history")
+  def mutable interval = '#false'
+  def mutable has_interval = #false
+  /* The driver enumerates both values of this Boolean on every active edge. */
+  fun lower(item :: Syntax):
+    match item
+    | 'interval $(control :: Identifier) ($count ...) under $(event :: Identifier)':
+        when has_interval | syntax_meta.error("duplicate cycle interval", item)
+        has_interval := #true
+        interval := 'PairList[$(field_name(control)), ($count ...), $(field_name(event))]'
+        '#void'
+    | 'relate $field ... = $key ...':
+        'add_field($mappings, state_key($field ...), ($key ...))'
+    | 'history $field ... delayed ($delay ...) = $key ...':
+        'add_field($history, ($key ...), PairList[state_key($field ...), ($delay ...)])'
+    | 'invariant ($key ...) = $value ...':
+        'add_field($invariants, "rtl:" ++ ($key ...), ($value ...))'
+    | 'invariant $(id :: Identifier) = $value ...':
+        'add_field($invariants, "spec:" ++ state_key($id), ($value ...))'
+    | 'for ($(args :: Group), ...): $items; ...':
+        let [part, ...] = [items, ...].map(lower)
+        'for ($args, ...): $part; ...'
+    | ~else: item
+  let [body, ...] = [line, ...].map(lower)
+  'block:
+     def $mappings = MutableMap{}
+     def $invariants = MutableMap{}
+     def $history = MutableMap{}
+     $body
+     ...
+     PairList[$(mappings) . snapshot(), $(invariants) . snapshot(),
+              $(history) . snapshot(), $interval]'
+
 /* Compile a circuit-bound body to typed IR; evaluate each clause at its original lexical site. */
 defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($original_ep, ...) ($arr, ...) ($out, ...): $line; ...':
   def private_sites = MutableMap{}
@@ -1192,6 +1295,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   def suppliers = MutableMap{}
   def mutable projection = #false
   def mutable rtl_hint = #false
+  def mutable transition_hint = #false
   def child_specs = MutableMap{}
   def values(states, initial, updates, record, model_clause, declarations) = model_body()
   def values(add_event, all_events) = iterated_fields("events", model_clause)
@@ -1291,6 +1395,10 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
       | 'event $(id :: Identifier)[$i ...] when $g ...': 'event $id[$i ...] = #true when $g ...'
       | ~else: original
     match clause
+    | 'state $(id :: Identifier): $t ... initially arbitrary':
+        model_clause('state $id: $t ... initially (arbitrary_seed)')
+    | 'state $(id :: Identifier)[$names ...]: $t ... initially arbitrary':
+        model_clause(declare_family(id, '($names ...)', '($t ...)', '(arbitrary_seed)'))
     | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
         model_clause(declare_family(id, '($names ...)', '($t ...)', '($v ...)'))
     | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, cycle_line, ~updates: #true))
@@ -1302,17 +1410,22 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
     | 'event $n ... = $v ...': record(events, field_name('$n ...'), observation('$v ...'), clause)
     | 'assume $(n :: Identifier) = $v ...': record(assumptions, field_name(n), 'operand($v ...)', clause)
     | 'refinement: $entry; ...':
-        when rtl_hint | syntax_meta.error("duplicate cycle refinement", clause)
-        rtl_hint := Syntax.make_temp_id("rtl_relation")
-        // A shared transaction contract need not select a particular timing model.
-        // Defer the state schema until the runner has certified the chosen children.
-        let [site, ...] = named_sites
-        if composes
-        | model_clause('fun $rtl_hint(cycle :: ir.LeafModel, context :: CycleBoundary):
-                          fun (models :: Map):
-                            rtl_relation(cycle, bound.top, bound.ports, $sync, context, models, ($site, ...)): $entry; ...')
-        | model_clause('fun $rtl_hint(cycle :: ir.LeafModel):
-                          rtl_relation(cycle, bound.top, bound.ports, $sync, #false, #false, ()): $entry; ...')
+        when rtl_hint || transition_hint | syntax_meta.error("duplicate cycle refinement", clause)
+        if !transaction_body_lines && sync.unwrap()
+        | block:
+            transition_hint := Syntax.make_temp_id("transition_hint")
+            model_clause('fun $transition_hint(): cycle_hints: $entry; ...')
+        | block:
+            rtl_hint := Syntax.make_temp_id("rtl_relation")
+            // A shared transaction contract need not select a particular timing model.
+            // Defer the state schema until the runner has certified the chosen children.
+            let [site, ...] = named_sites
+            if composes
+            | model_clause('fun $rtl_hint(cycle :: ir.LeafModel, context :: CycleBoundary):
+                              fun (models :: Map):
+                                rtl_relation(cycle, bound.top, bound.ports, $sync, context, models, ($site, ...)): $entry; ...')
+            | model_clause('fun $rtl_hint(cycle :: ir.LeafModel):
+                              rtl_relation(cycle, bound.top, bound.ports, $sync, #false, #false, ()): $entry; ...')
     | ~else:
         when has_head(clause, {"monitor", "events", "sampler", "requires", "observations", "transactions", "child", "children"})
         | syntax_meta.error("unexpected declaration in cycle block", clause)
@@ -1474,7 +1587,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   | syntax_meta.error("name the sampled event reader when declaring a transaction monitor", name)
   when transaction_body_lines && !transaction && !event_source
   | syntax_meta.error("transactions requires events or a monitor", name)
-  when composes && !transaction
+  when composes && !transaction && !transition_hint
   | syntax_meta.error("child declarations require a transaction monitor", name)
   when adjacent_source && (!transaction || has_cycle || composes || requirement)
   | syntax_meta.error("adjacent_samples requires an unconditional monitor and a separate RTL cycle proof", name)
@@ -1502,6 +1615,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   let [skip, ...] = ignored
   def args:
     cond
+    | transition_hint: '(top, ~proof_plan: plan :: Boolean = #false)'
     | specialized:
         if has_projection
         | '(top, ~event_view: view_only :: Boolean = #false, ~transaction_view: tx_only :: Boolean = #false, ~cycle_derivation: derive :: Boolean = #false, ~proof_plan: plan :: Boolean = #false)'
@@ -1577,6 +1691,13 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   | syntax_meta.error("under requires a monitor-only child refinement with no local cycle clauses or assumptions", name)
   def full_cycle:
     cond
+    | transition_hint: '«
+         def cycle_events = $(all_events(events))
+         def checked = check_output_types($build, bound.ports.outputs, [$skip, ...])
+         if plan
+         | PairList["transition", checked, $(all_children(child_bindings)), $transition_hint()]
+         | checked
+       »'
     | specialized: '«
          def view = specialized_view(top, fun (): boundary.check_transaction_ports($transaction, bound.ports))
          def cycle_sampler = view.sampler with (assumptions = $(bound_events) . sampler . assumptions)

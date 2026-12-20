@@ -218,9 +218,11 @@ fun emit_expr(e :: PairList):
       | boolean_pair(e[3], e[4], "&", "&&")
   | "not": fmt("(!~a)", expr(e[3]))
   | "bits-equal": fmt("([&]{ auto lhs = ~a; return lhs == ~a; }())", expr(e[3]), expr(e[4]))
-  | "bits-add" || "bits-sub" || "bits-ule" || "bits-concat" || "sequence-concat":
+  | "sign-extend": fmt("extend_signed<~a,~a,~a>(~a)", cpp_type(t), e[3][1][1], t[1], expr(e[3]))
+  | "signed-product" || "bits-add" || "bits-sub" || "bits-ule" || "bits-concat" || "sequence-concat":
       def callee:
         match op
+        | "signed-product": fmt("product_signed<~a,~a,~a>", cpp_type(t), e[3][1][1], e[4][1][1])
         | "bits-ule": "word_ule"
         | "sequence-concat": "concat"
         | "bits-concat": fmt("word_concat<~a,~a,~a>", cpp_type(t), e[3][1][1], e[4][1][1])
@@ -476,7 +478,7 @@ fun record(name :: String, schema :: Map, ~optional: optional :: Boolean = #fals
     def t = schema[k]
     def type = cpp_type(t)
     r.printf("    ~a ~a~a;\n", (if optional | fmt("std::optional<~a>", type) | type),
-             cpp_id(k), (if initial | " = " ++ constant(t, initial[k]) | "{}"))
+             cpp_id(k), (if initial && !(initial[k] === #'arbitrary) | " = " ++ constant(t, initial[k]) | "{}"))
   println("  };")
 
 /* Validate storage that represents a superset of the spec domain. */

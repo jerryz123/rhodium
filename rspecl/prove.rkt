@@ -6,7 +6,7 @@
          (only-in "../rhodium/frontend/kernel.rhm" run_elaboration)
          (only-in "../rhodium/frontend/foundation.rhm" Bits)
          (only-in "../rhodium/formal/snapshot.rhm" formal_subject_top)
-         "runner.rkt" "discovery.rkt" "check.rkt")
+         "runner.rkt" "discovery.rkt" "check.rkt" (only-in "proof.rkt" proof-conditions))
 (provide prove-arguments design-arguments)
 
 (define-namespace-anchor anchor)
@@ -124,8 +124,10 @@
    (define top (construct rtl constructor parameters))
    (define spec (dynamic-require (path->complete-path (or spec-file (path-replace-extension rtl #".rspl")))
                                  (string->symbol (or view constructor))))
-   (prove-design top spec #:implementations choices)
-   (printf "Proved ~a against ~a (~a)\n" constructor (or view constructor) (string-join parameters ", "))))
+   (define conditions (proof-conditions (prove-design top spec #:implementations choices)))
+   (printf "~a ~a against ~a (~a)~a\n" (if (null? conditions) "Proved" "Conditional")
+           constructor (or view constructor) (string-join parameters ", ")
+           (if (null? conditions) "" (string-append " under " (string-join conditions ", "))))))
 
 #| Show all paths covered by each result and keep conditional proofs visibly distinct. |#
 (define (report-results rows json?)

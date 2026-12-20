@@ -11,6 +11,15 @@ import:
   "spec-dsl-fixture.rhdl" as shared_fixture
   "../../rhodium/formal/snapshot.rhm".formal_snapshot
   "../../rhodium/formal/engine.rkt".interpret_snapshot
+  "../../rhodium/formal/spec-engine.rkt".#{spec-initial-state} as seed_state
+
+for (t in [SpecBool(), SpecBits(3)]):
+  def resetless = make_spec({}, {"x": t}, {"x": #'arbitrary}, {}, {}, {})
+  check:
+    seed_state(spec_snapshot(resetless)) ~throws "no fixed initial value"
+    step_spec(resetless, resetless.initial, {}) ~throws "arbitrary"
+check:
+  make_spec({}, {"x": SpecSeq(SpecBool(), 2)}, {"x": #'arbitrary}, {}, {}, {}) ~throws "arbitrary"
 
 // The same ordinary helper also builds RTL. Check all inputs against the independent packing oracle.
 def packed_rtl = formal_snapshot(elaborate(shared_fixture.RoutedPair()).top)
