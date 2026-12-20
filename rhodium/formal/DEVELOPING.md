@@ -315,6 +315,22 @@ Otherwise check each goal in order for a named failure and witness. Keep
 admission of conditional siblings separate so a sibling cannot supply its
 own premise.
 
+For a self-contained Z3 violation query, [the term rewriter](refinement-terms.rkt)
+can shorten opaque payloads before solving. Analyze the premise and violation
+together. Align field boundaries through concatenations and slices in both
+directions, using one layout per word width. Fields of at least 64 bits
+that flow only through wiring, selection and equality can use symbolic IDs.
+For each field length, count every independent input segment, including
+repeated fields in one record, and reserve zero. This gives enough IDs
+to encode every equality and disequality pattern in a concrete assignment.
+Allow equal inputs to share an ID.
+
+Keep the original query for wide arithmetic, nonzero wide literals,
+quantifiers or excessive fragmentation. Only an unsatisfiable reduced
+query discharges a violation. Retry satisfiable or unknown results at full
+width to preserve witnesses and diagnostics. Feasibility checks and
+separately retained premises always use the original widths.
+
 The RSPECL runner shares a lazy Z3 session across a root certification and
 its recursive child proofs. Pop every complete query before returning its
 answer. For large monitor steps, [transaction induction](transaction-induction.rkt)
@@ -344,6 +360,22 @@ The solver must prove the applicable guards and equality of the remaining
 fields. Bound the comparison of selection trees and strengthen only positive
 equalities. On a satisfiable or unknown result, retry the exact goal before
 reporting a failure or extracting a witness.
+
+For a large step's successor checks, the checker can also prove one new
+positive masked-word equality using an arbitrary byte. It groups expressions
+in lane order, lifts common selections and mask tests, and shares a fresh
+symbol for each distinct list of remaining expressions. A concrete failure
+extends to an abstract failure by choosing a differing byte and assigning
+every symbol its entry at that index. For packed aliases, an original
+equality implies agreement on the projected data and mask at the same index.
+Keep that implication conditional even when the equality appears in the
+premise.
+
+Project only one equality per goal. A word that mixes two snapshots can
+match one of them at every byte while matching neither as a whole. Keep
+other alternatives and negative occurrences exact. Limit speculation to
+byte-aligned words of 128 through 1024 bits and bound the number of
+projections. Retry the full goal on a satisfiable or unknown answer.
 
 [ShiftQueue's spec](../../examples/formal/shift-queue.rspl) owns the private RTL
 encoding. The `refinement:` in `cycle:` builds two stateless IR expressions.

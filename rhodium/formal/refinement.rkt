@@ -99,6 +99,14 @@
          (unless (boolean? claim) (raise-argument-error 'refinement "boolean?" claim))
          (solve (assert claim))]))
 
+#| Keep abstraction local to one complete violation. Only UNSAT can discharge
+   the goal. Obtain witnesses and diagnostics from the full-width query. |#
+(define (solve-violation violation)
+  (define compact (if (continuation-mark-set-first #f refinement-query)
+                      (opaque-query violation) violation))
+  (define answer (solve-claim compact))
+  (if (or (host-eq? compact violation) (unsat? answer)) answer (solve-claim violation)))
+
 #| A large disjunction of possible successor failures can dominate induction.
    Split only sizeable monitor steps, after discarding concrete truths. Keep
    reset, small batches, standalone checks and other solvers on the joint path. |#
@@ -113,15 +121,15 @@
       (lambda (query)
         (define reduce (make-step-reducer premise))
         #| A reduced check can only prove a goal. Retry the exact claim on SAT or unknown. |#
-        (define (violation claim)
-          (define-values (exact reduced) (reduce claim))
+        (define (violation claim key)
+          (define-values (exact reduced) (reduce claim #:successor? (successor-part? key)))
           (define answer (query (! reduced)))
           (if (or (host-eq? reduced exact) (unsat? answer)) answer (query (! exact))))
         (check-goals name (query premise #:retain? #t) pending inputs
                      violation #:batch? #f)))]
     [else
      (check-goals name (if (host-eq? premise #t) (sat) (solve-claim premise)) pending inputs
-                  (lambda (claim) (solve-claim (&& premise (! claim)))) #:batch? #t)]))
+                  (lambda (claim key) (solve-violation (&& premise (! claim)))) #:batch? #t)]))
 
 #| Require a feasible domain and an unsatisfiable violation for every obligation.
    Both query strategies use the same ordered failure and witness reporting. |#
@@ -134,9 +142,9 @@
   ;; unknown, retry in declaration order to retain the first failing label and sample.
   (define proved-together?
     (and batch? (pair? pending) (pair? (cdr pending))
-         (unsat? (violation (andmap cdr pending)))))
+         (unsat? (violation (andmap cdr pending) #f))))
   (for ([goal (if proved-together? '() pending)])
-    (define answer (violation (cdr goal)))
+    (define answer (violation (cdr goal) (car goal)))
     (unless (unsat? answer)
       (define key (car goal))
       (define label (format "~a/~a" name (if (successor-part? key) 'successor key)))

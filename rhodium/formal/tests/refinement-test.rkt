@@ -63,3 +63,108 @@
      (define domain (&& coincident (andmap values flags)))
      (check-not-exn (lambda () (check-phase 'step (&& domain matches) goals)))
      (check-exn #rx"field payload" (lambda () (check-phase 'step (&& domain (! matches)) goals))))))
+
+(define (project-byte premise claim)
+  (define-values (exact candidate) ((make-step-reducer premise) claim #:successor? #t))
+  candidate)
+
+#| Preserve enabled bytes in a 128-bit word and zero all other positions. |#
+(define (masked data mask)
+  (for/fold ([word #f]) ([i (in-range 16)])
+    (define lo (* 8 i))
+    (define byte (if (bveq (extract i i mask) (bv 1 1))
+                     (extract (+ lo 7) lo data) (bv 0 8)))
+    (if word (concat byte word) byte)))
+
+(test-case "arbitrary byte follows packed aliases and only active equality guards"
+  (define-symbolic* data (bitvector 128))
+  (define-symbolic* mask (bitvector 16))
+  (define-symbolic* packet (bitvector 144))
+  (define-symbolic* valid boolean?)
+  (define premise (=> valid (bveq packet (concat data mask))))
+  (define agreement
+    (bveq (masked data mask) (masked (extract 143 16 packet) (extract 15 0 packet))))
+  (define (project term) (project-byte premise term))
+  (define claim (=> valid agreement))
+  (define reduced (project claim))
+  (check-false (host-eq? reduced claim))
+  (check-true (unsat? (solve (assert (&& premise (! reduced))))))
+  (check-true (sat? (solve (assert (&& premise (! (project agreement)))))))
+  (check-eq? (project (! agreement)) (! agreement)))
+
+(test-case "a mixture of two snapshots violates whole-word readback"
+  (define-symbolic* data (bitvector 128))
+  (define-symbolic* mask (bitvector 16))
+  (define read (masked data mask))
+  (define claim (|| (bveq read (bv 0 128)) (bveq read data)))
+  (define mixed (&& (bveq data (bv -1 128)) (bveq mask (bv 1 16))))
+  (define reduced (project-byte mixed claim))
+  (check-false (host-eq? reduced claim))
+  (check-true (sat? (solve (assert (&& mixed (! reduced)))))))
+
+(test-case "arbitrary byte retries spurious violations and reports exact byte witnesses"
+  (define-symbolic* data (bitvector 128))
+  (define-symbolic* mask (bitvector 16))
+  (define-symbolic* flags boolean? #:length 32)
+  (define claim (bveq (masked data mask) (bv 0 128)))
+  (define goals (append (map (lambda (f) (cons 'flag f)) flags)
+                        (list (cons (successor-part "masked word") claim))))
+  ;; The abstract bit does not know that an unsigned mask below one is zero.
+  (define none (&& (andmap values flags) (bvult mask (bv 1 16))))
+  (check-true (sat? (solve (assert (&& none (! (project-byte none claim)))))))
+  (call-with-refinement-solver
+   (lambda ()
+     (check-not-exn (lambda () (check-phase 'step none goals)))
+     (for ([i '(0 7 15)])
+       (define bit (arithmetic-shift 1 (* 8 i)))
+       (define domain (&& (andmap values flags) (bveq data (bv bit 128))
+                          (bveq mask (bv (arithmetic-shift 1 i) 16))))
+       (check-exn
+        (lambda (e)
+          (and (exn:fail:counterexample? e)
+               (= bit (hash-ref (exn:fail:counterexample-inputs e) "data"))))
+        (lambda () (check-phase 'step domain goals #:inputs (hash "data" data))))))))
+
+(test-case "opaque fields preserve equality patterns across aligned slices and repeated fields"
+  (define-symbolic* pair (bitvector 256))
+  (define-symbolic* a b (bitvector 128))
+  (define words (list a b (extract 255 128 pair) (extract 127 0 pair) (bv 0 128)))
+  ;; Four independent inputs and zero need at least five possible values.
+  (define different
+    (for*/fold ([ok #t]) ([i (in-range 5)] [j (in-range i)])
+      (&& ok (! (bveq (list-ref words i) (list-ref words j))))))
+  (define compact (opaque-query different))
+  (check-false (host-eq? compact different))
+  (check-true (sat? (solve (assert compact))))
+  (check-true (unsat? (solve (assert (opaque-query (&& different (bveq pair (concat a b)))))))))
+
+(test-case "opaque choices preserve inspected metadata across overlapping projections"
+  (define-symbolic* a b (bitvector 192))
+  (define-symbolic* packet (bitvector 384))
+  (define-symbolic* choose boolean?)
+  (define packed (bveq packet (concat a b)))
+  (define middle (extract 319 64 packet))
+  (define observed (extract 128 127 middle))
+  (define boundary (concat (extract 0 0 a) (extract 191 191 b)))
+  (define selected (if choose (extract 383 192 packet) (extract 191 0 packet)))
+  (define violation
+    (&& packed (! (&& (bveq selected (if choose a b)) (bveq observed boundary)))))
+  (define compact (opaque-query violation))
+  (check-false (host-eq? compact violation))
+  (check-true (unsat? (solve (assert compact))))
+  (check-true (sat? (solve (assert (opaque-query (&& packed (! (bveq selected (if choose b a)))))))))
+  (check-true (sat? (solve (assert (opaque-query (&& packed (! (bveq observed (bv 0 2))))))))))
+
+(test-case "computed payloads stay concrete and violations retain full-width witnesses"
+  (define-symbolic* a b (bitvector 128))
+  (for ([claim (list (bveq (bvadd a b) a) (bvult a b) (bveq a (bv 3 128))
+                     (forall (list a) (bveq a b)))])
+    (check-eq? (opaque-query claim) claim))
+  (define top-bit (bveq (extract 127 127 a) (bv 1 1)))
+  (call-with-refinement-solver
+   (lambda ()
+     (check-exn
+      (lambda (e)
+        (and (exn:fail:counterexample? e)
+             (>= (hash-ref (exn:fail:counterexample-inputs e) "word") (expt 2 127))))
+      (lambda () (check-phase 'step #t (list (cons 'payload (! top-bit))) #:inputs (hash "word" a)))))))
