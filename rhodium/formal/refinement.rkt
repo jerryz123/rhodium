@@ -3,6 +3,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match (only-in racket/base [equal? host-equal?] [eq? host-eq?])
+         "refinement-terms.rkt"
          (only-in rosette/solver/smt/z3 z3?)
          "engine.rkt" "spec-engine.rkt" "transaction-induction.rkt" (only-in "snapshot.rhm" formal_snapshot cut_snapshot)
          (only-in "spec.rhm" spec_snapshot composition_snapshot monitor_projection)
@@ -66,54 +67,81 @@
 ;; Rosette queries must never see a live assertion stack from another proof.
 (define refinement-query (make-continuation-mark-key))
 
-#| Lazily clone the configured Z3 solver for one certification, including its
-   recursive child proofs. Each solve+ call pushes exactly one formula. Pop
-   it before handing a model or an unknown result back to the checker. |#
-(define (call-with-refinement-solver run)
+#| Clone the configured Z3 solver on first use and release it on every exit.
+   Only a phase-private session may keep its premise until shutdown. |#
+(define (call-with-session run)
   (define session #f)
-  #| Keep the process warm but retain no premises between independent queries. |#
-  (define (query claim)
+  #| Each Boolean pushes one formula. Integers are solve+ stack commands. |#
+  (define (query claim #:retain? [retain? #f])
+    (clean-vc!)
+    (unless (boolean? claim) (raise-argument-error 'refinement "boolean?" claim))
     (unless session (set! session (solve+)))
     ;; Rosette shuts down a failed solve+ session itself. Preserve that error
     ;; instead of trying to shut down the invalidated session a second time.
     (with-handlers ([exn? (lambda (e) (set! session #f) (raise e))])
-      (begin0 (session claim) (session 1))))
+      (begin0 (session claim) (unless retain? (session 1)))))
+  (dynamic-wind void (lambda () (run query))
+                (lambda () (when session (session 'shutdown)))))
+
+#| Share a warm solver across the certification and its recursive child proofs.
+   Independent queries leave no assertions on this session's stack. |#
+(define (call-with-refinement-solver run)
   (if (z3? (current-solver))
-      (dynamic-wind void
-                    (lambda () (with-continuation-mark refinement-query query (run)))
-                    (lambda () (when session (session 'shutdown))))
+      (call-with-session (lambda (query) (with-continuation-mark refinement-query query (run))))
       (run)))
 
-#| Standalone phase checks and other solver backends use ordinary Rosette queries.
-   Only Boolean formulas may reach solve+, which treats integers as pop counts. |#
+#| Standalone phase checks and other solver backends use ordinary Rosette queries. |#
 (define (solve-claim claim)
-  (clean-vc!)
-  (unless (boolean? claim) (raise-argument-error 'refinement "boolean?" claim))
   (define query (continuation-mark-set-first #f refinement-query))
-  (if query (query claim) (solve (assert claim))))
+  (cond [query (query claim)]
+        [else
+         (clean-vc!)
+         (unless (boolean? claim) (raise-argument-error 'refinement "boolean?" claim))
+         (solve (assert claim))]))
 
-#| Never issue evidence from an infeasible premise, failed obligation, or unknown solver answer. |#
+#| A large disjunction of possible successor failures can dominate induction.
+   Split only sizeable monitor steps, after discarding concrete truths. Keep
+   reset, small batches, standalone checks and other solvers on the joint path. |#
 (define (check-phase name premise goals #:inputs [inputs #f])
   (clean-vc!)
-  (define domain (if (host-eq? premise #t) (sat) (solve-claim premise)))
+  (define pending (filter (lambda (goal) (not (host-eq? (cdr goal) #t))) goals))
+  (cond
+    [(and (>= (length pending) 32)
+          (ormap (lambda (goal) (successor-part? (car goal))) pending)
+          (continuation-mark-set-first #f refinement-query))
+     (call-with-session
+      (lambda (query)
+        (define reduce (make-step-reducer premise))
+        #| A reduced check can only prove a goal. Retry the exact claim on SAT or unknown. |#
+        (define (violation claim)
+          (define-values (exact reduced) (reduce claim))
+          (define answer (query (! reduced)))
+          (if (or (host-eq? reduced exact) (unsat? answer)) answer (query (! exact))))
+        (check-goals name (query premise #:retain? #t) pending inputs
+                     violation #:batch? #f)))]
+    [else
+     (check-goals name (if (host-eq? premise #t) (sat) (solve-claim premise)) pending inputs
+                  (lambda (claim) (solve-claim (&& premise (! claim)))) #:batch? #t)]))
+
+#| Require a feasible domain and an unsatisfiable violation for every obligation.
+   Both query strategies use the same ordered failure and witness reporting. |#
+(define (check-goals name domain pending inputs violation #:batch? batch?)
   (when (unsat? domain)
     (raise (exn:fail:infeasible (format "refinement: ~a: infeasible domain" name)
                                 (current-continuation-marks) (format "~a" name))))
   (unless (sat? domain) (error 'refinement "~a: unknown domain" name))
-  #| Seek a violation under this phase's premise without assuming any sibling goal. |#
-  (define (violation claim)
-    (solve-claim (&& premise (! claim))))
   ;; Only an unsatisfiable joint query discharges the batch. For a witness or
   ;; unknown, retry in declaration order to retain the first failing label and sample.
-  (define pending (filter (lambda (goal) (not (host-eq? (cdr goal) #t))) goals))
   (define proved-together?
-    (and (pair? pending) (pair? (cdr pending))
+    (and batch? (pair? pending) (pair? (cdr pending))
          (unsat? (violation (andmap cdr pending)))))
   (for ([goal (if proved-together? '() pending)])
     (define answer (violation (cdr goal)))
     (unless (unsat? answer)
-      (define label (format "~a/~a" name (car goal)))
-      (unless (sat? answer) (error 'refinement "~a not proved: ~a" label answer))
+      (define key (car goal))
+      (define label (format "~a/~a" name (if (successor-part? key) 'successor key)))
+      (define detail (if (successor-part? key) (format "~a: " (successor-part-description key)) ""))
+      (unless (sat? answer) (error 'refinement "~a not proved: ~a~a" label detail answer))
       (define marks (current-continuation-marks))
       (cond
         [inputs
@@ -121,8 +149,8 @@
          (define sample (for/hash ([(k v) inputs])
                           (define x (evaluate v full))
                           (values k (if (bv? x) (bitvector->natural x) x))))
-         (raise (exn:fail:counterexample (format "~a not proved: ~a" label sample) marks label sample))]
-        [else (raise (exn:fail:counterexample (format "refinement: ~a not proved: ~a" label answer)
+         (raise (exn:fail:counterexample (format "~a not proved: ~a~a" label detail sample) marks label sample))]
+        [else (raise (exn:fail:counterexample (format "refinement: ~a not proved: ~a~a" label detail answer)
                                                marks label #f))]))))
 
 #| Admit a conditional sibling only after independently proving its entire premise.
@@ -145,6 +173,25 @@
   (define-symbolic first-ok second-ok boolean?)
   (define goals (list (cons 'second second-ok) (cons 'first first-ok)))
   (define verdicts (hash 'first second-ok 'second first-ok))
+  (test-case "large steps retain only their premise and report the failing successor part"
+    (define-symbolic* flags boolean? #:length 32)
+    (define premise (andmap values flags))
+    (define parts (for/list ([flag flags] [i (in-naturals)])
+                    (cons (successor-part (format "invariant ~a" i)) flag)))
+    (define extended (append parts (list (cons (successor-part "field pending") second-ok))))
+    (call-with-refinement-solver
+     (lambda ()
+       (check-exn exn:fail:infeasible? (lambda () (check-phase 'step #f parts)))
+       (check-not-exn (lambda () (check-phase 'step premise parts)))
+       ;; Leaving even one negated flag pushed would hide this last violation.
+       (check-exn
+        (lambda (e)
+          (and (exn:fail:counterexample? e)
+               (host-equal? (exn:fail:counterexample-obligation e) "step/successor")
+               (regexp-match? #rx"field pending" (exn-message e))
+               (host-eq? (hash-ref (exn:fail:counterexample-inputs e) "pending") #f)))
+        (lambda () (check-phase 'step premise extended #:inputs (hash "pending" second-ok))))
+       (check-true (sat? (solve-claim (&& (! premise) second-ok)))))))
   (test-case "incremental queries share no assertions, even after a rejected phase"
     (call-with-refinement-solver
      (lambda ()

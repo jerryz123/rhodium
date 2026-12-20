@@ -309,19 +309,41 @@ care and transfer events and the abstraction relation. Only input assumptions
 in the matched leaf contract can restrict external traffic. A counterexample, unknown, or ambient constraint
 cannot mint a result.
 
-Check feasibility even when every goal simplifies to true. Within a feasible
-phase, one unsatisfiable query for a violation of any goal proves the whole
-batch. Otherwise check each goal in order for a named failure and witness.
-Keep admission of conditional siblings separate so a sibling cannot supply
-its own premise.
+Check feasibility even when every goal simplifies to true. By default, one
+unsatisfiable query for a violation of any goal proves the whole batch.
+Otherwise check each goal in order for a named failure and witness. Keep
+admission of conditional siblings separate so a sibling cannot supply its
+own premise.
 
-The RSPECL runner owns one lazy Z3 session per root certification, including
-recursive child proofs. Rosette's `solve+` inherits the configured solver
-options. Push the complete formula for each feasibility or violation check
-and pop it before returning the answer. A sibling must never inherit a
-previous premise, even when retrying a failed batch. Release the session
-when certification returns or raises. Standalone checks and other solvers
-continue to use ordinary `solve`.
+The RSPECL runner shares a lazy Z3 session across a root certification and
+its recursive child proofs. Pop every complete query before returning its
+answer. For large monitor steps, [transaction induction](transaction-induction.rkt)
+exposes projection validity, invariants and cared fields separately. When
+at least 32 nontrivial goals remain, including a successor part, the
+[checker](refinement.rkt) opens a private `solve+` session with the configured
+options. Keep the feasible premise asserted and push and pop each negated
+goal independently. Only the premise may carry over between goals. Preserve
+the `successor` failure label and identify the failing part in the diagnostic.
+Release each session on return or exception. Standalone checks and other
+solvers continue to use ordinary `solve`.
+
+[The term rewriter](refinement-terms.rkt) returns an equivalent claim and
+a candidate to try first. The checker owns solver sessions, exact retries
+and failure reporting. For each goal in a large step, the rewriter forwards
+packed projections through selections. When every slice comes from the same
+selected word, selecting between projected alternatives lets Z3 reuse
+old records from the relation. Preserve slice order, selection guards and
+live-slot conditions. Leave mixed-source records and the premise unchanged.
+Cache rewritten terms only for the duration of the phase.
+
+For a forwarded goal, the checker can first try a sufficient condition
+for equality of selected records. It follows one guarded old-state binding
+per path and matches payload slices through equalities from the retained
+premise. A disjunction supplies only equalities shared by every alternative.
+The solver must prove the applicable guards and equality of the remaining
+fields. Bound the comparison of selection trees and strengthen only positive
+equalities. On a satisfiable or unknown result, retry the exact goal before
+reporting a failure or extracting a witness.
 
 [ShiftQueue's spec](../../examples/formal/shift-queue.rspl) owns the private RTL
 encoding. The `refinement:` in `cycle:` builds two stateless IR expressions.

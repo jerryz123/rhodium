@@ -2,6 +2,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 (require "aggregate-test.rhm"
          (submod "../refinement.rkt" test)
+         "refinement-test.rkt"
          "api-test.rhm"
          "assumption-test.rhm"
          "decode-test.rhm"

@@ -4,7 +4,7 @@
 
 (require racket/match (only-in racket/base [equal? same-schema?] [eq? same?])
          "spec-engine.rkt" (only-in "wiring.rhm" wrapper_wiring leaf_protocol))
-(provide (struct-out monitor-site) (struct-out guarded-site)
+(provide (struct-out monitor-site) (struct-out guarded-site) (struct-out successor-part)
          open-monitor-sites check-monitor-refinement! check-monitor-edge! monitor-allowed? monitor-goals equivalent-value?
          hint-edge (rename-out [related? projection-related?]))
 
@@ -138,12 +138,23 @@
 #| A predicate is an obligation only if its value is defined and observed. |#
 (define (holds obs) (&& (observation-care obs) (observation-value obs)))
 
-#| Compare all declared monitor fields under their care and prove every auxiliary invariant. |#
+;; Keep the public successor failure label while identifying the particular conjunct.
+(struct successor-part (description))
+
+#| Keep projection validity, each auxiliary invariant and each cared field independent.
+   No part of the successor relation may be assumed while proving another. |#
+(define (relation-goals projection domain state)
+  (cons (cons (successor-part "projection domain") (&& domain (edge-legal projection) (edge-defined projection)))
+        (append
+         (for/list ([(key obs) (edge-events projection)])
+           (cons (successor-part (format "invariant ~a" key)) (holds obs)))
+         (for/list ([(key obs) (edge-outputs projection)])
+           (cons (successor-part (format "field ~a" key))
+                 (=> (observation-care obs) (equivalent-value? (observation-value obs) (hash-ref state key))))))))
+
+#| Premises and initialization require the conjunction of the same projection checks. |#
 (define (related? projection domain state)
-  (&& domain (edge-legal projection) (edge-defined projection)
-      (andmap holds (hash-values (edge-events projection)))
-      (for/fold ([ok #t]) ([(key obs) (edge-outputs projection)])
-        (&& ok (=> (observation-care obs) (equivalent-value? (observation-value obs) (hash-ref state key)))))))
+  (andmap cdr (relation-goals projection domain state)))
 
 #| Check the projection against the public monitor for every legal combination of child steps.
    Each advance allocates independent abstract state, even when two sites use the same evidence. |#
@@ -195,11 +206,11 @@
   (define base (&& reset legal))
   (define active (&& (! reset) legal admitted (related? pre ok old)))
   (define goals
-    (append (monitor-goals step #:before-allowed
-                (append (if side (append (for/list ([(k v) (edge-outputs side)]) (cons k (holds v)))
-                                         (list (cons 'checks-defined (edge-defined side)))) '())
-                        obligations))
-            (list (cons 'successor (related? post next-ok (edge-next step))))))
+    (monitor-goals step #:before-allowed
+      (append (if side (append (for/list ([(k v) (edge-outputs side)]) (cons k (holds v)))
+                               (list (cons 'checks-defined (edge-defined side)))) '())
+              obligations)))
+  (define successor (relation-goals post next-ok (edge-next step)))
   (define initial (spec-initial-state monitor))
   (check! 'reset base
     (append (for/list ([k fields])
@@ -210,7 +221,8 @@
                       (cons 'history-reset (for/fold ([ok #t]) ([(k v) env-initial])
                                              (&& ok (equivalent-value? v (hash-ref (edge-next env) k)))))) '())
             (list (cons 'initial (related? reset-projection next-ok initial))
-                  (cons 'declared-initial (related? initial-projection #t initial))) goals))
-  (check! 'step active goals)
+                  (cons 'declared-initial (related? initial-projection #t initial)))
+            goals (list (cons 'successor (andmap cdr successor)))))
+  (check! 'step active (append goals successor))
   (when side (for ([(k v) (edge-events side)]) (check! k (&& active (holds v)) '())))
   (void))
