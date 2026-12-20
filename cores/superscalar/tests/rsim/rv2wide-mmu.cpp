@@ -379,6 +379,61 @@ void check_root_write(Root root) {
   wb_valid = 0;
 }
 
+// Repeated WB offers during each stage of one guest walk must leave the
+// pending slot free. Every G lookup starts at HGATP, including the final one.
+void check_active_guest_retries() {
+  satp = paged | 16;
+  guest_state = {};
+  guest_state.pvirtualized = 1;
+  guest_state.pvsatp = paged | 24;
+  guest_state.phgatp = paged | 20;
+  fence();
+  address = epoch_va;
+  wb_valid = 1;
+  tick_model();
+  reply(0x14000, 0xdf); // G identity superpage for the VS PTE.
+  reply(0x18000, 0xcf); // VS identity superpage.
+  reply(0x14000, 0xdf); // Final G translation.
+  wb_valid = 0;
+  for (unsigned i = 0; i < 12; ++i) {
+    tick_model();
+    CHECK(!physical_valid); // A queued duplicate would launch a second walk.
+  }
+  data_hit(epoch_va, epoch_va);
+}
+
+// The same VA with different execute-read intent is not a duplicate. A
+// standalone client can also switch VS roots without invalidating the walk.
+void check_distinct_guest_walk(bool change_root) {
+  guest_state = {};
+  guest_state.phstatus = 0x100; // SPVP=S for both guest loads.
+  guest_state.pvsatp = paged | 24;
+  guest_access = 1;
+  fence();
+  offer_wb(epoch_va);
+  wait_request(0x18000);
+  if (change_root) guest_state.pvsatp = paged | 28;
+  else guest_access = speculative_access::hlvx;
+  offer_wb(epoch_va);
+  guest_state.pvsatp = paged | 24;
+  guest_access = 1;
+  reply(0x18000, 0);
+  const auto next_pte = change_root ? 0x1c000 : 0x18000;
+  wait_request(next_pte);
+  wb_valid = 1;
+  eval();
+  CHECK(wb_fault && wb_fault_bits.pcause == 13 && wb_fault_bits.pvalue == epoch_va);
+  if (change_root) guest_state.pvsatp = paged | 28;
+  else guest_access = speculative_access::hlvx;
+  eval();
+  CHECK(!wb_fault);
+  wb_valid = 0;
+  reply(next_pte, 0xcf);
+  for (unsigned i = 0; i < 5; ++i) tick_model();
+  data_hit(epoch_va, epoch_va);
+  guest_access = speculative_access::normal;
+}
+
 // The queued data owner, not the fetch or the newer MEM probe, selects
 // the first-stage root. An HLVX walk also needs the independent G root.
 void check_queued_epoch_owner(bool guest) {
@@ -502,11 +557,14 @@ int main() {
     falling();
     reset = 0;
     for (auto root : {Root::Satp, Root::Vsatp, Root::Hgatp}) check_root_write(root);
+    check_active_guest_retries();
+    check_distinct_guest_walk(false);
     if (integrated_epoch) {
       for (bool guest : {false, true}) check_queued_epoch_owner(guest);
       for (auto root : {Root::Satp, Root::Vsatp, Root::Hgatp}) check_fault_epoch(root);
       return;
     }
+    check_distinct_guest_walk(true);
     // Identical VA and paging modes, different host and guest roots in one epoch.
     satp = paged | 16;
     guest_state = {};

@@ -1150,11 +1150,14 @@ match a canonical upper-half fetch with the same low 39 bits. Fetch has fixed
 access class and execute-read intent; both ports retain the applicable context.
 Replay matches the address, access class and permission controls. In the integrated
 hart every SATP, VSATP or HGATP write invalidates both failures, cancels the
-queued walk and advances the vector proof epoch. The pending slot therefore
-stores the rootless data key. At launch restore only the roots: select SATP
-or VSATP using the queued virtualization bit, and take the G root from HGATP.
-Host-only walks need only SATP. Standalone H permits root changes without
-invalidation, so its queued walks, replay keys and proofs retain both roots.
+queued and active walks and advances the vector proof epoch. Use the same
+rootless key for pending requests, active-walk duplicate detection, fills
+and fault replay. At launch restore only the roots: select SATP or VSATP
+using the queued virtualization bit, and take the G root from HGATP.
+The first-stage root initializes the walk frame; only the G root needs to
+survive for nested reads and final translation. Standalone H permits root
+changes without invalidation, so its active and pending keys, replay keys
+and proofs retain both roots.
 Exercise the integrated and standalone contracts with `rv2wide-mmu-epoch`
 and `rv2wide-mmu`, respectively.
 The lookup supplies the original access for cause selection; a matched failure

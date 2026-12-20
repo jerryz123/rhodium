@@ -239,9 +239,11 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   reg pending_lookup(RiscvTlbLookup())
   reg walk_live(~init: Bool(#false))
   reg walk_data(Bool)
-  def walk_lookup = walker.accepted_lookup
+  // Admission consumed the first-stage root. The walker still owns its G root
+  // for nested reads; duplicate detection, fills and replay use the same key.
+  def walk_key = walker.accepted_lookup.retained_key(~root_epoch: lookup_root_epoch)
   def data_miss = (data_demand ||| vector_probe) & !data_known
-  def same_active_data = walk_live & walk_data & walk_lookup.same_request(data_lookup)
+  def same_active_data = walk_live & walk_data & walk_key.same_request(data_key)
   def instruction_miss = instruction.request.valid & !instruction_known
   def choose_data = pending_data ||| data_miss
   walker.request.valid <== !walk_live & !cancel & !invalidate & (choose_data ||| (instruction_miss & !instruction.discard))
@@ -262,7 +264,7 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
     data_miss: data_lookup
 
   def completed = walker.completion |> to_valid() |> filter_valid(_result => walk_live & !invalidate)
-  def fill = route_tlb_fill(completed, walk_lookup, walk_data, itlb.fill, dtlb.fill)
+  def fill = route_tlb_fill(completed, walk_key, walk_data, itlb.fill, dtlb.fill)
   when invalidate:
     walk_live <== Bool(#false)
   elsewhen (walker.request.fire()):
@@ -281,8 +283,7 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   elsewhen (data_miss & !same_active_data & !pending_data):
     pending_data <== Bool(#true)
 
-  def failure = fill.failure()
-  def retained_failure = failure.updated(~request: failure.request.retained_key(~root_epoch: lookup_root_epoch))
+  def retained_failure = fill.failure()
 
   when invalidate:
     instruction_fault_valid <== Bool(#false)
