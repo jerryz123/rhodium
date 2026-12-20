@@ -109,6 +109,7 @@ tasks:
     inputs:
       - "@group(formal-runtime)"
       - "@group(formal-example-tests)"
+      - "examples/rtl/systolic-array.{rhdl,rspl}"
       - "@group(language)"
       - "@group(library)"
       - "@group(formal-std)"

@@ -4,11 +4,26 @@
 
 import "buffered-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
+import "arbiter-queue.rspl".priority_admission
 import "shift-queue.rspl".ShiftQueue
 import lib("rspecl/contracts/fifo.rspl").fifo_monitor
 
 spec for rtl.BufferedArbiterQueue:
   let word = ingress[0].bits.type
+  // A single backlog records order. Only the tail occupancy affects when its head can be offered.
+  state pending: Seq(word, depth + 1) initially [] as cleared
+  state offered: Bool initially #false
+  let room = mux(offered, !full(pending), seq_count(pending) <= (depth - 1))
+  def values(grants, push, winner) = priority_admission(ingress, room)
+  for (i in 0..ingress.length()):
+    observe ingress[i].ready = grants[i] when !reset
+  observe egress.valid = offered when !reset
+  observe egress.bits = front(pending) when !reset && offered
+  // Neither stage bypasses. The tail refills only if empty before this edge.
+  let pop = offered && egress.ready
+  next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+  next offered = !reset && mux(offered, !egress.ready, !empty(pending))
+
   events transfers = ready_valid_events(reset, ingress, egress)
   // The front can hold depth words and the tail can hold one more. This bound does not promise when ready rises.
   transactions fifo_monitor(depth + 1, word.width, transfers)
@@ -17,3 +32,16 @@ spec for rtl.BufferedArbiterQueue:
     child tail_fifo: ShiftQueue
     // A word in the tail crossed the internal handoff earlier, so it comes before every word still in front.
     relate q = seq_concat(tail_fifo.q, front.q)
+
+  rtl_refinement:
+    child front: ArbiterQueue
+    child tail_fifo: ShiftQueue
+    history waiting from front.pending: Seq(word, depth)
+    history buffered from tail_fifo.q: Seq(word, 1)
+    relate pending = seq_concat(buffered, waiting)
+    relate offered = !empty(buffered)
+    pin valid from egress.valid
+    care egress.valid = !reset
+    care egress.bits = !reset && valid
+    for (i in 0..ingress.length()):
+      care ingress[i].ready = !reset

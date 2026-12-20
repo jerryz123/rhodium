@@ -1,32 +1,42 @@
 #lang rosette
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require rackunit racket/match "selector-binding.rhm" "arbiter-refinement.rkt" "../refinement.rkt" "../spec-engine.rkt"
+(require rackunit racket/match "selector-binding.rhm" "../refinement.rkt" "../spec-engine.rkt"
          (only-in "../snapshot.rhm" formal_snapshot)
          (only-in "../engine.rkt" prepare_transition_snapshot transition_registers step_transition
                   transition_step_validity transition_step_state transition_step_outputs)
          "../../../rspecl/proof.rkt"
-         (only-in "../../../rspecl/runner.rkt" prove-design)
-         (only-in "composition-checks.rkt" without-child-proofs)
+         (only-in "../../../rspecl/runner.rkt" prove-design prove-design-cycle)
+         (only-in "composition-checks.rkt" cycle-candidate without-child-proofs)
          (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts)
          (only-in "../spec.rhm" spec_snapshot step_spec)
-         (only-in "composition-binding.rhm" arbitrated_capture capture_gate raw_capture duplicate_capture arbiter_definition circular_grants)
+         (only-in "composition-binding.rhm" arbitrated_capture capture_gate raw_capture duplicate_capture arbiter_definition circular_grants
+                  granted_selector routed_selector registered_routed)
          (only-in "../../../examples/formal/arbiter.rspl" Arbiter queue_transfers arbitrated_transfers)
-         (only-in "../../../examples/formal/granted-selector.rspl" RegisteredLaneSelector)
+         (only-in "../../../examples/formal/granted-selector.rspl" RegisteredLaneSelector RegisteredRoutedSelector
+                  LaneSelector LaneRouter GrantedSelector RoutedSelector)
          (only-in "../../../examples/formal/gated-capture.rspl" GatedCapture ArbitratedCapture
                   arbitrated_capture_zero zero_gate arbitrated_capture_from_bit)
          (only-in "capture-derivation.rspl" previous_zero_view)
+         (only-in "refinement-hints.rspl" selector_law)
          (prefix-in faulty: "capture-derivation.rspl"))
 
-(define (view pins _) (values (hash "selected" (observation #t (hash-ref pins "selected"))) (hash)))
-(define (certify model) (prove-leaf selector model interface_prefixes view))
+(define verified-arbiter (prove-design-cycle arbiter_definition Arbiter))
+(define (certify model) (prove-design-cycle selector (cycle-candidate LaneSelector selector model)))
 (define evidence (list verified-arbiter (certify leaf)))
 (define ((flags-view names) pins _)
   (values (for/hash ([name names])
             (values name (observation #t (bveq (hash-ref pins name) (bv 1 1)))))
           (hash)))
-(define verified-router (prove-leaf router router_spec interface_prefixes (flags-view '("route_a" "route_b"))))
+(define verified-router (prove-design-cycle router LaneRouter))
 (define routed-evidence (cons verified-router evidence))
+
+(test-case "inert requires a Boolean guard, a feasible pulse, and unchanged observations"
+  (define (prove mode) (lambda () (prove-design-cycle selector (selector_law mode))))
+  (check-not-exn (prove "zero"))
+  (check-exn #rx"enable_b/outputs not proved" (prove "wrong"))
+  (check-exn #rx"enable_b: infeasible or unknown domain" (prove "vacuous"))
+  (check-exn #rx"expected a Boolean predicate for enable_b" (prove "untyped")))
 
 (test-case "selector is conditional, not priority RTL; idle and either single lane are legal"
   (check-equal? (map replay '(#f #t #f) '(#f #f #t)) '(0 1 2))
@@ -35,8 +45,7 @@
   (check-exn #rx"infeasible or unknown domain" (lambda () (certify impossible))))
 
 (test-case "unrestricted parent establishes exclusivity before substituting selector"
-  (define admitted (prepare-proved-wiring (cut #f leaf) evidence))
-  (check-not-exn (lambda () (prove-parent admitted parent view #:relation (lambda (_ __) #t))))
+  (check-not-exn (lambda () (prove-design granted_selector GrantedSelector)))
   (check-exn #rx"evidence does not cover contract" (lambda () (prepare-proved-wiring (cut #f without_assumption) evidence))))
 
 (test-case "raw requests cannot admit the cut: the witness has both requests asserted"
@@ -49,8 +58,7 @@
   (check-equal? (replay_wiring #f sample) (if (hash-ref sample "accept") (hash-ref sample "word_a") 0)))
 
 (test-case "admitted router grants establish the selector's assumption under either routing"
-  (define plan (prepare-proved-wiring (routed_cut #f) routed-evidence))
-  (check-not-exn (lambda () (prove-parent plan routed_parent view #:relation (lambda (_ __) #t))))
+  (check-not-exn (lambda () (prove-design routed_selector RoutedSelector)))
   (for ([swap '(#f #t)] [word '(1 2)])
     (check-equal? (replay_routed #f (hash "reset" #f "accept" #t "request_a" #t "request_b" #t
                                          "swap" swap "word_a" 1 "word_b" 2)) word)))
@@ -72,11 +80,8 @@
              (lambda () (prepare-proved-wiring (circular_cut) (list high)))))
 
 ;; Only the leaf relation knows the RTL register. The parent sees the child's spec state.
-(define (registered-view pins inputs)
-  (values (hash "selected" (observation (! (hash-ref inputs "reset")) (hash-ref pins "selected"))) (hash)))
 (define (certify-registered model)
-  (prove-leaf registered_lane model interface_prefixes registered-view
-              #:relation (lambda (rtl spec) (bveq (hash-ref rtl registered_key) (hash-ref spec "last_word")))))
+  (prove-design-cycle registered_lane (cycle-candidate RegisteredLaneSelector registered_lane model)))
 (define verified-register (certify-registered registered_spec))
 (define clocked-evidence (list verified-arbiter verified-router verified-register))
 
@@ -86,11 +91,7 @@
   (check-exn #rx"preservation/successor not proved" (lambda () (certify-registered (registered_variant "unrestricted")))))
 
 (test-case "unrestricted parent proves one-edge capture, hold, and reset through the child specs"
-  (define plan (prepare-proved-wiring (registered_cut #f) clocked-evidence))
-  (check-not-exn
-   (lambda () (prove-parent plan registered_parent registered-view
-                            #:relation (lambda (cut spec)
-                                         (bveq (hash-ref (hash-ref cut "lanes") "last_word") (hash-ref spec "retained"))))))
+  (check-not-exn (lambda () (prove-design registered_routed RegisteredRoutedSelector)))
   (define capture (hash "reset" #f "request_a" #t "request_b" #t "swap" #t "accept" #t "word_a" 1 "word_b" 2))
   (define clear (hash-set capture "reset" #t))
   (define hold (hash-set* capture "accept" #f "word_b" 3))
@@ -111,13 +112,13 @@
 
 ;; A parent is certified conditionally without handing the caller a conditionally steppable cut.
 (define (certify-gate model)
-  (prove-parent (gate_cut) model registered-view #:child-evidence (list verified-register)
-                #:relation (lambda (cut spec) (bveq (hash-ref (hash-ref cut "lanes") "last_word") (hash-ref spec "held")))))
+  (prove-design-cycle capture_gate (cycle-candidate GatedCapture capture_gate model)))
 (define verified-gate (certify-gate gate_spec))
 (define capture-evidence (list verified-arbiter verified-gate))
 (define (certify-outer raw)
-  (prove-parent (capture_cut raw) capture_spec registered-view #:child-evidence capture-evidence
-                #:relation (lambda (cut spec) (bveq (hash-ref (hash-ref cut "gate") "held") (hash-ref spec "saved")))))
+  (if raw
+      (prepare-proved-wiring (capture_cut #t) (list verified-gate))
+      (prove-design-cycle arbitrated_capture ArbitratedCapture)))
 (define verified-capture (certify-outer #f))
 ;; The cycle-first oracle projects its own cycle state, not the generic runner's child history.
 (define (cycle-capture-contract)
@@ -219,7 +220,7 @@
   (if tx? (GatedCapture top #:transaction_view #t) (gate_variant mode)))
 
 (test-case "the composed gate retains exactly the independently cycle-derived pin contract"
-  ;; Independent route: the handwritten cycle proof owns this projection, not the forwarding plan.
+  ;; Independent route: the pin-level RSPECL proof owns this projection, not the forwarding plan.
   (define cycle-gate (derive-transaction verified-gate capture_gate gate-events (hash "previous" "held")))
   (define premises (transaction-input-premises gate-contract gate-events))
   (define cut (without-child-proofs GatedCapture capture_gate))

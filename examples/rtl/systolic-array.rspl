@@ -1,0 +1,147 @@
+#lang rspecl
+/* Specifies a resetless MAC transition and an unskewed signed matrix product. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "systolic-array.rhdl" as rtl
+import rhombus.bits as bits
+import lib("rhodium/formal/spec.rhm").vector_from_cells
+
+// The transition must hold even before the first valid product.
+spec for rtl.OutputStationaryPE:
+  state horizontal: Bits(width) initially arbitrary
+  state vertical: Bits(width) initially arbitrary
+  state total: Bits(acc_width) initially arbitrary
+  observe east = horizontal
+  observe south = vertical
+  observe result = total
+  next horizontal = west
+  next vertical = north
+  let term = sign_extend(signed_product(west, north), acc_width)
+  when (valid):
+    next total = mux(first, term, total + term)
+  cycle_refinement:
+    relate horizontal = "a"
+    relate vertical = "b"
+    relate total = "accumulator"
+
+spec for rtl.SkewLane:
+  def size = stages * width
+  state queue: Bits(size) initially arbitrary
+  observe skewed = queue[(size - width)..size]
+  next queue = if stages == 1 | operand | concat(queue[0..(size - width)], operand)
+  cycle_refinement:
+    relate queue = "delays"
+
+/* Instance zero uses the unsuffixed local name. */
+fun site(base :: String, i :: Nat):
+  if i == 0 | base | base ++ "_" ++ to_string(i)
+
+/* Name one member of a cycle-state family at a direct child. */
+fun member(child :: String, field :: String, i :: Nat):
+  child ++ "." ++ field ++ "[" ++ to_string(i) ++ "]"
+
+/* Replace the sum for a new dot product; otherwise extend its signed prefix. */
+fun accumulate(acc :: SpecExpr, a :: SpecExpr, b :: SpecExpr, enable :: SpecExpr, head :: SpecExpr):
+  def term = sign_extend(signed_product(a, b), acc.type.width)
+  mux(enable, mux(head, term, acc + term), acc)
+
+spec for rtl.OutputStationaryRow:
+  state horizontal[cols]: Bits(width) initially arbitrary
+  state vertical[cols]: Bits(width) initially arbitrary
+  state totals[cols]: Bits(acc_width) initially arbitrary
+  observe south = vector_from_cells(Vec(cols, Bits(width)), vertical)
+  observe result = vector_from_cells(Vec(cols, Bits(acc_width)), totals)
+  for (j in 0..cols):
+    def left = if j == 0 | west | horizontal[j - 1]
+    next horizontal[j] = left
+    next vertical[j] = north[j]
+    next totals[j] = accumulate(totals[j], left, north[j], active[j] === 1, start[j] === 1)
+  cycle_refinement:
+    children (for List (j in 0..cols): site("pe", j)): OutputStationaryPE
+    for (j in 0..cols):
+      def prefix = site("pe", j) ++ "."
+      relate horizontal[j] = prefix ++ "horizontal"
+      relate vertical[j] = prefix ++ "vertical"
+      relate totals[j] = prefix ++ "total"
+
+/* Pack lane zero at the low end of each row and row zero at the low end of the matrix. */
+fun matrix(cells :: List, rows :: PosInt, cols :: PosInt, word :: Bits):
+  def row = Vec(cols, word)
+  def lines = for List (i in 0..rows):
+    vector_from_cells(row, cells.drop(i * cols).take(cols))
+  vector_from_cells(Vec(rows, row), lines)
+
+spec for rtl.OutputStationaryMesh:
+  def hops = rows + cols - 2
+  def size = if hops == 0 | 1 | hops
+  state enables[if hops == 0 | 0 | 1]: Bits(size) initially 0
+  state heads[if hops == 0 | 0 | 1]: Bits(size) initially 0
+  state x[rows * cols]: Bits(width) initially arbitrary
+  state y[rows * cols]: Bits(width) initially arbitrary
+  state sums[rows * cols]: Bits(acc_width) initially arbitrary
+  observe result = matrix(sums, rows, cols, Bits(acc_width))
+  for (p in 0..enables.length()):
+    next enables[p] = mux(reset, 0, concat(enables[p], valid)[0..hops])
+    next heads[p] = mux(reset, 0, concat(heads[p], first)[0..hops])
+  for (i in 0..rows):
+    for (j in 0..cols):
+      def n = i * cols + j
+      def d = i + j
+      def left = if j == 0 | west[i] | x[n - 1]
+      def above = if i == 0 | north[j] | y[n - cols]
+      def enable = if d == 0 | valid | enables[0][d - 1] === 1
+      def head = if d == 0 | first | heads[0][d - 1] === 1
+      next x[n] = left
+      next y[n] = above
+      next sums[n] = accumulate(sums[n], left, above, enable, head)
+  cycle_refinement:
+    children (for List (i in 0..rows): site("row", i)): OutputStationaryRow
+    for (p in 0..enables.length()):
+      relate enables[p] = "valids"
+      relate heads[p] = "starts"
+    for (i in 0..rows):
+      for (j in 0..cols):
+        def n = i * cols + j
+        def line = site("row", i)
+        relate x[n] = member(line, "horizontal", j)
+        relate y[n] = member(line, "vertical", j)
+        relate sums[n] = member(line, "totals", j)
+
+// The reference consumes an entire outer product at once, with no mesh,
+// diagonal enables or skew registers. The countdown controls publication only.
+spec for rtl.OutputStationaryArray:
+  def latency = depth + rows + cols - 2
+  def word = Bits(2 * width + bits.length(depth - 1))
+  // Bound every prefix, including the product of two most-negative inputs.
+  unless depth * 2 ** (2 * width - 2) < 2 ** (word.width - 1)
+  | error("signed dot product exceeds the accumulator range")
+  state remaining: Bits(if latency == 1 | 1 | bits.length(latency - 1)) initially 0
+  state ready: Bool initially #false
+  state sums[rows * cols]: word initially 0
+
+  let idle = remaining === 0
+  let feed = remaining > (rows + cols - 2)
+  event legal when reset || idle || (valid === feed)
+  observe result_valid = ready
+  observe result = matrix(sums, rows, cols, word) when ready
+
+  next remaining = mux(reset, 0, mux(idle, mux(valid, remaining.type(latency - 1), 0), remaining - 1))
+  next ready = !reset && (if latency == 1 | valid | remaining === 1)
+  for (i in 0..rows):
+    for (j in 0..cols):
+      def n = i * cols + j
+      def term = sign_extend(signed_product(a[i], b[j]), word.width)
+      next sums[n] = mux(reset, 0, mux(valid, mux(idle, 0, sums[n]) + term, sums[n]))
+  cycle_refinement:
+    child mesh: OutputStationaryMesh
+    children (for List (i in 0..(rows + cols - 2)): site("lane", i)): SkewLane
+    interval valid(latency) under legal
+    invariant remaining = 0
+    invariant ("phase") = 0
+    for (i in 0..rows):
+      for (j in 0..cols):
+        def n = i * cols + j
+        history sums[n] delayed (i + j) = member("mesh", "sums", n)
+    for (p in 0..(if latency == depth | 0 | 1)):
+      invariant (member("mesh", "enables", p)) = 0
+      invariant (member("mesh", "heads", p)) = 0

@@ -1,14 +1,11 @@
 #lang rosette
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require rackunit racket/match "composition-checks.rkt" "stall-replay.rhm"
+(require rackunit racket/match "stall-replay.rhm"
          (only-in "offer-register-claim.rspl" dut offer_at cycle_row [OfferRegister StableClaim])
-         (only-in "../../../examples/formal/offer-register.rspl" OfferRegister)
+         (only-in "../../../examples/formal/offer-register.rspl" OfferRegister replace_and_drain)
          (only-in "../../../rspecl/runner.rkt" prove-design)
-         (only-in "../../../rspecl/proof.rkt" event-value transaction-step)
-         (only-in "../../../rspecl/rtl-boundary.rhm" transaction_parts interface_prefixes)
-         (only-in "../spec.rhm" spec_snapshot)
-         (only-in "../spec-engine.rkt" spec-initial-state)
+         (only-in "../../../rspecl/rtl-boundary.rhm" interface_prefixes)
          (only-in "../snapshot.rhm" formal_snapshot)
          (only-in "../wiring.rhm" leaf_layout)
          (only-in "../refinement.rkt" pack-pins unpack-pins)
@@ -16,7 +13,6 @@
                   transition_step_validity transition_step_outputs transition_step_state))
 
 (module+ test
-  (define view (OfferRegister dut #:transaction_view #t))
   (define seal (prove-design dut OfferRegister))
   (define bad-view (StableClaim dut #:transaction_view #t))
   (for ([width '(1 2 8)])
@@ -32,19 +28,7 @@
       (check-equal? (sample (hash-set pins "egress.valid" #f)) (hash "installed" 0))
       (check-equal? (sample (hash-set pins "reset" #t)) (hash "reset" #t))))
   (test-case "simultaneous delivery and replacement, using only the public seal"
-    (define-values (_ monitor _i _o) (transaction_parts view))
-    (define empty (spec-initial-state (spec_snapshot monitor)))
-    (define-symbolic* a b first second (bitvector 2))
-    (define zero (bv 0 2))
-    (define (batch install incoming fire word)
-      (hash "installed" (event-value install incoming) "offered" (event-value fire word)
-            "delivered" (event-value fire word)))
-    (define-values (set? live) (transaction-step seal view empty (batch #t a #f zero)))
-    (define-values (take? replaced) (transaction-step seal view live (batch #t b #t first)))
-    (define-values (drain? _drained) (transaction-step seal view replaced (batch #f zero #t second)))
-    ;; Equivalence proves the matching deliveries are admitted as well as excluding wrong ones.
-    (discharge 'old-then-new #t
-               (equal? (&& set? take? drain?) (&& (bveq first a) (bveq second b)))))
+    (prove-design dut replace_and_drain #:from seal))
 
   (test-case "OfferRegister cannot issue the stable-offer seal"
     (check-exn #rx"adjacent-pair/.*not proved" (lambda () (prove-design dut StableClaim))))

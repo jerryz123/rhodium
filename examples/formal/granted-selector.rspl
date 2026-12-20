@@ -3,26 +3,41 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "granted-selector.rhdl" as rtl
+import "arbiter.rspl".Arbiter
 import "capture-history.rspl" open
 
 spec for rtl.LaneSelector:
   // This selector promises a result only for legal enables. A caller must establish that the two cannot overlap.
   assume exclusive = !(enable_a && enable_b)
   observe selected = mux(enable_a, word_a, mux(enable_b, word_b, 0))
+  rtl_refinement:
+    care selected = #true
 
 spec for rtl.GrantedSelector:
   observe selected = mux(accept && request_a, word_a,
                          mux(accept && request_b, word_b, 0))
+  rtl_refinement:
+    child arb: Arbiter
+    child lanes: LaneSelector
+    care selected = #true
 
 spec for rtl.LaneRouter:
   assume exclusive = !(grant_a && grant_b)
   observe route_a = mux(swap, grant_b, grant_a)
   observe route_b = mux(swap, grant_a, grant_b)
+  rtl_refinement:
+    care route_a = #true
+    care route_b = #true
 
 spec for rtl.RoutedSelector:
   let active = accept && (request_a || request_b)
   let select_a = mux(swap, !request_a, request_a)
   observe selected = mux(active, mux(select_a, word_a, word_b), 0)
+  rtl_refinement:
+    child arb: Arbiter
+    child router: LaneRouter
+    child lanes: LaneSelector
+    care selected = #true
 
 spec for rtl.RegisteredLaneSelector:
   def w = word_a.type.width
@@ -57,3 +72,10 @@ spec for rtl.RegisteredRoutedSelector:
     next retained = cleared
   elsewhen (active):
     next retained = mux(select_a, word_a, word_b)
+  rtl_refinement:
+    child arb: Arbiter
+    child router: LaneRouter
+    child lanes: RegisteredLaneSelector
+    history previous from lanes.last_word: word_a.type
+    relate retained = previous
+    care selected = !reset

@@ -3,6 +3,8 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit "../refinement.rkt" "../engine.rkt" "../spec-engine.rkt" "shift-queue-replay.rkt"
+         (only-in "../../../rspecl/runner.rkt" prove-design-cycle)
+         (only-in "../../../examples/formal/shift-queue.rspl" ShiftQueue)
          (only-in "composition-checks.rkt" require-feasible)
          (only-in "shift-queue-binding.rhm" proof_depths fifo_case fifo_snapshot out_layout interface_prefixes)
          (only-in "../snapshot.rhm" formal_snapshot) (only-in "../spec.rhm" spec_snapshot))
@@ -45,8 +47,7 @@
   (define q (hash-ref (edge-state spec) "q"))
   (define n (sequence-value-count q))
   (define (rel s abstract) (related depth occ-key payload-key s (hash-ref abstract "q")))
-  (define result
-    (prove-leaf leaf leaf-spec interface_prefixes rtl-observations #:relation rel))
+  (define result (prove-design-cycle leaf ShiftQueue))
   ;; Additional fixture-specific reachability checks never constrain a refinement obligation.
   (define old (symbolic_transition_state (prepare_transition_snapshot (formal_snapshot leaf) "clock")))
   (define base (&& (edge-legal spec) (hash-ref inputs "reset")))

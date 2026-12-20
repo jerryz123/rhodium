@@ -57,8 +57,8 @@ spec for rtl.TwoTagROB:
   // The spec counts issues modulo two. While a tag is live its issued bit is the opposite of its next bit.
   state next_gen_a: Bool initially #false
   state next_gen_b: Bool initially #false
-  state value_a: Bits(w) initially 0 as unused
-  state value_b: Bits(w) initially 0
+  state value_a: Bits(w) initially arbitrary
+  state value_b: Bits(w) initially arbitrary
 
   let live = !empty(history)
   let two = full(history)
@@ -88,8 +88,90 @@ spec for rtl.TwoTagROB:
   next next_gen_b = !reset && mux(b, !next_gen_b, next_gen_b)
   next finished_a = !reset && has_a && !(pop && !head_b) && (finished_a || response_a)
   next finished_b = !reset && has_b && !(pop && head_b) && (finished_b || response_b)
-  // Canonicalize inactive spec values; the RTL banks need not hold zero there.
-  next value_a = mux(reset || !has_a || (pop && !head_b), unused,
-                     mux(!finished_a && response_a, result_a, value_a))
-  next value_b = mux(reset || !has_b || (pop && head_b), unused,
-                     mux(!finished_b && response_b, result_b, value_b))
+  // Inactive words are not reset. Only the first matching completion becomes visible.
+  when (!reset && has_a && !finished_a && response_a):
+    next value_a = result_a
+  when (!reset && has_b && !finished_b && response_b):
+    next value_b = result_b
+
+  rtl_refinement:
+    reference:
+      output ga from grant_a
+      output gb from grant_b
+      event token from issued_gen
+      successor after_a from next_gen_a
+      successor after_b from next_gen_b
+      check issue_a_token = token.care && (token.value === next_gen_a) when !reset && ga.value
+      check issue_b_token = token.care && (token.value === next_gen_b) when !reset && gb.value
+      check advance_a = after_a === (ga.value =/= next_gen_a) when !reset
+      check advance_b = after_b === (gb.value =/= next_gen_b) when !reset
+      def stale_a = !reset && has_a && (complete_gen_a === next_gen_a)
+      def stale_b = !reset && has_b && (complete_gen_b === next_gen_b)
+      inert complete_a when stale_a
+      inert complete_b when stale_b
+      cover stale_a0 = stale_a && complete_a && !finished_a && !next_gen_a
+      cover stale_a1 = stale_a && complete_a && !finished_a && next_gen_a
+      cover stale_b0 = stale_b && complete_b && !finished_b && !next_gen_b
+      cover stale_b1 = stale_b && complete_b && !finished_b && next_gen_b
+    child order: ArbiterQueue
+    history words from order.pending: Seq(Bits(2), 2)
+    local (busy_a, busy_b, gen_a, gen_b, done_a, done_b): Bool
+    local (saved_a, saved_b): Bits(w)
+    def tags = map(words, fun (word): word === 1)
+    invariant tag_encoding = all(words, fun (word): (word === 0) || (word === 1))
+    invariant unique = !full(words) || (busy_a && busy_b)
+    invariant owns_a = busy_a === contains(tags, #false)
+    invariant owns_b = busy_b === contains(tags, #true)
+    invariant completed_live = (!done_a || busy_a) && (!done_b || busy_b)
+    relate history = tags
+    // RTL toggles on retirement; the reference advances on issue.
+    relate next_gen_a = gen_a =/= busy_a
+    relate next_gen_b = gen_b =/= busy_b
+    relate finished_a = done_a
+    relate finished_b = done_b
+    relate value_a = saved_a when done_a
+    relate value_b = saved_b when done_b
+    pin ga from grant_a
+    pin gb from grant_b
+    pin offered from retire.valid
+    care grant_a = !reset
+    care grant_b = !reset
+    care issue_gen = !reset && (ga || gb)
+    care retire.valid = !reset
+    care retire.bits = !reset && offered
+    care retire_result = !reset && offered
+    // Even on a reset edge the physical banks follow their write enables.
+    successor after_a from saved_a
+    successor after_b from saved_b
+    def write_a = busy_a && !done_a && complete_a && (complete_gen_a === gen_a)
+    def write_b = busy_b && !done_b && complete_b && (complete_gen_b === gen_b)
+    check bank_a = after_a === mux(write_a, result_a, saved_a)
+    check bank_b = after_b === mux(write_b, result_b, saved_b)
+    cover reset_write = reset && write_a && (saved_a =/= result_a)
+    cover reset_hold = reset && !write_a && (saved_a =/= 0)
+
+/* A stalled head retains both its tag and its first result under arbitrary next traffic. */
+fun retirement_stability(cycle :: Function):
+  spec for rtl.TwoTagROB:
+    events samples:
+      event reset when reset
+      event offer = retire_result when !reset && retire.valid
+      event ready when !reset && retire.ready
+      event tag = retire.bits when !reset && retire.valid
+    monitor:
+      sample samples as ev
+      publish []
+      state stalled: Bool initially #false
+      state tag: Bool initially #false
+      state word: Bits(result_a.type.width) initially 0
+      when (stalled && !ev.reset.present):
+        guarantee "same-head" = ev.tag.present && (ev.tag.data === tag)
+        guarantee "same-result" = ev.offer.present && (ev.offer.data === word)
+      next stalled = ev.offer.present && !ev.ready.present
+      next tag = mux(ev.tag.present, ev.tag.data, #false)
+      next word = mux(ev.offer.present, ev.offer.data, 0)
+    refinement:
+      adjacent_samples from cycle
+  TwoTagROB
+def stable_retirement = retirement_stability(TwoTagROB)
+export stable_retirement

@@ -70,7 +70,7 @@ check:
 def idle = {"reset": #false, "issue_a": #false, "issue_b": #false,
             "complete_a": #false, "complete_b": #false, "complete_gen_a": #false,
             "complete_gen_b": #false, "result_a": 1, "result_b": 3, "retire.ready": #false}
-def mutable logged_state = logged.initial
+def mutable logged_state = logged.initial ++ {"recorded_tag": #true, "recorded_data": 3, "value_a": 3, "value_b": 2}
 fun predict(changes):
   def edge = step_spec(logged, logged_state, idle ++ changes)
   logged_state := edge.next_state
@@ -129,11 +129,11 @@ fun check_edge(rows, mask, serials, echoes):
   def incoming = [if ready | 1 | 0, if request[0] | 2 | 3]
   fun index(tag): if tag | 1 | 0
   def entries = rows.map(fun (r): r ++ [serials[index(r[0])] - 1])
-  fun state(rows, counts):
+  fun state(rows, counts, stale = [3, 2]):
     def finished = rows.filter(~keep: fun (r): r[1]).map(fun (r): r[0])
     fun payload(tag):
       def matches = rows.filter(~keep: fun (r): r[0] == tag && r[1])
-      if matches.length() == 0 | 0 | matches[0][2]
+      if matches.length() == 0 | stale[index(tag)] | matches[0][2]
     {"next_gen_a": counts[0] ? 0, "next_gen_b": counts[1] ? 0,
      "value_a": payload(#false), "value_b": payload(#true), "history": rows.map(fun (r): r[0]), "finished_a": #false in finished, "finished_b": #true in finished}
   def old = state(entries, serials)
@@ -162,7 +162,7 @@ fun check_edge(rows, mask, serials, echoes):
   check:
     result.outputs ~is (if reset | {} | offers ++ data ++ issue_pin)
     result.events ~is (if reset | {} | push_event ++ pop_event)
-    result.next_state ~is state(expected, counts)
+    result.next_state ~is state(expected, counts, [old["value_a"], old["value_b"]])
   cases := cases + 1
 
 fun exercise(rows):

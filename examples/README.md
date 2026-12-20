@@ -23,6 +23,7 @@ Contributors adding examples or maintaining generated references should read
 | Write a first combinational circuit | [`rtl/full-adder.rhdl`](rtl/full-adder.rhdl) → [`rtl/adder4.rhdl`](rtl/adder4.rhdl) → [`rtl/alu.rhdl`](rtl/alu.rhdl) | [Frontend](../rhodium/frontend/README.md) |
 | Add state and memory | [`rtl/sync-counter.rhdl`](rtl/sync-counter.rhdl) → [`rtl/register-forms.rhdl`](rtl/register-forms.rhdl) → [`rtl/sync-memory.rhdl`](rtl/sync-memory.rhdl) | [Frontend layers](../rhodium/frontend/layers/README.md) |
 | Generate and reuse hierarchy | [`rtl/generated-adder.rhdl`](rtl/generated-adder.rhdl) → [`rtl/hierarchy.rhdl`](rtl/hierarchy.rhdl) → [`rtl/host-parameters.rhdl`](rtl/host-parameters.rhdl) | [Frontend](../rhodium/frontend/README.md) |
+| Build a spatial datapath | [`rtl/fir-filter.rhdl`](rtl/fir-filter.rhdl) → [`rtl/systolic-array.rhdl`](rtl/systolic-array.rhdl) | [Output-stationary matrix multiply](#output-stationary-matrix-multiply) |
 | Work with aggregate types | [`rtl/bundle.rhdl`](rtl/bundle.rhdl) → [`rtl/vector.rhdl`](rtl/vector.rhdl) → [`rtl/tagged-union.rhdl`](rtl/tagged-union.rhdl) | [Frontend layers](../rhodium/frontend/layers/README.md) |
 | Connect typed interfaces | [`rtl/interface.rhdl`](rtl/interface.rhdl) → [`rtl/interface-array.rhdl`](rtl/interface-array.rhdl) → [`std/flow-topology.rhdl`](std/flow-topology.rhdl) | [Flow library](../flow/README.md) |
 | Understand the language stack | [`lop/adder-core.rhm`](lop/adder-core.rhm) → [`lop/adder-kernel.rhm`](lop/adder-kernel.rhm) → [`lop/adder-composed.rhdl`](lop/adder-composed.rhdl) → [`lop/adder-standard.rhdl`](lop/adder-standard.rhdl) | [Frontend profiles](../rhodium/frontend/README.md#choose-a-language-profile) |
@@ -177,6 +178,57 @@ These examples use built-in language features under [`rtl/`](rtl/).
 | [`rtl/generator-parameters.rhdl`](rtl/generator-parameters.rhdl) | Positional, keyword, typed, defaulted, and synchronous generator parameters |
 | [`rtl/predicate-filter.rhdl`](rtl/predicate-filter.rhdl) | Stable predicate policies elaborated inline through a `Valid` interface |
 | [`rtl/tiny-simd.rhdl`](rtl/tiny-simd.rhdl) | Integrated host-specialized SIMD, bundles, enums, memory, vectors, and state |
+| [`rtl/systolic-array.rhdl`](rtl/systolic-array.rhdl) | Signed matrix multiplication with input skew, registered neighbor links, and stationary accumulators |
+
+##### Output-stationary matrix multiply
+
+`OutputStationaryArray(rows, cols, depth, width)` computes an M×N result
+from an M×K matrix A and a K×N matrix B. Each cell holds one signed dot
+product. A moves east and B moves south by one cell per clock.
+
+The example exports two square arrays with signed 8-bit operands. Both
+reuse a row of processing elements without adding latency between rows.
+
+| Export | Shape (M×N×K) | MACs | Accumulator | Feed + drain |
+|---|---|---:|---:|---:|
+| `program` | 16×16×16 | 256 | 20 bits | 16 + 30 = 46 clocks |
+| `large_program` | 128×128×128 | 16,384 | 23 bits | 128 + 254 = 382 clocks |
+
+On beat k, drive column A[:, k] on `a` and row B[k, :] on `b` together.
+The array skews the lanes internally. Send K consecutive valid beats,
+then keep `valid` low for M + N − 2 drain clocks.
+Read `result[i][j]` when `result_valid` is high,
+immediately after the last of the K + M + N − 2 edges. The next tile may
+start on the very next edge. There is no backpressure. Synchronous reset
+cancels the tile; the first product of the next tile initializes each sum.
+The signed accumulator width is `2 × width + ceil(log₂ K)` bits.
+
+The source includes generated Verilog for the 16×16 mesh. To lower both
+sizes with CIRCT, run:
+
+```sh
+FIXTURES="systolic-array systolic-array-128" bash tools/testing/circt/run.sh
+```
+
+The [RSPECL model](rtl/systolic-array.rspl) accumulates one outer product per
+valid beat without skew. Its `legal` event marks edges that obey the feed and
+drain schedule. RSPECL checks that this event agrees with the RTL assertion,
+proves the PE, skew lane, row and mesh transitions, then compares every cell
+with the reference sum delayed by its row plus column index. Only a completed
+tile promises a result. Each completed tile, idle edge or reset restores the
+conditions needed to start the next tile, without assuming cleared accumulators.
+
+With [Rosette installed](../rhodium/formal/README.md#install-and-quick-start),
+prove the default 16×16 design or select another specialization:
+
+```sh
+tools/rspecl-prove prove --design examples/rtl/systolic-array.rhdl
+tools/rspecl-prove prove --design examples/rtl/systolic-array.rhdl --entry OutputStationaryArray 128 128 128 8
+```
+
+The [cycle proof](../rspecl/README.md#prove-a-synchronous-cycle-model)
+covers arbitrary signed inputs for the selected dimensions, not all shapes
+in one solver query. The 128×128 check can take several minutes.
 
 #### Interfaces
 
@@ -321,15 +373,15 @@ Payload-bearing specs specialize to the elaborated bit width. Arbiter and its qu
 | CompletionSystem | [Immediate or delayed producer feeding a configurable CompletionQueue](formal/completion-system.rhdl) | [Example composition](formal/completion-system.rspl) uses [bridge accounting](../flow/completion-queue.rspl) and [Queue's public FIFO history](../flow/queue.rspl); prove both pipe modes with independent request and response widths. |
 | CHIRamOperationScheduler | [Production CHI memory scheduler](../chi/subordinate/memory-controller.rhdl) | [Independent read/write credits and complete return records](formal/chi-ram-scheduler.rspl), from the two CompletionQueue contracts. Run `tools/rspecl-prove --view CHIRamOperationScheduler examples/formal/chi-ram-scheduler.rhdl scheduler 1 3`. |
 | CHIRamScheduledBackend | [SRAM/DPI scheduled return path](../chi/subordinate/memory-controller.rhdl) | [Issue-to-retirement order and data](formal/chi-ram-scheduler.rspl) from the scheduler and one-cycle feedback contracts. Run `tools/rspecl-prove --view CHIRamScheduledBackend examples/formal/chi-ram-scheduler.rhdl scheduled_backend 2 2`. |
-| GrantedSelector / RoutedSelector / RegisteredRoutedSelector | [Direct or routed grants with same-cycle or registered selection](formal/granted-selector.rhdl) | [Ordered input contracts, reset, capture, and hold](formal/granted-selector.rspl); prove the conditional RegisteredLaneSelector leaf |
+| GrantedSelector / RoutedSelector / RegisteredRoutedSelector | [Direct or routed grants with same-cycle or registered selection](formal/granted-selector.rhdl) | [Ordered input contracts, reset, capture, and hold](formal/granted-selector.rspl); prove each conditional leaf and discharge its assumptions in the parent |
 | GatedCapture / ArbitratedCapture | [Gated capture behind an arbiter](formal/gated-capture.rhdl) | [Capture specs](formal/gated-capture.rspl); prove conditional forwarding, then prove exact-word and one-bit readback with arbiter grants |
 | BufferedStallConsumer | [A one-word queue feeding a wrapped recorder](formal/stalled-offer.rhdl) | [The spec declares the queue as the stable-offer supplier](formal/stalled-offer.rspl); prove first-stalled-word readback |
-| OfferRegister | [Rewritable one-word Flow offer](../flow/offer-register.rhdl) | [Cycle and transaction spec](formal/offer-register.rspl); prove old-word delivery with simultaneous replacement |
+| OfferRegister | [Rewritable one-word Flow offer](../flow/offer-register.rhdl) | [Cycle and transaction spec](formal/offer-register.rspl); the `replace_and_drain` theorem proves old-word delivery followed by delivery of the replacement |
 | OfferQueue | [Replaceable offer feeding a one-word FIFO](formal/offer-queue.rhdl) | [Handoff and retirement spec](formal/offer-queue.rspl); prove order of handed-off words from the two child contracts |
 | ShiftQueue | [Flow queue](../flow/shift-queue.rhdl) | [Cycle model, RTL register relation, and ordered transfer contract](formal/shift-queue.rspl) |
 | QueuePair | [Two ShiftQueues in series](formal/queue-pair.rhdl) | [Direct handoff and ordered public history](formal/queue-pair.rspl); run the four-word proof |
 | QueuePairSeries | [Two independently sized QueuePairs in series](formal/queue-pair-series.rhdl) | [FIFO bound and order from the two public child histories](formal/queue-pair-series.rspl); prove depths (1,1), (1,2), and (2,1) |
-| TwoTagROB | [Two-tag reorder buffer](formal/two-tag-rob.rhdl) | [Cycle behavior and retirement contract](formal/two-tag-rob.rspl); prove retirement order and payload from ArbiterQueue’s public history |
+| TwoTagROB | [Two-tag reorder buffer](formal/two-tag-rob.rhdl) | [Cycle behavior and retirement contract](formal/two-tag-rob.rspl); prove order, stale-response rejection and payload, or use `--view stable_retirement` for stalled offers |
 | LoggedTwoTagROB | [Last-commit recorder](formal/logged-two-tag-rob.rhdl) | [Prove the recorder spec from the sealed ROB](formal/logged-two-tag-rob.rspl); the [ordinal observer](../rhodium/formal/tests/logged-ordinal.rkt) then uses only the recorder seal |
 | GatedArbiterQueue | [Registered admission wrapper](formal/gated-arbiter-queue.rhdl) | [Admission and ordered drain](formal/gated-arbiter-queue.rspl); prove transfer preservation at depths 1–3 |
 | ArbiterQueue | [Selectable arbiter feeding one FIFO](formal/arbiter-queue.rhdl) | [Default cycle model and policy-independent ordering contract](formal/arbiter-queue.rspl); prove the same FIFO bound at depths 1–3 with default, eager-ready, and round-robin arbitration |
@@ -339,8 +391,9 @@ so its spec imports the sibling RTL. The parent spec keeps an independent histor
 accepted words; it does not instantiate either child. The [rspecsim quick start](../rhodium/formal/README.md#install-and-quick-start)
 shows how to run a concrete FIFO transfer. [BufferedArbiterQueue](formal/buffered-arbiter-queue.rhdl)
 places a one-entry ShiftQueue after ArbiterQueue. Its [spec](formal/buffered-arbiter-queue.rspl)
-puts the output buffer's word first in the pending history. The proof
-checks the RTL connections and proves FIFO ordering and capacities 2, 3, and 4 from the two child contracts.
+puts the output buffer's word first in the pending history. The cycle proof
+checks priority and the refill bubble after a delivery. The transaction proof
+checks FIFO ordering and capacities 2, 3, and 4 from the two child contracts.
 
 [`formal/equivalence.rhm`](formal/equivalence.rhm) uses the optional Rosette
 consumer to prove that standard-profile and explicitly composed adders are

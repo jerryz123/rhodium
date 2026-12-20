@@ -5,6 +5,16 @@
 (require (only-in racket/base [equal? host-equal?]) racket/match "../spec-engine.rkt")
 (provide event matches? same-event discharge require-feasible without-child-proofs)
 
+(provide cycle-candidate)
+;; Reuse a real declaration on intentionally different RTL, or mutate just its reference model.
+(define (cycle-candidate spec top [model #f])
+  (define-values (_ keywords) (procedure-keywords spec))
+  (define plan (if (memq '#:cycle_plan keywords)
+                   (spec top #:proof_plan #t #:cycle_plan #t)
+                   (spec top #:proof_plan #t)))
+  (match-define (list kind root original view bindings hints) plan)
+  (lambda (_ #:proof_plan requested?) (list kind root (or model original) view bindings hints)))
+
 ;; Keep the real plan and public views but make the referenced proof recipes unavailable.
 (define (without-child-proofs spec top)
   (define ((public-only child-spec) child #:transaction_view [public? #f] #:proof_plan [plan? #f])

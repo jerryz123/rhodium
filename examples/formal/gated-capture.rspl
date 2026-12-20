@@ -20,6 +20,11 @@ spec for rtl.GatedCapture:
   transactions capture_monitor(samples, w)
   refinement:
     forward lanes: selectors.RegisteredLaneSelector
+  rtl_refinement:
+    child lanes: selectors.RegisteredLaneSelector
+    history previous from lanes.last_word: Bits(w)
+    relate held = previous
+    care selected = !reset
 
 spec for rtl.ArbitratedCapture:
   def w = word_a.type.width
@@ -37,6 +42,12 @@ spec for rtl.ArbitratedCapture:
     child gate: GatedCapture
     // Both external requests are allowed. It is the arbiter's grants at the gate pins that must be exclusive.
     relate previous = gate.previous
+  rtl_refinement:
+    child arb: grants.Arbiter
+    child gate: GatedCapture
+    history previous from gate.held: Bits(w)
+    relate saved = previous
+    care selected = !reset
 
 /* A weaker observer: all nonzero winners are indistinguishable, including on readback. */
 fun zero_monitor(sampler :: Function.of_arity(2)):

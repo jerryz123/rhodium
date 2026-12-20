@@ -4,6 +4,7 @@
 
 import "gated-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
+import "arbiter-queue.rspl".priority_admission
 import lib("rspecl/contracts/fifo.rspl").fifo_monitor
 
 /* Record accepted external words, oldest first. A full queue cannot accept on its retirement edge. */
@@ -11,14 +12,9 @@ spec for rtl.GatedArbiterQueue:
   state admitting: Bool initially #false
   state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
-  let room = admitting && !full(pending)
-  def mutable push = #false
-  def mutable winner = ingress[0].bits
+  def values(grants, push, winner) = priority_admission(ingress, admitting && !full(pending))
   for (i in 0..ingress.length()):
-    def grant = room && !push && ingress[i].valid
-    observe ingress[i].ready = grant when !reset
-    winner := mux(grant, ingress[i].bits, winner)
-    push := push || grant
+    observe ingress[i].ready = grants[i] when !reset
   let valid = !empty(pending)
   let pop = valid && egress.ready
 
@@ -34,3 +30,15 @@ spec for rtl.GatedArbiterQueue:
   refinement:
     // To reuse the child's ordering promise, the proof must show that parent and child see the same transfers.
     forward queue: ArbiterQueue
+
+  rtl_refinement:
+    child queue: ArbiterQueue
+    history words from queue.pending: Seq(ingress[0].bits.type, depth)
+    local (gate_open): Bool
+    relate admitting = gate_open
+    relate pending = words
+    pin offered from egress.valid
+    care egress.valid = !reset
+    care egress.bits = !reset && offered
+    for (i in 0..ingress.length()):
+      care ingress[i].ready = !reset

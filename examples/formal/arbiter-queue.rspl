@@ -4,23 +4,31 @@
 
 import "arbiter-queue.rhdl" as rtl
 import "arbiter.rspl".arbitrated_transfers
+import "arbiter.rspl".Arbiter
 import "shift-queue.rspl".ShiftQueue
 import lib("rspecl/contracts/fifo.rspl").fifo_monitor
 import lib("rspecl/contracts/arbitration.rspl").arbitration_contract
+
+/* Accept only the first requesting lane when the front queue has space. */
+fun priority_admission(ingress :: List.of(Endpoint), room :: SpecExpr):
+  def mutable push = #false
+  def mutable winner = ingress[0].bits
+  def grants = for List (lane in ingress):
+    def grant = room && !push && lane.valid
+    winner := mux(grant, lane.bits, winner)
+    push := push || grant
+    grant
+  values(grants, push, winner)
+export priority_admission
 
 /* Record accepted external words, oldest first. A full queue cannot accept on its retirement edge. */
 spec for rtl.ArbiterQueue:
   when round_robin || eager_ready | error("the default cycle model requires fixed priority and non-eager ready; use queue_order for ordering")
   state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
-  let room = !full(pending)
-  def mutable push = #false
-  def mutable winner = ingress[0].bits
+  def values(grants, push, winner) = priority_admission(ingress, !full(pending))
   for (i in 0..ingress.length()):
-    def grant = room && !push && ingress[i].valid
-    observe ingress[i].ready = grant when !reset
-    winner := mux(grant, ingress[i].bits, winner)
-    push := push || grant
+    observe ingress[i].ready = grants[i] when !reset
   let valid = !empty(pending)
   let pop = valid && egress.ready
 
@@ -37,6 +45,17 @@ spec for rtl.ArbiterQueue:
     child shift_queue_stage: ShiftQueue
     // The arbiter stores nothing: every accepted word still owed at the output must be in the child's queue.
     relate q = shift_queue_stage.q
+
+  rtl_refinement:
+    child arbiter_stage: Arbiter
+    child shift_queue_stage: ShiftQueue
+    history words from shift_queue_stage.q: Seq(ingress[0].bits.type, depth)
+    relate pending = words
+    pin offered from egress.valid
+    care egress.valid = !reset
+    care egress.bits = !reset && offered
+    for (i in 0..ingress.length()):
+      care ingress[i].ready = !reset
 
 /* The ordering client observes handshakes, not which ready pins were advertised.
    Its proof is identical for every arbiter: only the FIFO can own accepted words. */

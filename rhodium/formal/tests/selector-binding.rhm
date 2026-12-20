@@ -14,11 +14,11 @@ import:
   "../wiring.rhm".bind_wiring
   "../spec.rhm" open
 
-export selector interface_prefixes leaf parent cut without_assumption impossible replay replay_wiring
+export selector interface_prefixes leaf cut without_assumption impossible replay replay_wiring
 export high_grant conditional circular_cut
-export router router_spec routed_parent routed_cut replay_routed
-export registered_lane registered_spec registered_key registered_parent registered_cut registered_variant registered_trace
-export gate_spec capture_spec gate_cut capture_cut gate_variant capture_trace duplicate_capture_trace
+export router routed_cut replay_routed
+export registered_lane registered_spec registered_cut registered_variant registered_trace
+export gate_spec gate_cut capture_cut gate_variant capture_trace duplicate_capture_trace
 export eager_capture eager_trace
 def eager_capture = elaborate(rtl.ArbitratedCapture(~eager_ready: #true)).top
 fun eager_trace(samples):
@@ -27,14 +27,9 @@ fun eager_trace(samples):
   def models = Map.by(===){arb: Arbiter(arb), gate: GatedCapture(gate)}
   selected_trace(bind_wiring(eager_capture, models, Bool, interface_prefixes), samples)
 def leaf = LaneSelector(selector)
-def parent = GrantedSelector(granted_selector)
 def router_spec = LaneRouter(router)
-def routed_parent = RoutedSelector(routed_selector)
 def registered_spec = RegisteredLaneSelector(registered_lane)
-def registered_key = registered_lane.name ++ ".captured"
-def registered_parent = RegisteredRoutedSelector(registered_routed)
 def gate_spec = GatedCapture(capture_gate)
-def capture_spec = ArbitratedCapture(arbitrated_capture)
 fun with_assumptions(predicates):
   make_spec(leaf.inputs, leaf.state, leaf.initial, leaf.outputs, leaf.events, leaf.updates,
             ~assumptions: predicates)

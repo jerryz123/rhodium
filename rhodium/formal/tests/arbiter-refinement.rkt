@@ -3,6 +3,8 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match (only-in racket/base [equal? host-equal?])
+         (only-in "../../../rspecl/runner.rkt" prove-design-cycle)
+         (only-in "../../../examples/formal/arbiter.rspl" Arbiter)
          "../refinement.rkt" "../engine.rkt" "../spec-engine.rkt" "arbiter-binding.rhm")
 (provide verified-arbiter)
 
@@ -10,7 +12,6 @@
 (define (bit v) (bveq v (bv 1 1)))
 (define spec (symbolic-spec-edge model))
 (define in (edge-inputs spec))
-(define rtl (combinational_sample correct (pins in)))
 (define bad (combinational_sample faulty (pins in)))
 
 ;; Decode the RTL observation independently: care and transfers come from actual pins.
@@ -25,25 +26,13 @@
                 "accepted[1]" (observation (&& (hash-ref in "ingress[1].valid") r1) (hash-ref in "ingress[1].bits"))
                 "out" (observation (&& valid (hash-ref in "egress.ready")) data))))
 
-(define (observe rtl inputs) (views (unpack-pins out_layout (transition_step_outputs rtl)) inputs))
-(define-values (out events) (observe rtl in))
 (define-values (bad-out bad-events) (views (unpack-pins out_layout (transition_step_outputs bad)) in))
-(define (transfer k) (observation-care (hash-ref events k)))
-(define (word k) (observation-value (hash-ref events k)))
 (define (prove name goal)
   (unless (host-equal? (vc) vc-true) (error 'arbiter-proof "~a: unexpected ambient constraint" name))
   (define result (solve (assert (! goal))))
   (unless (unsat? result) (error 'arbiter-proof "~a: counterexample or unknown: ~a" name result)))
 
-;; Release this specific spec only after every obligation holds for arbitrary input pins.
-(define verified-arbiter
-  (begin
-    (prove 'one-accepted-source
-           (&& (! (&& (transfer "accepted[0]") (transfer "accepted[1]")))
-               (equal? (transfer "out") (|| (transfer "accepted[0]") (transfer "accepted[1]")))
-               (=> (transfer "accepted[0]") (bveq (word "accepted[0]") (word "out")))
-               (=> (transfer "accepted[1]") (bveq (word "accepted[1]") (word "out")))))
-    (prove-leaf arbiter_definition arbiter_spec interface_prefixes views)))
+(define verified-arbiter (prove-design-cycle arbiter_definition Arbiter))
 
 (module+ test
   (require (only-in "../../../rspecl/runner.rkt" prove-design)

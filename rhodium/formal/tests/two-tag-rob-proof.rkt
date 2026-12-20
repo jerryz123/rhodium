@@ -2,67 +2,17 @@
 ;; Certify out-of-order completion and in-order retirement with only local state and the queue contract.
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require rackunit "../refinement.rkt" "../spec-engine.rkt" "composition-checks.rkt"
-         (only-in "../spec.rhm" spec_snapshot)
+(require rackunit "../refinement.rkt" "composition-checks.rkt"
+         (only-in "../../../rspecl/runner.rkt" prove-design prove-design-cycle)
+         (only-in "../../../examples/formal/two-tag-rob.rspl" TwoTagROB stable_retirement)
+         (only-in "composition-binding.rhm" rob faulty_rob swapped_rob unchecked_rob)
          (only-in "../engine.rkt" prepare_transition_snapshot symbolic_transition_state step_transition
                   transition_step_state transition_step_validity transition_step_outputs)
          (only-in "arbiter-queue-binding.rhm" rob_case rob_replay)
          (only-in "arbiter-queue-order.rkt" verified-arbiter-queue-at))
 
-(define (live? seq i)
-  (define n (sequence-value-count seq))
-  (bvugt n (bv i (type-of n))))
-
-;; Only the live prefix matters. Its encoding is exact: no aliases for A or B.
-(define (tag-related states ref)
-  (define regs (hash-ref states "@local"))
-  (define tags (hash-ref (hash-ref states "order") "pending"))
-  (define history (hash-ref ref "history"))
-  (define h (sequence-value-slots history))
-  (define (contains? b)
-    (for/fold ([found #f]) ([x h] [i (in-naturals)])
-      (|| found (&& (live? history i) (equal? x b)))))
-  (define a? (contains? #f))
-  (define b? (contains? #t))
-  (&& (bveq (sequence-value-count tags) (sequence-value-count history))
-      (=> (live? history 1) (! (equal? (first h) (second h))))
-      (for/fold ([ok #t]) ([x h] [w (sequence-value-slots tags)] [i (in-naturals)])
-        (&& ok (=> (live? history i) (bveq w (if x (bv 1 2) (bv 0 2))))))
-      ;; RTL toggles on retirement; the spec advances its next-issue bit on allocation.
-      (equal? (hash-ref regs "gen_a") (if a? (! (hash-ref ref "next_gen_a")) (hash-ref ref "next_gen_a")))
-      (equal? (hash-ref regs "gen_b") (if b? (! (hash-ref ref "next_gen_b")) (hash-ref ref "next_gen_b")))
-      (equal? (hash-ref regs "busy_a") a?) (equal? (hash-ref regs "busy_b") b?)
-      (equal? (hash-ref regs "done_a") (hash-ref ref "finished_a"))
-      (equal? (hash-ref regs "done_b") (hash-ref ref "finished_b"))
-      (=> (hash-ref ref "finished_a") a?) (=> (hash-ref ref "finished_b") b?)))
-
-(define (related states ref)
-  (define regs (hash-ref states "@local"))
-  (&& (tag-related states ref)
-      (=> (hash-ref ref "finished_a") (bveq (hash-ref regs "saved_a") (hash-ref ref "value_a")))
-      (=> (hash-ref ref "finished_b") (bveq (hash-ref regs "saved_b") (hash-ref ref "value_b")))))
-
-(define (observe p x)
-  (define active (! (hash-ref x "reset")))
-  (define take-a (&& (hash-ref x "issue_a") (hash-ref p "grant_a")))
-  (define take-b (&& (hash-ref x "issue_b") (hash-ref p "grant_b")))
-  (define issue (&& active (|| take-a take-b)))
-  (define valid (hash-ref p "retire.valid"))
-  (values (for/hash ([(k v) p])
-            (values k (observation (cond [(equal? k "issue_gen") issue]
-                                         [(member k '("retire.bits" "retire_result")) (&& active valid)]
-                                         [else active]) v)))
-          (hash "issued" (observation issue take-b)
-                "issued_gen" (observation issue (hash-ref p "issue_gen"))
-                "retired_value" (observation (&& active valid (hash-ref x "retire.ready")) (hash-ref p "retire_result"))
-                "retired" (observation (&& active valid (hash-ref x "retire.ready")) (hash-ref p "retire.bits")))))
-
-(define (observe-tags p x)
-  (define-values (outputs events) (observe p x))
-  (values (hash-remove outputs "retire_result") (hash-remove events "retired_value")))
-
 (test-case "a tag cannot be reissued while live, and only its own completion unlocks the oldest tag"
-  (define-values (correct reference incorrect swapped tags unchecked) (rob_case))
+  (define-values (correct _reference tags) (rob_case))
   (define (admit cut) (prepare-proved-wiring cut (list (verified-arbiter-queue-at 2))))
   (check-exn #rx"no evidence for RTL specialization" (lambda () (prepare-proved-wiring correct '())))
   (define plan (admit correct))
@@ -70,30 +20,13 @@
   (check-equal? (sort (hash-keys s) string<?) '("@local" "order"))
   (check-equal? (sort (hash-keys (hash-ref s "@local")) string<?) '("busy_a" "busy_b" "done_a" "done_b" "gen_a" "gen_b" "saved_a" "saved_b"))
   (check-equal? (hash-keys (hash-ref s "order")) '("pending"))
-  ;; The banks have no reset mux: on the reset edge their physical D can hold or
-  ;; capture according to the old enable, even though both next values are uncared.
-  (define x (hash-set (edge-inputs (symbolic-spec-edge (spec_snapshot reference))) "reset" #t))
-  (define before (hash-ref s "@local"))
-  (define-values (_pins edges ok) (proved-edge-at plan s x))
-  (define local (hash-ref edges "@local"))
-  (define cap (&& (hash-ref before "busy_a") (! (hash-ref before "done_a")) (hash-ref x "complete_a")
-                  (equal? (hash-ref x "complete_gen_a") (hash-ref before "gen_a"))))
-  (define legal (andmap spec-state-legal? (hash-values s)))
-  (require-feasible (&& legal cap (! (bveq (hash-ref x "result_a") (hash-ref before "saved_a")))))
-  (require-feasible (&& legal (! cap) (bveq (hash-ref before "saved_a") (bv 3 2))))
-  (discharge 'unreset-d legal (&& ok (edge-defined local)
-                                  (bveq (hash-ref (edge-next local) "saved_a")
-                                        (if cap (hash-ref x "result_a") (hash-ref before "saved_a")))))
-  (prove-parent plan reference observe #:relation related)
-  (check-exn #rx"preservation/successor not proved"
-             (lambda () (prove-parent (admit unchecked) reference observe #:relation related)))
-  ;; Same faulty implementation and child proof. Only the observable contract changes.
-  (define swapped-plan (admit swapped))
-  (prove-parent swapped-plan tags observe-tags #:relation tag-related)
-  (check-exn #rx"preservation/outputs not proved"
-             (lambda () (prove-parent swapped-plan reference observe #:relation related)))
-  (check-exn #rx"preservation/successor not proved"
-             (lambda () (prove-parent (admit incorrect) reference observe #:relation related))))
+  (prove-design-cycle rob TwoTagROB)
+  (define candidate (cycle-candidate TwoTagROB rob))
+  (check-exn #rx"reset/bank_[ab] not proved" (lambda () (prove-design-cycle unchecked_rob candidate)))
+  (check-exn #rx"preservation/successor not proved" (lambda () (prove-design-cycle faulty_rob candidate)))
+  ;; The same implementation passes if we observe only the tag, not its payload.
+  (prove-design-cycle swapped_rob (cycle-candidate TwoTagROB rob tags))
+  (check-exn #rx"preservation/outputs not proved" (lambda () (prove-design-cycle swapped_rob candidate))))
 
 ;; Independent physical RTL replay; the inductive proof above never snapshots the child's registers.
 (define (runner variant)
@@ -134,20 +67,7 @@
                          (! (port again "retire.valid"))))))))
 
 (test-case "a stalled completed head keeps its tag and first result for arbitrary next traffic"
-  (define-values (_impl model _early _swap _tags _unchecked) (rob_case))
-  (define ref (spec_snapshot model))
-  (define old (symbolic-spec-edge ref))
-  (define inputs (edge-inputs (symbolic-spec-edge ref)))
-  (define next (spec-edge-at ref (edge-next old) inputs))
-  (define (pin edge name) (observation-value (hash-ref (edge-outputs edge) name)))
-  (define stall (&& (edge-legal old) (! (hash-ref (edge-inputs old) "reset"))
-                    (pin old "retire.valid") (! (hash-ref (edge-inputs old) "retire.ready"))
-                    (! (hash-ref inputs "reset"))))
-  (require-feasible stall)
-  (discharge 'stable-offer stall
-             (&& (edge-defined old) (edge-defined next) (pin next "retire.valid")
-                 (equal? (pin old "retire.bits") (pin next "retire.bits"))
-                 (bveq (pin old "retire_result") (pin next "retire_result")))))
+  (prove-design rob stable_retirement))
 
 (test-case "reverse completions B=3 then A=1; stalls, duplicate completions and swapped output banks"
   (for ([swapped? '(#f #t)])
@@ -166,36 +86,6 @@
                    (for/fold ([ok #t]) ([p (list stalled held a)])
                      (&& ok (offer p #f) (bveq (port p "retire_result") (bv (if swapped? 3 1) 2))))
                    (offer b #t) (bveq (port b "retire_result") (bv (if swapped? 1 3) 2))))))
-
-(test-case "per-tag issue bits alternate; a mismatching completion is equivalent to silence"
-  (define-values (_impl model _early _swap _tags _unchecked) (rob_case))
-  (define ref (spec_snapshot model))
-  (define e (symbolic-spec-edge ref))
-  (define x (edge-inputs e))
-  (define s (edge-state e))
-  (define active (&& (edge-legal e) (! (hash-ref x "reset"))))
-  (for ([lane '("a" "b")])
-    (define (k prefix) (string->immutable-string (string-append prefix lane)))
-    (define bit (hash-ref s (k "next_gen_")))
-    (define grant (observation-value (hash-ref (edge-outputs e) (k "grant_"))))
-    (define advertised (hash-ref (edge-events e) "issued_gen"))
-    (discharge 'advance-only-on-own-grant active
-               (&& (=> grant (&& (observation-care advertised) (equal? bit (observation-value advertised))))
-                   (equal? (hash-ref (edge-next e) (k "next_gen_")) (if grant (! bit) bit))))
-    (define history (hash-ref s "history"))
-    (define live (for/fold ([found #f]) ([tag (sequence-value-slots history)] [i (in-naturals)])
-                   (|| found (&& (live? history i) (equal? tag (equal? lane "b"))))))
-    ;; For a live issue, its advertised bit is the opposite of the next allocation's bit.
-    (define miss (&& active live (hash-ref x (k "complete_")) (equal? bit (hash-ref x (k "complete_gen_")))))
-    (define quiet (spec-edge-at ref s (hash-set x (k "complete_") #f)))
-    (for ([parity '(#f #t)])
-      (require-feasible (&& miss (! (hash-ref s (k "finished_"))) (equal? bit parity))))
-    (discharge 'stale-is-inert miss
-               (&& (edge-defined e) (edge-defined quiet)
-                   (view-agrees? (edge-outputs e) (edge-outputs quiet))
-                   (view-agrees? (edge-events e) (edge-events quiet))
-                   (for/fold ([ok #t]) ([(key value) (edge-next e)])
-                     (&& ok (equal? value (hash-ref (edge-next quiet) key))))))))
 
 (test-case "late A0 cannot complete A1; identical wire tokens alias after wrap"
   (for ([broken? '(#f #t)])

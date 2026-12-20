@@ -19,6 +19,6 @@ fun offer_at(width :: PosInt): hw.elaborate(rtl.OfferRegister(hw.Bits(width))).t
 def dut = offer_at(2)
 def cycle = correct.OfferRegister(dut)
 fun cycle_row(old, inputs):
-  def edge = step_spec(cycle, (if old | old | cycle.initial), inputs)
+  def edge = step_spec(cycle, (if old | old | cycle.initial ++ {"stored": 3}), inputs)
   values(edge.outputs, edge.events, edge.next_state)
 export dut offer_at cycle_row

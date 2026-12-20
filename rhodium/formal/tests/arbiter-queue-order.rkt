@@ -3,6 +3,9 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "../refinement.rkt" "composition-checks.rkt" "../spec-engine.rkt"
+         (only-in "composition-binding.rhm" parent_at wrong_lane_at)
+         (only-in "../../../rspecl/runner.rkt" prove-design-cycle)
+         (only-in "../../../examples/formal/arbiter-queue.rspl" ArbiterQueue)
          (only-in "../spec.rhm" spec_snapshot)
          (only-in "../engine.rkt" prepare_transition_snapshot step_transition symbolic_transition_state
                   transition_step_state transition_step_outputs transition_step_validity)
@@ -11,7 +14,7 @@
          (only-in "arbiter-queue-binding.rhm" ordering_case separate_reset_cut alternate_cut swapped_view_cut fresh_cut
                   undersized_rtl correct_rtl one_slot_rtl depth_two_contract))
 
-(provide verified-arbiter-queue-at (rename-out [observe observe-arbiter-queue]))
+(provide verified-arbiter-queue-at)
 
 (define (inputs reset v0 d0 v1 d1 consume)
   (hash "reset" reset "ingress[0].valid" v0 "ingress[0].bits" d0 "ingress[1].valid" v1 "ingress[1].bits" d1 "egress.ready" consume))
@@ -29,16 +32,11 @@
   (define events (hash "reset" (observation rst #t)
                        "accepted" (observation (|| take0 take1) (if take0 (hash-ref x "ingress[0].bits") (hash-ref x "ingress[1].bits")))
                        "retired" (observation pop (hash-ref p "egress.bits"))))
-  (define outputs (for/hash ([(k v) p])
-                    (values k (observation (if (equal? k "egress.bits") (&& (! rst) (hash-ref p "egress.valid")) (! rst)) v))))
-  (values outputs events take0 take1))
-(define (observe p x)
-  (define-values (out events _a _b) (boundary p x))
-  (values out events))
+  (values events take0 take1))
 (define (advance candidate state x)
   (match-define (list plan arb-site fifo-site) candidate)
   (define-values (p edges ok) (proved-edge-at plan (hash arb-site (hash) fifo-site state) x))
-  (define-values (_out events take0 take1) (boundary p x))
+  (define-values (events take0 take1) (boundary p x))
   (define arb (hash-ref edges arb-site))
   (define fifo (hash-ref edges fifo-site))
   (sample p events arb fifo take0 take1
@@ -69,9 +67,7 @@
 (define (check-ordering depth)
   (define-values (candidate reference wrong) (ordering_case depth))
   (define contract (spec_snapshot reference))
-  (define (certify graph)
-    (prove-parent (first graph) reference observe
-                  #:relation (lambda (states parent) (related depth (hash-ref states (third graph)) parent))))
+  (define top (parent_at depth))
   (define results (list verified-arbiter (verified-fifo-at depth)))
   (define graph (admit candidate results))
   (define wrong-graph (admit wrong results))
@@ -109,7 +105,8 @@
                (=> (! rst) (same-event (event (sample-arb impl) "out") (event (sample-fifo impl) "accepted")))))
 
   (test-case "actual wrong-lane RTL admits the winner but violates the same contract on drain"
-    (check-exn #rx"preservation/successor not proved" (lambda () (certify wrong-graph)))
+    (check-exn #rx"preservation/successor not proved"
+               (lambda () (prove-design-cycle (wrong_lane_at depth) (cycle-candidate ArbiterQueue top))))
     (define reset (inputs #t #f d0 #f d1 #f))
     (define tie (inputs #f #t d0 #t d1 #f))
     (define drain (inputs #f #f d0 #f d1 #t))
@@ -130,7 +127,7 @@
                    (agrees? ga c1) (agrees? ba c1) (sample-take0 ba) (agrees? gr c2) (! (agrees? br c2))
                    (matches? (event c2 "retired") #t d0)
                    (matches? (hash-ref (sample-events br) "retired") #t d1))))
-  (certify graph))
+  (prove-design-cycle top ArbiterQueue))
 
 (test-case "preflight rejects unrelated or absent evidence before a parent edge is constructed"
   (define-values (candidate _ wrong) (ordering_case 2))

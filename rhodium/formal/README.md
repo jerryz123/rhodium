@@ -113,7 +113,8 @@ edge clears `has_commit`; until the first transfer, `last_tag` and
 and its first matching-generation completion payload. Otherwise the record
 holds, even when the stalled offer differs from the saved record. Proving the
 [RSPECL spec](../../examples/formal/logged-two-tag-rob.rspl) against the wrapper RTL is compositional:
-the only child evidence the recorder uses is the sealed ROB contract. A [consumer](tests/logged-refinement.rkt)
+the cycle proof uses the child's proved cycle state, while the transaction
+proof uses only the sealed ROB contract. A [consumer](tests/logged-refinement.rkt)
 uses that parent seal alone to prove readback after capture. The public contract also declares ordered retirement on the parent pins: the [ordinal readback proof](tests/logged-ordinal.rkt)
 shows that the sample immediately following the kth retirement in a reset epoch,
 unless it is itself a reset, reads back the kth grant's tag and its first matching-generation completion
@@ -464,7 +465,9 @@ while the old offer is stalled. When an update and an egress handshake coincide,
 next non-reset sample offers the new word. Without an update a transfer empties
 the slot. Reset starts an empty epoch; no delivery or installation is reported
 on that edge. The [spec](../../examples/formal/offer-register.rspl) does not
-promise that every installed word will be delivered.
+promise that every installed word will be delivered. To check delivery and
+replacement using only the public contract, run
+`tools/rspecl-prove --spec examples/formal/offer-register.rspl --view replace_and_drain flow/offer-register.rhdl OfferRegister Bits:2`.
 
 The [OfferQueue parent](../../examples/formal/offer-queue.rhdl) feeds this
 register into a one-word ShiftQueue. Its [monitor](../../examples/formal/offer-queue.rspl)
@@ -564,6 +567,9 @@ the [two-lane selector](../../examples/formal/granted-selector.rspl) declares
 idle returns zero. One enabled lane returns its word. Both enabled is outside
 the contract; rspecsim rejects that sample. Assumptions may use current scalar
 inputs and constants, not state or history. Multiple assumptions are conjoined.
+Run `tools/rspecl-prove examples/formal/granted-selector.rhdl LaneSelector`
+to see the conditional result. Substitute `GrantedSelector`, `RoutedSelector`
+or `RegisteredRoutedSelector` to prove the corresponding parent.
 
 The [parent RTL](../../examples/formal/granted-selector.rhdl) accepts arbitrary
 requests, including simultaneous ones. Its verified arbiter drives the selector
@@ -688,11 +694,16 @@ model. The first two maps declare separate namespaces of string names and
 types: `SpecBool()`, `SpecBits(width)`, or `SpecSeq(scalar_type, capacity)`.
 Widths and capacities are positive. Values are Booleans, unsigned naturals
 that fit their width, and immutable lists of at most the declared capacity.
-`model.initial` is a complete concrete state, not an assumption about RTL startup.
+`model.initial` is a specification seed, not an assumption about RTL startup.
+For resetless Boolean or packed state, `initially arbitrary` records the
+symbol `#'arbitrary`. Supply a fitting concrete value for every such field
+before passing the state to `step_spec`. See [cycle proofs](../../rspecl/README.md#prove-a-synchronous-cycle-model).
 The optional `~assumptions` map binds names to Boolean input predicates.
 
 Build expressions using `literal`, `input_ref`, `state_ref`, Boolean `bool_not` /
 `bool_and`, `bits_equal`, `bits_ule`, `bits_add`, or `bits_sub` for equal-width packed operands,
+`signed_product(left, right)` for a full-width two's-complement product,
+`sign_extend(word, width)` for non-narrowing signed extension,
 `bits_concat(high, low)` for a word of their combined width,
 deterministic `choose_if`, and `seq_empty`, `seq_full`, `seq_count`, `seq_at_least`, `seq_front`,
 `seq_tail`, `seq_append`, `seq_any`, and `seq_contains`. Model construction checks the names and types of

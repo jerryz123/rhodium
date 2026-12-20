@@ -46,6 +46,17 @@ The profile handles `spec for` in two Rhombus contexts: a module declaration
 exports the generated constructor, while a local definition only binds it.
 Both expand through the same constructor builder; ordinary helpers retain
 Rhombus export rules.
+The [cycle checker](../../rspecl/cycle-proof.rkt) proves a synchronous
+projection on arbitrary old registers, not just on the declared seed.
+Only unconditional projections can replace a child at an exact occurrence.
+An interval instead proves the boundary facts on arbitrary reset, idle and
+completion, comparing outputs on arrival before forgetting any data. Never
+assume a history equality: replay both transitions on the same fresh inputs
+and check each due sample. Keep schedules and register names in the
+[RSPECL model](../../examples/rtl/systolic-array.rspl), not the checker.
+Exercise discovery, rejected hints and the four matrix shapes with
+`tools/run-racket-tests.sh rhodium/formal/tests/discovery.rkt`.
+
 An RTL-bound contract also forwards its declaration's boundary in its namespace.
 `theorem name from Contract` uses that binding to specialize the trace and
 the contract's value to select the public view. Neither is a substitute for
@@ -214,8 +225,8 @@ state projection and its invariant read registers; the care predicates read
 physical pins. The [design runner](../../rspecl/runner.rkt) checks these at reset
 and preservation, separately samples actual event pins, and derives the transaction
 seal only after the cycle check succeeds. It has no knowledge of queue slots or depth.
-The [independent handwritten oracle](tests/shift-queue-induction.rkt) uses one symbolic input sample
-for the RTL and the executable spec, but allocates their old states independently.
+The [queue regression](tests/shift-queue-induction.rkt) requests that cycle
+certificate and independently checks occupancy coverage and faulty RTL replay.
 For spec length `n <= depth`, RTL slot `i` must be occupied exactly when `i < n`;
 only then must its two-bit payload equal spec item `i`. Slot zero is the head.
 
@@ -488,7 +499,11 @@ The proof is part of `moon run rhodium:formal-test`.
 
 ### Discharging a conditional child's inputs
 
-The [selector regression](tests/selector-refinement.rkt) proves the leaf on
+The [selector declarations](../../examples/formal/granted-selector.rspl) use
+`rtl_refinement:` to bind the actual direct child names. The runner requests
+cycle evidence for each exact specialization, builds a `proof_cut` keyed by
+occurrence, and leaves child admission to the normal wiring checker. The
+[selector regression](tests/selector-refinement.rkt) proves the leaf on
 the nonempty conjunction of its named input predicates. The predicates are part
 of the exact spec snapshot matched at reuse. After evidence matching but before
 returning an admitted cut, `prepare-proved-wiring` checks each predicate as
@@ -518,7 +533,7 @@ At the parent cut, the relation mentions the stored word in the child's spec,
 never its RTL register. The duplicated-grant witness replays after a sampled
 reset, and changing only its reset bit makes the same enables legal.
 
-For a composite block with an input contract, pass the raw `proof_cut` and
+For a composite block with an input contract, the runner passes the raw `proof_cut` and
 `#:child-evidence` to `prove-parent`. After matching signatures and evidence,
 the checker evaluates the parent snapshot's named predicates on each query's
 external inputs. They are premises for ordered child discharge and for the
@@ -621,7 +636,7 @@ The spec relates its pending words to the FIFO child's public history; feeding
 the FIFO a losing lane's payload must fail that relation on the next edge. Keep
 the transfer extension in the Arbiter spec: grant evidence alone does not
 constrain the outgoing word. Run the [consumer regression](tests/arbiter-queue-transactions.rkt)
-against both this seal and the independent derivation from the handwritten
+against both this seal and the independent derivation from the cycle-level
 parent certificate, its bound view, and the sequence field `pending`.
 The `events` clause captures a helper expression at its lexical site. Its
 stateless sampler is bound once per construction: cycle execution substitutes
@@ -651,17 +666,16 @@ every related edge agrees on cared pins and transfers and preserves the
 relation. A failed or unknown obligation returns no evidence. The wrong-lane
 fixture fails preservation even though both of its child results are valid.
 
-The [nested ordering proof](tests/buffered-arbiter-queue-order.rkt) admits
-only that ArbiterQueue result and a one-slot ShiftQueue result. Its ordered
-backlog is the tail's live words followed by the front's pending winners.
-It proves head retirement, suffix retention, winner append, and occupancy
-conservation, and exercises a reachable fill/stall/drain trace for each front
-depth.
+The [nested cycle proof](../../examples/formal/buffered-arbiter-queue.rspl)
+admits only that ArbiterQueue result and a one-slot ShiftQueue result. It
+relates the tail's live words followed by the front's pending winners to a
+single backlog. The tail occupancy bit distinguishes an internal handoff
+from an available head. The [regression](tests/buffered-arbiter-queue-order.rkt)
+checks both miswires and replays a reachable fill/stall/drain at each depth.
 
-The [BufferedArbiterQueue spec](../../examples/formal/buffered-arbiter-queue.rspl)
-projects the two child transaction histories, tail before front. The runner
-reads the handoff from the elaborated RTL. Run the [generic proof](../../examples/formal/buffered-arbiter-queue.rspl)
-without test fixtures. The [regression](tests/buffered-arbiter-queue-transactions.rkt)
+The separate transaction proof projects the two child histories, tail before
+front. The runner reads the handoff from the elaborated RTL.
+The [regression](tests/buffered-arbiter-queue-transactions.rkt)
 checks the same ordering observer and capacities (2, 3, 4) against its seal and
 the independent series oracle. Keep the failure modes distinct: on the generic
 path, crossing the lane payload breaks the next-history relation, and driving
@@ -680,7 +694,7 @@ the same per-output dependency schedule, including fresh values on uncared
 pins. Each real instance still requires matching refinement evidence.
 Unsupported operations or non-direct clock/reset domains are rejected.
 
-The [gated proof](tests/gated-arbiter-queue-order.rkt) relates exactly one
+The [gated proof](../../examples/formal/gated-arbiter-queue.rspl) relates exactly one
 parent register and the verified queue's pending sequence to the wrapper's
 independent admission and history spec. Check reset and preservation at depths
 1–3. The leaky fixture fails preservation; a separate full-RTL replay shows
@@ -695,11 +709,12 @@ payloads and the two-lane exclusivity check. Identical monitors therefore
 produce identical histories. The [regression](tests/gated-arbiter-queue-transactions.rkt)
 keeps `prove-fifo-wrapper` as an independent oracle; both paths reject LeakyGate.
 
-The [two-tag ROB proof](tests/two-tag-rob-proof.rkt) relates four parent
+The [two-tag ROB cycle proof](../../examples/formal/two-tag-rob.rspl) relates four parent
 busy/done bits, two per-tag generation bits, two unreset payload banks, and the queue's live tag words to
 an issue history and the first result of each completed tag. The proof starts
 the banks symbolically and relates their contents only while their tags are
-complete; the local model's concrete simulation seed is not a reset assumption.
+complete. The local model marks unreset registers as arbitrary. Concrete
+replay must supply explicit words; never introduce a zero reset value.
 For each tag the RTL advances its bit at retirement, the reference at issue:
 their bits are opposite while live and equal while idle. Require canonical tag encoding, uniqueness in the live
 prefix, exact busy membership, and no completed idle tag. The reset case
@@ -707,11 +722,11 @@ starts from unrelated states; the preservation case assumes no traffic
 restrictions. The “either done” mutant must fail induction and retire A early
 on an actual reset/issue A/issue B/complete B/drain trace. The swapped-bank
 mutant passes the tag-only projection but fails on cared outputs. A separate
-stall lemma checks adjacent samples with unrestricted next inputs; full RTL
+RSPECL monitor checks adjacent samples with unrestricted next inputs; full RTL
 replays exercise duplicate completions while A is stalled. For each lane, check
 that only its grant advances its next token and that a wrong-generation pulse
 has the same effect as no pulse, leaving the other lane's traffic unrestricted.
-The ignore-generation mutant must fail preservation and retire stale A0 data
+The [ignore-generation mutant](tests/two-tag-rob-proof.rkt) must fail the bank write check and retire stale A0 data
 during A1. A second reuse shows why the alternating bit cannot protect A2 from A0.
 
 The [standalone ROB proof](../../examples/formal/two-tag-rob.rspl) uses
@@ -769,18 +784,18 @@ never as inputs to the observer's updates. For timing, reach a completed
 head from reset and check both a repeatable idle self-loop and a retirement
 from the same state.
 
-For the [hardware recorder proof](tests/logged-two-tag-rob.rkt), use
-`transaction-cut` to match the seal to the actual occurrence and apply the
-issuer's pin decoder to its driven inputs and unconstrained outputs. Check
-the wrapper's public batch and record readback before using `transaction-step`.
-Prove reset, transfer, and hold from arbitrary local register contents; do
-not seed the two data registers with zero. The cut interprets the RTL cast
+The [recorder declaration](../../examples/formal/logged-two-tag-rob.rspl)
+contains independent cycle and transaction refinements. Its cycle cut reads
+the proved ROB state and the actual parent registers. Check the old record
+on reset using the projection of those registers, not a separate arbitrary
+spec record. Still prove the fixed seeds and successor relation from
+unrelated states. Check the actual D inputs on transfer, stall and reset,
+even when the next record will be invalid. The cut interprets the RTL cast
 from sampled Reset to Bits(1) used by `reset_active()`. Keep the full-RTL
-replay separate: stall the first completed B=3, then raise ready. A valid-only
+[replay](tests/logged-two-tag-rob.rkt) separate: stall the first completed B=3, then raise ready. A valid-only
 recorder exposes B's commit one edge early.
 
-Keep that handwritten proof independent of the [standalone recorder proof](../../examples/formal/logged-two-tag-rob.rspl).
-The generic runner proves the named ROB child first. At the recorder cut, match both
+For the transaction proof the generic runner proves the named ROB child first. At the recorder cut, match both
 the expected view and the actual RTL definition. For a declared `forward_events`,
 prove equality of the entire forwarded batch on arbitrary
 pins **before** applying child legality. Step only the sealed child's monitor.

@@ -4,7 +4,6 @@
 import:
   "../../../examples/formal/two-tag-rob.rspl".TwoTagROB
   "../../../examples/formal/arbiter-queue.rspl".ArbiterQueue
-  "../../../examples/formal/gated-arbiter-queue.rspl".GatedArbiterQueue
   "../../../examples/formal/arbiter.rspl".Arbiter
   "../../../examples/formal/shift-queue.rspl".ShiftQueue
   lib("examples/formal/arbiter-queue.rhdl") as design
@@ -61,10 +60,8 @@ fun rob_case():
   def models = Map.by(===){child: ArbiterQueue(child)}
   fun cut(top): proof_cut(top, models, Bool, interface_prefixes)
   def full = TwoTagROB(rob)
-  fun tag_fields(fields): fields.remove("value_a").remove("value_b")
-  def tags = make_spec(full.inputs, tag_fields(full.state), tag_fields(full.initial),
-                       full.outputs.remove("retire_result"), full.events.remove("retired_value"), tag_fields(full.updates))
-  values(cut(rob), full, cut(faulty_rob), cut(swapped_rob), tags, cut(unchecked_rob))
+  def tags = full with (outputs = full.outputs.remove("retire_result"), events = full.events.remove("retired_value"))
+  values(cut(rob), full, tags)
 fun rob_replay(variant):
   match variant
   | "correct": replay_rtl(rob)
@@ -76,8 +73,7 @@ fun rob_replay(variant):
 fun gated_case(depth):
   def child = parent_at(depth)
   def models = Map.by(===){child: ArbiterQueue(child)}
-  fun candidate(top): proof_cut(top, models, Bool, interface_prefixes)
-  values(candidate(gated_at(depth)), GatedArbiterQueue(gated_at(depth)), candidate(leaky_at(depth)))
+  proof_cut(gated_at(depth), models, Bool, interface_prefixes)
 
 fun gated_replay(depth, leaky):
   replay_rtl(if leaky | leaky_at(depth) | gated_at(depth))

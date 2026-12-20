@@ -49,15 +49,65 @@ spec for rtl.LoggedTwoTagROB:
   def data = rob.events["retired_value"]
 
   state recorded: Bool initially #false
-  state recorded_tag: Bool initially #false
-  state recorded_data: Bits(w) initially 0
+  state recorded_tag: Bool initially arbitrary
+  state recorded_data: Bits(w) initially arbitrary
 
   observe has_commit = recorded
   observe last_tag = recorded_tag when recorded
   observe last_payload = recorded_data when recorded
   next recorded = !reset && (recorded || tag.care)
-  next recorded_tag = mux(tag.care, tag.value, recorded_tag)
-  next recorded_data = mux(data.care, data.value, recorded_data)
+  when (tag.care):
+    next recorded_tag = tag.value
+    next recorded_data = data.value
+
+  rtl_refinement:
+    child rob: TwoTagROB
+    history tags from rob.history: Seq(Bool, 2)
+    history a_done from rob.finished_a: Bool
+    history b_done from rob.finished_b: Bool
+    history a_gen from rob.next_gen_a: Bool
+    history b_gen from rob.next_gen_b: Bool
+    history a_result from rob.value_a: Bits(w)
+    history b_result from rob.value_b: Bits(w)
+    relate history = tags
+    relate finished_a = a_done
+    relate finished_b = b_done
+    relate next_gen_a = a_gen
+    relate next_gen_b = b_gen
+    relate value_a = a_result when a_done
+    relate value_b = b_result when b_done
+    local (occupied): Bool
+    local (tag): Bits(1)
+    local (payload): Bits(w)
+    relate recorded = occupied
+    relate recorded_tag = tag === 1 when occupied
+    relate recorded_data = payload when occupied
+    pin ga from grant_a
+    pin gb from grant_b
+    pin offered from retire.valid
+    pin committed from has_commit
+    care grant_a = !reset
+    care grant_b = !reset
+    care issue_gen = !reset && (ga || gb)
+    care retire.valid = !reset
+    care retire.bits = !reset && offered
+    care retire_result = !reset && offered
+    care has_commit = #true
+    care last_tag = committed
+    care last_payload = committed
+    pin old_tag from last_tag
+    pin old_data from last_payload
+    pin winner from retire.bits
+    pin result from retire_result
+    successor after_tag from tag
+    successor after_payload from payload
+    def transfer = !reset && offered && retire.ready
+    check readback = (old_tag === (tag === 1)) && (old_data === payload)
+    check save_tag = (after_tag === 1) === mux(transfer, winner, tag === 1)
+    check save_payload = after_payload === mux(transfer, result, payload)
+    cover reset_offer = reset && offered && retire.ready && occupied
+    cover replace_a = transfer && !winner && (payload =/= result)
+    cover replace_b = transfer && winner && (payload =/= result)
 
   events samples:
     include ordered_events(reset, retire, retire_result, grant_a, grant_b, issue_gen,

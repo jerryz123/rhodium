@@ -7,19 +7,15 @@ import lib("flow/offer-register.rhdl") as rtl
 spec for rtl.OfferRegister:
   def word = update.bits.type
   state live: Bool initially #false
-  state stored: word initially 0 as unused
+  state stored: word initially arbitrary
   observe egress.valid = live when !reset
   observe egress.bits = stored when !reset && live
 
   // Ready controls delivery, not replacement: a new update can change the offered word even while the output stalls.
   let keep = live && !egress.ready
   next live = !reset && (update.valid || keep)
-  when (reset):
-    next stored = unused
-  elsewhen (update.valid):
+  when (update.valid):
     next stored = update.bits
-  elsewhen (!keep):
-    next stored = unused
 
   // Sample the actual offer, including stalls; a simultaneous update is a separate event.
   events:
@@ -56,9 +52,22 @@ spec for rtl.OfferRegister:
     register occupied: Bool
     register payload: word
     relate live = occupied
-    // When the slot is empty the register bits do not matter, so the model represents them by zero.
-    relate stored = mux(occupied, payload, 0)
+    relate stored = payload when occupied
     pin rst from reset
     pin valid from egress.valid
     care egress.valid = !rst
     care egress.bits = !rst && valid
+
+theorem replace_and_drain from OfferRegister:
+  traces (a: update.bits.type, b: update.bits.type, read: update.bits.type):
+    def word = fun (data): fields(~valid: #true, ~bits: data)
+    def ready = fields(~ready: #true)
+    def install = trace_row(fields(~update_in: word(a)), fields())
+    def replace = fun (value): trace_row(fields(~update_in: word(b), ~egress_in: ready), fields(~egress_out: word(value)))
+    def drain = trace_row(fields(~egress_in: ready), fields(~egress_out: word(read)))
+    def delivery = fun (steps, terminal, expected):
+      trace_case(~start: trace_row(fields(~reset: #true), fields()),
+                 ~idle_between: trace_row(fields(), fields()),
+                 ~steps: steps, ~terminal: terminal,
+                 ~expect: read === expected, ~feasible_with: fields(~read: expected))
+    [delivery([install], replace(read), a), delivery([install, replace(a)], drain, b)]

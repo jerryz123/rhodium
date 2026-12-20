@@ -216,6 +216,12 @@ expressions. Specify the RTL proof separately in `refinement`.
 Values include `Bool`, fixed-width `Bits(w)`, and bounded `Seq(element, capacity)`.
 Call the type descriptor to construct a literal, as in `Bool(#true)`, `Bits(8)(3)`,
 or `Seq(Bits(8), 2)([])`. A type alias such as `def Word8 = Bits(8)` supports `Word8(3)`.
+Use `signed_product(a, b)` to multiply two packed words as two's-complement
+integers. The result width is the sum of the operand widths. Use
+`sign_extend(word, width)` to preserve the signed value at an equal or larger
+width. Both return packed words; comparisons remain unsigned. See the
+[signed matrix product](../examples/rtl/systolic-array.rspl).
+
 Use `===` and `=/=` to compare two predicates or two equal-width packed words.
 `Bool` and `Bits(1)` are distinct. On equal-width packed words, `<`, `<=`, `>`,
 and `>=` compare unsigned. Addition, subtraction, and unary negation wrap at the
@@ -475,10 +481,109 @@ An observer can reuse `broadcast_events(reset, ingress, outputs)` to sample the 
 reset-qualified transfers alongside its own pins, as in
 [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).
 
+## Prove a synchronous cycle model
+
+Use `cycle_refinement:` when the contract is a clock-by-clock function of
+registers and inputs, without a transaction monitor. The
+[systolic array](../examples/rtl/systolic-array.rspl) uses both proof forms.
+
+For an exact transition, map **every** reference field to an RTL register
+or a certified direct child's state. For example, a resetless delay uses:
+
+```rhombus
+state saved_word: Bits(4) initially arbitrary
+observe prior = saved_word
+next saved_word = data
+cycle_refinement:
+  relate saved_word = "saved"
+```
+
+The checker compares outputs and simultaneous updates from arbitrary register
+values. It also proves that sampling reset establishes every concrete seed.
+`initially arbitrary` makes no reset claim for that Boolean or packed field.
+Concrete execution needs an explicit value in its place.
+This also works with `rtl_refinement:`. For example, the
+[offer register](../examples/formal/offer-register.rspl) resets validity but
+relates the stored word to the register only `when occupied`. Its transaction
+monitor still has a fixed initial history. Reset must establish that history
+for **every** choice of the uninitialized word.
+
+Bind a direct instance with `child mesh: OutputStationaryMesh`, or a list of
+instance names with `children (sites): OutputStationaryRow`. Fields such as
+`"mesh.sums[0]"` refer to the child's **proved reference state**. Each
+occurrence has independent state. Child outputs must be unconditional and
+computable from old state alone. This form supports one synchronous domain,
+Boolean and packed pins and state, complete output coverage, and no `assume`.
+
+For a repeatable burst, use an interval instead of a field-by-field mapping:
+
+```rhombus
+interval valid(latency) under legal
+invariant remaining = 0
+invariant ("phase") = 0
+history sums[n] delayed (i + j) = member("mesh", "sums", n)
+```
+
+Here `remaining` is reference state and `"phase"` is an implementation
+register. Reset from arbitrary state, one idle edge and a complete burst
+must each establish the invariants. At a boundary either control value is
+legal; high starts the burst. On each interior edge exactly one value must
+be legal, independently of symbolic data. The checker compares the event's
+**presence** with RTL assertion validity for both choices. Operation domains
+must hold independently. Reset may interrupt any burst.
+
+The proof compares every cared output after each admitted edge, including
+the last edge before an immediate restart. A history delay of zero compares
+the two post-edge values directly; delay `d` checks sample one after edge
+`1 + d` and each following sample through completion. Earlier stale values
+are unconstrained. Delays must be nonnegative and shorter than the interval.
+Histories are proof obligations, not additional RTL or executable model state.
+The result is a theorem for any repetition of legal intervals after reset,
+not a transaction seal or an unconditional child transition.
+
 ## Prove a leaf or a parent
 
 Proof hints say **how to check** the contract; they cannot grant it:
 
+- A standalone cycle spec can use `rtl_refinement:` without a transaction
+  monitor. For a combinational leaf, give the care of each observed output.
+  A clocked parent can bind direct children and read their proved cycle
+  state, as in [RegisteredRoutedSelector](../examples/formal/granted-selector.rspl):
+
+  ```rhombus
+  rtl_refinement:
+    child arb: Arbiter
+    child router: LaneRouter
+    child lanes: RegisteredLaneSelector
+    history previous from lanes.last_word: word_a.type
+    relate retained = previous
+    care selected = !reset
+  ```
+
+  Run `tools/rspecl-prove examples/formal/granted-selector.rhdl RegisteredRoutedSelector`.
+  The leaf alone is conditional on exclusive enables. The parent must prove
+  this on the actual wires before relying on the leaf. Each child needs its
+  own cycle contract; a transaction seal cannot predict the cycle pins.
+- In a parent's `rtl_refinement:`, `local (payload): Bits(w)` reads a local
+  register and `successor after from payload` reads its next value. Use
+  `check name = predicate when guard` for edge obligations, and
+  `cover name = predicate` for feasibility, including on reset. Only these
+  edge clauses can use successor bindings. The state relation may use
+  neither pins nor next values. A reset edge can expose the projected old
+  record, but must establish the new relation without assuming the old one.
+- A nested `reference:` block checks the cycle model alone over all legal
+  states, independently of the physical relation. Bind an `output` or
+  `event` to read its `.care` and `.value`, or a `successor` to read a
+  state update. In [TwoTagROB](../examples/formal/two-tag-rob.rspl),
+  `inert complete_a when stale_a` proves that dropping that Boolean pulse
+  changes no cared output, event, or next state, holding every other
+  input fixed. The trigger must be feasible.
+- When a parent declares both `rtl_refinement:` and a transaction
+  `refinement:`, a default root proof checks both independently. Supplying
+  transaction evidence or overriding implementations requests only the
+  transaction path. In Racket, `prove-design-cycle` requests just the
+  inductive pin proof. A monitor can use `adjacent_samples from` with a
+  proved parent or leaf to compare successive observations.
 - A leaf's `rtl_refinement:` relates physical registers to cycle state and
   identifies which physical outputs or events to check. Its `refinement:`
   can relate monitor history to cycle state. For a clocked leaf whose entire

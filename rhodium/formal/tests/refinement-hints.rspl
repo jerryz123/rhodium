@@ -4,6 +4,72 @@
 import "../../../examples/formal/two-tag-rob.rhdl" as rtl
 import "../../../examples/formal/arbiter-queue.rspl".ArbiterQueue
 export bad_hint
+import "spec-dsl-fixture.rhdl" as probe
+import "../../../examples/formal/granted-selector.rhdl" as selectors
+
+fun selector_law(mode :: String):
+  spec for selectors.LaneSelector:
+    assume exclusive = !(enable_a && enable_b)
+    observe selected = mux(enable_a, word_a, mux(enable_b, word_b, 0))
+    rtl_refinement:
+      care selected = #true
+      reference:
+        def condition:
+          cond
+          | mode == "vacuous": enable_a
+          | mode == "wrong": #true
+          | mode == "untyped": word_b
+          | ~else: word_b === 0
+        inert enable_b when condition
+  LaneSelector
+
+export selector_law
+
+spec for probe.DelayProbe:
+  state saved_word: Bits(4) initially arbitrary
+  observe prior = saved_word
+  next saved_word = data
+  cycle_refinement:
+    relate saved_word = "saved"
+
+fun false_seed(top, ~proof_plan: plan):
+  spec for probe.DelayProbe:
+    state saved_word: Bits(4) initially 0
+    observe prior = saved_word
+    next saved_word = data
+    cycle_refinement:
+      relate saved_word = "saved"
+  DelayProbe(top, ~proof_plan: plan)
+
+export false_seed
+
+spec for probe.PulseProbe:
+  state active: Bool initially #false
+  state word: Bits(4) initially 0
+  event legal when #true
+  observe done = active
+  observe result = word when active
+  next active = !reset && fire
+  next word = mux(reset, 0, data)
+  cycle_refinement:
+    interval fire(1) under legal
+    history word delayed (0) = "held"
+
+fun wrong_history(top, ~proof_plan: plan):
+  spec for probe.PulseProbe:
+    state active: Bool initially #false
+    state word: Bits(4) initially 0
+    event legal when #true
+    observe done = active
+    observe result = word when active
+    next active = !reset && fire
+    next word = mux(reset, 0, data)
+    cycle_refinement:
+      interval fire(1) under legal
+      history active delayed (0) = "delayed"
+  PulseProbe(top, ~proof_plan: plan)
+
+export wrong_history
 
 // The monitor claims a flag that always stays true. Inverting the projected
 // emptiness breaks reset; without inversion it breaks on the first grant.

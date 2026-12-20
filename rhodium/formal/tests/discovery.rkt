@@ -22,6 +22,27 @@
   (define series "examples/formal/queue-pair-series.rhdl")
   (define (pairs action . args) (apply query action series "QueuePairSeries" args))
   (define (status rows) (map (lambda (r) (hash-ref r 'status)) rows))
+  (define (cycle name fault)
+    (first (query "prove" "rhodium/formal/tests/spec-dsl-fixture.rhdl" name
+                  "--spec" "rhodium/formal/tests/refinement-hints.rspl" fault)))
+  (for ([name '("DelayProbe" "PulseProbe")] [error-pattern '(#rx"cycle/update" #rx"interval/done")])
+    (check-equal? (hash-ref (cycle name "false") 'status) "proved")
+    (define rejected (cycle name "true"))
+    (check-equal? (hash-ref rejected 'status) "failed")
+    (check-regexp-match error-pattern (hash-ref rejected 'message "")))
+  (parameterize ([current-directory root])
+    (check-exn #rx"interval/delayed"
+               (lambda () (prove-arguments '("--spec" "rhodium/formal/tests/refinement-hints.rspl"
+                                             "--view" "wrong_history" "rhodium/formal/tests/spec-dsl-fixture.rhdl"
+                                             "PulseProbe" "false"))))
+    (check-exn #rx"reset/initial"
+               (lambda () (prove-arguments '("--spec" "rhodium/formal/tests/refinement-hints.rspl"
+                                             "--view" "false_seed" "rhodium/formal/tests/spec-dsl-fixture.rhdl"
+                                             "DelayProbe" "false")))))
+  (for ([shape '(("1" "1" "1" "8") ("3" "4" "5" "8") ("16" "16" "16" "8") ("128" "128" "128" "8"))])
+    (test-case (format "OutputStationaryArray ~a" shape)
+      (define rows (apply query "prove" "examples/rtl/systolic-array.rhdl" "OutputStationaryArray" shape))
+      (check-equal? (status rows) '("proved") (hash-ref (first rows) 'message ""))))
   (define same (pairs "prove" "--module" "QueuePair" "1" "1"))
   (check-equal? (status same) '("proved"))
   (check-equal? (hash-ref (first same) 'instances) '("front" "back"))
@@ -43,8 +64,13 @@
   (check-equal? (hash-ref (first (broadcast "list" "--instance" ".")) 'theorems) '("single_delivery"))
   (check-equal? (status (broadcast "prove" "--theorem" "single_delivery")) '("proved"))
   (check-equal? (status (broadcast "prove" "--theorem" "delivered_word")) '("failed"))
-  (check-equal? (status (query "prove" "examples/formal/granted-selector.rhdl" "LaneSelector"))
-                '("unsupported"))
+  (for ([leaf '("LaneSelector" "LaneRouter" "RegisteredLaneSelector")])
+    (define result (query "prove" "examples/formal/granted-selector.rhdl" leaf "--instance" "."))
+    (check-equal? (status result) '("conditional"))
+    (check-equal? (hash-ref (first result) 'conditions) '("exclusive")))
+  (for ([parent '("GrantedSelector" "RoutedSelector" "RegisteredRoutedSelector")])
+    (check-equal? (status (query "prove" "examples/formal/granted-selector.rhdl" parent "--instance" "."))
+                  '("proved")))
   (define gate (query "prove" "examples/formal/gated-capture.rhdl" "GatedCapture"))
   (check-equal? (status gate) '("conditional"))
   (check-equal? (hash-ref (first gate) 'conditions) '("capture_exclusive"))
