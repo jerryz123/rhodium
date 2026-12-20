@@ -12,8 +12,9 @@ two scalar loads at once.
 Four single-ported data banks per way are interleaved by **row**, not by
 line or way. On RV64, consecutive 16-byte rows of one line occupy banks
 0, 1, 2, and 3. A bank can accept a read and a write to different rows
-together by buffering the write. The following cycle drains that write
-and can accept another write, but not a read in that bank. A speculative
+together by buffering the write. Up to two more speculative scalar reads
+can use the bank before the write drains. Matching reads see the buffered
+bytes. The drain can accept another write but not a read in that bank. A speculative
 load and a refill can also use the same row in different ways without
 buffering the write. The filling way cannot supply a hit.
 Tags and permissions are banked by set instead, since a

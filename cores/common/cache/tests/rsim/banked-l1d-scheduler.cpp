@@ -315,5 +315,47 @@ int main() {
       tick_model(); eval();
       CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[way].words[0] == 0x700 + way);
     }
+
+    // Buffer a masked store behind a different-row read. Two consecutive
+    // loads of that row must see just the stored byte in just the saved way.
+    lookup(demand_in, 0);
+    drain_in.pvalid = 1;
+    drain_in.pbits = {};
+    drain_in.pbits.prow_unumber = 4;
+    drain_in.pbits.pway = 1;
+    drain_in.pbits.pmask = 1;
+    drain_in.pbits.pdata.words[0] = 0xab;
+    eval(); CHECK(drain_out.pready && demand_out.pready); tick_model();
+    drain_in.pvalid = 0; lookup(demand_in, 4);
+    for (unsigned turn = 0; turn < 2; ++turn) {
+      eval(); CHECK(writes_pending && demand_out.pready);
+      tick_model(); eval();
+      CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[1].words[0] == 0x7ab);
+      CHECK(spec_result_out.pbits.prows[0].words[0] == 0x700);
+    }
+    // Still requesting: force a drain on the third turn, then read SRAM.
+    CHECK(writes_pending && !demand_out.pready);
+    tick_model(); eval();
+    CHECK(!writes_pending && !spec_result_out.pvalid && demand_out.pready);
+    tick_model(); eval();
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[1].words[0] == 0x7ab);
+
+    // A different local row must not see the mask. An incoming write
+    // forces the old one out early and replaces it without losing either.
+    drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 0;
+    drain_in.pbits.pway = 0; drain_in.pbits.pdata.words[0] = 0xcd;
+    eval(); CHECK(drain_out.pready && demand_out.pready); tick_model();
+    drain_in.pvalid = 0;
+    eval(); CHECK(writes_pending && demand_out.pready); tick_model();
+    fill(8, 0x808);
+    eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x700);
+    CHECK(writes_pending && fill_out.pready && !demand_out.pready); tick_model();
+    fill_in.pvalid = 0; gather_in.pvalid = 1; gather_in.pbits = 8;
+    eval(); CHECK(writes_pending && !gather_out.pready && !demand_out.pready); tick_model();
+    eval(); CHECK(!writes_pending && gather_out.pready && !demand_out.pready); tick_model();
+    gather_in.pvalid = 0; lookup(demand_in, 0);
+    eval(); CHECK(snoop_data_out.pvalid && snoop_data_out.pbits[0].words[0] == 0x808);
+    CHECK(demand_out.pready); tick_model(); eval();
+    CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x56cd);
   });
 }

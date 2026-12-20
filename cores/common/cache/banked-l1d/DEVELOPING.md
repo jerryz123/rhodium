@@ -48,9 +48,15 @@ even if its MSHR has released. Authorized reads still need every way.
 
 For different indices in the same bank, the read uses the 1RW SRAM
 immediately. The bank saves the write's local index, way,
-bytes and mask and drains them unconditionally next cycle. Block every
-reader of that bank during drain, including snoops. A new write can replace
-the draining one. With no read or pending write, write directly to SRAM.
+bytes and mask. Drain on the first unused turn or after two additional
+speculative scalar reads, whichever comes first. An incoming write or
+waiting gather, victim or service data read in that bank forces a drain.
+Only an actual read grant can postpone it. Register the local row match
+with the read and forward only masked bytes of the saved way on return.
+The saved entry stays stable through that return because a borrowed turn
+cannot accept a replacement. On a drain turn, block all reads of that
+bank but accept a replacement write. With no read or pending write, write
+directly to SRAM.
 
 Dirty marks, acknowledgements and refill forwarding use the write grant,
 not the later SRAM drain. No reader can observe stale bytes in between.

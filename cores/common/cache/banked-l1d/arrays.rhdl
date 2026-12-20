@@ -19,30 +19,38 @@ bundle BankWrite(address_width :: PosInt, way_width :: PosInt, beat_bytes :: Pow
   data: Bits(8 * beat_bytes)
   mask: Bits(beat_bytes)
 
-/* One 1RW SRAM per way. An exact-row refill owns just its way; a read
-   of another row borrows the write turn and repays it next cycle. */
+/* One 1RW SRAM per way. An exact-row refill owns just its way. A buffered
+   write can yield two more reads, forwarding its bytes until it drains. */
 sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: CacheConfig):
   def ways = cache.ways
   def address_width = index_width(depth)
   def Write = BankWrite(address_width, cache.way_width, beat_bytes)
   interface port(ReadWritePort(address_width, Bits(8), ways * beat_bytes), ~role: responder)
   interface incoming(Valid(Write), ~role: consumer)
-  output busy: Bool
+  output(busy, can_lend): Bool
   reg pending(~init: Bool(#false))
+  reg borrowed(~init: Bits(2)(0))
   reg saved(Write)
   def reading = port.request.valid
   def split = reading & incoming.valid & (port.request.bits.address === incoming.bits.address)
   busy <== pending
+  can_lend <== pending & !incoming.valid & (borrowed < Bits(2)(2))
   when reading:
-    assert(!pending & !port.request.bits.write, "l1d_bank_read_available")
+    assert((!pending ||| can_lend) & !port.request.bits.write, "l1d_bank_read_available")
     assert(!split ||| incoming.bits.mask.all(), "l1d_bank_split_full_row")
 
   def defer = incoming.valid & ((reading & !split) ||| pending)
-  pending <== defer
+  def lend = pending & reading
+  pending <== defer ||| lend
+  borrowed <== mux(lend, borrowed + Bits(2)(1), Bits(2)(0))
   when defer:
     saved <== incoming.bits
 
-  def writing = pending ||| (incoming.valid & !reading) ||| split
+  // Lending precludes replacement, so saved still names the forwarding
+  // source throughout the synchronous return, even on a drain edge.
+  reg forward(~init: Bool(#false))
+  forward <== lend & (port.request.bits.address === saved.address)
+  def writing = (!reading & (pending ||| incoming.valid)) ||| split
   def write = mux(pending, saved, incoming.bits)
   def address = mux(reading, port.request.bits.address, write.address)
   def rows = for List (way in 0..ways):
@@ -55,7 +63,9 @@ sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: Ca
       data: write.data.as_vec(Bits(8))
       mask: write.mask.into(Mask(beat_bytes))
 
-    for List (byte in 0..beat_bytes): bank.port.response.bits[byte]
+    def forward_way = forward & (saved.way === Bits(cache.way_width)(way))
+    for List (byte in 0..beat_bytes):
+      mux(forward_way & saved.mask[byte].into(Bool), saved.data.as_vec(Bits(8))[byte], bank.port.response.bits[byte])
 
   reg read_valid(~init: Bool(#false))
   read_valid <== reading
@@ -206,6 +216,7 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
   interface victim(data_type, ~role: responder)
   interface fill(Valid(Write), ~role: consumer)
   output draining: Vec(4, Bool)
+  output can_lend: Vec(4, Bool)
   input dirty_set: Bits(cache.set_width)
   input dirty_ways: Mask(cache.ways)
   input clean_set: Bits(cache.set_width)
@@ -277,6 +288,7 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
       data: command.data
       mask: command.mask
     draining[b] <== row_bank.busy
+    can_lend[b] <== row_bank.can_lend
     row_bank.port
 
   route_banks([tags, demand_tags, probe_tags, publish_tags, prefetch_tags], tag_ports, cache.sets, Bits(tag_width), cache.ways)
