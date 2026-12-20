@@ -98,9 +98,9 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def free_slot = priority_encoder_oh((!live.as_bits()).as_vec(Bool)).index
   def Operand = WriteOperand(beat_bytes)
   mem operands(WriteEntries, Operand)
-  def WriteCount = Bits(index_width(WriteEntries + 1))
-  reg write_count(~init: WriteCount(0))
   reg write_tail(~init: WriteIndex(0))
+  reg last_free(~init: WriteIndex(WriteEntries - 1))
+  reg write_full(~init: Bool(#false))
 
   /* CBO.ZERO synthesizes bytes locally; only these three operations need a slot. */
   fun has_operand(op :: CacheOperation) :~ Bool:
@@ -112,7 +112,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
     assert(writing === has_operand(request.access), "l1d_admission_operand_matches_access")
 
   read_room <== occupancy < Count(DemandEntries)
-  write_room <== read_room & (write_count < WriteCount(WriteEntries))
+  write_room <== read_room & !write_full
   ingress.ready <== mux(writing, write_room, read_room)
   egress.valid <== occupancy.any()
   count <== occupancy
@@ -290,8 +290,19 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
       raw_beat: if raw | request.raw_beat | Bool(#false)
 
   occupancy <== survivors + enqueue.as_bits().zext(Count.width)
+
+
+  /* Write operands leave in FIFO order. The retiring descriptor names the
+     new end of the free range. A simultaneous allocation uses the old tail,
+     so the released slot always remains available next cycle. */
+
   when allocate: write_tail <== wrap_increment(write_tail, WriteEntries)
-  when (allocate ^ release): write_count <== mux(allocate, write_count + WriteCount(1), write_count - WriteCount(1))
+  when release:
+    last_free <== first.write_slot
+    write_full <== Bool(#false)
+  elsewhen allocate:
+    write_full <== write_tail === last_free
+
   def operand = WriteOperand(beat_bytes):
     data: request.data
     byte_mask: request.byte_mask

@@ -29,6 +29,37 @@ int main() {
       if (store) CHECK(req.pdata.words[0] == tag && req.pbyte_umask == tag);
     };
 
+    // With just one free operand, each transfer consumes the last slot
+    // and releases a different one. Stop one past the second wrap so a
+    // stale free boundary cannot match its starting position by accident.
+    constexpr unsigned slots = 16;
+    unsigned oldest = 1, incoming = 1;
+    for (unsigned i = 0; i < slots - 1; ++i) push(incoming++, true);
+    egress_in.pready = 1;
+    for (unsigned i = 0; i < 2 * slots + 1; ++i) {
+      offer(incoming++, true);
+      check_head(oldest++, true);
+      CHECK(count == slots - 1 && write_room);
+      tick_model();
+    }
+    egress_in.pready = 0;
+    push(incoming++, true);
+    drive(incoming, true);
+    egress_in.pready = 1;
+    check_head(oldest++, true);
+    CHECK(count == slots && read_room && !write_room && !ingress_out.pready);
+    tick_model();
+    egress_in.pready = 0;
+    push(incoming, true);
+    egress_in.pready = 1;
+    for (unsigned remaining = slots; remaining; --remaining) {
+      check_head(oldest++, true);
+      CHECK(count == remaining && bool(write_room) == (remaining < slots));
+      tick_model();
+    }
+    egress_in.pready = 0;
+    eval(); CHECK(!count && write_room);
+
     // A free descriptor is not a store credit. Change and withdraw stalled
     // offers, then release the oldest operand while the next store waits.
     for (unsigned tag = 1; tag <= 16; ++tag) push(tag, true);
@@ -77,12 +108,22 @@ int main() {
     tick_model();
     egress_in.pready = 0;
     check_head(3, true);
-    CHECK(count == 23 && ingress_out.pready);
+    CHECK(count == 23 && ingress_out.pready && write_room);
     push(27, false);
+
+    // One operand is still free, but the last descriptor went to a load.
+    // A waiting store cannot borrow a descriptor on its release edge.
+    drive(28, true);
     egress_in.pready = 1;
-    for (unsigned tag = 3; tag <= 27; ++tag) {
+    check_head(3, true);
+    CHECK(count == 24 && !write_room && !ingress_out.pready);
+    tick_model();
+    egress_in.pready = 0;
+    push(28, true);
+    egress_in.pready = 1;
+    for (unsigned tag = 4; tag <= 28; ++tag) {
       if (tag == 18) continue;
-      check_head(tag, tag <= 17);
+      check_head(tag, tag <= 17 || tag == 28);
       tick_model();
     }
     egress_in.pready = 0;

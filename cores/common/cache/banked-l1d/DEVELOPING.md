@@ -405,6 +405,12 @@ neither resource. Both use registered capacity. Check the full physical byte add
 before admitting a demand. Window ports and descriptors carry only the width
 required by cacheable data regions; zero-extend for wider tag comparisons.
 
+The free operand range runs from `write_tail` through `last_free` inclusive
+unless `write_full` is set. An allocation consumes the tail. A retiring
+writer supplies the new `last_free` from its descriptor and clears full,
+even if an allocation consumes the last previously free slot on that edge.
+Interior load releases never return operand credit.
+
 Carry the predecoded operand requirement through window arbitration. Generate
 deferred return tickets in parallel: the highest-priority load spill needs
 registered descriptor credit, and a serial non-store already has exclusive
@@ -530,8 +536,9 @@ response releases the returning descriptor. The response FIFO owns its data,
 context and ancestry from then on. No row data is stored in the window. A bypass miss stays on the
 ordinary classification/replay path.
 
-Run `cache-demand-window` for stalls with exhausted write operands, full-window
-release and reuse, and simultaneous head retirement, interior-load release,
+Run `cache-demand-window` for repeated operand wraparound with concurrent
+allocation and release, independent operand and descriptor backpressure,
+full-window release and reuse, and simultaneous head retirement, interior-load release,
 enqueue, and classification at the removal boundary.
 Use `cache-banked-l1d` to check a blocked spill, a store handoff as the last
 hit fills the return queue, serial store ACKs with no free data tickets,
