@@ -329,6 +329,9 @@ void check_root_write(Root root) {
   physical_ready = 1;
   tick_model();
   physical_ready = fetch_valid = 0;
+  // Queue a cold data page behind the accepted fetch PTE. A root write
+  // must cancel this owner too, even if the physical response comes later.
+  offer_wb(va + 4096);
   vector_fast_in.prequest = {1, {va, va + 4096, 0}};
   eval();
   CHECK(vector_fast_out.presponse.pvalid && vector_fast_out.presponse.pbits.pppn == 22);
@@ -351,7 +354,10 @@ void check_root_write(Root root) {
   set_root(20);
   tick_model();
   return_data(leaf); // An apparently successful old superpage must not fill.
-  for (unsigned i = 0; i < 4; ++i) tick_model();
+  for (unsigned i = 0; i < 8; ++i) {
+    tick_model();
+    CHECK(!physical_valid);
+  }
   eval();
   CHECK(!vector_fast_out.presponse.pvalid);
   vector_fast_in.prequest.pvalid = 0;
@@ -373,6 +379,46 @@ void check_root_write(Root root) {
   wb_valid = 0;
 }
 
+// The queued data owner, not the fetch or the newer MEM probe, selects
+// the first-stage root. An HLVX walk also needs the independent G root.
+void check_queued_epoch_owner(bool guest) {
+  constexpr uint64_t va = (UINT64_C(1) << 30) + 0x6008;
+  satp = paged | 16;
+  guest_state = {};
+  guest_state.pvsatp = paged | 32;
+  guest_state.phgatp = paged | 20;
+  guest_state.phstatus = 0x100; // SPVP=S
+  fence();
+  fetch_address = 0x400008;
+  fetch_valid = 1;
+  wait_request(0x10000);
+  fetch_valid = 0;
+  guest_access = guest ? speculative_access::hlvx : speculative_access::normal;
+  offer_wb(va);
+  guest_access = guest ? speculative_access::normal : speculative_access::hlvx;
+  address = 0x800008;
+  ex_valid = 1;
+  reply(0x10000, 0);
+  reply(guest ? 0x14000 : 0x10008, 0);
+  ex_valid = 0;
+  for (unsigned i = 0; i < 8; ++i) tick_model();
+  address = va;
+  guest_access = guest ? speculative_access::hlvx : speculative_access::normal;
+  wb_valid = 1;
+  eval();
+  CHECK(wb_fault && !physical_valid && wb_fault_bits.pvalue == va);
+  CHECK(wb_fault_bits.pcause == (guest ? 21 : 13));
+  if (guest) {
+    CHECK(wb_fault_bits.pguest.pguest_uvirtual_uaddress && wb_fault_bits.pguest.paccess);
+    CHECK(wb_fault_bits.pguest.pguest_uphysical_uaddress == 0x20008);
+    guest_access = 1; // Same guest address, but not execute-read.
+    eval();
+    CHECK(!wb_fault);
+  }
+  wb_valid = 0;
+  guest_access = speculative_access::normal;
+}
+
 // An implicit VS PTE read faults at the VS root GPA; a G-only walk faults
 // at the original address. A root write must discard both ports' failures.
 void check_fault_epoch(Root root) {
@@ -389,7 +435,7 @@ void check_fault_epoch(Root root) {
   fetch_valid = 1;
   wait_request(0x10000);
   fetch_valid = 0;
-  offer_wb(va); // Queue behind the fetch. The pending walk must still own both roots.
+  offer_wb(va); // Queue behind the fetch; both faults must retain their own provenance.
   reply(0x10000, 0);
   reply(0x10000, 0);
   for (unsigned i = 0; i < 8; ++i) tick_model();
@@ -457,6 +503,7 @@ int main() {
     reset = 0;
     for (auto root : {Root::Satp, Root::Vsatp, Root::Hgatp}) check_root_write(root);
     if (integrated_epoch) {
+      for (bool guest : {false, true}) check_queued_epoch_owner(guest);
       for (auto root : {Root::Satp, Root::Vsatp, Root::Hgatp}) check_fault_epoch(root);
       return;
     }

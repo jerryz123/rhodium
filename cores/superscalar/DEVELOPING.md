@@ -1130,9 +1130,8 @@ authorized data miss (WB, split, or a registered vector probe) that neither
 launches directly nor duplicates the active data walk can claim it. While
 claimed, the key stays frozen until launch or invalidation. When the walker
 is free, it selects the queued lookup first, then a live data miss, then
-fetch. Keep this priority separate from the pending register's hold mux so
-synthesis can prune constant HGATP bits without narrowing standalone lookup
-keys. Speculative MEM lookups cannot claim the slot.
+fetch. Keep this priority separate from the pending register's hold mux.
+Speculative MEM lookups cannot claim the slot.
 
 Each port retains its lookup key, fault class, and guest provenance. The data
 key keeps the full effective address. The instruction key stores the signed
@@ -1141,11 +1140,14 @@ its sign extension to the full replay PC: a positive boundary fault must not
 match a canonical upper-half fetch with the same low 39 bits. Fetch has fixed
 access class and execute-read intent; both ports retain the applicable context.
 Replay matches the address, access class and permission controls. In the integrated
-hart every SATP, VSATP or HGATP write invalidates both failures and advances the
-vector proof epoch, so neither key stores roots. Standalone H replay and standalone
-proofs compare both roots. Always capture the full queued guest lookup independently
-of replay; only host-only pending walks reconstruct SATP at launch. Exercise the
-two contracts with `rv2wide-mmu-epoch` and `rv2wide-mmu`, respectively.
+hart every SATP, VSATP or HGATP write invalidates both failures, cancels the
+queued walk and advances the vector proof epoch. The pending slot therefore
+stores the rootless data key. At launch restore only the roots: select SATP
+or VSATP using the queued virtualization bit, and take the G root from HGATP.
+Host-only walks need only SATP. Standalone H permits root changes without
+invalidation, so its queued walks, replay keys and proofs retain both roots.
+Exercise the integrated and standalone contracts with `rv2wide-mmu-epoch`
+and `rv2wide-mmu`, respectively.
 The lookup supplies the original access for cause selection; a matched failure
 projects a zero physical address and zero leaves onto the common result path.
 Successful completions invalidate that port's cached failure, while architectural

@@ -178,9 +178,9 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   reg data_fault_valid(~init: Bool(#false))
   reg instruction_fault(SuperscalarFetchFailure())
   reg data_fault(RiscvTranslationFailure())
-  def fault_root_epoch = root_epoch || (!hypervisor)
-  def instruction_key = instruction_lookup.retained_key(~root_epoch: fault_root_epoch)
-  def data_key = data_lookup.retained_key(~root_epoch: fault_root_epoch)
+  def lookup_root_epoch = root_epoch || (!hypervisor)
+  def instruction_key = instruction_lookup.retained_key(~root_epoch: lookup_root_epoch)
+  def data_key = data_lookup.retained_key(~root_epoch: lookup_root_epoch)
   def instruction_failed = instruction_fault_valid & instruction_fault.matches(instruction_key)
   def data_failed = data_fault_valid & data_fault.request.same_request(data_key)
   def instruction_known = itlb.hit ||| instruction_failed
@@ -246,11 +246,14 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   def choose_data = pending_data ||| data_miss
   walker.request.valid <== !walk_live & !cancel & !invalidate & (choose_data ||| (instruction_miss & !instruction.discard))
 
-  // SATP writes discard the pending owner before it can launch under a different host root.
+  // Root writes discard queued work in integrated harts. The queued owner,
+  // not the live DTLB request, selects SATP versus VSATP at launch.
   def pending_walk:
-    if hypervisor
+    if lookup_root_epoch
+    | block:
+        def roots = tlb.lookup(pending_lookup.virtual_address, pending_lookup.access, pending_lookup.context.privilege, pending_lookup.virtualized).context
+        pending_lookup.updated(~context: pending_lookup.context.updated(~vs_root_ppn: roots.vs_root_ppn, ~g_root_ppn: roots.g_root_ppn))
     | pending_lookup
-    | pending_lookup.updated(~context: pending_lookup.context.updated(~vs_root_ppn: tlb.root_ppn))
 
   // Keep the pending register's hold mux separate from live walk arbitration:
   // a queued key has priority over either kind of new request.
@@ -271,8 +274,7 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   // Prewrite the candidate while empty. Only pending_data claims the key;
   // a claimed lookup must survive changes on the live DTLB port.
   when (!pending_data):
-    // Pending guest work must launch from its original roots, not a replay key.
-    pending_lookup <== data_lookup.retained_key(~root_epoch: !hypervisor)
+    pending_lookup <== data_key
 
   when (invalidate ||| (walker.request.fire() & choose_data)):
     pending_data <== Bool(#false)
@@ -280,7 +282,7 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
     pending_data <== Bool(#true)
 
   def failure = fill.failure()
-  def retained_failure = failure.updated(~request: failure.request.retained_key(~root_epoch: fault_root_epoch))
+  def retained_failure = failure.updated(~request: failure.request.retained_key(~root_epoch: lookup_root_epoch))
 
   when invalidate:
     instruction_fault_valid <== Bool(#false)
