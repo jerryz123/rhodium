@@ -368,13 +368,31 @@ fun shared_guard(updates :: Map):
 fun accepted(e :: maybe(PairList), facts :: Map):
   if e && e[0] == "if" && facts.get(e[3], #false) | accepted(e[4], facts) | e
 
-/* Count only uses surviving specialized lowering. A dry pass follows the actual
-   emitter, then shared total scalars are bound in dependency order. */
-fun share_scalars(body :: Function.of_arity(0)):
+/* Count rounded native words, including the storage touched by sequence edits.
+   Keep the caller's code growth bounded even for a leaf with very few wide fields. */
+def inline_budget = 384
+
+/* Account for at least one word per scalar or aggregate. */
+fun words(t :: PairList): (field_width(t) + 7) div 8
+
+/* Use the scalar discovery pass to estimate the lowered work and return a
+   printer for that same transition. A shared use costs a reference, without
+   charging for its whole expression tree again. */
+fun plan_transition(inputs :: Map, states :: Map, assumptions :: Map, body :: Function.of_arity(0)):
+  def mutable cost = 0
+  for (schema in [inputs, states]):
+    for (t in schema.values()): cost := cost + words(t)
+  /* Assumptions run before shared locals and cannot reuse them. */
+  fun charge(e :: PairList):
+    when cost <= inline_budget
+    | cost := cost + words(e[1])
+      for (arg in e.drop(3)): charge(arg)
+  for (e in assumptions.values()): charge(e)
   def repeated = MutableMap{}
   def order = MutableList[]
   /* A repeated parent needs its dependencies only once. */
   fun discover(e :: PairList):
+    cost := cost + words(e[1])
     cond
     | repeated.has_key(e):
         repeated[e] := #true
@@ -387,36 +405,18 @@ fun share_scalars(body :: Function.of_arity(0)):
     | ~else: #false
   parameterize {local_name: discover, r.#{current-output-port}: port.#{open-output-nowhere}()}:
     body()
-  def names = MutableMap{}
-  parameterize {local_name: (fun (e): names.get(e, #false))}:
-    for (e in order):
-      when repeated[e]
-      |
-        def name = fmt("shared_~a", names.length())
-        r.printf("    const auto ~a = ~a;\n", name, emit_expr(e))
-        names[e] := name
-    body()
-
-/* Charge the rounded word footprint of each field and expression after
-   simplification. Large leaves remain under the host compiler's inlining policy. */
-fun small_transition(states :: Map, assumptions :: Map, updates :: Map, outputs :: Map, events :: Map):
-  def mutable remaining = 256
-  /* Count a partial word as a full unit of work. */
-  fun charge(t :: PairList): remaining := remaining - (field_width(t) + 7) div 8
-  /* Avoid walking the rest of a large tree after exhausting the budget. */
-  fun visit(e :: PairList):
-    when remaining >= 0
-    |
-      charge(e[1])
-      for (arg in e.drop(3)): visit(arg)
-  for (t in states.values()): charge(t)
-  for (section in [updates, assumptions]):
-    for (e in section.values()): visit(e)
-  for (section in [outputs, events]):
-    for (pair in section.values()):
-      visit(pair[0])
-      visit(pair[1])
-  remaining >= 0
+  /* Bind shared total scalars in dependency order before their uses. */
+  fun emit():
+    def names = MutableMap{}
+    parameterize {local_name: (fun (e): names.get(e, #false))}:
+      for (e in order):
+        when repeated[e]
+        |
+          def name = fmt("shared_~a", names.length())
+          r.printf("    const auto ~a = ~a;\n", name, emit_expr(e))
+          names[e] := name
+      body()
+  values(cost, emit)
 
 /* Recover the payload types of observations independently of their presence. */
 fun view_types(view :: Map):
@@ -451,12 +451,18 @@ fun validate(t :: PairList, v :: String):
         println("    }")
   | ~else: r.void()
 
-/* Both public ticks commit a staged successor only after all checks succeed. */
-fun begin_tick(inputs :: Map):
+/* Mark the entire outputs-only path together. An unmarked intermediate
+   wrapper can still force state and sample objects across a call boundary. */
+fun inline_hint(cost :: Nat): if cost <= inline_budget | "[[gnu::always_inline]] " | ""
+
+/* Both ticks stage the successor. Leave the public event-producing tick
+   under the host compiler's own call-site policy. */
+fun begin_tick(inputs :: Map, cost :: Nat):
   println("  struct Edge { Outputs outputs; Events events; };\n  Inputs inputs{};")
-  println("  Edge tick() { return advance<Edge>(); }\n  Outputs tick_outputs() { return advance<Outputs>(); }\nprivate:")
+  println("  Edge tick() { return advance<Edge>(); }")
+  r.printf("  ~aOutputs tick_outputs() { return advance<Outputs>(); }\nprivate:\n", inline_hint(cost))
   println("  State state_{};\n  static Outputs& output_fields(Outputs& outputs) { return outputs; }\n  static Outputs& output_fields(Edge& edge) { return edge.outputs; }")
-  println("  template<class Sample> Sample advance() {")
+  r.printf("  template<class Sample> ~aSample advance() {\n", inline_hint(cost))
   for ((k, t) in inputs): validate(t, "inputs." ++ cpp_id(k))
   println("    State next{};")
 
@@ -476,25 +482,6 @@ fun leaf(model :: Map, name :: String):
   def updates = for Map ((k, e) in model["updates"]): values(k, lower_slots(e))
   def guard = shared_guard(updates)
   def facts = if guard | assume({}, guard, #true) | {}
-  r.printf("struct ~a {\n", name)
-  record("State", states, ~initial: model["initial"])
-  record("Inputs", inputs)
-  record("Outputs", view_types(outputs), ~optional: #true)
-  record("Events", view_types(model["events"]), ~optional: #true)
-  begin_tick(inputs)
-  println("    auto sample = transition_body<Sample>(state_, inputs, next);\n    state_ = next;\n    return sample;\n  }\npublic:")
-  for ((k, pair) in outputs):
-    r.printf("  static std::optional<~a> offer_~a(const State& old, const Inputs& in) {\n", cpp_type(pair[1][1]), cpp_id(k))
-    r.printf("    if (~a) return ~a;\n    return std::nullopt;\n  }\n", expr(pair[0]), expr(pair[1]))
-  println("  template<class Sample = Edge> static Sample transition(const State& old, const Inputs& in, State& next) {")
-  println("    return transition_body<Sample>(old, in, next);\n  }\nprivate:")
-  def small = small_transition(states, assumptions, updates, outputs, events)
-  r.printf("  template<class Sample> ~astatic Sample transition_body(const State& old, const Inputs& in, State& next) {\n",
-           (if small | "[[gnu::always_inline]] " | ""))
-  begin_sample()
-  for (k in assumptions.keys().sort(), i in 0..):
-    r.printf("    if (!(~a)) throw Assumption(~a, ~a);\n", expr(lower_slots(assumptions[k])), i,
-             quoted("violated spec input assumption: " ++ k))
   /* Scalar locals are shared across updates, ordinary observations and event checks. */
   fun body():
     when guard | r.printf("    const bool update_enabled = ~a;\n    if (update_enabled) {\n", expr(guard))
@@ -517,8 +504,28 @@ fun leaf(model :: Map, name :: String):
                  expr(pair[0]), cpp_id(k), expr(pair[1]))
       | r.printf("    if (~a) {\n      [[maybe_unused]] auto value = ~a;\n      if constexpr (std::is_same_v<Sample, Edge>) sample.events.~a = value;\n    }\n",
                  expr(pair[0]), expr(pair[1]), cpp_id(k))
-  share_scalars(body)
+  def values(cost, emit) = plan_transition(inputs, states, assumptions, body)
+  r.printf("struct ~a {\n", name)
+  record("State", states, ~initial: model["initial"])
+  record("Inputs", inputs)
+  record("Outputs", view_types(outputs), ~optional: #true)
+  record("Events", view_types(model["events"]), ~optional: #true)
+  begin_tick(inputs, cost)
+  println("    auto sample = transition_body<Sample>(state_, inputs, next);\n    state_ = next;\n    return sample;\n  }\npublic:")
+  for ((k, pair) in outputs):
+    r.printf("  static std::optional<~a> offer_~a(const State& old, const Inputs& in) {\n", cpp_type(pair[1][1]), cpp_id(k))
+    r.printf("    if (~a) return ~a;\n    return std::nullopt;\n  }\n", expr(pair[0]), expr(pair[1]))
+  println("  template<class Sample = Edge> static Sample transition(const State& old, const Inputs& in, State& next) {")
+  println("    return transition_body<Sample>(old, in, next);\n  }\nprivate:")
+  r.printf("  template<class Sample> ~astatic Sample transition_body(const State& old, const Inputs& in, State& next) {\n",
+           inline_hint(cost))
+  begin_sample()
+  for (k in assumptions.keys().sort(), i in 0..):
+    r.printf("    if (!(~a)) throw Assumption(~a, ~a);\n", expr(lower_slots(assumptions[k])), i,
+             quoted("violated spec input assumption: " ++ k))
+  emit()
   println("    return sample;\n  }\n};")
+  cost
 
 /* Settle the checked offer schedule, then advance all children using old state.
    Only external observations retain care. Inactive physical wires carry zero. */
@@ -527,14 +534,16 @@ fun composition(model :: Map):
   def wires = model["wires"]
   def nets = MutableMap{}
   for (k in model["inputs"].keys()): nets[k] := ["in." ++ cpp_id(k), #false]
-  for ((site, child) in children): leaf(child, "Child" ++ cpp_id(site))
+  // Bound the whole composition, including wiring and each occurrence's work.
+  def mutable cost = model["order"].length() + wires.length()
+  for ((site, child) in children): cost := cost + leaf(child, "Child" ++ cpp_id(site))
   println("struct Model {\n  struct State {")
   for (site in children.keys()): r.printf("    Child~a::State ~a{};\n", cpp_id(site), cpp_id(site))
   println("  };")
   record("Inputs", model["inputs"])
   record("Outputs", model["output-types"], ~optional: #true)
   record("Events", {})
-  begin_tick(model["inputs"])
+  begin_tick(model["inputs"], cost)
   println("    [[maybe_unused]] const State& old = state_;\n    [[maybe_unused]] const Inputs& in = inputs;")
   begin_sample()
   for (site in children.keys()): r.printf("    Child~a::Inputs in_~a{};\n", cpp_id(site), cpp_id(site))

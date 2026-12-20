@@ -81,8 +81,14 @@ A common update predicate may be evaluated once when every rejected update
 holds its own field. A successful conjunction establishes both operands.
 Simplify event guards after sampling outputs and reuse payloads only under
 their proven care conditions. An outputs-only tick can skip a remaining event
-only when evaluating both guard and payload is total. Decide forced inlining
-after this simplification, counting rounded word sizes of state and operations.
+only when evaluating both guard and payload is total.
+
+For small models, keep the path from `tick_outputs()` through `advance` and
+the leaf transition inlinable as a unit. Estimate work during scalar discovery
+so repeated references do not charge for a shared expression's entire tree.
+Count input and state widths, assumptions and potentially failing events.
+For compositions, include wiring and every child occurrence in the budget.
+Let the host compiler decide whether to inline the public `tick()` call.
 
 [The RSPECL reader and language profile](../../rspecl/language.rhm) expose
 [spec-dsl.rhm](spec-dsl.rhm) to `.rspl` authors without loading Rosette.
