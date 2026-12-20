@@ -60,6 +60,23 @@ Result wide_slice(const Bits<N>& word) {
   return result;
 }
 
+// The emitter verifies every lane offset against its original constant slice.
+template<class Result, std::size_t Width, class Word>
+Result packed_lane(const Word& word, std::size_t lane) {
+  if constexpr (std::is_integral_v<Word>) {
+    return Result((word >> (Width * lane)) & (UINT64_MAX >> (64 - Width)));
+  } else if constexpr (Width == 8) {
+    return word[lane];
+  } else {
+    Result result{};
+    for (std::size_t i = 0; i < Width; ++i) {
+      const auto bit = Width * lane + i;
+      result |= std::uint64_t((word[bit / 8] >> (bit % 8)) & 1u) << i;
+    }
+    return result;
+  }
+}
+
 // Addition and subtraction wrap at the declared width, including a partial last byte.
 template<std::size_t Width, bool Subtract, class Word>
 Word word_sum(Word left, Word right) {
@@ -127,16 +144,58 @@ Result product_signed(const Left& left, const Right& right) {
   }
 }
 
+// Writes are disjoint bit ranges of a zeroed packed word. Only boundary bytes
+// are shared between adjacent pieces. No source includes host padding bits.
+template<std::size_t Width, std::size_t N, class Word>
+void pack_piece(Bits<N>& dst, std::size_t offset, const Word& word) {
+  const auto start = offset / 8;
+  const auto shift = offset % 8;
+  for (std::size_t i = 0; i < (Width + 7) / 8; ++i) {
+    Byte byte;
+    if constexpr (std::is_integral_v<Word>) byte = Byte(word >> (8 * i));
+    else byte = word[i];
+    dst[start + i] |= Byte(byte << shift);
+    if (shift && start + i + 1 < N) dst[start + i + 1] |= byte >> (8 - shift);
+  }
+}
+
+// Accumulate whole lanes where possible. A spill writes four bytes at once,
+// leaving fewer than 32 pending bits before the next lane.
+template<class Result, std::size_t Width, class Word, std::size_t Count>
+Result pack_lanes(const std::array<Word, Count>& cells) {
+  Result result{};
+  if constexpr (std::is_integral_v<Result>) {
+    for (std::size_t i = 0; i < Count; ++i)
+      result |= std::uint64_t(cells[i]) << (Width * i);
+  } else if constexpr (head_in_low_byte && Width <= 32) {
+    std::uint64_t bits = 0;
+    std::size_t pos = 0;
+    unsigned live = 0;
+    for (auto cell : cells) {
+      bits |= std::uint64_t(cell) << live;
+      live += Width;
+      if (live >= 32) {
+        std::memcpy(result.data() + pos, &bits, 4);
+        pos += 4;
+        bits >>= 32;
+        live -= 32;
+      }
+    }
+    if (live) std::memcpy(result.data() + pos, &bits, (live + 7) / 8);
+  } else {
+    for (std::size_t i = 0; i < Count; ++i) pack_piece<Width>(result, Width * i, cells[i]);
+  }
+  return result;
+}
+
 // Join at the low operand's exact bit width, without copying any host padding.
 template<class Result, std::size_t HighWidth, std::size_t LowWidth, class High, class Low>
 Result word_concat(const High& high, const Low& low) {
   if constexpr (std::is_integral_v<Result>) return Result((std::uint64_t(high) << LowWidth) | low);
   else {
     Result result{};
-    for (std::size_t i = 0; i < LowWidth + HighWidth; ++i) {
-      const auto bit = i < LowWidth ? word_bit(low, i) : word_bit(high, i - LowWidth);
-      result[i / 8] |= bit << (i % 8);
-    }
+    pack_piece<LowWidth>(result, 0, low);
+    pack_piece<HighWidth>(result, LowWidth, high);
     return result;
   }
 }

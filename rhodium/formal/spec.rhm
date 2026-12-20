@@ -626,7 +626,11 @@ fun make_composition(inputs :: Map, outputs :: Map, children :: Map, wires :: Ma
 
 /* Export the checked wire graph, external schema, schedule, and specialized leaf models. */
 fun composition_snapshot(model :: Composition):
-  {"children": for Map ((site, child) in model.children): values(site, spec_snapshot(child)),
+  snapshot_children(model, spec_snapshot)
+
+/* The wire schedule is identical for named replay fields and owned native storage. */
+fun snapshot_children(model :: Composition, snapshot :: Function):
+  {"children": for Map ((site, child) in model.children): values(site, snapshot(child)),
    "inputs": for Map ((k, t) in model.inputs): values(k, snapshot_type(t)),
    "outputs": PairList[& model.outputs.keys()],
    "output-types": for Map ((k, t) in model.outputs): values(k, snapshot_type(t)),
@@ -663,6 +667,20 @@ fun step_composition(model :: Composition, state :: Map, inputs :: Map):
 fun step_spec(model :: Model || Composition, state :: Map, inputs :: Map):
   if model is_a Model | step_leaf(model, state, inputs) | step_composition(model, state, inputs)
 
+/* Preserve vector axes for owned storage. Replay and proofs address individual
+   named state fields and use the plain bitvector snapshot. */
+fun owned_snapshot(model :: Model):
+  def shapes = MutableMap{}
+  for ((key, field) in model.outputs):
+    def t = field.value.type
+    when t is_a SpecVec
+    |
+      def elem = t.element_type
+      if elem is_a SpecVec
+      | shapes[key] := [t.length, elem.length]
+      | shapes[key] := [1, t.length]
+  spec_snapshot(model).set("shapes", shapes.snapshot())
+
 /* Generate a self-contained C++17 header with a native model specialized to this spec. */
 fun emit_spec_cpp(model :: Model || Composition, name :: String) :: String:
-  model_header(if model is_a Model | spec_snapshot(model) | composition_snapshot(model), name)
+  model_header(if model is_a Model | owned_snapshot(model) | snapshot_children(model, owned_snapshot), name)

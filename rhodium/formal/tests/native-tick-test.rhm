@@ -100,12 +100,50 @@ def products = make_spec({"a": SpecBits(8), "b": SpecBits(8), "x": SpecBits(65),
                          {"small": Observed(state_ref("prior", SpecBits(20))),
                           "large": Observed(sign_extend(wide, 73))}, {},
                          {"prior": sign_extend(narrow, 20)})
+
+// Non-square, distinct seeds, non-byte-aligned results, and a second consumer
+// of one cell. The last event can reject after the matrix has been sampled.
+def lane = SpecBits(19)
+def keys = for List (i in 0..22): "word" ++ to_string(21 - i)
+def cells = keys.map(fun (k): state_ref(k, lane))
+def line = SpecVec(11, lane)
+def lines = for List (i in 0..2): vector_from_cells(line, cells.drop(i * 11).take(11))
+def matrix = vector_from_cells(SpecVec(2, line), lines)
+def left = input_ref("a", SpecVec(2, SpecBits(8)))
+def right = input_ref("b", SpecVec(11, SpecBits(8)))
+def enable = input_ref("enable", flag)
+def clear = input_ref("clear", flag)
+def fields = for Map (k in keys): values(k, lane)
+def seeds = for Map (k in keys, i in 0..): values(k, i + 1)
+def edits = for Map (k in keys, i in 0..):
+  def term = sign_extend(signed_product(left[i div 11], right[i mod 11]), 19)
+  values(k, choose_if(clear, lane(0), choose_if(enable, bits_add(cells[i], term), cells[i])))
+def dense = make_spec({"a": left.type, "b": right.type, "show": flag, "enable": flag, "clear": flag, "ok": flag},
+                      fields ++ {"prior": lane}, seeds ++ {"prior": 0},
+                      {"value": Observed(matrix, show), "prior": Observed(state_ref("prior", lane))},
+                      {"check": Observed(guard_sample(ok, cells[3], "matrix"))},
+                      edits ++ {"prior": cells[3]})
+def composed = make_composition(dense.inputs ++ {"accept": flag, "data": word}, {"value": matrix.type},
+                                {"grid": dense, "gate": checked},
+                                (for Map (k in dense.inputs.keys()): values("grid." ++ k, k))
+                                  ++ {"gate.data": "data", "gate.show": "accept",
+                                      "value": "grid.value"})
+// A shared old cell cannot be replaced by the value written earlier in the loop.
+def broadcast = make_spec({}, fields, seeds, {"value": Observed(matrix)}, {},
+                          for Map (k in keys, i in 0..): values(k, bits_add(cells[i], cells[0])))
+
+// Concatenating partial fields must demand the high word first, and only under care.
+def high = guard_sample(ok, input_ref("wide", SpecBits(65)), "high")
+def low = guard_sample(enable, data, "low")
+def joined = make_spec({"wide": high.type, "ok": flag, "enable": flag, "data": word, "show": flag},
+                       {}, {}, {"out": Observed(bits_concat(high, bits_concat(word(7), low)), show)}, {}, {})
 runtime_path.def driver: "native-tick.cpp"
 def dir = f.#{make-temporary-file}("rspecsim-test~a", #'directory)
 try:
   for ([name, model] in [["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded],
                          ["Rotating", rotating], ["Mixed", mixed], ["Pipeline", pipeline],
-                         ["Products", products]]):
+                         ["Products", products], ["Dense", dense], ["Composed", composed],
+                         ["Broadcast", broadcast], ["Join", joined]]):
     f.#{display-to-file}(emit_spec_cpp(model, name), r.#{build-path}(dir, name ++ ".hpp"))
   def exe = r.#{build-path}(dir, "driver")
   def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")

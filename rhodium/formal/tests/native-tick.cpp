@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Latch.hpp"
+#include "Broadcast.hpp"
+#include "Composed.hpp"
+#include "Dense.hpp"
+#include "Join.hpp"
 #include "Mixed.hpp"
 #include "Pair.hpp"
 #include "Pipeline.hpp"
@@ -157,7 +161,83 @@ void check_composed_edits() {
   }
 }
 
+template<class Bytes>
+unsigned cell(const Bytes& bits, unsigned i) {
+  unsigned value = 0;
+  for (unsigned b = 0; b < 19; ++b) {
+    const auto bit = i * 19 + b;
+    value |= ((bits[bit / 8] >> (bit % 8)) & 1u) << b;
+  }
+  return value;
+}
+
+void check_dense() {
+  using M = rspecsim_pDense::Model;
+  M m;
+  M::State old{};
+  int sums[22];
+  for (int i = 0; i < 22; ++i) sums[i] = i + 1;
+  unsigned prior = 0;
+  constexpr unsigned mask = (1u << 19) - 1;
+  for (unsigned tick = 0; tick < 32; ++tick) {
+    auto& in = m.inputs;
+    in.pa = 0x7f80;
+    for (int i = 0; i < 11; ++i) in.pb[i] = i * 23 + tick;
+    in.pshow = tick % 5 != 1;
+    in.penable = tick % 4 != 2;
+    in.pclear = tick == 9;
+    in.pok = false;
+    expect_error("undefined event sample: matrix", [&] { m.tick_outputs(); });
+    in.pok = true;
+    M::State next{};
+    auto ref = M::transition(old, in, next);
+    auto out = tick % 2 ? m.tick_outputs() : m.tick().outputs;
+    assert(out.pvalue == ref.outputs.pvalue && out.pprior == prior);
+    assert(out.pvalue.has_value() == in.pshow);
+    prior = unsigned(sums[3]) & mask;
+    assert(ref.events.pcheck == prior);
+    if (out.pvalue) assert(out.pvalue->back() < 4);
+    for (int i = 0; i < 22; ++i) {
+      if (out.pvalue) assert(cell(*out.pvalue, i) == (unsigned(sums[i]) & mask));
+      if (in.pclear) sums[i] = 0;
+      else if (in.penable) sums[i] += (i < 11 ? -128 : 127) * int(std::int8_t(in.pb[i % 11]));
+    }
+    old = next;
+  }
+
+  rspecsim_pBroadcast::Model shared;
+  shared.tick();
+  const auto out = shared.tick_outputs();
+  for (unsigned i = 0; i < 22; ++i) assert(cell(*out.pvalue, i) == i + 2);
+
+  // Only successful parent edges may commit the child's pending work.
+  rspecsim_pComposed::Model pair;
+  pair.inputs.pshow = pair.inputs.pok = pair.inputs.penable = true;
+  pair.inputs.pa = 2;
+  pair.inputs.pb[0] = 3;
+  expect_error("violated spec input assumption: enabled", [&] { pair.tick(); });
+  pair.inputs.paccept = true;
+  assert(cell(*pair.tick_outputs().pvalue, 0) == 1);
+  assert(cell(*pair.tick().outputs.pvalue, 0) == 7);
+}
+
+void check_join() {
+  rspecsim_pJoin::Model join;
+  assert(!join.tick().outputs.pout);
+  join.inputs.pshow = true;
+  expect_error("undefined event sample: high", [&] { join.tick_outputs(); });
+  join.inputs.pok = true;
+  expect_error("undefined event sample: low", [&] { join.tick(); });
+  join.inputs.penable = true;
+  join.inputs.pdata = 8191;
+  join.inputs.pwide = {255, 1, 0, 0, 0, 0, 0, 0, 1};
+  const std::array<unsigned char, 12> expected{255, 255, 0, 252, 7, 0, 0, 0, 0, 0, 0, 4};
+  assert(join.tick_outputs().pout == expected);
+}
+
 int main() {
+  check_dense();
+  check_join();
   check_composed_edits();
   check_mixed_state();
   check_rotating_queue();

@@ -78,6 +78,24 @@ independent of the RTL graph and Rosette.
 
 #### Lowering invariants
 
+Flatten nested wide concatenations into writes to a single packed result.
+Evaluate leaves high operand first to preserve failure order. Place the low
+operand at bit zero and keep unused bits of the last byte clear.
+
+For standalone headers, `owned_snapshot` retains the axes of vector outputs.
+The emitter may group one vector or matrix of distinct state fields into a
+contiguous array. Check every lane's expression and input slice against the
+same indexed body. Each update must be total and can only read its own
+cell, scalar state and inputs. An irregular or dependent update keeps the
+ordinary scalar path. Named replay and symbolic snapshots keep their
+individual fields.
+
+Sample the old array before commit. Once all children have succeeded, run
+the loop in place with the settled inputs and old scalar controls, then
+commit the staged scalars. A hold can skip the loop. An explicit transition
+into separate storage must still copy held cells. Each edge computes its
+own updates regardless of when the output is next observed.
+
 Only share expressions that are total after input validation. A guard may
 justify a fixed slot read when it proves the corresponding input or old-state
 sequence has enough live elements. Inactive slots are initialized but may be

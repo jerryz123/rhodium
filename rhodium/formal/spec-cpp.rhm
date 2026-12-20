@@ -5,6 +5,7 @@ import:
   rhombus/meta open
   rhombus/runtime_path
   lib("racket/base.rkt") as r
+  lib("racket/base.rkt").#{call-with-escape-continuation} as escape_grid
   lib("racket/file.rkt") as file
   lib("racket/format.rkt").#{~r} as digits
   lib("racket/port.rkt") as port
@@ -159,6 +160,7 @@ def no = PairList["literal", PairList["bool"], #false]
 Parameter.def local_name = fun (_): #false
 Parameter.def expression_depth = 0
 Parameter.def next_chunk = 0
+Parameter.def cell_paths = {}
 
 /* Break deep trees into sibling lambdas evaluated at the original demand sites.
    Keep state references direct so a lambda never copies private ring storage
@@ -197,12 +199,29 @@ fun selection(test :: PairList, a :: PairList, b :: PairList):
   | total_scalar(a, 3) && total_scalar(b, 3): fmt("select_scalar(~a, ~a, ~a)", expr(test), expr(a), expr(b))
   | ~else: fmt("(~a ? ~a : ~a)", expr(test), expr(a), expr(b))
 
+/* Write each leaf of a wide join directly to its final offset. The high
+   operand is still demanded first, including when a leaf can fail. */
+fun packed_join(e :: PairList):
+  def writes = MutableList[]
+  /* Consume nested vectors in physical bit order, independent of grouping. */
+  fun visit(part :: PairList, offset :: Nat):
+    if part[0] == "bits-concat"
+    | block:
+        visit(part[3], offset + part[4][1][1])
+        visit(part[4], offset)
+    | writes.add(fmt("pack_piece<~a>(packed, ~a, ~a);", part[1][1], offset, expr(part)))
+  visit(e, 0)
+  fmt("([&]{ ~a packed{}; ~a return packed; }())", cpp_type(e[1]), String.join(List[& writes], "\n"))
+
 /* Preserve left-to-right failures for binary operations with partial operands. */
 fun emit_expr(e :: PairList):
   let PairList[op, t, data, & args] = e
   match op
   | "input": "in." ++ cpp_id(data)
-  | "state": "old." ++ cpp_id(data)
+  | "state": "old." ++ cell_paths().get(data, cpp_id(data))
+  | "cell": "source[index]"
+  | "lane": fmt("packed_lane<~a,~a>(~a, ~a)", cpp_type(t), t[1], expr(e[3]), data)
+  | "pack": fmt("pack_lanes<~a,~a>(old.~a)", cpp_type(t), data[0], data[1])
   | "literal": constant(t, data)
   | "watched-address":
       def index :: Nat = current_watched_address()
@@ -219,6 +238,8 @@ fun emit_expr(e :: PairList):
   | "not": fmt("(!~a)", expr(e[3]))
   | "bits-equal": fmt("([&]{ auto lhs = ~a; return lhs == ~a; }())", expr(e[3]), expr(e[4]))
   | "sign-extend": fmt("extend_signed<~a,~a,~a>(~a)", cpp_type(t), e[3][1][1], t[1], expr(e[3]))
+  | "bits-concat" when t[1] > 64 && (e[3][0] == "bits-concat" || e[4][0] == "bits-concat"):
+      packed_join(e)
   | "signed-product" || "bits-add" || "bits-sub" || "bits-ule" || "bits-concat" || "sequence-concat":
       def callee:
         match op
@@ -471,6 +492,98 @@ fun plan_transition(inputs :: Map, states :: Map, assumptions :: Map, rings :: S
 fun view_types(view :: Map):
   for Map ((k, pair) in view): values(k, pair[1][1])
 
+/* A packed observation supplies both axes and the logical order of the cells.
+   State names stay opaque, including when declarations use unrelated names. */
+class Grid(pin :: String, keys :: List, rows :: PosInt, cols :: PosInt, body :: PairList):
+  /* Keep internal arrays disjoint from encoded user identifiers. */
+  field id = "cells_" ++ cpp_id(pin)
+
+/* A dense group has one independent, total update per lane. Match the entire
+   expression at every position before replacing constant slices by indices. */
+fun grid_plan(pin :: String, shape :: List, output :: PairList, updates :: Map):
+  let [rows, cols] = shape
+  def count = rows * cols
+  def lanes = MutableList[]
+  /* The low operand contains the earlier lanes, including for nested vectors. */
+  fun collect(e :: PairList):
+    if e[0] == "bits-concat"
+    | block:
+        collect(e[4])
+        collect(e[3])
+    | lanes.add(e)
+  /* A failed match leaves the original scalar program intact. */
+  fun attempt(reject :: Function):
+    collect(output)
+    unless lanes.length() == count | reject(#false)
+    def keys = for List (e in lanes):
+      unless e[0] == "state" && e[1] == lanes[0][1] && e[1][1] <= 64
+             && updates.has_key(e[2])
+      | reject(#false)
+      e[2]
+    def members = for Set (k in keys): k
+    unless members.length() == count | reject(#false)
+    /* Vary only self references and contiguous input projections.
+       A broadcast from within the grid could see a newly written
+       value during commit, so even constant references are checked. */
+    fun unify(nodes :: List):
+      def first = nodes[0]
+      let PairList[op, t, data, & _] = first
+      unless (for all (e in nodes): e[0] == op && e[1] == t)
+      | reject(#false)
+      cond
+      | op == "state" && data in members:
+          unless (for all (e in nodes, k in keys): e[2] == k) | reject(#false)
+          PairList["cell", t, #false]
+      | op == "bits-slice" && t[1] <= 64 && first[3][0] == "input"
+          && (for all (e in nodes): e[3] == first[3]):
+          /* Require exact offsets, including on the last partial row. */
+          fun follows(index :: Function):
+            for all (e in nodes, i in 0..): e[2] == t[1] * index(i)
+          cond
+          | follows(fun (i): i div cols): PairList["lane", t, "row", first[3]]
+          | follows(fun (i): i mod cols): PairList["lane", t, "col", first[3]]
+          | follows(fun (i): i): PairList["lane", t, "index", first[3]]
+          | (for all (e in nodes): e == first): first
+          | ~else: reject(#false)
+      | ~else:
+          unless (for all (e in nodes): e[2] == data) | reject(#false)
+          def children = for List (i in 3..first.length()):
+            unify(for List (e in nodes): e[i])
+          PairList[op, t, data, & children]
+    def rhs = unify(for List (k in keys): updates[k])
+    unless total_event(rhs) | reject(#false)
+    Grid(pin, keys, rows, cols, rhs)
+  // Small fixed updates are already compact and cheaper to unroll.
+  count >= 8 && escape_grid(attempt)
+
+/* A loop-invariant condition can skip a hold entirely on an owned tick.
+   An explicit successor still needs a copy of the old contents. */
+fun grid_update(grid :: Grid):
+  /* A scalar control must be independent of the loop coordinates. */
+  fun uniform(e :: PairList):
+    !(e[0] in ["cell", "lane"]) && (for all (a in e.drop(3)): uniform(a))
+  /* Keep conditional work at the outermost legal scope. */
+  fun write(e :: PairList):
+    cond
+    | e[0] == "cell": println("    if (&next != &old) dest = source;")
+    | e[0] == "literal": r.printf("    dest.fill(~a);\n", expr(e))
+    | e[0] == "if" && uniform(e[3]):
+        r.printf("    if (~a) {\n", expr(e[3]))
+        write(e[4])
+        println("    } else {")
+        write(e[5])
+        println("    }")
+    | ~else:
+        r.printf("    for (std::size_t row=0; row<~a; ++row) {\n", grid.rows)
+        r.printf("      for (std::size_t col=0; col<~a; ++col) {\n", grid.cols)
+        r.printf("        const auto index = row * ~a + col;\n", grid.cols)
+        def rhs = expr(e)
+        r.printf("        dest[index] = ~a;\n      }\n    }\n", rhs)
+  println("  static void update_cells(State& next, const State& old, const Inputs& in) noexcept {")
+  r.printf("    auto& dest = next.~a;\n    [[maybe_unused]] const auto& source = old.~a;\n", grid.id, grid.id)
+  write(grid.body)
+  println("  }")
+
 /* Emit typed fields in stable order for drivers and explicit-state transitions. */
 fun record(name :: String, schema :: Map, ~optional: optional :: Boolean = #false, ~initial: initial :: maybe(Map) = #false):
   r.printf("  struct ~a {\n", name)
@@ -529,7 +642,7 @@ fun leaf_storage(states :: Map, rings :: Set, guard :: maybe(PairList)):
   if rings.length() > 0
   | owned_storage(states, rings, guard)
   | println("  using Owned = State;\n  using Pending = State;")
-  println("  static void commit(Owned& state, const Pending& next) noexcept {")
+  println("  static void commit(Owned& state, const Pending& next, const Inputs&) noexcept {")
   if rings.length() > 0
   | block:
       when guard | println("    if (next.skip) return;")
@@ -563,14 +676,45 @@ fun begin_sample():
 /* Emit one leaf transition, reused by native ticks, wired parents and replay.
    Offer functions may only read their own settled dependencies. */
 fun leaf(model :: Map, name :: String, ~child: child :: Boolean = #false):
+  def shapes = model.get("shapes", {})
+  // One independent group avoids any ordering between in-place commits.
+  // Keep mixed queue layouts on the ordinary staged path.
+  def mutable grid = #false
+  unless (for any (t in model["state"].values()): t[0] == "seq")
+  | for (pin in shapes.keys().sort()):
+      let [rows, cols] = shapes[pin]
+      when !grid || rows * cols > grid.keys.length()
+      |
+        def candidate = grid_plan(pin, shapes[pin], model["outputs"][pin][1], model["updates"])
+        when candidate | grid := candidate
+  def paths:
+    if grid
+    | for Map (k in grid.keys, i in 0..): values(k, fmt("~a[~a]", grid.id, i))
+    | {}
+  parameterize {cell_paths: paths}: emit_leaf(model, name, child, grid)
+
+/* Scalar fields always stage into next. Dense cells are nonthrowing and
+   independent, so only their shared control and old inputs must survive. */
+fun emit_leaf(model :: Map, name :: String, child :: Boolean, grid :: maybe(Grid)):
   def inputs = model["inputs"]
-  def states = model["state"]
+  /* Separate the compact array from staged scalars without rebuilding the
+     schema or changing iteration order in ordinary leaves. */
+  fun scalars(fields :: Map):
+    if !grid
+    | fields
+    | for Map (k in fields.keys().filter(~keep: fun (key): !cell_paths().has_key(key))):
+        values(k, fields[k])
+  def states = scalars(model["state"])
   def outputs = for Map ((k, pair) in model["outputs"]):
-    values(k, [lower_slots(pair[0]), lower_slots(pair[1], counts_on({}, pair[0], #true))])
+    def value:
+      if grid && grid.pin == k
+      | PairList["pack", pair[1][1], [grid.body[1][1], grid.id]]
+      | lower_slots(pair[1], counts_on({}, pair[0], #true))
+    values(k, [lower_slots(pair[0]), value])
   def events = lower_events(model["events"], model["outputs"])
   def assumptions = model["assumptions"]
-  def lowered = for Map ((k, e) in model["updates"]): values(k, lower_slots(e))
-  def guard = shared_guard(lowered)
+  def lowered = for Map ((k, e) in scalars(model["updates"])): values(k, lower_slots(e))
+  def guard = !grid && shared_guard(lowered)
   def facts = if guard | assume({}, guard, #true) | {}
   def updates = if guard | (for Map ((k, e) in lowered): values(k, accepted(e, facts))) | lowered
   def rings = ring_fields(updates, guard, outputs, events, assumptions)
@@ -602,18 +746,34 @@ fun leaf(model :: Map, name :: String, ~child: child :: Boolean = #false):
                  expr(pair[0]), cpp_id(k), expr(pair[1]))
       | r.printf("    if (~a) {\n      [[maybe_unused]] auto value = ~a;\n      if constexpr (std::is_same_v<Sample, Edge>) sample.events.~a = value;\n    }\n",
                  expr(pair[0]), expr(pair[1]), cpp_id(k))
-  def values(cost, emit) = plan_transition(inputs, states, assumptions, rings, body)
+  def values(cost, emit) = plan_transition(inputs, model["state"], assumptions, rings, body)
   r.printf("struct ~a {\n", name)
-  record("State", states, ~initial: model["initial"])
+  cond
+  | grid:
+      record("Scalars", states, ~initial: model["initial"])
+      def seeds = for List (key in grid.keys): model["initial"][key]
+      def initial:
+        if (for all (v in seeds): v == 0 || v === #'arbitrary)
+        | ""
+        | String.join(seeds.map(fun (v): constant(grid.body[1], (if v === #'arbitrary | 0 | v))), ",")
+      r.printf("  struct State : Scalars { std::array<~a, ~a> ~a{~a}; };\n",
+               cpp_type(grid.body[1]), seeds.length(), grid.id, initial)
+  | ~else: record("State", states, ~initial: model["initial"])
   record("Inputs", inputs)
   record("Outputs", view_types(outputs), ~optional: #true)
   record("Events", view_types(model["events"]), ~optional: #true)
   tick_interface(cost)
   when child | println("  friend struct Model;")
-  leaf_storage(states, rings, guard)
+  cond
+  | grid:
+      println("  using Owned = State;\n  using Pending = Scalars;")
+      grid_update(grid)
+      println("  static void commit(Owned& state, const Pending& next, const Inputs& in) noexcept {")
+      println("    update_cells(state, state, in);\n    static_cast<Scalars&>(state) = next;\n  }")
+  | ~else: leaf_storage(states, rings, guard)
   begin_advance(inputs, cost)
   println("    auto sample = transition_body<Sample>(state_, inputs, next);")
-  println("    commit(state_, next);\n    return sample;\n  }\npublic:")
+  println("    commit(state_, next, inputs);\n    return sample;\n  }\npublic:")
   // Only a child with private ring storage needs offers for a second layout.
   def dual_layout = child && rings.length() > 0
   for ((k, pair) in outputs):
@@ -630,6 +790,7 @@ fun leaf(model :: Map, name :: String, ~child: child :: Boolean = #false):
     r.printf("    if (!(~a)) throw Assumption(~a, ~a);\n", expr(lower_slots(assumptions[k])), i,
              quoted("violated spec input assumption: " ++ k))
   emit()
+  when grid | println("    if constexpr (std::is_same_v<Next, State>) update_cells(next, old, in);")
   println("    return sample;\n  }\n};")
   cost
 
@@ -679,7 +840,7 @@ fun composition(model :: Map):
   // No child may mutate its queue while a later transition can still reject.
   for (site in children.keys()):
     def id = cpp_id(site)
-    r.printf("    Child~a::commit(state_.~a, next.~a);\n", id, id, id)
+    r.printf("    Child~a::commit(state_.~a, next.~a, in_~a);\n", id, id, id, id)
   println("    return sample;\n  }\n};")
 
 /* Each translation unit needs one copy of the checked arithmetic and sequence runtime. */
