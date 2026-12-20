@@ -118,8 +118,8 @@ spec for rtl.CHIRam:
     def grants_t = Seq(source_address, limit)
     def scheduled_t = Seq(Bits(aw), limit + (512 div width))
     def address_t = Vec(limit, source_address)
-    def masks_t = Vec(depth, mask_t)
-    def words_t = Vec(depth, data_t)
+    // One arbitrary beat for the whole history, shared with the storage contract.
+    def watch = watched_address(depth)
     def expand = fun (prior, req, ids, live):
       def mutable queue = prior
       for (i in 0..4):
@@ -136,8 +136,8 @@ spec for rtl.CHIRam:
       state ungranted: grants_t initially [] as no_grant
       state scheduled: scheduled_t initially [] as no_read
       state waiting: waiting_t initially [] as no_write
-      state known: masks_t initially 0 as no_mask
-      state words: words_t initially 0 as no_word
+      state known: mask_t initially 0 as no_mask
+      state contents: data_t initially 0 as no_word
       state due: due_t initially [] as idle
       state ready: ready_t initially [] as none
       let received = ev.write_dat.data
@@ -153,7 +153,7 @@ spec for rtl.CHIRam:
       let comp = ev.rsp.present && (response.opcode === 4)
       let read_req = ev.req.present && (request.opcode === 4)
       let write_req = ev.req.present && ((request.opcode === 28) || (request.opcode === 29))
-      let want = ExpectedRead(~known: known[idx], ~data: words[idx])
+      let want = ExpectedRead(~known: mux(idx === watch, known, 0), ~data: mux(idx === watch, contents, 0))
       let h = front(ready)
       when (!ev.reset.present):
         guarantee "external-write-origin" = !empty(waiting) when commit_write
@@ -167,15 +167,13 @@ spec for rtl.CHIRam:
       def update_addr = fun (i):
         def here = response.dbid_or_group_id === i
         mux(here && comp, 0, mux(here && grant, front(ungranted), addresses[i]))
-      def update = fun (old, value, i):
-        def was = old[i]
-        mux(commit_write && (w.dest === i), replace_lanes(was, value, w.byte_enable), was)
+      let store = commit_write && (w.dest === watch)
       next addresses = mux(ev.reset.present, no_address, build_word(limit, update_addr))
       next ungranted = mux(ev.reset.present, no_grant, seq_update(ungranted, ~pop: grant, ~push: write_req, ~item: request.address))
       next scheduled = mux(ev.reset.present, no_read, expand(mux(sample_read, tail(scheduled), scheduled), request, expected_ids(request.address, request.size_or_num_req[0..3], width), read_req))
       next waiting = mux(ev.reset.present, no_write, seq_update(waiting, ~pop: commit_write, ~push: arrival, ~item: received_write))
-      next known = mux(ev.reset.present, no_mask, build_word(depth, fun (i): update(known, mask_t(2 ** bytes - 1), i)))
-      next words = mux(ev.reset.present, no_word, build_word(depth, fun (i): update(words, w.data, i)))
+      next known = mux(ev.reset.present, no_mask, mux(store, replace_lanes(known, mask_t(2 ** bytes - 1), w.byte_enable), known))
+      next contents = mux(ev.reset.present, no_word, mux(store, replace_lanes(contents, w.data, w.byte_enable), contents))
       next due = mux(!ev.reset.present && sample_read, append(idle, want), idle)
       next ready = mux(ev.reset.present, none, seq_update(ready, ~pop: ev.dat.present && !empty(ready), ~push: !empty(due) && (!at_least(ready, limit) || ev.dat.present), ~item: front(due)))
     monitor = observer
@@ -246,7 +244,7 @@ spec for rtl.CHIRam:
       for (key in checks.keys()):
         invariant (key) = checks[key]
       relate known = storage.known
-      relate words = storage.words
+      relate contents = storage.contents
       let pipe = memory_operations.flight
       // Tie the monitor's predictions to the sampled and queued reads.
       invariant sampled = storage.pending === (!empty(pipe) && !front(pipe).write)
@@ -305,10 +303,15 @@ fun opcode(member :: EnumValue): member.encoding
 theorem masked_readback from CHIRam:
   traces (original: Bits(config.flit.data_width), patch: Bits(config.flit.data_width),
           neighbor: Bits(config.flit.data_width), enables: Bits(config.flit.data_width div 8),
-          returned: Bits(config.flit.data_width), updated_snapshot: Bool):
+          returned: Bits(config.flit.data_width), updated_snapshot: Bool,
+          region: Bits(port.req.bits.address.type.width - bits.length(config.size_bytes - 1))):
     def lanes = enables.type.width
-    def base = 0x1000
+    def base = concat(region, Bits(bits.length(config.size_bytes - 1))(0))
+    def watch = watched_address(config.size_bytes div lanes)
     def beat_size = bits.length(lanes - 1)
+    // Address the arbitrary word directly. Even the last beat has a distinct neighbor.
+    def target = concat(watch, Bits(beat_size)(0))
+    def other = concat(watch - 1, Bits(beat_size)(0))
     def row = fun (~reset: rst = #false, ~req: q = #false, ~write: w = #false,
                    ~rsp: s = #false, ~dat: d = #false):
       def offer = fun (p): fields(~valid: (if p | #true | #false), ~bits: (if p | p | 0))
@@ -319,9 +322,9 @@ theorem masked_readback from CHIRam:
                 fields(~port_out: fields(~req: ready(#true), ~rsp: offer(s),
                                          ~dat: fields(~request: ready(#true), ~response: offer(d)))))
     // A DataID counts 16-byte chunks within a line, even on the wider links.
-    def data_id = fun (offset): (offset mod 64) div 16
+    def data_id = fun (offset): offset[4..6]
     def request = fun (opcode, tag, offset):
-      row(~req: fields(~opcode: opcode, ~address: base + offset, ~src_id: 7, ~txn_id: tag, ~size_or_num_req: beat_size,
+      row(~req: fields(~opcode: opcode, ~address: concat(region, offset), ~src_id: 7, ~txn_id: tag, ~size_or_num_req: beat_size,
                        ~return_txn_id_or_stash_lpid: tag, ~return_nid_or_stash_nid_or_data_target: 7))
     def response = fun (opcode, tag, dbid):
       row(~rsp: fields(~opcode: opcode, ~txn_id: tag, ~dbid_or_group_id: dbid, ~tgt_id: 7, ~src_id: 9))
@@ -330,14 +333,14 @@ theorem masked_readback from CHIRam:
        row(~write: fields(~opcode: opcode(Dat.NonCopyBackWriteData), ~txn_id: dbid, ~src_id: 7,
                           ~data_id: data_id(offset), ~byte_enable: mask, ~data: word)),
        response(opcode(Rsp.Comp), tag, dbid)]
-    def write_full = fun (tag, dbid, word, offset = 0):
+    def write_full = fun (tag, dbid, word, offset = target):
       write(opcode(Req.WriteNoSnpFull), tag, dbid, word, 2 ** lanes - 1, offset)
-    def write_partial = fun (dbid): write(opcode(Req.WriteNoSnpPtl), 18, dbid, patch, enables, 0)
-    def read_request = fun (offset): request(opcode(Req.ReadNoSnp), 19, offset)
-    def check_read = fun (steps, offset, predicate, witness):
+    def write_partial = fun (dbid, offset = target): write(opcode(Req.WriteNoSnpPtl), 18, dbid, patch, enables, offset)
+    def read_request = request(opcode(Req.ReadNoSnp), 19, target)
+    def check_read = fun (steps, predicate, witness):
       trace_case(~start: row(~reset: #true), ~idle_between: row(), ~steps: steps,
                  ~terminal: row(~dat: fields(~opcode: opcode(Dat.CompData), ~txn_id: 19, ~data: returned,
-                                             ~data_id: data_id(offset), ~tgt_id: 7, ~src_id: 9)),
+                                             ~data_id: data_id(target), ~tgt_id: 7, ~src_id: 9)),
                  ~expect: predicate, ~feasible_with: fields(~returned: witness))
     // Independent byte muxes, not the RAM spec's masked-store helper.
     def byte = fun (i):
@@ -352,21 +355,20 @@ theorem masked_readback from CHIRam:
     def sequential = for List:
       each first_dbid in 0..slots
       each second_dbid in 0..slots
-      check_read(List.append(write_full(17, first_dbid, original), write_partial(second_dbid), [read_request(0)]),
-                 0, returned === expected, expected)
+      check_read(List.append(write_full(17, first_dbid, original), write_partial(second_dbid), [read_request]),
+                 returned === expected, expected)
 
-    // Initialize the adjacent beat first so neither write at the base can silently alias it.
-    def initialize = write_full(17, 0, original)
-    def adjacent = check_read(List.append(write_full(16, 0, neighbor, lanes), initialize,
-                                          write_partial(0), [read_request(lanes)]),
-                              lanes, returned === neighbor, neighbor)
+    // Neither the full write nor the patch to the preceding beat can alias the target.
+    def adjacent = check_read(List.append(write_full(16, 0, neighbor), write_full(17, 0, original, other),
+                                          write_partial(0, other), [read_request]),
+                              returned === neighbor, neighbor)
 
     // The read starts before the overwrite but transfers after Comp. Its entire word
     // comes from one snapshot. The free Boolean checks feasibility of both orders.
     def overlap:
       if slots >= 2
-      | [check_read(List.append(initialize, [read_request(0)], write_partial(1)),
-                    0, (returned === original) || (returned === expected),
+      | [check_read(List.append(write_full(17, 0, original), [read_request], write_partial(1)),
+                    (returned === original) || (returned === expected),
                     mux(updated_snapshot, expected, original))]
       | []
     sequential ++ [adjacent] ++ overlap

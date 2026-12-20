@@ -11,11 +11,11 @@ export lane_checks
 fun lane_checks():
   def top = hw.elaborate(rtl.SyncRam1RW(3, hw.Bits(5), 3)).top
   def request = pins.#{packet-type}(top, "port", "inputs", "request")
-  fun drive(reset, valid, write, addr, mask):
-    def bits = {"address": addr, "write": write, "mask": mask}
+  fun drive(reset, valid, write, addr, mask, data = 0):
+    def bits = {"address": addr, "write": write, "mask": mask, "data": data}
     {"reset": reset, "port.request": pins.pack(request, {"valid": valid, "bits": bits})}
 
-  let PairList["parent", _, _, domain, _, _] = SyncRam1RW(top, ~proof_plan: #true)
+  let PairList["parent", view, _, domain, _, _] = SyncRam1RW(top, ~proof_plan: #true)
   for (i in 0..32):
     def reset = i >= 16
     def valid = (i div 8) mod 2
@@ -23,6 +23,24 @@ fun lane_checks():
     def values(after, verdict) = replay_sample(domain, #false, drive(reset, valid, (i div 4) mod 2, addr, 7))
     def allowed = reset host.(||) valid == 0 host.(||) addr < 3
     unless after.length() == 0 host.(&&) verdict["in-range"] == allowed | error("incorrect address domain")
+
+  // Replay a nonzero word, a neighbor, a masked readback and a reset cancellation.
+  def response = pins.#{packet-type}(top, "port", "outputs", "response")
+  fun step(state, addr, wr, mask, valid, data, rst = #false):
+    def rsp = pins.pack(response, {"valid": valid, "bits": data})
+    replay_sample(view, state, drive(rst, 1, wr, addr, mask, 0x7fff) ++ {"port.response": rsp})
+  parameterize {current_watched_address: 2}:
+    def values(written, _) = step(#false, 2, 1, 5, 0, 0)
+    def values(neighbor, _) = step(written, 1, 1, 7, 0, 0)
+    def values(pending, _) = step(neighbor, 2, 0, 0, 0, 0)
+    def values(_, wrong) = step(pending, 1, 0, 0, 1, 0)
+    when wrong["read-data"] | error("missed corrupt readback")
+    def values(miss, correct) = step(pending, 1, 0, 0, 1, 0x7c1f)
+    unless correct["read-data"] | error("rejected masked readback")
+    def values(again, ignored) = step(miss, 2, 0, 0, 1, 0)
+    unless ignored["read-data"] | error("constrained a different word")
+    def values(cleared, _) = step(again, 2, 1, 7, 0, 0, #true)
+    unless cleared["known"] == 0 | error("reset retained known lanes")
 
   def base = top.name ++ "."
   def cell = base ++ "storage[1]"

@@ -68,8 +68,10 @@ is now on REQ. A read returns one whole-beat snapshot: it cannot mix bytes
 from opposite sides of a racing write. A later write can complete while a
 previously offered read is stalled. A parent uses only the CHI pins; its
 readback seal does not expose when storage issued. The end-to-end check
-targets `CHIRam` itself, with two outstanding slots, a 128-byte region at any
-aligned base, and 128-, 256-, or 512-bit DAT. It guarantees readback of
+targets `CHIRam` itself, with two outstanding slots: a 128-byte region at
+128-, 256-, or 512-bit DAT, and MiniSoC's 64 KiB region at 128-bit DAT.
+The monitor tracks one arbitrary word through the transaction history,
+covering every word at any aligned base. It guarantees readback of
 initialized bytes for supported, aligned, in-range requests and legal write-DAT
 offers for granted DBIDs. The [masked_readback theorem](ram.rspl) checks the
 updated word and preservation of the adjacent beat. A read requested before

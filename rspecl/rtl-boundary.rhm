@@ -341,6 +341,15 @@ class PinEvents(top :: Module, sampler :: LeafModel)
 /* Cycle, monitor, and hierarchy IR share the same external spelling for a lane. */
 fun indexed_key(base :: String, lane :: Nat): base ++ "[" ++ to_string(lane) ++ "]"
 
+/* Synchronous proof cuts retain just the word at the same index as the abstract history. */
+class WatchedMemory(depth :: PosInt, word :: SpecExpr):
+  implements Indexable
+  /* Never interpret the projected word as a read of any other address. */
+  override method get(index :: SpecExpr):
+    unless index.op == "watched-address" && index.datum == depth
+    | error("expected the watched address of this memory's depth")
+    word
+
 /* Expose only a named memory owned by this implementation, using its actual depth and cell layout. */
 fun local_memory(top :: Module, name :: String, bind :: Function.of_arity(2), ~prefix: prefix :: String = "local."):
   def memory = top.operations.find(fun (op):
@@ -349,9 +358,12 @@ fun local_memory(top :: Module, name :: String, bind :: Function.of_arity(2), ~p
   unless memory | error("no such local RTL memory: " ++ name)
   def depth = memory.attribute("depth")
   def element = sampled_type(memory.attribute("element_type"), Bool)
-  def cells = for List (i in 0..depth):
-    bind(prefix ++ indexed_key(name, i), element)
-  vector_from_cells(SpecVec(depth, element), cells)
+  if prefix == "local." && memory.opcode == "rtl.sync_memory"
+  | WatchedMemory(depth, bind(prefix ++ name ++ "[watched]", element))
+  | block:
+      def cells = for List (i in 0..depth):
+        bind(prefix ++ indexed_key(name, i), element)
+      vector_from_cells(SpecVec(depth, element), cells)
 
 /* An ordinary helper may close over a view. Do not let it substitute a different elaborated top. */
 fun bind_event_source(source :: Function.of_arity(1) || PinEvents, top :: Module):

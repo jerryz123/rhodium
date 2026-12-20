@@ -18,8 +18,7 @@ fun replace_lanes(old :: SpecExpr, new :: SpecExpr, mask :: SpecExpr):
 spec for rtl.SyncRam1RW:
   def word = port.request.bits.data.type
   def mt = Bits(n)
-  def flags = Vec(depth, mt)
-  def bank = Vec(depth, word)
+  def watch = watched_address(depth)
   def ones = mt(2 ** n - 1)
   def zero = word(0)
 
@@ -32,30 +31,25 @@ spec for rtl.SyncRam1RW:
     monitor:
       publish []
       // Each write makes its selected lanes known. A read saves that mask for the response edge.
-      state known: flags initially 0 as blank
+      state known: mt initially 0 as blank
       state care: mt initially 0
-      state words: bank initially 0 as cleared
+      state contents: word initially 0
       state returned_word: word initially 0
       state pending: Bool initially #false
       let rd = port.request.valid && !port.request.bits.write
-      let wr = port.request.valid && port.request.bits.write
-      def update_known = fun (i):
-        def old = known[i]
-        mux(wr && (port.request.bits.address === i), replace_lanes(old, ones, port.request.bits.mask), old)
-      def update_word = fun (i):
-        def old = words[i]
-        mux(wr && (port.request.bits.address === i), replace_lanes(old, port.request.bits.data, port.request.bits.mask), old)
+      let hit = port.request.bits.address === watch
+      let wr = port.request.valid && port.request.bits.write && hit
       guarantee "read-valid" = port.response.valid === pending when !reset
       guarantee "read-data" = replace_lanes(zero, port.response.bits, care) === returned_word when !reset && port.response.valid
-      next known = mux(reset, blank, build_word(depth, update_known))
-      next care = mux(!reset && rd, known[port.request.bits.address], 0)
-      next words = mux(reset, cleared, build_word(depth, update_word))
+      next known = mux(reset, blank, mux(wr, replace_lanes(known, ones, port.request.bits.mask), known))
+      next care = mux(!reset && rd && hit, known, 0)
+      next contents = mux(reset, zero, mux(wr, replace_lanes(contents, port.request.bits.data, port.request.bits.mask), contents))
       next pending = !reset && rd
-      next returned_word = mux(!reset && rd, words[port.request.bits.address], zero)
+      next returned_word = mux(!reset && rd && hit, contents, zero)
     refinement:
       local (response_valid): Bool
       local memory storage
       local dout from storage.read_write.read_data: word
-      relate words = build_word(depth, fun (i): replace_lanes(zero, storage[i], history.known[i]))
+      relate contents = replace_lanes(zero, storage[watch], history.known)
       relate pending = response_valid
       relate returned_word = replace_lanes(zero, dout, history.care)

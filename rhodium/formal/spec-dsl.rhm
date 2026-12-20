@@ -10,7 +10,7 @@ import:
 
 export:
   SpecExpr Bool mux concat append any all map contains seq_update seq_concat seq_count bits_slice bits_add bits_ule ! && || operand
-  === =/= < <= > >= + -
+  === =/= < <= > >= + - watched_address current_watched_address
   rename:
     SpecBits as Bits
     SpecVec as Vec

@@ -5,6 +5,9 @@ import:
   "transition-fixture.rhm" as fixture
   "transition-checks.rkt".#{check-transitions}
   "transition-checks.rkt".#{check-memory}
+  "transition-checks.rkt".#{check-watched-memory}
+  lib("rhodium/std/sync-ram.rhdl").SyncRam1RW
+  lib("rhodium/frontend/foundation.rhm").Bits
   "transition-checks.rkt".#{check-vectors}
   lib("examples/rtl/async-read-memory.rhdl").AsyncReadMemory
   lib("examples/rtl/multi-write-memory.rhdl").MultiWriteMemory
@@ -13,5 +16,7 @@ import:
 
 #{check-transitions}(fixture.snapshot, fixture.partial_snapshot, fixture.two_clock_snapshot)
 #{check-vectors}(fixture.vector_snapshot)
+for (depth in 1..6):
+  #{check-watched-memory}(formal_snapshot(elaborate(SyncRam1RW(depth, Bits(5), 3))), depth)
 #{check-memory}(formal_snapshot(elaborate(AsyncReadMemory(3, 3))),
                 formal_snapshot(elaborate(MultiWriteMemory(3, 3))))

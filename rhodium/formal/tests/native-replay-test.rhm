@@ -10,6 +10,17 @@ def empty = seq([])
 def q = state_ref("q", seq)
 fun view(expr): make_spec({}, {}, {}, {"v": Observed(expr)}, {}, {})
 
+// Replaying the same leaf at another word must not reuse the previous native constant.
+def watched = view(watched_address(3))
+fun replay_word(index):
+  parameterize {current_watched_address: index}:
+    step_spec(watched, {}, {}).outputs["v"]
+check:
+  replay_word(0) ~is 0
+  replay_word(2) ~is 2
+  replay_word(3) ~throws "watched address out of range"
+  replay_word(0) ~is 0
+
 // Cross the native byte boundary with a non-byte-aligned word and a sequence payload.
 def wide_word = SpecBits(77)
 def high_word = 75557863725914323419139

@@ -51,8 +51,10 @@ independent of the RTL graph and Rosette.
   check the append guard first, apply the pop to old state, check room, and
   only then demand the payload. Little-endian hosts can update two to eight
   byte-sized slots in one word.
-- [spec-native.rkt](spec-native.rkt) compiles and loads one library per live
-  leaf identity. The explicit-state adapter encodes maps into per-call buffers
+- [spec-native.rkt](spec-native.rkt) caches the most recent compiled library per live
+  leaf identity. A change to `current_watched_address` requires a fresh
+  specialization because the emitted word index is constant.
+  The explicit-state adapter encodes maps into per-call buffers
   with eight-byte sequence counts. For compositions, Rhombus requests each
   settled offer and child transition separately. An undefined sample or edit
   eliminates only that alternative during relational replay. A violated
@@ -224,6 +226,20 @@ one resetless sampled read word. An enabled read captures the pre-edge cell;
 a write or disabled edge makes that sample unconstrained. Mask bit zero controls
 the least-significant granule. Reject separate synchronous read/write ports and
 non-aliasing clocks. The [transition regression](../std/tests/formal/sync-ram.rspl) checks masked writes with five-bit granules.
+The [transition oracle](tests/transition-checks.rkt) proves the one-edge projection against the full model at depths 1–5,
+coupling only the unspecified successor values.
+
+For RTL exchange induction, `#:watch-sync?` retains one storage word per
+shared synchronous port plus its independent sampled read result. Use the
+spec engine's `watched-address` for the projection and every history at
+that depth. It is a free constant, not a pin, choice or premise. Unused
+address encodings map to zero, leaving all real addresses reachable.
+A miss preserves the word on a legal write and permits arbitrary read data;
+an invalid enabled write may corrupt the word. This overapproximation is
+sound for safety: every full edge has a corresponding projected edge.
+Do not share storage or unspecified samples between occurrences. The
+ordinary stepper still enumerates all cells for concrete and differential use.
+
 The [CHI readback theorem](../../chi/subordinate/ram.rspl) checks byte masks,
 adjacent addresses and overlapping snapshots at the system boundary.
 For relational checks, `step_transition` accepts `#:unknowns` with one

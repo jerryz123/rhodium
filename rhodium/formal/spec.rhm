@@ -5,6 +5,7 @@
 import:
   "spec-native.rkt" as native
   "spec-cpp.rhm".model_header
+  "spec-cpp.rhm".current_watched_address
   rhombus/meta.annot
   lib("racket/base.rkt").#{call-with-escape-continuation} as escape_step
   "../../support/expression-operators.rhm".packed_slice_bounds
@@ -22,7 +23,7 @@ export:
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec merge_cycle_events include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
   cycle_state_projection input_premise_snapshot
-  defined_alternative emit_spec_cpp native.assumption_failure_name
+  defined_alternative emit_spec_cpp native.assumption_failure_name watched_address current_watched_address
 
 /* Each spec type constructs checked literals of its own finite domain. */
 interface SpecType:
@@ -157,6 +158,10 @@ fun check_value(type :: SpecType, value :: Boolean || Int || List):
 fun literal(type :: SpecType, value :: Boolean || Nat || List):
   check_value(type, value)
   Expr("literal", type, [], value)
+
+/* All references at the same depth denote the same arbitrary in-range word across edges and cuts. */
+fun watched_address(depth :: PosInt):
+  Expr("watched-address", SpecBits(if depth == 1 | 1 | bits.length(depth - 1)), [], depth)
 
 /* Name a sampled input; model construction checks its declared port type. */
 fun input_ref(name :: String, type :: SpecType): Expr("input", type, [], name)
@@ -389,7 +394,8 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
     for (child in expr.args): link(child)
   /* Input contracts use only total scalar expressions over the current sample. */
   fun check_input_expr(expr :: Expr):
-    when expr.op == "state" || expr.type is_a SpecSeq | error("assumption must use only scalar inputs")
+    when expr.op == "state" || expr.op == "watched-address" || expr.type is_a SpecSeq
+    | error("assumption must use only scalar inputs")
     for (child in expr.args): check_input_expr(child)
   for ((name, expr) in assumptions):
     unless name is_a String && expr is_a Expr | error("invalid named input assumption")

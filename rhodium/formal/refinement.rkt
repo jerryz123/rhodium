@@ -275,14 +275,14 @@
                  (when (guarded-site? s) (error 'exchange "a child with current-edge premises requires a combinational supplier"))
                  (values k (monitor-site-definition s))))
   (define plan (prepare_transition_snapshot (if (zero? (hash-count defs)) (formal_snapshot definition)
-                                                (cut_snapshot definition defs)) "clock"))
+                                                (cut_snapshot definition defs)) "clock" #:watch-sync? #t))
   (define old (symbolic_transition_state plan))
   (define inputs (fresh-fields input-types))
   (define opened (for/hash ([(k d) defs]) (values k (fresh-fields (third (signature-of d))))))
   (define packed (for*/fold ([h (pack-pins (first layout) inputs)]) ([(k s) sites]
                    [(pin v) (pack-pins (second (monitor-site-layout s)) (hash-ref opened k))])
                    (hash-set h (format "@~a.~a" k pin) v)))
-  (define rtl (step_transition plan old packed))
+  (define rtl (step_transition plan old packed #:watch watched-address))
   (define pins (unpack-pins (second layout) (transition_step_outputs rtl)))
   #| Convert a single physical bit only when the spec expects a logical Boolean. |#
   (define (typed v sort)

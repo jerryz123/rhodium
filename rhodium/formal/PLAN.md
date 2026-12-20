@@ -223,6 +223,18 @@ example is work *within* a milestone, not a milestone of its own.
     Native assertions are proof obligations under that premise. Unwritten
     bytes, arbitration priority and eventual service are not guaranteed.
 
+12. **Prove production-sized synchronous memories.** The
+    [1RW contract](../std/sync-ram.rspl) and [CHI readback monitor](../../chi/subordinate/ram.rspl)
+    track one arbitrary address through reset, masked writes, read issue
+    and stalled delivery. The [projection regression](tests/transition-checks.rkt)
+    compares the reduced transition with exhaustive storage at small depths.
+    The [SoC inventory](../../socs/configs/formal.json) checks all discovered
+    SyncRam1RW specializations without a depth budget, including MiniSoC's
+    64 KiB backing store. Mini requires both the CHIRam requester-conditional
+    contract and the public `masked_readback` theorem. Its traces target
+    every beat at every aligned region base. This proves per-word
+    safety, not cache coherence or correctness of an entire SoC.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

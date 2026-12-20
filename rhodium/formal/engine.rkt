@@ -553,8 +553,8 @@
     (values name (bitvector->natural value))))
 
 #| Adapt concrete single-clock lowering diagnostics to the engine's result protocol. |#
-(define (prepare_transition_snapshot snapshot clock)
-  (plan:prepare_transition_snapshot snapshot clock reject-diagnostic))
+(define (prepare_transition_snapshot snapshot clock #:watch-sync? [watch? #f])
+  (plan:prepare_transition_snapshot snapshot clock reject-diagnostic watch?))
 
 #| Expose independently named state slots for each register occurrence. |#
 (define (transition_registers plan) (hash-ref plan "registers"))
@@ -616,16 +616,22 @@
 
 #| Observe pre-edge outputs and compute next state. A relational caller may couple
    unspecified samples across designs; ordinary steps allocate independent fresh values. |#
-(define (step_transition plan state inputs #:unknowns [choices #f])
+(define (step_transition plan state inputs #:unknowns [choices #f] #:watch [watch #f])
   (define state-inputs (packed-bindings (transition_registers plan) state "state"))
   (define data-inputs (packed-bindings (hash-ref plan "inputs") inputs "inputs"))
   (define unknowns (hash-ref plan "unknowns" '()))
   (define samples (if choices (packed-bindings unknowns choices "unspecified samples" "name")
                       (symbolic-transition-bindings unknowns)))
-  (define all-inputs
+  (define port-inputs
     (for/fold ([result (for/fold ([r state-inputs]) ([(k v) (in-hash samples)])
                          (hash-set r k v))]) ([(key value) (in-hash data-inputs)])
       (hash-set result key value)))
+  (define all-inputs
+    (for/fold ([ports port-inputs]) ([w (hash-ref plan "watches" '())])
+      (define index (watch (hash-ref w "depth")))
+      (unless ((bitvector (type-width (hash-ref w "type"))) index)
+        (error 'step_transition "watched address width differs from memory port"))
+      (hash-set ports (hash-ref w "name") index)))
   (define obligations (box '()))
   (define observed (interpret-top-bv (hash-ref plan "snapshot") all-inputs obligations))
   #| Translate synthetic port names back to externally identified results. |#

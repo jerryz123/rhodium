@@ -30,7 +30,8 @@ fun source_op(occ :: Occurrence, op :: maybe(Map), id :: Int, code :: String,
 fun raise_diagnostic(d :: Map): error(d["message"])
 
 /* Inventory occurrences before following data drivers, then validate the resulting combinational snapshot. */
-fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject :: Function.of_arity(1) = raise_diagnostic):
+fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject :: Function.of_arity(1) = raise_diagnostic,
+                                watch_sync :: Boolean = #false):
   def occurrences = MutableList[]
   def sites = MutableList[]
   /* Reject a non-representable operation at the original hierarchy path. */
@@ -129,6 +130,7 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
   def cells = MutableList[]
   def banks = MutableMap{}
   def readbacks = MutableMap{}
+  def watches = MutableList[]
   def unknowns = MutableList[]
   /* Allocate an independent unconstrained sample for unspecified memory behavior on this edge. */
   fun unknown(occ :: Occurrence, t :: Map):
@@ -160,7 +162,9 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
           "module_path": occ.path, "operation_id": op["id"], "location": op["location"], "origin": op["origin"]}
         cells.add(slot)
         [slot, add_input(occ, "s" ++ idx, t)]
-      banks[key] := for PairList (i in 0..(attrs["depth"])): cell("[" ++ to_string(i) ++ "]")
+      banks[key] := (if watch_sync && op["opcode"] is_now "rtl.sync_memory"
+                     | PairList[cell("[watched]")]
+                     | for PairList (i in 0..(attrs["depth"])): cell("[" ++ to_string(i) ++ "]"))
       when op["opcode"] is_now "rtl.sync_memory"
       | block:
           unless attrs["rw"] && !attrs["read"] && !attrs["write"]
@@ -282,7 +286,8 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
       def width = t["width"]
       def g = a["granule"] || width
       def words = banks[key]
-      def keys = for PairList (i in 0..(a["depth"])): i
+      def depth = a["depth"]
+      def keys = if watch_sync | PairList[] | for PairList (i in 0..depth): i
       unless resolve(occ, op["operands"][0]) == clk | fail(occ, op, "synchronous memory clock does not alias the selected clock")
       def ports = for List (place in op["places"]): resolve(occ, driver(occ, place))
       let [address, enable, write, data, & mask] = ports
@@ -290,15 +295,26 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
       /* A one-bit control selects data without constraining undriven payloads. */
       fun choose(control :: Int, yes :: Int, no :: Int, sort :: Map = t):
         lookup(occ, op, sort, control, no, PairList[yes], PairList[1])
-      def read = lookup(occ, op, t, address, invalid, (for PairList (w in words): w[1]), keys)
-      add_output(occ, op, readbacks[key]["next"], t, choose(enable, choose(write, invalid, read), invalid))
-      /* Emit one packed bit slice or concat, retaining the memory's source attribution. */
-      fun emit(code :: String, sort :: Map, args :: PairList, attrs :: Map):
+      /* Retain the memory's source attribution on generated comparisons and lane operations. */
+      fun emit(code :: String, sort :: Map, args :: PairList, attrs :: Map = Map.by(is_now){}):
         def out = fresh()
         def oid = fresh()
         add_value(out, oid, #false, sort)
         ops.add(source_op(occ, op, oid, code, args, PairList[out], PairList[], attrs))
         out
+      // A read miss may return any data. An invalid write may corrupt even the watched word.
+      def bool = Map.by(is_now){"kind": "flat", "width": 1, "text": "Bool"}
+      def addr_t = row(occ, "values", driver(occ, op["places"][0]))["type"]
+      def hit:
+        watch_sync && block:
+          def name = "w" ++ to_string(watches.length())
+          watches.add(Map.by(is_now){"name": name, "depth": depth, "type": addr_t})
+          emit("rtl.eq", bool, PairList[address, add_input(occ, name, addr_t)])
+      def read:
+        if hit
+        | choose(hit, words[0][1], invalid)
+        | lookup(occ, op, t, address, invalid, (for PairList (w in words): w[1]), keys)
+      add_output(occ, op, readbacks[key]["next"], t, choose(enable, choose(write, invalid, read), invalid))
       /* Mask bit zero controls the least significant granule regardless of the element's type. */
       fun slice(value :: Int, low :: Nat, size :: PosInt):
         def sort = Map.by(is_now){"kind": "flat", "width": size, "text": "packed granule"}
@@ -314,8 +330,14 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
                 def (_, after) = slice(data, j * g, g)
                 choose(enabled, after, before, sort)
               if lanes.length() == 1 | lanes[0] | emit("rtl.concat", t, PairList[& lanes.reverse()], Map.by(is_now){})
-        def updated = lookup(occ, op, t, address, unknown(occ, t),
-                             (for PairList (j in keys): if i == j | merged | q), keys)
+        def updated:
+          if hit
+          | block:
+              def last = emit("rtl.constant", addr_t, PairList[], Map.by(is_now){"value": depth - 1})
+              def outside = emit("rtl.ult", bool, PairList[last, address])
+              choose(outside, unknown(occ, t), choose(hit, merged, q))
+          | lookup(occ, op, t, address, unknown(occ, t),
+                   (for PairList (j in keys): if i == j | merged | q), keys)
         add_output(occ, op, slot["next"], t, choose(enable, choose(write, updated, q), q))
   for (occ in occurrences):
     for (op in occ.mod["operations"]):
@@ -368,5 +390,5 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
   validate_snapshot(lowered, reject)
   Map.by(is_now){
     "snapshot": lowered, "clock": clock, "inputs": inputs, "registers": PairList[& flops, & cells],
-    "unknowns": PairList[& unknowns],
+    "unknowns": PairList[& unknowns], "watches": PairList[& watches],
     "outputs": outputs, "assertions": PairList[& assertions]}

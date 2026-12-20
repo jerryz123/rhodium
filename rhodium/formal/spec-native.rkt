@@ -145,8 +145,17 @@
      call)
    (lambda () (delete-directory/files dir))))
 
-#| Compile once per live model identity. Snapshotting and toolchain discovery are lazy. |#
+#| Cache only the latest concrete address per leaf so sweeping a RAM cannot retain a library per word. |#
 (define (native-runner model snapshot)
-  (or (hash-ref cache model #f)
+  (define index (current_watched_address))
+  #| Never reuse a native transition specialized for a different watched address. |#
+  (define (cached)
+    (define entry (hash-ref cache model #f))
+    (and entry (equal? (car entry) index) (cdr entry)))
+  (or (cached)
       (call-with-semaphore compile-lock
-        (lambda () (hash-ref! cache model (lambda () (compile-leaf (snapshot model))))))))
+        (lambda ()
+          (or (cached)
+              (let ([run (compile-leaf (snapshot model))])
+                (hash-set! cache model (cons index run))
+                run))))))

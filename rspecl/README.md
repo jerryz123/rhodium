@@ -123,11 +123,9 @@ them. Add them to the reviewed coverage floor to prevent silent removal.
 `allow` maps qualified goals to their exact reported condition lists.
 A case's map replaces the suite default. This admits a *conditional*
 result, never an unconditional proof. A suite can set `limits` for a
-specific goal by public integer parameter. For example, the
-[SoC inventory](../socs/configs/formal.json) explicitly defers large RAMs
-before proof expansion. A deferral cannot satisfy a required goal or
-supply child evidence. A parent still has to prove its dependencies.
-Standalone RAM and CHI cases do not inherit SoC limits.
+specific goal by public integer parameter. A deferral cannot satisfy a
+required goal or supply child evidence. The [SoC inventory](../socs/configs/formal.json)
+requires synchronous RAM proofs at every discovered depth.
 
 ### Select alternatives and correlated parameters
 
@@ -789,11 +787,18 @@ Proof hints describe how to check the contract.
   checks readback only while a saved word is live.
 - Bind a directly owned RTL `mem` or `sync_mem` with `register memory storage`
   in a leaf cycle refinement or `local memory storage` in a private transaction
-  refinement. The binding exposes a `Vec` with the elaborated memory's
-  depth and element layout. Only the implementation proof can read
-  `storage[i]`. [Queue](../flow/queue.rspl) selects register or memory
-  bindings at elaboration time according to its depth.
-  [SyncRam1RW](../rhodium/std/sync-ram.rspl) binds the registered read result separately.
+  refinement. Cycle bindings and asynchronous transaction bindings expose a
+  `Vec` with the elaborated depth and element layout. For a synchronous
+  1RW transaction refinement,
+  [SyncRam1RW](../rhodium/std/sync-ram.rspl) reads `storage[watch]` with
+  `def watch = watched_address(depth)` and binds the registered read result
+  separately. A different depth or an ordinary index is an error.
+- `watched_address(depth)` denotes an arbitrary in-range address, fixed
+  across edges and shared by all references at that depth, including child
+  contracts. Track writes only on a hit and remember the read hit until the
+  response. The proof covers every address, one at a time, not independent
+  pairs of addresses. In rspecsim, set `current_watched_address` once around
+  the replay (default zero); one replay checks one address.
 - A parent declares `child` or `children` at the spec boundary. Its transaction
   refinement reads their public histories and proposes a `relate` expression. For example,
   `relate saved_a = rob.saved_a when has_a && rob.done_a` takes its types from

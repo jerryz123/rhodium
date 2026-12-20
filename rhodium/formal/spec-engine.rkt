@@ -5,7 +5,7 @@
 (require racket/match)
 (provide fresh-event-sample checked-event-sample monitor-event-inputs
          symbolic-spec-edge symbolic-spec-state spec-initial-state fresh-fields spec-state-legal? spec-edge-at spec-pin-at wired-edge-at
-         spec-input-assumptions wired-sample-at
+         spec-input-assumptions wired-sample-at watched-address
          (struct-out edge) (struct-out sequence-value) (struct-out observation))
 
 ;; Only the prefix of slots below count denotes a value; unused slots are unconstrained.
@@ -13,6 +13,16 @@
 (struct observation (care value) #:transparent)
 (struct result (value defined) #:transparent)
 (struct edge (state inputs legal outputs events next defined) #:transparent)
+
+;; Keep this ghost distinct from every sampled pin, register, and choice variable.
+(define watch-key (gensym 'watched-address))
+
+#| A free constant is universal in the validity check. Fold unused encodings to zero
+   rather than adding a premise; every real address still has a representative. |#
+(define (watched-address depth)
+  (define width (max 1 (integer-length (sub1 depth))))
+  (define index (constant (cons watch-key depth) (bitvector width)))
+  (if (bvule index (bv (sub1 depth) width)) index (bv 0 width)))
 
 #| Construct a fresh symbolic scalar, or a fixed bank of cells and a finite occupation count. |#
 (define (fresh type)
@@ -55,6 +65,7 @@
     [(list "state") (result (hash-ref state data) #t)]
     [(list "input") (result (hash-ref inputs data) #t)]
     [(list "literal") (result (literal type data) #t)]
+    [(list "watched-address") (result (watched-address data) #t)]
     [(list "guarded" predicate value) (result value (&& predicate all-defined))]
     [(list "bits-equal" p q) (result (bveq p q) all-defined)]
     [(list "bits-add" p q) (result (bvadd p q) all-defined)]

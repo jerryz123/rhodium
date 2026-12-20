@@ -2,7 +2,41 @@
 ;; Checks concrete and symbolic register transitions against independent packed-state oracles.
 ;; SPDX-License-Identifier: Apache-2.0
 (require rackunit racket/list racket/string "../engine.rkt")
-(provide check-transitions check-memory check-vectors transition-trace-lines)
+(require (only-in "../spec-engine.rkt" watched-address))
+(provide check-transitions check-memory check-watched-memory check-vectors transition-trace-lines)
+
+;; Every full-bank edge projects to a watched edge including disabled and invalid accesses.
+(define (check-watched-memory snapshot depth)
+  (define full (prepare_transition_snapshot snapshot "clock"))
+  (define small (prepare_transition_snapshot snapshot "clock" #:watch-sync? #t))
+  (check-equal? (length (transition_registers small)) 3)
+  (define watch (watched-address depth))
+  (for ([i (in-range depth)])
+    (check-true (sat? (solve (assert (bveq watch (bv i (type-of watch))))))))
+  (define old (symbolic_transition_state full))
+  (define pins (symbolic_transition_inputs full))
+  (define reference (step_transition full old pins))
+  (define (project state)
+    (for/hash ([r (transition_registers small)])
+      (define k (hash-ref r "name"))
+      (values k
+              (if (string-suffix? k "[watched]")
+                  (for/fold ([q (bv 0 15)]) ([i (in-range depth)])
+                    (if (bveq watch (bv i (type-of watch)))
+                        (hash-ref state (string-replace k "[watched]" (format "[~a]" i))) q))
+                  (hash-ref state k)))))
+  (define expected (project (transition_step_state reference)))
+  ;; Witness the two unspecified samples with the actual full-bank successor.
+  (define (next suffix)
+    (for/first ([(k v) expected] #:when (string-suffix? k suffix)) v))
+  (define reduced
+    (step_transition small (project old) pins #:watch watched-address
+                     #:unknowns (hash "u0" (next "read_data") "u1" (next "[watched]"))))
+  (for ([want (list expected (transition_step_outputs reference))]
+        [got (list (transition_step_state reduced) (transition_step_outputs reduced))])
+    (for ([(name value) want])
+      (check-true (unsat? (verify (assert (bveq value (hash-ref got name)))))
+                  (format "depth ~a, ~a" depth name)))))
 
 (define (check-vectors snapshot)
   (define plan (prepare_transition_snapshot snapshot "clock"))

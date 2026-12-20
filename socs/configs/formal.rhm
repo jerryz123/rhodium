@@ -5,6 +5,7 @@
 import:
   "selection.rhm" open
   "resolve.rhm".resolve_soc_config
+  "../mini-soc/main.rhdl".MiniSoC
   "../single-core-soc/main.rhdl".SingleCoreSoC
   "../tiled-soc/main.rhdl".TiledSoC
 
@@ -13,9 +14,10 @@ fun configured_soc(key :: String):
   def selection = named_soc_selection(key)
   def config = resolve_soc_config(selection).configuration()
   match selection.shape
+  | SoCShape.Mini: MiniSoC(config)
   | SoCShape.Simple: SingleCoreSoC(config)
   | SoCShape.Tiled4Core: TiledSoC(config)
   | SoCShape.Tiled8Core: TiledSoC(config)
-  | ~else: error("expected a single-core or tiled configuration")
+  | ~else: error("expected a Mini, single-core or tiled configuration")
 
 export configured_soc

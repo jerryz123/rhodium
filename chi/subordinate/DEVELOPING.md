@@ -141,6 +141,8 @@ behavioral benches in [`../tests/circt/`](../tests/circt/).
   Run `moon run rhodium:check--formal-chi` for production contracts and
   terminal readback. The slots case checks the CHIRam contract alone; the
   two-line width cases also require the masked readback theorem.
+  Run `moon run rhodium:check--formal-mini-rv5stage-rva23` for that same
+  contract and theorem on the 64 KiB instance discovered inside MiniSoC.
   Keep symbolic masks, adjacent-beat preservation and overlapping snapshots
   in [the theorem](ram.rspl). Run
   `python3 tools/testing/rsim/run.py --fixture chi-ram` for slot reuse timing

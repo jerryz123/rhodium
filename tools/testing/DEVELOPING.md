@@ -197,8 +197,10 @@ goal mandatory even if its declaration disappears, add its qualified name
 to the owning [suite](../../rspecl/README.md#check-every-discovered-goal).
 Use `formal.json` for specialization axes and reviewed assumptions, never
 for proof implementation. Only explicitly budgeted cases may be deferred.
-The [SoC suite](../../socs/configs/formal.json) limits SyncRam1RW depth
-to eight; smaller RAMs and the standalone RAM suite still run.
+The [SoC suite](../../socs/configs/formal.json) requires SyncRam1RW in
+every case without a depth limit. Mini also requires the CHIRam contract
+and its terminal readback theorem. Check the report for the actual RAM
+specializations and the exact reviewed requester requirements.
 
 Keep engine checks in `rhodium/formal/tests` and exercise the language and
 proof APIs on synthetic fixtures in `rspecl/tests`. Put design oracles,

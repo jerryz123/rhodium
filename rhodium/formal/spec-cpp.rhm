@@ -9,7 +9,10 @@ import:
   lib("racket/format.rkt").#{~r} as digits
   lib("racket/port.rkt") as port
 
-export model_header field_width cpp_id
+export model_header field_width cpp_id current_watched_address
+
+// Replay specializes the generated model to one word. Symbolic execution never reads this parameter.
+Parameter.def current_watched_address = 0
 
 runtime_path.def runtime_header: "spec-native.hpp"
 
@@ -201,6 +204,10 @@ fun emit_expr(e :: PairList):
   | "input": "in." ++ cpp_id(data)
   | "state": "old." ++ cpp_id(data)
   | "literal": constant(t, data)
+  | "watched-address":
+      def index :: Nat = current_watched_address()
+      unless index < data | error("watched address out of range")
+      constant(t, index)
   | "if": selection(e[3], e[4], e[5])
   | "and":
       def bound = threshold(e[4])

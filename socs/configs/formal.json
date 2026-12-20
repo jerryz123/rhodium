@@ -3,6 +3,27 @@
   "_license": "SPDX-License-Identifier: Apache-2.0",
   "cases": [
     {
+      "id": "mini-rv5stage-rva23",
+      "design": "socs/configs/formal.rhm",
+      "entry": "configured_soc",
+      "args": [
+        "String:mini-rv5stage-rva23"
+      ],
+      "required": [
+        "flow/queue.rspl:Queue",
+        "flow/rr-arbiter.rspl:RRArbiter",
+        "flow/completion-queue.rspl:CompletionQueue",
+        "rhodium/std/sync-ram.rspl:SyncRam1RW",
+        "chi/subordinate/memory-controller.rspl:CHIRamOperationScheduler",
+        "chi/subordinate/memory-controller.rspl:CHIRamReturnPath",
+        "chi/subordinate/memory-controller.rspl:CHIRamScheduledBackend",
+        "chi/subordinate/memory-controller.rspl:CHIRamResponseSubsystem",
+        "chi/subordinate/subordinate-slots.rspl:CHISNTransactionSlots",
+        "chi/subordinate/ram.rspl:CHIRam",
+        "chi/subordinate/ram.rspl:masked_readback"
+      ]
+    },
+    {
       "id": "simple-rv5stage-rva23",
       "design": "socs/configs/formal.rhm",
       "entry": "configured_soc",
@@ -11,7 +32,8 @@
       ],
       "required": [
         "flow/queue.rspl:Queue",
-        "flow/rr-arbiter.rspl:RRArbiter"
+        "flow/rr-arbiter.rspl:RRArbiter",
+        "rhodium/std/sync-ram.rspl:SyncRam1RW"
       ]
     },
     {
@@ -24,7 +46,8 @@
       "required": [
         "flow/queue.rspl:Queue",
         "flow/rr-arbiter.rspl:RRArbiter",
-        "flow/completion-queue.rspl:CompletionQueue"
+        "flow/completion-queue.rspl:CompletionQueue",
+        "rhodium/std/sync-ram.rspl:SyncRam1RW"
       ]
     },
     {
@@ -37,7 +60,8 @@
       "required": [
         "flow/queue.rspl:Queue",
         "flow/rr-arbiter.rspl:RRArbiter",
-        "flow/completion-queue.rspl:CompletionQueue"
+        "flow/completion-queue.rspl:CompletionQueue",
+        "rhodium/std/sync-ram.rspl:SyncRam1RW"
       ]
     },
     {
@@ -49,7 +73,8 @@
       ],
       "required": [
         "flow/queue.rspl:Queue",
-        "flow/rr-arbiter.rspl:RRArbiter"
+        "flow/rr-arbiter.rspl:RRArbiter",
+        "rhodium/std/sync-ram.rspl:SyncRam1RW"
       ]
     },
     {
@@ -61,21 +86,50 @@
       ],
       "required": [
         "flow/queue.rspl:Queue",
-        "flow/rr-arbiter.rspl:RRArbiter"
+        "flow/rr-arbiter.rspl:RRArbiter",
+        "rhodium/std/sync-ram.rspl:SyncRam1RW"
       ]
     }
   ],
-  "limits": {
-    "rhodium/std/sync-ram.rspl:SyncRam1RW": {
-      "depth": 8
-    }
-  },
   "allow": {
     "flow/completion-queue.rspl:CompletionQueue": [
       "requirement:reserved-completion"
     ],
     "rhodium/std/sync-ram.rspl:SyncRam1RW": [
       "requirement:in-range"
+    ],
+    "chi/subordinate/memory-controller.rspl:CHIRamOperationScheduler": [
+      "requirement:read-return-credit",
+      "requirement:read-tag",
+      "requirement:write-return-credit",
+      "requirement:write-tag"
+    ],
+    "chi/subordinate/memory-controller.rspl:CHIRamScheduledBackend": [
+      "requirement:read-tag",
+      "requirement:write-tag"
+    ],
+    "chi/subordinate/memory-controller.rspl:CHIRamResponseSubsystem": [
+      "requirement:read-tag",
+      "requirement:write-tag"
+    ],
+    "chi/subordinate/ram.rspl:CHIRam": [
+      "requirement:aligned-1",
+      "requirement:aligned-2",
+      "requirement:aligned-3",
+      "requirement:aligned-4",
+      "requirement:aligned-5",
+      "requirement:aligned-6",
+      "requirement:aligned_region",
+      "requirement:request_opcode",
+      "requirement:request_range",
+      "requirement:request_size",
+      "requirement:requester_owns_beat"
+    ],
+    "chi/subordinate/subordinate-slots.rspl:CHISNTransactionSlots": [
+      "requirement:legal-dat-offer",
+      "requirement:legal-dbids",
+      "requirement:legal-read-release",
+      "requirement:legal-write-release"
     ]
   }
 }
