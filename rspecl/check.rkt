@@ -2,6 +2,7 @@
 #| Checks proof coverage, named counterexamples and concrete replay inventories. |#
 ;; SPDX-License-Identifier: Apache-2.0
 (require json racket/list racket/string racket/match "discovery.rkt"
+         (only-in "../rhodium/formal/spec-native.rkt" call-with-replay-cache)
          (only-in "trace-proof.rkt" check-event-trace)
          "replay.rkt" (only-in "replay.rhm" replay_cases) "runner.rkt" (submod "runner.rkt" diagnostics)
          (only-in "proof.rkt" exn:fail:binding? exn:fail:binding-reason
@@ -261,9 +262,11 @@
     (error 'check "empty, duplicate, or unknown suite case: ~a" selected))
   (define chosen (filter (lambda (c) (or (not selected) (equal? selected (hash-ref c 'id)))) cases))
   (if tests?
-      (for*/list ([c chosen] [args (regression-rows c)])
-        (eprintf "Checking ~a ~a\n" (hash-ref c 'id) args)
-        (fixture-result c args))
+      (call-with-replay-cache
+       (lambda ()
+         (for*/list ([c chosen] [args (regression-rows c)])
+           (eprintf "Checking ~a ~a\n" (hash-ref c 'id) args)
+           (fixture-result c args))))
       (proof-cases suite chosen check)))
 
 #| Expand only production proof cases into independent configurations. |#

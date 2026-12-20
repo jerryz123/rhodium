@@ -3,7 +3,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 (require ffi/unsafe ffi/unsafe/custodian racket/file racket/list racket/match racket/path racket/port
          racket/system racket/treelist "spec-cpp.rhm")
-(provide native-runner assumption_failure_name)
+(provide native-runner assumption_failure_name prepare-native-runners call-with-replay-cache)
 
 (struct exn:fail:assumption exn:fail (predicate))
 
@@ -15,6 +15,12 @@
 (struct layout (fields size) #:transparent)
 (define cache (make-weak-hasheq))
 (define compile-lock (make-semaphore 1))
+(define replay-cache (make-parameter #f))
+
+#| Keep equal checked snapshots alive across the scenarios of one regression run.
+   Ordinary step_spec callers retain only the weak identity cache. |#
+(define (call-with-replay-cache run)
+  (parameterize ([replay-cache (make-hash)]) (run)))
 
 #| Assign fixed offsets once, with one presence byte before each optional field. |#
 (define (make-layout schema [optional? #f] [start 0])
@@ -53,8 +59,9 @@
      (for/treelist ([i (in-range (integer-bytes->integer buf #f (system-big-endian?) at (+ at 8)))])
        (get buf (+ at 8 (* i (field_width t))) t))]))
 
-#| Build a leaf's full edge and its per-output settle functions in a single native library. |#
-(define (compile-leaf model)
+#| Pair the C++ entry point and its host adapter so they always use the same layout. |#
+(define (prepare-leaf model index)
+  (define name (string->immutable-string (format "Replay~a" index)))
   #| Fetch a checked leaf section from its plain-data snapshot. |#
   (define (section k) (hash-ref model k))
   (define predicates (sort (hash-keys (section "assumptions")) string<?))
@@ -70,8 +77,9 @@
   (define source
     (with-output-to-string
       (lambda ()
-        (display (model_header model "Replay" #f))
-        (displayln "using namespace rspecsim_pReplay;\nextern \"C\" const char* step(int mode,const Byte* in,Byte* out) { try {")
+        (display (model_source model name))
+        (printf "namespace rspecsim_~a {\n" (cpp_id name))
+        (printf "extern \"C\" const char* step~a(int mode,const Byte* in,Byte* out) { try {\n" index)
         (displayln "Model::State old{}; Model::Inputs pins{}; Model::State next{};")
         (for ([fields (list states inputs)] [object '("old" "pins")])
           (for ([f (layout-fields fields)])
@@ -94,19 +102,20 @@
         ;; partial expression from a binding or input-contract error.
         (displayln "return nullptr; } catch(const Undefined& e) { out[0]=1; return e.what(); }")
         (displayln "catch(const Assumption& e) { out[0]=2; store(out+1, e.index); return e.what(); }")
-        (displayln "catch(const Error& e) { out[0]=0; return e.what(); } }"))))
-  (define native (load-step source))
+        (displayln "catch(const Error& e) { out[0]=0; return e.what(); } } }"))))
   (define offers (for/hash ([f (layout-fields outputs)] [i (in-naturals 1)])
                    (values (field-name f) (cons i f))))
   #| Buffers belong to this invocation so replay and concurrent calls have independent results. |#
-  (lambda (state sample offer undefined-step)
+  (define ((bind calls) state sample offer undefined-step)
     (define in (make-bytes (max 1 (layout-size inputs))))
     (define out (make-bytes (max 9 (layout-size events))))
     (for ([fields (list states inputs)] [bindings (list state sample)])
       (for ([f (layout-fields fields)] #:when (hash-has-key? bindings (field-name f)))
         (put! in (field-offset f) (field-type f) (hash-ref bindings (field-name f)))))
     (define selected (and offer (hash-ref offers offer)))
-    (define status (native (if selected (car selected) 0) in out))
+    (define status ((vector-ref calls index) (if selected (car selected) 0) in out))
+    ;; The finalizer belongs to the entire library. Keep it live through the foreign call.
+    (void/reference-sink calls)
     (when status
       (case (bytes-ref out 0)
         [(1) (undefined-step status)]
@@ -123,10 +132,11 @@
         (values (field-name f) (read-field f))))
     (if selected
         (let ([f (cdr selected)]) (values (present? f) (read-field f)))
-        (values (read-map outputs #t) (read-map events #t) (read-map states #f)))))
+        (values (read-map outputs #t) (read-map events #t) (read-map states #f))))
+  (values source bind))
 
 #| Load the generated shared library before discarding its private POSIX build directory. |#
-(define (load-step source)
+(define (load-steps sources)
   (define cxx (or (find-executable-path (or (getenv "CXX") "c++"))
                   (error 'rspecsim "native execution requires a C++17 compiler (set CXX)")))
   (define dir (make-temporary-file "rspecsim~a" 'directory))
@@ -135,27 +145,59 @@
    (lambda ()
      (define cpp (build-path dir "leaf.cpp"))
      (define lib (build-path dir (path-add-extension "leaf" (system-type 'so-suffix))))
-     (display-to-file source cpp)
+     (call-with-output-file cpp
+       (lambda (out)
+         (display (runtime_source) out)
+         (for ([source sources]) (display source out))))
      (unless (system* cxx "-std=c++17" "-O2" "-shared" "-fPIC" cpp "-o" lib)
        (error 'rspecsim "native spec compilation failed"))
      (define owner (make-custodian-at-root))
-     (define library (ffi-lib lib #:global? #f #:custodian owner))
-     (define call (get-ffi-obj "step" library (_fun _int _bytes _bytes -> _string/utf-8)))
-     (register-finalizer call (lambda (_) (custodian-shutdown-all owner)))
-     call)
+     (with-handlers ([exn? (lambda (e) (custodian-shutdown-all owner) (raise e))])
+       (define library (ffi-lib lib #:global? #f #:custodian owner))
+       (define calls
+         (for/vector ([i (in-range (length sources))])
+           (get-ffi-obj (format "step~a" i) library (_fun _int _bytes _bytes -> _string/utf-8))))
+       (register-finalizer calls (lambda (_) (custodian-shutdown-all owner)))
+       calls))
    (lambda () (delete-directory/files dir))))
 
-#| Cache only the latest concrete address per leaf so sweeping a RAM cannot retain a library per word. |#
+#| Keep only the latest specialization per identity or snapshot. A RAM sweep
+   must neither reuse a different word's code nor pin a library for every word. |#
+(define (lookup runners key address)
+  (define entry (hash-ref runners key #f))
+  (and entry (equal? (car entry) address) (cdr entry)))
+
+#| Under the compile lock, group by the complete immutable snapshot before
+   emitting C++. Publish only after every entry point has loaded successfully. |#
+(define (prepare-locked! models snapshot address)
+  (define compiled (or (replay-cache) (make-hash)))
+  (define pending
+    (for/hasheq ([model models] #:unless (lookup cache model address))
+      (values model (snapshot model))))
+  (define misses
+    (remove-duplicates
+     (for/list ([key (in-hash-values pending)] #:unless (lookup compiled key address)) key)))
+  (unless (null? misses)
+    (define-values (sources adapters)
+      (for/lists (sources adapters) ([key misses] [i (in-naturals)])
+        (prepare-leaf key i)))
+    (define calls (load-steps sources))
+    (for ([key misses] [bind adapters])
+      (hash-set! compiled key (cons address (bind calls)))))
+  (for ([(model key) (in-hash pending)])
+    (hash-set! cache model (hash-ref compiled key))))
+
+#| Warm the identity cache for all leaves of one trace without sharing their state. |#
+(define (prepare-native-runners models snapshot)
+  (call-with-semaphore compile-lock
+    (lambda () (prepare-locked! models snapshot (current_watched_address)))))
+
+#| On a miss, acquire the runner before releasing the lock so another thread's
+   address change cannot replace the entry between compilation and lookup. |#
 (define (native-runner model snapshot)
-  (define index (current_watched_address))
-  #| Never reuse a native transition specialized for a different watched address. |#
-  (define (cached)
-    (define entry (hash-ref cache model #f))
-    (and entry (equal? (car entry) index) (cdr entry)))
-  (or (cached)
+  (define address (current_watched_address))
+  (or (lookup cache model address)
       (call-with-semaphore compile-lock
         (lambda ()
-          (or (cached)
-              (let ([run (compile-leaf (snapshot model))])
-                (hash-set! cache model (cons index run))
-                run))))))
+          (prepare-locked! (list model) snapshot address)
+          (lookup cache model address)))))

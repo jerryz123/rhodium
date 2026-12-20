@@ -51,9 +51,15 @@ independent of the RTL graph and Rosette.
   check the append guard first, apply the pop to old state, check room, and
   only then demand the payload. Little-endian hosts can update two to eight
   byte-sized slots in one word.
-- [spec-native.rkt](spec-native.rkt) caches the most recent compiled library per live
-  leaf identity. A change to `current_watched_address` requires a fresh
-  specialization because the emitted word index is constant.
+- [spec-native.rkt](spec-native.rkt) uses a weak identity cache for live leaves.
+  During a regression matrix, [the checker](../../rspecl/check.rkt) also keeps
+  runners keyed by the complete checked snapshot. Both caches keep only the
+  latest `current_watched_address` specialization per key because the emitted
+  word index is constant. [Concrete replay](../../rspecl/replay.rhm) groups
+  the missing cycle leaves, samplers and monitors of one trace into one C++
+  translation unit. Each entry point has its own namespace and layout.
+  All adapters in the batch retain the library until the last adapter dies.
+  Keep state, histories and proof evidence out of both caches.
   The explicit-state adapter encodes maps into per-call buffers
   with eight-byte sequence counts. For compositions, Rhombus requests each
   settled offer and child transition separately. An undefined sample or edit

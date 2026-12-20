@@ -196,8 +196,9 @@ int main() {
 The header encodes names with a leading `p`, preserves ASCII letters and digits,
 writes dots as `_d`, and escapes other UTF-8 bytes as `_xHH`. An observation
 uses `std::optional` so a present zero or false differs from an absent field.
-For replay from a supplied Rhombus state, import `step_spec`. The first call
-for each leaf compiles a shared library using `CXX` (default `c++`). Replay
+For replay from a supplied Rhombus state, import `step_spec`. A leaf compiles
+on first use with `CXX` (default `c++`). The regression runner can compile
+several leaves together and reuse code across independent traces. Replay
 requires a C++17 compiler and a host that can load local shared libraries.
 Reuse the model across samples to amortize compilation. For a long simulation
 loop, use the standalone header to keep state and wiring in C++.

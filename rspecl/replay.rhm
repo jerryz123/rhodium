@@ -4,8 +4,24 @@
 import lib("rspecl/rtl-boundary.rhm") open
 import lib("rhodium/core/ir.rhm").Module
 import lib("rhodium/formal/spec.rhm") as ir
+import lib("rhodium/formal/spec-native.rkt").#{prepare-native-runners} as prepare_runners
 export sample_pins replay_sample sample_events replay_histories
 export replay_case rtl_trace replay_cases sample requirement_of
+
+/* Compile just the executable leaves of one concrete replay together. A faulty
+   implementation has no cycle predictor, and a composition uses its child leaves. */
+fun prepare_replay(model :: maybe(ir.LeafModel || ir.Composition),
+                   view :: maybe(TransactionView) = #false,
+                   requirement :: maybe(TransactionView) = #false):
+  def cycles:
+    cond
+    | !model: []
+    | model is_a ir.Composition: model.children.values()
+    | ~else: [model]
+  /* A transaction samples pins before it advances the independent monitor. */
+  fun observers(v :: maybe(TransactionView)): if v | [v.sampler, v.monitor] | []
+  prepare_runners(PairList[& cycles, & observers(view), & observers(requirement)], ir.spec_snapshot)
+export prepare_replay
 
 /* Sample pre-edge outputs and events together before committing the next state. */
 fun cycle_stepper(model :: ir.LeafModel || ir.Composition):

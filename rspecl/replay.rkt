@@ -85,7 +85,7 @@
 
 #| Preserve assertion failures alongside each pre-edge sample. A concrete replay
    seeds registers with zero. A symbolic proof quantifies over every legal seed. |#
-(define (rtl-stepper top #:cycle [declaration #f] #:events [events #f] #:initial [initial #f]
+(define (rtl-stepper top #:cycle [model #f] #:observe [observe #f] #:initial [initial #f]
                      #:probe [probe #f] #:possible [possible (hash)])
   (define snapshot (formal_snapshot top))
   (define plan (and (equal? (leaf_protocol top) "single-clock-reset")
@@ -94,9 +94,7 @@
   (match-define (list il ol) (leaf_layout top (interface_prefixes top)))
   (when (and initial (not plan)) (error 'replay "register probes require clocked RTL"))
   (define registers (or initial (and plan (for/hash ([r (transition_registers plan)]) (values (hash-ref r "name") 0)))))
-  (define model (and declaration (declaration top)))
   (define predict (and model (cycle_stepper model)))
-  (define observe (and events model (event-reader top declaration model events)))
   (define i 0)
   (lambda (row)
     (check-inputs ins row)
@@ -142,8 +140,8 @@
                  (or (hash-ref o "label" "domain") "@unlabeled")))))
 
 #| Reject failed RTL obligations before interpreting the sample as a transfer. |#
-(define (checked-stepper top #:cycle [declaration #f] #:events [events #f])
-  (define tick (rtl-stepper top #:cycle declaration #:events events))
+(define (checked-stepper top)
+  (define tick (rtl-stepper top))
   (lambda (inputs)
     (match-define (list pins faults) (tick inputs))
     (unless (null? faults) (error 'rtl-replay "failed obligations: ~a" faults))
@@ -194,14 +192,16 @@
     (error 'replay "expected a failing edge or explicit output on faulty RTL"))
   (define reference (and (positive? prefix) (checked-stepper top)))
   (define view (spec top #:transaction_view #t))
+  (define required
+    (match requirement
+      [#t (pin-requirement spec top)]
+      [(list child-spec child) (pin-requirement child-spec child)]
+      [_ requirement]))
+  (define model (and (not mutant) (spec top)))
+  (prepare_replay model view required)
   (define read-guarantees (monitor-reader view))
-  (define read-requirements
-    (and requirement
-         (monitor-reader (match requirement
-                           [#t (pin-requirement spec top)]
-                           [(list child-spec child) (pin-requirement child-spec child)]
-                           [_ requirement]))))
-  (define tick (rtl-stepper dut #:cycle (and (not mutant) spec) #:events view))
+  (define read-requirements (and required (monitor-reader required)))
+  (define tick (rtl-stepper dut #:cycle model #:observe (and model (event-reader top spec model view))))
   (match-define (list _ _ outputs) (clocked_pin_schema dut))
   (define pins
     (for/list ([row rows] [i (in-naturals)])
@@ -254,6 +254,7 @@
    on the precise edge where the symbolic witness violates its premise. |#
 (define (check-model-trace model rows predicate)
   (unless (pair? rows) (error 'replay "empty model trace"))
+  (prepare_replay model)
   (define step (cycle_stepper model))
   (for ([row rows] [i (in-naturals)])
     (match-define (list inputs expected #f '() '() '()) row)

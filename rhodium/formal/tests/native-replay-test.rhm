@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import:
   "../spec.rhm" open
+  "../spec-native.rkt" as native
+  lib("racket/base.rkt") as r
 
 def flags = [#false, #true]
 def bit = SpecBits(1)
@@ -356,3 +358,41 @@ check:
   rejected({"lhs": #true, "rhs": #false}) ~is "right"
   rejected({"lhs": #true, "rhs": #true}) ~is #false
   rejected({}) ~is #false
+
+// Equal leaves share code within a batch and across reconstructions. Changing
+// just the update must select a different entry point with the same byte layout.
+fun batch_cell(invert):
+  def prev = state_ref("saved", flag)
+  make_spec({}, {"saved": flag}, {"saved": #false}, {"old": Observed(prev)}, {},
+            {"saved": if invert | bool_not(prev) | prev})
+fun prepared(model):
+  native.#{native-runner}(model, fun (_): error("unprepared leaf"))
+fun exercise_batch():
+  def flip = batch_cell(#true)
+  def twin = batch_cell(#true)
+  def hold = batch_cell(#false)
+  def word = view(watched_address(3))
+  native.#{prepare-native-runners}(PairList[flip, twin, hold, word], spec_snapshot)
+  def rebuilt = batch_cell(#true)
+  check:
+    r.#{eq?}(prepared(flip), prepared(twin)) ~is #true
+    r.#{eq?}(prepared(flip), native.#{native-runner}(rebuilt, spec_snapshot)) ~is #true
+    step_spec(flip, flip.initial, {}).next_state ~is {"saved": #true}
+    step_spec(twin, {"saved": #true}, {}).next_state ~is {"saved": #false}
+    step_spec(hold, hold.initial, {}).next_state ~is hold.initial
+    step_spec(word, {}, {}).outputs["v"] ~is 0
+  // Both a fresh equal snapshot and an existing identity must honor the new word.
+  parameterize {current_watched_address: 2}:
+    def other = view(watched_address(3))
+    native.#{prepare-native-runners}(PairList[other, word], spec_snapshot)
+    check:
+      step_spec(other, {}, {}).outputs["v"] ~is 2
+      step_spec(word, {}, {}).outputs["v"] ~is 2
+  check: step_spec(word, {}, {}).outputs["v"] ~is 0
+  hold
+
+// A live adapter keeps its entire library loaded after the other members die.
+def survivor = native.#{call-with-replay-cache}(exercise_batch)
+r.#{collect-garbage}()
+r.#{collect-garbage}()
+check: step_spec(survivor, {"saved": #true}, {}).outputs ~is {"old": #true}

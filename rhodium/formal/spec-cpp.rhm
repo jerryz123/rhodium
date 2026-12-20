@@ -9,7 +9,7 @@ import:
   lib("racket/format.rkt").#{~r} as digits
   lib("racket/port.rkt") as port
 
-export model_header field_width cpp_id current_watched_address
+export model_header model_source runtime_source field_width cpp_id current_watched_address
 
 // Replay specializes the generated model to one word. Symbolic execution never reads this parameter.
 Parameter.def current_watched_address = 0
@@ -556,16 +556,20 @@ fun composition(model :: Map):
   for (k in model["outputs"]): r.printf("    outputs.~a = ~a;\n", cpp_id(k), nets[wires[k]][0])
   println("    state_ = next;\n    return sample;\n  }\n};")
 
-/* The same self-contained model can be included by a driver or compiled
-   directly into a replay library without the header-only pragma. */
-fun model_header(model :: Map, name :: String, header :: Boolean = #true):
+/* Each translation unit needs one copy of the checked arithmetic and sequence runtime. */
+fun runtime_source(): r.#{string->immutable-string}(file.#{file->string}(runtime_header))
+
+/* Isolate temporary names and declarations for independently specialized models in a batch. */
+fun model_source(model :: Map, name :: String):
   parameterize {next_chunk: 0}:
     r.#{string->immutable-string}(
       port.#{with-output-to-string}(
         fun ():
-          println("// Defines a stateful native simulator for the specialized specification.\n// SPDX-License-Identifier: Apache-2.0")
-          when header | println("#pragma once")
-          r.display(file.#{file->string}(runtime_header))
           r.printf("namespace rspecsim_~a {\nusing namespace rspecsim;\n", cpp_id(name))
           if model.has_key("children") | composition(model) | leaf(model, "Model")
           println("}")))
+
+/* Standalone drivers include a complete header and own the tick loop. */
+fun model_header(model :: Map, name :: String):
+  "// Defines a stateful native simulator for the specialized specification.\n// SPDX-License-Identifier: Apache-2.0\n#pragma once\n"
+    ++ runtime_source() ++ model_source(model, name)
