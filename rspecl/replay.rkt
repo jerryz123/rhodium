@@ -8,7 +8,7 @@
          (only-in "../rhodium/formal/port-types.rhm" leaf_layout)
          (only-in "../rhodium/formal/refinement.rkt" pack-pins unpack-pins check-refinement-phase!)
          (only-in "../rhodium/formal/snapshot.rhm" formal_snapshot)
-         (only-in "../rhodium/formal/spec.rhm" spec_snapshot)
+         (only-in "../rhodium/formal/spec.rhm" spec_snapshot assumption_failure_name)
          (only-in "../rhodium/formal/spec-engine.rkt" spec-edge-at edge-events edge-defined
                   observation-care observation-value observation sequence-value symbolic-spec-edge
                   edge-next edge-inputs edge-legal edge-state edge-outputs)
@@ -262,7 +262,7 @@
        (unless (hash-empty? expected) (error 'replay "no outputs on a rejected edge"))
        (define e (with-handlers ([exn:fail? values]) (step inputs) #f))
        (unless e (error 'replay "expected violation of ~a" predicate))
-       (unless (equal? (exn-message e) (string-append "violated spec input assumption: " predicate)) (raise e))]
+       (unless (equal? (assumption_failure_name e) predicate) (raise e))]
       [else
        (define-values (outputs _) (step inputs))
        (check-sample i 'outputs (for/hash ([(k v) outputs]) (values k v))

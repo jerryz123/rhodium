@@ -1,0 +1,564 @@
+#lang rhombus
+/* Lowers checked specification snapshots to self-contained C++17 models. */
+// SPDX-License-Identifier: Apache-2.0
+import:
+  rhombus/meta open
+  rhombus/runtime_path
+  lib("racket/base.rkt") as r
+  lib("racket/file.rkt") as file
+  lib("racket/format.rkt").#{~r} as digits
+  lib("racket/port.rkt") as port
+
+export model_header field_width cpp_id
+
+runtime_path.def runtime_header: "spec-native.hpp"
+
+/* Format fragments as immutable strings so identifier and expression keys compare by value. */
+fun fmt(template_text :: String, & args :: List):
+  r.#{string->immutable-string}(r.format(template_text, & args))
+
+/* Replay stores an eight-byte length even for single-entry native queues. */
+fun field_width(t :: PairList) :: PosInt:
+  match t
+  | PairList["bool"]: 1
+  | PairList["bits", n]:
+      cond
+      | n <= 8: 1
+      | n <= 16: 2
+      | n <= 32: 4
+      | n <= 64: 8
+      | ~else: (n + 7) div 8
+  | PairList["seq", n, elem]: 8 + n * field_width(elem)
+
+/* Scalars use the smallest native word that fits, then little-endian byte arrays. */
+fun cpp_type(t :: PairList):
+  match t
+  | PairList["bool"]: "bool"
+  | PairList["bits", n]:
+      if n <= 64 | fmt("std::uint~a_t", 8 * field_width(t)) | fmt("Bits<~a>", field_width(t))
+  | PairList["seq", n, elem]: fmt("Seq<~a,~a>", cpp_type(elem), n)
+
+/* Initialize all live slots together, independent of the nesting limit of the host compiler. */
+fun constant(t :: PairList, v :: Boolean || Nat || PairList):
+  match t
+  | PairList["bool"]: (if v | "true" | "false")
+  | PairList["bits", n]:
+      cond
+      | n <= 64: fmt("~a{UINT64_C(~a)}", cpp_type(t), v)
+      | ~else:
+          def bytes = for List (i in 0..field_width(t)):
+            to_string(r.#{bitwise-bit-field}(v, 8*i, 8*i + 8))
+          fmt("~a{~a}", cpp_type(t), String.join(bytes, ","))
+  | PairList["seq", _, elem]:
+      def items = for List (item in v): constant(elem, item)
+      if items.length() == 0
+      | cpp_type(t) ++ "{}"
+      | fmt("~a::from_prefix({~a}, ~a)", cpp_type(t), String.join(items, ","), items.length())
+
+/* Encode UTF-8 bytes injectively. No spec name is interpreted as C++ source. */
+fun cpp_id(name :: String):
+  def parts = for List (b in r.#{string->bytes/utf-8}(name)):
+    cond
+    | (48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122): fmt("~a", r.#{integer->char}(b))
+    | b == 46: "_d"
+    | ~else: fmt("_x~a", digits(b, ~base: 16, ~#{min-width}: 2, ~#{pad-string}: "0"))
+  "p" ++ String.join(parts, "")
+
+/* Octal escapes keep labels literal, including quotes and newlines. */
+fun quoted(name :: String):
+  def parts = for List (b in r.#{string->bytes/utf-8}(name)):
+    fmt("\\~a", digits(b, ~base: 8, ~#{min-width}: 3, ~#{pad-string}: "0"))
+  "\"" ++ String.join(parts, "") ++ "\""
+
+/* Only direct, immutable sequence references have reusable occupancy facts. */
+fun direct(e :: PairList): e[0] in ["input", "state"]
+
+/* Bound eager selects by branching depth. Sharing also permits longer total trees and slices. */
+fun total_scalar(e :: PairList, budget :: maybe(Nat) = #false):
+  def t = e[1]
+  match e[0]
+  | "input" || "state" || "literal" || "slot": t[0] == "bool" || (t[0] == "bits" && t[1] <= 64)
+  | "at-least": direct(e[3])
+  | "not": total_scalar(e[3], budget)
+  | "bits-slice": !budget && total_scalar(e[3])
+  | "and" || "bits-equal" || "if":
+      budget != 0 && (for all (arg in e.drop(3)): total_scalar(arg, budget && budget - 1))
+  | ~else: #false
+
+/* Accumulate lower bounds for this branch only. A false conjunction proves neither operand. */
+fun counts_on(counts :: Map, test :: PairList, taken :: Boolean):
+  match test[0]
+  | "not": counts_on(counts, test[3], !taken)
+  | "and": (if taken | counts_on(counts_on(counts, test[3], #true), test[4], #true) | counts)
+  | "at-least":
+      if taken && direct(test[3]) | counts.set(test[3], r.max(test[2], counts.get(test[3], 0))) | counts
+  | ~else: counts
+
+/* A guarded front after k tails becomes a slot only when k+1 entries are live.
+   Inactive storage is initialized, so the resulting scalar can be shared eagerly. */
+fun lower_slots(e :: PairList, counts :: Map = {}):
+  let PairList[op, t, d, & args] = e
+  match op
+  | "front":
+      def mutable base = e[3]
+      def mutable i = 0
+      while base[0] == "tail":
+        base := base[3]
+        i := i + 1
+      if i < counts.get(base, 0)
+      | PairList["slot", t, i, base]
+      | PairList[op, t, d, lower_slots(e[3], counts)]
+  | "if" || "and":
+      def left = lower_slots(e[3], counts)
+      def yes = lower_slots(e[4], counts_on(counts, e[3], #true))
+      if op == "and"
+      | PairList[op, t, d, left, yes]
+      | PairList[op, t, d, left, yes, lower_slots(e[5], counts_on(counts, e[3], #false))]
+  | ~else: PairList[op, t, d, & args.map(fun (arg): lower_slots(arg, counts))]
+
+/* Normalize direct count comparisons to a base, direction and threshold. */
+fun threshold(e :: PairList, negated :: Boolean = #false):
+  cond
+  | e[0] == "not": threshold(e[3], !negated)
+  | e[0] == "at-least" && direct(e[3]): [e[3], (if negated | "<" | ">="), e[2]]
+  | ~else: #false
+
+/* When the final conjunct requires room, discard full-only paths if the entire
+   predicate is total. Retain the original evaluation whenever a read can fail. */
+fun with_room(pred :: PairList, base :: PairList):
+  def mutable used = #false
+  /* Fold only facts about this sequence and use initialized slots for eager selects. */
+  fun visit(e :: PairList, counts :: Map):
+    match e[0]
+    | "at-least":
+        cond
+        | e[3] != base: e
+        | e[2] == base[1][1]:
+            used := #true
+            no
+        | e[2] <= counts.get(base, 0): yes
+        | ~else: e
+    | "not":
+        def x = visit(e[3], counts)
+        if x == yes | no | (if x == no | yes | PairList["not", e[1], #false, x])
+    | "and" || "if":
+        def test = visit(e[3], counts)
+        def a = visit(e[4], counts_on(counts, e[3], #true))
+        def b = if e[0] == "and" | no | visit(e[5], counts_on(counts, e[3], #false))
+        if test == yes | a | (if test == no | b | PairList["if", e[1], #false, test, a, b])
+    | "bits-equal": PairList[e[0], e[1], #false, visit(e[3], counts), visit(e[4], counts)]
+    | ~else: e
+  def simpler = visit(pred, {})
+  used && simpler
+
+def yes = PairList["literal", PairList["bool"], #true]
+def no = PairList["literal", PairList["bool"], #false]
+Parameter.def local_name = fun (_): #false
+Parameter.def expression_depth = 0
+Parameter.def next_chunk = 0
+
+/* Break deep trees into sibling lambdas, each shallow enough to parse with
+   default C++ limits. Only the call, at the original demand site, evaluates
+   the subtree. Declarations appear after their dependencies in the same scope. */
+fun expr(e :: PairList):
+  def depth = expression_depth()
+  def local = local_name()(e)
+  cond
+  | local: local
+  | depth < 32:
+      parameterize {expression_depth: depth + 1}: emit_expr(e)
+  | ~else:
+      def body = parameterize {expression_depth: 0}: emit_expr(e)
+      def name = fmt("part_~a", next_chunk())
+      next_chunk(next_chunk() + 1)
+      r.printf("    auto ~a = [&]() -> ~a { return ~a; };\n", name, cpp_type(e[1]), body)
+      name ++ "()"
+
+/* Evaluate pairs eagerly only when both operands are cheap and cannot fail. */
+fun boolean_pair(x :: PairList, y :: PairList, eager :: String, lazy :: String):
+  if total_scalar(x, 3) && total_scalar(y, 3)
+  | fmt("bool(~a ~a ~a)", expr(x), eager, expr(y))
+  | fmt("(~a ~a ~a)", expr(x), lazy, expr(y))
+
+/* Select between thresholds with one comparison, or between small total
+   scalars by value. All other selections keep the original lazy condition. */
+fun selection(test :: PairList, a :: PairList, b :: PairList):
+  def left = threshold(a)
+  def right = threshold(b)
+  cond
+  | left && right && left[0] == right[0] && left[1] == right[1]:
+      fmt("(~a.size() ~a (~a ? UINT64_C(~a) : UINT64_C(~a)))",
+          expr(left[0]), left[1], expr(test), left[2], right[2])
+  | a == yes: boolean_pair(test, b, "|", "||")
+  | b == no: boolean_pair(test, a, "&", "&&")
+  | total_scalar(a, 3) && total_scalar(b, 3): fmt("select_scalar(~a, ~a, ~a)", expr(test), expr(a), expr(b))
+  | ~else: fmt("(~a ? ~a : ~a)", expr(test), expr(a), expr(b))
+
+/* Preserve left-to-right failures for binary operations with partial operands. */
+fun emit_expr(e :: PairList):
+  let PairList[op, t, data, & args] = e
+  match op
+  | "input": "in." ++ cpp_id(data)
+  | "state": "old." ++ cpp_id(data)
+  | "literal": constant(t, data)
+  | "if": selection(e[3], e[4], e[5])
+  | "and":
+      def bound = threshold(e[4])
+      def simpler = bound && bound[1] == "<" && bound[2] == bound[0][1][1]
+                      && total_scalar(e[3]) && with_room(e[3], bound[0])
+      if simpler
+      | fmt("select_scalar(!~a.full(), ~a, false)", expr(bound[0]), expr(simpler))
+      | boolean_pair(e[3], e[4], "&", "&&")
+  | "not": fmt("(!~a)", expr(e[3]))
+  | "bits-equal": fmt("([&]{ auto lhs = ~a; return lhs == ~a; }())", expr(e[3]), expr(e[4]))
+  | "bits-add" || "bits-sub" || "bits-ule" || "bits-concat" || "sequence-concat":
+      def callee:
+        match op
+        | "bits-ule": "word_ule"
+        | "sequence-concat": "concat"
+        | "bits-concat": fmt("word_concat<~a,~a,~a>", cpp_type(t), e[3][1][1], e[4][1][1])
+        | ~else: fmt("word_sum<~a,~a>", t[1], (if op == "bits-sub" | "true" | "false"))
+      fmt("([&]{ const auto& lhs = ~a; return ~a(lhs, ~a); }())", expr(e[3]), callee, expr(e[4]))
+  | "count": fmt("static_cast<~a>(~a.size())", cpp_type(t), expr(e[3]))
+  | "bits-slice":
+      if e[3][1][1] <= 64
+      | fmt("static_cast<~a>((~a >> ~a) & UINT64_C(~a))", cpp_type(t), expr(e[3]), data, 2 ** t[1] - 1)
+      | fmt("wide_slice<~a,~a,~a>(~a)", cpp_type(t), data, t[1], expr(e[3]))
+  | "guarded": fmt("(~a ? ~a : throw Undefined(~a))", expr(e[3]), expr(e[4]), quoted("undefined event sample: " ++ data))
+  | "sampled": fmt("(*outputs.~a)", cpp_id(data))
+  | "slot": fmt("~a.items[~a]", expr(e[3]), data)
+  | "at-least": fmt("(~a.size() >= ~a)", expr(e[3]), data)
+  | "front" || "tail": fmt("~a.~a()", expr(e[3]), op)
+  | "append":
+      fmt("([&]{ auto q = ~a; if(q.full()) undefined(\"cannot append to a full sequence\"); return q.append(~a); }())",
+          expr(e[3]), expr(e[4]))
+
+/* A conditional edit must retain exactly its source on the inactive branch. */
+fun edit(e :: PairList, op :: String):
+  cond
+  | e[0] == op: [#false, e]
+  | e[0] != "if": #false
+  | e[4][0] == op && e[4][3] == e[5]: [e[3], e[4]]
+  | e[5][0] == op && e[5][3] == e[4]: [PairList["not", PairList["bool"], #false, e[3]], e[5]]
+  | ~else: #false
+
+/* Interpret only Boolean structure and this exact count. Elide a check only if
+   every path excludes the invalid edit. Unknown predicates keep their checks. */
+fun excludes(guard :: maybe(PairList), base :: PairList, count :: Nat):
+  /* An unknown selector can only establish agreement between the arms. */
+  fun select(test :: Boolean || Symbol, a :: Boolean || Symbol, b :: Boolean || Symbol):
+    cond
+    | test == #true: a
+    | test == #false: b
+    | a == b: a
+    | ~else: #'unknown
+  /* Return a definite Boolean when supported by the assumed occupancy. */
+  fun value(e :: PairList):
+    match e[0]
+    | "at-least": (if e[3] == base | count >= e[2] | #'unknown)
+    | "literal": e[2]
+    | "not": select(value(e[3]), #false, #true)
+    | "and": select(value(e[3]), value(e[4]), #false)
+    | "if": select(value(e[3]), value(e[4]), value(e[5]))
+    | ~else: #'unknown
+  guard && value(guard) == #false
+
+/* Fuse edits directly into next state. The append guard runs first and the
+   payload remains deferred until the old queue has successfully made room. */
+fun assignment(e :: PairList, dest :: String, depth :: Nat = 0):
+  def append = edit(e, "append")
+  def tail = append && edit(append[1][3], "tail")
+  cond
+  | tail && direct(tail[1][3]):
+      def base = tail[1][3]
+      def safe_pop = excludes(tail[0], base, 0)
+      def safe_push = !tail[0] || excludes(append[0], base, base[1][1])
+      fmt("{ const bool push = ~a; const bool pop = ~a; ~a.update_into<~a, ~a>(~a, pop, push, [&]{ return ~a; }); }",
+          (if append[0] | expr(append[0]) | "true"), (if tail[0] | expr(tail[0]) | "true"), expr(base),
+          (if safe_pop | "true" | "false"), (if safe_push | "true" | "false"), dest, expr(append[1][4]))
+  | e[0] == "if" && depth < 32:
+      fmt("if (~a) ~a else ~a", expr(e[3]), assignment(e[4], dest, depth+1), assignment(e[5], dest, depth+1))
+  | ~else: fmt("{ ~a = ~a; }", dest, expr(e))
+
+/* Index the true conjuncts of a successful update or observation guard. */
+fun assume(facts :: Map, e :: PairList, truth :: Boolean):
+  def known = facts.set(e, truth)
+  cond
+  | e[0] == "not": assume(known, e[3], !truth)
+  | e[0] == "and" && truth: assume(assume(known, e[3], #true), e[4], #true)
+  | ~else: known
+
+/* Outputs-only edges may omit an event only when it cannot fail. A sampled
+   output has already passed its own checks on the proven-present branch. */
+fun total_event(e :: PairList):
+  !(e[0] in ["front", "tail", "append", "guarded"]) && (for all (arg in e.drop(3)): total_event(arg))
+
+/* Reuse sampled outputs for events only where the corresponding care holds.
+   Keep the left operand of a false conjunction when evaluating it can fail. */
+fun lower_events(events :: Map, outputs :: Map):
+  def samples = MutableMap{}
+  for ((k, pair) in outputs):
+    unless total_scalar(pair[1])
+    |
+      samples[pair[1]] := [[pair[0], k], & samples.get(pair[1], [])]
+  /* Each required term of a conjunction must have succeeded on this path. */
+  fun present(care :: PairList, facts :: Map):
+    care == yes || facts.get(care, #false)
+      || (care[0] == "and" && present(care[3], facts) && present(care[4], facts))
+  /* The simplified and original forms establish the same facts when demanded. */
+  fun simplify(e :: PairList, facts :: Map):
+    def sample = samples.get(e, []).find(fun (entry): present(entry[0], facts))
+    let PairList[op, t, d, & args] = e
+    cond
+    | facts.has_key(e): (if facts[e] | yes | no)
+    | sample: PairList["sampled", t, sample[1]]
+    | op == "not":
+        def x = simplify(e[3], facts)
+        cond
+        | x == yes: no
+        | x == no: yes
+        | x[0] == "not": x[3]
+        | ~else: PairList[op, t, d, x]
+    | op == "and":
+        def a = simplify(e[3], facts)
+        cond
+        | a == no: no
+        | ~else:
+            def b = simplify(e[4], assume(assume(facts, e[3], #true), a, #true))
+            cond
+            | a == yes: b
+            | b == yes: a
+            | b == no && total_event(a): no
+            | ~else: PairList[op, t, d, a, b]
+    | op in ["if", "guarded"]:
+        def test = simplify(e[3], facts)
+        /* Never eliminate an unproved sample check. */
+        fun arm(taken :: Boolean):
+          simplify((if taken | e[4] | e[5]), assume(assume(facts, e[3], taken), test, taken))
+        cond
+        | test == yes: arm(#true)
+        | op == "guarded": PairList[op, t, d, test, arm(#true)]
+        | test == no: arm(#false)
+        | ~else: PairList[op, t, d, test, arm(#true), arm(#false)]
+    | ~else: PairList[op, t, d, & args.map(fun (arg): simplify(arg, facts))]
+  def result = MutableMap{}
+  for ((k, pair) in events):
+    def care = simplify(pair[0], {})
+    unless care == no
+    |
+      def v = simplify(pair[1], assume(assume({}, pair[0], #true), care, #true))
+      result[k] := [lower_slots(care), lower_slots(v, counts_on({}, care, #true))]
+  result.snapshot()
+
+/* Share a verdict across updates only when rejection holds every updated field. */
+fun shared_guard(updates :: Map):
+  def guard = updates.length() > 1 && updates.values()[0][0] == "if" && updates.values()[0][3]
+  def common = guard && (for all ((k, e) in updates):
+                           e[0] == "if" && e[3] == guard && e[5] == PairList["state", e[1], k])
+  common && guard
+
+/* Remove only leading conditions established by the accepted branch. */
+fun accepted(e :: maybe(PairList), facts :: Map):
+  if e && e[0] == "if" && facts.get(e[3], #false) | accepted(e[4], facts) | e
+
+/* Count only uses surviving specialized lowering. A dry pass follows the actual
+   emitter, then shared total scalars are bound in dependency order. */
+fun share_scalars(body :: Function.of_arity(0)):
+  def repeated = MutableMap{}
+  def order = MutableList[]
+  /* A repeated parent needs its dependencies only once. */
+  fun discover(e :: PairList):
+    cond
+    | repeated.has_key(e):
+        repeated[e] := #true
+        "shared"
+    | e[0] in ["and", "if", "bits-equal", "bits-slice"] && total_scalar(e):
+        repeated[e] := #false
+        emit_expr(e)
+        order.add(e)
+        "shared"
+    | ~else: #false
+  parameterize {local_name: discover, r.#{current-output-port}: port.#{open-output-nowhere}()}:
+    body()
+  def names = MutableMap{}
+  parameterize {local_name: (fun (e): names.get(e, #false))}:
+    for (e in order):
+      when repeated[e]
+      |
+        def name = fmt("shared_~a", names.length())
+        r.printf("    const auto ~a = ~a;\n", name, emit_expr(e))
+        names[e] := name
+    body()
+
+/* Charge the rounded word footprint of each field and expression after
+   simplification. Large leaves remain under the host compiler's inlining policy. */
+fun small_transition(states :: Map, assumptions :: Map, updates :: Map, outputs :: Map, events :: Map):
+  def mutable remaining = 256
+  /* Count a partial word as a full unit of work. */
+  fun charge(t :: PairList): remaining := remaining - (field_width(t) + 7) div 8
+  /* Avoid walking the rest of a large tree after exhausting the budget. */
+  fun visit(e :: PairList):
+    when remaining >= 0
+    |
+      charge(e[1])
+      for (arg in e.drop(3)): visit(arg)
+  for (t in states.values()): charge(t)
+  for (section in [updates, assumptions]):
+    for (e in section.values()): visit(e)
+  for (section in [outputs, events]):
+    for (pair in section.values()):
+      visit(pair[0])
+      visit(pair[1])
+  remaining >= 0
+
+/* Recover the payload types of observations independently of their presence. */
+fun view_types(view :: Map):
+  for Map ((k, pair) in view): values(k, pair[1][1])
+
+/* Emit typed fields in stable order for drivers and explicit-state transitions. */
+fun record(name :: String, schema :: Map, ~optional: optional :: Boolean = #false, ~initial: initial :: maybe(Map) = #false):
+  r.printf("  struct ~a {\n", name)
+  for (k in schema.keys().sort()):
+    def t = schema[k]
+    def type = cpp_type(t)
+    r.printf("    ~a ~a~a;\n", (if optional | fmt("std::optional<~a>", type) | type),
+             cpp_id(k), (if initial | " = " ++ constant(t, initial[k]) | "{}"))
+  println("  };")
+
+/* Validate storage that represents a superset of the spec domain. */
+fun validate(t :: PairList, v :: String):
+  match t
+  | PairList["bits", n]:
+      cond
+      | n <= 64 && n < 8 * field_width(t):
+          r.printf("    if (~a >= UINT64_C(~a)) fail_check(\"value does not fit spec bits\");\n", v, 2 ** n)
+      | n > 64 && n mod 8 != 0:
+          r.printf("    if (~a.back() >= ~a) fail_check(\"value does not fit spec bits\");\n", v, 2 ** (n mod 8))
+      | ~else: r.void()
+  | PairList["seq", n, elem]:
+      r.printf("    if (~a.size() > ~a) fail_check(\"expected a list within sequence capacity\");\n", v, n)
+      when elem[0] == "bits" && elem[1] < 8 * field_width(elem)
+      |
+        r.printf("    for (std::size_t i=0; i < ~a.size(); ++i) {\n", v)
+        validate(elem, v ++ ".items[i]")
+        println("    }")
+  | ~else: r.void()
+
+/* Both public ticks commit a staged successor only after all checks succeed. */
+fun begin_tick(inputs :: Map):
+  println("  struct Edge { Outputs outputs; Events events; };\n  Inputs inputs{};")
+  println("  Edge tick() { return advance<Edge>(); }\n  Outputs tick_outputs() { return advance<Outputs>(); }\nprivate:")
+  println("  State state_{};\n  static Outputs& output_fields(Outputs& outputs) { return outputs; }\n  static Outputs& output_fields(Edge& edge) { return edge.outputs; }")
+  println("  template<class Sample> Sample advance() {")
+  for ((k, t) in inputs): validate(t, "inputs." ++ cpp_id(k))
+  println("    State next{};")
+
+/* Bind output fields identically for full and outputs-only edges. */
+fun begin_sample():
+  println("    Sample sample{};\n    [[maybe_unused]] auto& outputs = output_fields(sample);")
+
+/* Emit one leaf transition, reused by native ticks, wired parents and replay.
+   Offer functions may only read their own settled dependencies. */
+fun leaf(model :: Map, name :: String):
+  def inputs = model["inputs"]
+  def states = model["state"]
+  def outputs = for Map ((k, pair) in model["outputs"]):
+    values(k, [lower_slots(pair[0]), lower_slots(pair[1], counts_on({}, pair[0], #true))])
+  def events = lower_events(model["events"], model["outputs"])
+  def assumptions = model["assumptions"]
+  def updates = for Map ((k, e) in model["updates"]): values(k, lower_slots(e))
+  def guard = shared_guard(updates)
+  def facts = if guard | assume({}, guard, #true) | {}
+  r.printf("struct ~a {\n", name)
+  record("State", states, ~initial: model["initial"])
+  record("Inputs", inputs)
+  record("Outputs", view_types(outputs), ~optional: #true)
+  record("Events", view_types(model["events"]), ~optional: #true)
+  begin_tick(inputs)
+  println("    auto sample = transition_body<Sample>(state_, inputs, next);\n    state_ = next;\n    return sample;\n  }\npublic:")
+  for ((k, pair) in outputs):
+    r.printf("  static std::optional<~a> offer_~a(const State& old, const Inputs& in) {\n", cpp_type(pair[1][1]), cpp_id(k))
+    r.printf("    if (~a) return ~a;\n    return std::nullopt;\n  }\n", expr(pair[0]), expr(pair[1]))
+  println("  template<class Sample = Edge> static Sample transition(const State& old, const Inputs& in, State& next) {")
+  println("    return transition_body<Sample>(old, in, next);\n  }\nprivate:")
+  def small = small_transition(states, assumptions, updates, outputs, events)
+  r.printf("  template<class Sample> ~astatic Sample transition_body(const State& old, const Inputs& in, State& next) {\n",
+           (if small | "[[gnu::always_inline]] " | ""))
+  begin_sample()
+  for (k in assumptions.keys().sort(), i in 0..):
+    r.printf("    if (!(~a)) throw Assumption(~a, ~a);\n", expr(lower_slots(assumptions[k])), i,
+             quoted("violated spec input assumption: " ++ k))
+  /* Scalar locals are shared across updates, ordinary observations and event checks. */
+  fun body():
+    when guard | r.printf("    const bool update_enabled = ~a;\n    if (update_enabled) {\n", expr(guard))
+    for ((k, t) in states):
+      def rhs = accepted(updates.get(k, #false), facts)
+      def dest = "next." ++ cpp_id(k)
+      def write:
+        cond
+        | rhs && t[0] == "seq": assignment(rhs, dest)
+        | ~else: fmt("~a = ~a;", dest, (if rhs | expr(rhs) | "old." ++ cpp_id(k)))
+      r.printf("~a~a\n", (if guard | "      " | "    "), write)
+    when guard | println("    } else {\n      next = old;\n    }")
+    for ((k, pair) in outputs):
+      if guard && pair == [yes, guard]
+      | r.printf("    outputs.~a = update_enabled;\n", cpp_id(k))
+      | r.printf("    if (~a) outputs.~a = ~a;\n", expr(pair[0]), cpp_id(k), expr(pair[1]))
+    for ((k, pair) in events):
+      if total_event(pair[0]) && total_event(pair[1])
+      | r.printf("    if constexpr (std::is_same_v<Sample, Edge>) {\n      if (~a) sample.events.~a = ~a;\n    }\n",
+                 expr(pair[0]), cpp_id(k), expr(pair[1]))
+      | r.printf("    if (~a) {\n      [[maybe_unused]] auto value = ~a;\n      if constexpr (std::is_same_v<Sample, Edge>) sample.events.~a = value;\n    }\n",
+                 expr(pair[0]), expr(pair[1]), cpp_id(k))
+  share_scalars(body)
+  println("    return sample;\n  }\n};")
+
+/* Settle the checked offer schedule, then advance all children using old state.
+   Only external observations retain care. Inactive physical wires carry zero. */
+fun composition(model :: Map):
+  def children = model["children"]
+  def wires = model["wires"]
+  def nets = MutableMap{}
+  for (k in model["inputs"].keys()): nets[k] := ["in." ++ cpp_id(k), #false]
+  for ((site, child) in children): leaf(child, "Child" ++ cpp_id(site))
+  println("struct Model {\n  struct State {")
+  for (site in children.keys()): r.printf("    Child~a::State ~a{};\n", cpp_id(site), cpp_id(site))
+  println("  };")
+  record("Inputs", model["inputs"])
+  record("Outputs", model["output-types"], ~optional: #true)
+  record("Events", {})
+  begin_tick(model["inputs"])
+  println("    [[maybe_unused]] const State& old = state_;\n    [[maybe_unused]] const Inputs& in = inputs;")
+  begin_sample()
+  for (site in children.keys()): r.printf("    Child~a::Inputs in_~a{};\n", cpp_id(site), cpp_id(site))
+  /* A source is an external input or an optional result already settled. */
+  fun bind_pin(site :: String, pin :: String):
+    def net = nets[wires[site ++ "." ++ pin]]
+    r.printf("    in_~a.~a = ~a~a;\n", cpp_id(site), cpp_id(pin), net[0],
+             (if net[1] | fmt(".value_or(~a{})", cpp_type(net[1])) | ""))
+  for (offer in model["order"], i in 0..):
+    let PairList[site, pin, deps] = offer
+    for (dep in deps): bind_pin(site, dep)
+    def id = cpp_id(site)
+    r.printf("    auto wire~a = Child~a::offer_~a(old.~a, in_~a);\n", i, id, cpp_id(pin), id, id)
+    nets[site ++ "." ++ pin] := [fmt("wire~a", i), children[site]["outputs"][pin][1][1]]
+  for ((site, child) in children):
+    for (pin in child["inputs"].keys()): bind_pin(site, pin)
+    def id = cpp_id(site)
+    r.printf("    Child~a::transition<Child~a::Outputs>(old.~a, in_~a, next.~a);\n", id, id, id, id, id)
+  for (k in model["outputs"]): r.printf("    outputs.~a = ~a;\n", cpp_id(k), nets[wires[k]][0])
+  println("    state_ = next;\n    return sample;\n  }\n};")
+
+/* The same self-contained model can be included by a driver or compiled
+   directly into a replay library without the header-only pragma. */
+fun model_header(model :: Map, name :: String, header :: Boolean = #true):
+  parameterize {next_chunk: 0}:
+    r.#{string->immutable-string}(
+      port.#{with-output-to-string}(
+        fun ():
+          println("// Defines a stateful native simulator for the specialized specification.\n// SPDX-License-Identifier: Apache-2.0")
+          when header | println("#pragma once")
+          r.display(file.#{file->string}(runtime_header))
+          r.printf("namespace rspecsim_~a {\nusing namespace rspecsim;\n", cpp_id(name))
+          if model.has_key("children") | composition(model) | leaf(model, "Model")
+          println("}")))

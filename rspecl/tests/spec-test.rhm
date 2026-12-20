@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  rhombus.bits.(<<) as <<
   "../../rhodium/formal/spec-dsl.rhm".seq_update
   "../../rhodium/formal/spec.rhm" open
   lib("flow/shift-queue.rhdl") as rtl
@@ -118,11 +119,25 @@ fun view(expr):
   make_spec(Map{}, Map{}, Map{}, {"v": Observed(expr)}, Map{}, Map{})
 fun observe(expr):
   step_spec(view(expr), Map{}, Map{}).outputs
+def wide65 = SpecBits(65)
+def wide_max = (1 << 65) - 1
+def arithmetic = make_spec({}, {}, {},
+                           {"wrap": Observed(bits_add(wide65(wide_max), wide65(1))),
+                            "borrow": Observed(bits_sub(wide65(0), wide65(1))),
+                            "ordered": Observed(bits_ule(wide65((1 << 64) - 1), wide65(1 << 64))),
+                            "joined": Observed(bits_concat(wide65(1 << 64), SpecBits(3)(5))),
+                            "count": Observed(seq_count(full))}, {}, {})
+def arithmetic_expected = {"wrap": 0, "borrow": wide_max, "ordered": #true, "joined": (1 << 67) + 5, "count": 2}
+check:
+  step_spec(arithmetic, {}, {}).outputs ~is arithmetic_expected
 check:
   observe(bits_slice(literal(SpecBits(6), 44), 2, 3)) ~is {"v": 3}
   observe(bits_concat(literal(SpecBits(2), 2), literal(SpecBits(3), 3))) ~is {"v": 19}
   bits_concat(literal(SpecBool(), #true), literal(bit, 1)) ~throws "two packed words"
   observe(bits_slice(literal(SpecBits(6), 0), 4, 2)) ~is {"v": 0}
+  observe(bits_slice(literal(SpecBits(77), 75557863725914323419139), 13, 64)) ~is {"v": 9223372036854775808}
+  observe(bits_slice(literal(SpecBits(77), 75557863725914323419139), 1, 76)) ~is {"v": 37778931862957161709569}
+  observe(seq_concat(literal(seq, [2]), literal(SpecSeq(SpecBits(2), 1), [3]))) ~is {"v": [2, 3]}
   bits_slice(literal(SpecBits(6), 44), 4, 3) ~throws "slice outside packed word"
   bits_slice(empty, 0, 1) ~throws "slice outside packed word"
   observe(bits_equal(literal(SpecBits(2), 2), literal(SpecBits(2), 2))) ~is {"v": #true}

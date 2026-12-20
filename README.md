@@ -42,7 +42,7 @@ for change validation and configured simulator or benchmark workflows.
 - CIRCT for the CIRCT-to-SystemVerilog route; direct SystemVerilog emission
   does not require it
 - Verilator and a C++ toolchain for Verilator-based simulations; standalone
-  Rsim models require a C++17 toolchain but neither CIRCT nor Verilator
+  rsim models and concrete rspecsim execution require a C++17 toolchain
 - Rosette only for symbolic spec execution and solver-backed RTL checks; rspecsim needs no solver
 
 On a Homebrew-based macOS setup:

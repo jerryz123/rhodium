@@ -1,0 +1,55 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  "../spec.rhm" open
+  rhombus/meta open
+  rhombus/runtime_path
+  lib("racket/base.rkt") as r
+  lib("racket/file.rkt") as f
+  lib("racket/system.rkt") as proc
+
+// Two latches in series. Each offers the old word, and a gated second latch can reject an edge.
+def word = SpecBits(13)
+def flag = SpecBool()
+def data = input_ref("data", word)
+def show = input_ref("show", flag)
+def old = state_ref("held", word)
+def care_ok = bool_not(bits_equal(data, literal(word, 17)))
+def payload_ok = bool_not(bits_equal(data, literal(word, 42)))
+def accepted = Observed(guard_sample(payload_ok, data, "accepted payload"),
+                        guard_sample(care_ok, show, "accepted guard"))
+def latch = make_spec({"data": word, "show": flag}, {"held": word}, {"held": 5},
+                      {"out": Observed(old, show)}, {"accepted": accepted}, {"held": data})
+def checked = make_spec({"data": word, "show": flag}, {"held": word}, {"held": 7},
+                        {"out": Observed(old)}, {}, {"held": data}, ~assumptions: {"enabled": show})
+def pair = make_composition({"word": word, "show": flag, "enabled": flag}, {"head": word, "end": word},
+                            {"a": latch, "b": checked},
+                            {"a.data": "word", "a.show": "show", "b.data": "a.out", "b.show": "enabled",
+                             "head": "a.out", "end": "b.out"})
+// Event demand can be wider than output care. Even a guard ending in false
+// must report an earlier demanded error before discarding its result.
+def queue = SpecSeq(word, 1)
+def head = seq_front(input_ref("q", queue))
+def ok = input_ref("ok", flag)
+def never = bool_and(guard_sample(ok, literal(flag, #true), "left operand"), literal(flag, #false))
+def want = choose_if(input_ref("disable", flag), never, input_ref("take", flag))
+def checked_head = choose_if(show, guard_sample(show, head, "shown head"), guard_sample(ok, head, "hidden head"))
+def reader = make_spec({"q": queue, "show": flag, "ok": flag, "disable": flag, "take": flag}, {}, {},
+                       {"head": Observed(head, show)},
+                       {"read": Observed(checked_head, want), "never": Observed(head, literal(flag, #false))}, {})
+// Unlike explicit-state replay, an owned tick must start at the emitted initializer.
+def history = SpecSeq(word, 512)
+def saved = state_ref("q", history)
+def seeded = make_spec({}, {"q": history}, {"q": for List (i in 0..512): i + 1},
+                       {"head": Observed(seq_front(saved)), "count": Observed(seq_count(saved))},
+                       {}, {"q": seq_tail(saved)})
+runtime_path.def driver: "native-tick.cpp"
+def dir = f.#{make-temporary-file}("rspecsim-test~a", #'directory)
+try:
+  for ([name, model] in [["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded]]):
+    f.#{display-to-file}(emit_spec_cpp(model, name), r.#{build-path}(dir, name ++ ".hpp"))
+  def exe = r.#{build-path}(dir, "driver")
+  def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")
+  unless proc.#{system*}(cxx, "-std=c++17", "-O2", "-I", dir, driver, "-o", exe) | error("C++ build failed")
+  unless proc.#{system*}(exe) | error("native tick mismatch")
+  ~finally: f.#{delete-directory/files}(dir)

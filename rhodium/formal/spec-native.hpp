@@ -1,0 +1,256 @@
+// Implements fixed-width concrete spec values and checked bounded sequence operations.
+// SPDX-License-Identifier: Apache-2.0
+#ifndef RHODIUM_RSPEC_NATIVE_HPP
+#define RHODIUM_RSPEC_NATIVE_HPP
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <optional>
+#include <type_traits>
+
+namespace rspecsim {
+// Messages refer to literals in the generated model or this runtime.
+struct Error : std::exception {
+  explicit Error(const char* label) : message(label) {}
+  const char* what() const noexcept override { return message; }
+private:
+  const char* message;
+};
+
+// Only a partial operation can eliminate a candidate during relational replay.
+struct Undefined : Error { using Error::Error; };
+
+[[noreturn, gnu::cold, gnu::noinline]] inline void undefined(const char* message) {
+  throw Undefined(message);
+}
+
+// Keep exception construction out of the input and sequence fast paths.
+[[noreturn, gnu::cold, gnu::noinline]] inline void fail_check(const char* message) {
+  throw Error(message);
+}
+
+// The index identifies the original predicate without parsing a diagnostic.
+struct Assumption : Error {
+  Assumption(std::uint64_t index, const char* label) : Error(label), index(index) {}
+  std::uint64_t index;
+};
+
+using Byte = unsigned char;
+template<std::size_t N> using Bits = std::array<Byte, N>;
+
+// A memcpy into a native word places the head in its low byte on these hosts.
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+inline constexpr bool head_in_low_byte = true;
+#else
+inline constexpr bool head_in_low_byte = false;
+#endif
+
+// Wide packed words use little-endian bytes, including a partial final byte.
+template<class Result, std::size_t Offset, std::size_t Width, std::size_t N>
+Result wide_slice(const Bits<N>& word) {
+  Result result{};
+  for (std::size_t i = 0; i < Width; ++i) {
+    const auto source = Offset + i;
+    const auto bit = (word[source / 8] >> (source % 8)) & 1u;
+    if constexpr (std::is_integral_v<Result>) result |= std::uint64_t(bit) << i;
+    else result[i / 8] |= bit << (i % 8);
+  }
+  return result;
+}
+
+// Addition and subtraction wrap at the declared width, including a partial last byte.
+template<std::size_t Width, bool Subtract, class Word>
+Word word_sum(Word left, Word right) {
+  if constexpr (std::is_integral_v<Word>) {
+    const auto a = std::uint64_t(left), b = std::uint64_t(right);
+    return Word((Subtract ? a - b : a + b) & (UINT64_MAX >> (64 - Width)));
+  } else {
+    unsigned carry = Subtract;
+    for (std::size_t i = 0; i < left.size(); ++i) {
+      const unsigned total = left[i] + (Subtract ? (0xffu ^ right[i]) : right[i]) + carry;
+      left[i] = Byte(total);
+      carry = total >> 8;
+    }
+    if constexpr (Width % 8) left.back() &= (1u << (Width % 8)) - 1;
+    return left;
+  }
+}
+
+// Compare wide words starting at the most significant byte.
+template<class Word> bool word_ule(const Word& left, const Word& right) {
+  if constexpr (std::is_integral_v<Word>) return left <= right;
+  else return !std::lexicographical_compare(right.rbegin(), right.rend(), left.rbegin(), left.rend());
+}
+
+template<class Word> unsigned word_bit(const Word& word, std::size_t i) {
+  if constexpr (std::is_integral_v<Word>) return (word >> i) & 1u;
+  else return (word[i / 8] >> (i % 8)) & 1u;
+}
+
+// Join at the low operand's exact bit width, without copying any host padding.
+template<class Result, std::size_t HighWidth, std::size_t LowWidth, class High, class Low>
+Result word_concat(const High& high, const Low& low) {
+  if constexpr (std::is_integral_v<Result>) return Result((std::uint64_t(high) << LowWidth) | low);
+  else {
+    Result result{};
+    for (std::size_t i = 0; i < LowWidth + HighWidth; ++i) {
+      const auto bit = i < LowWidth ? word_bit(low, i) : word_bit(high, i - LowWidth);
+      result[i / 8] |= bit << (i % 8);
+    }
+    return result;
+  }
+}
+
+// Pass cheap, total arms by value so the host compiler sees a select between ready operands.
+template<class T> constexpr T select_scalar(bool test, T yes, T no) {
+  return test ? yes : no;
+}
+
+// Copy through bytes so the host and native runner need no shared alignment.
+template<class T> T load(const Byte* p) {
+  static_assert(std::is_trivially_copyable_v<T>);
+  T result;
+  std::memcpy(&result, p, sizeof result);
+  return result;
+}
+template<class T> void store(Byte* p, const T& value) {
+  std::memcpy(p, &value, sizeof value);
+}
+
+// The count occupies eight bytes, followed by fixed-capacity scalar slots.
+template<class T, std::size_t N> struct Seq {
+  Bits<8> count{};
+  std::array<T, N> items{};
+  // A literal supplies its live prefix once. The remaining slots are zero.
+  static Seq from_prefix(const std::array<T, N>& values, std::uint64_t used) {
+    Seq result{};
+    result.items = values;
+    store(result.count.data(), used);
+    return result;
+  }
+  std::uint64_t size() const { return load<std::uint64_t>(count.data()); }
+  bool full() const { return size() == N; }
+  T front() const {
+    if (!size()) undefined("cannot read or remove from an empty sequence");
+    return items[0];
+  }
+  Seq tail() const {
+    if (!size()) undefined("cannot read or remove from an empty sequence");
+    Seq result{};
+    copy_tail_into(result, size() - 1);
+    store(result.count.data(), size() - 1);
+    return result;
+  }
+  // Apply a conditional tail followed by a conditional append directly to separate next state.
+  // A payload may be partial: demand it only after confirming the append has room.
+  template<bool PopHasItem, bool PushHasRoom, class Payload>
+  void update_into(Seq& next, bool pop, bool push, Payload payload) const {
+    const auto count_before = size();
+    if constexpr (!PopHasItem) {
+      if (pop && count_before == 0) undefined("cannot read or remove from an empty sequence");
+    }
+    const auto retained = count_before - pop;
+    if constexpr (!PushHasRoom) {
+      if (push && retained == N) undefined("cannot append to a full sequence");
+    }
+    if constexpr (head_in_low_byte && std::is_same_v<T, std::uint8_t> && N <= sizeof(std::uint64_t)) {
+      std::uint64_t slots = 0;
+      std::memcpy(&slots, items.data(), N);
+      slots >>= 8 * unsigned(pop);
+      // At capacity eight a hold has retained == 8. Its zero write mask
+      // leaves every slot intact, and wrapping the offset keeps the shift defined.
+      const unsigned shift = 8 * unsigned(retained % sizeof(slots));
+      const auto mask = std::uint64_t(push ? 0xff : 0) << shift;
+      const auto item = push ? static_cast<T>(payload()) : T{};
+      slots = (slots & ~mask) | (std::uint64_t(item) << shift);
+      std::memcpy(next.items.data(), &slots, N);
+    } else {
+      if (pop) {
+        copy_tail_into(next, retained);
+      } else {
+        next.items = items;
+      }
+      if (push) next.items[retained] = payload();
+    }
+    store(next.count.data(), retained + push);
+  }
+  Seq append(T value) const {
+    if (full()) undefined("cannot append to a full sequence");
+    auto result = *this;
+    result.items[size()] = value;
+    store(result.count.data(), size() + 1);
+    return result;
+  }
+private:
+  // Inactive slots are initialized and unobservable. Copy a fixed tail when it
+  // fits in eight bytes so the compiler can use constant-size loads and stores.
+  void copy_tail_into(Seq& next, std::size_t retained) const {
+    if constexpr (N - 1 <= sizeof(std::uint64_t) / sizeof(T)) {
+      std::copy_n(items.begin() + 1, N - 1, next.items.begin());
+    } else {
+      std::copy_n(items.begin() + 1, retained, next.items.begin());
+    }
+  }
+};
+
+// A single live slot needs only presence and payload, including on simultaneous replacement.
+template<class T> struct Seq<T, 1> {
+  Byte present{};
+  std::array<T, 1> items{};
+  static Seq from_prefix(const std::array<T, 1>& values, std::uint64_t used) {
+    return {Byte(used), values};
+  }
+  std::size_t size() const { return present; }
+  bool full() const { return present != 0; }
+  T front() const {
+    if (!present) undefined("cannot read or remove from an empty sequence");
+    return items[0];
+  }
+  Seq tail() const {
+    if (!present) undefined("cannot read or remove from an empty sequence");
+    return {};
+  }
+  Seq append(T value) const {
+    if (present) undefined("cannot append to a full sequence");
+    return {true, {value}};
+  }
+  template<bool PopHasItem, bool PushHasRoom, class Payload>
+  void update_into(Seq& next, bool pop, bool push, Payload payload) const {
+    if constexpr (!PopHasItem) {
+      if (pop && !present) undefined("cannot read or remove from an empty sequence");
+    }
+    const bool keep = present && !pop;
+    if constexpr (!PushHasRoom) {
+      if (push && keep) undefined("cannot append to a full sequence");
+    }
+    next.items[0] = push ? payload() : items[0];
+    next.present = keep || push;
+  }
+};
+
+// Copy only the two live prefixes, in operand order. Their combined capacity is at least two.
+template<class T, std::size_t N, std::size_t M>
+Seq<T, N + M> concat(const Seq<T, N>& left, const Seq<T, M>& right) {
+  Seq<T, N + M> result{};
+  const auto n = left.size();
+  const auto m = right.size();
+  std::copy_n(left.items.begin(), n, result.items.begin());
+  std::copy_n(right.items.begin(), m, result.items.begin() + n);
+  store(result.count.data(), std::uint64_t(n + m));
+  return result;
+}
+
+// Replay uses an eight-byte count at every depth, independent of native state layout.
+template<class T> void read_field(const Byte* p, T& v) { v = load<T>(p); }
+template<class T> void read_field(const Byte* p, Seq<T, 1>& v) {
+  v.present = load<std::uint64_t>(p) != 0;
+  v.items[0] = load<T>(p + 8);
+}
+template<class T> void store(Byte* p, const Seq<T, 1>& v) {
+  store(p, std::uint64_t(v.present));
+  store(p + 8, v.items[0]);
+}
+}
+#endif

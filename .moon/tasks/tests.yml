@@ -32,6 +32,8 @@ fileGroups:
     - "rspecl/tests/suite.rkt"
   test-formal-spec:
     - "rhodium/formal/tests/concrete-plan-test.rhm"
+    - "rhodium/formal/tests/native-tick-test.rhm"
+    - "rhodium/formal/tests/native-replay-test.rhm"
     - "examples/formal/tests/arbiter-queue-test.rspl"
     - "examples/formal/tests/two-tag-rob-test.rhm"
     - "rspecl/tests/spec-test.rhm"

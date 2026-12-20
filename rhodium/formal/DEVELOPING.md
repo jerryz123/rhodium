@@ -33,12 +33,48 @@ malformed snapshots are errors. [`engine.rkt`](engine.rkt) interprets only RTL;
 the symbolic spec interpreter consumes a separate format. Core, frontend, and backend packages must not import
 the formal engine.
 
-The independent [spec.rhm](spec.rhm) owns typed expression construction,
-reference validation and rspecsim, the concrete single-edge interpreter. It does not import
-the hardware graph or the solver. Keep new operators as typed data with
-defined behavior on partial inputs, not callbacks that a symbolic interpreter
-would have to reverse-engineer. The [FIFO example](../../examples/formal/shift-queue.rspl)
-is a client, not a privileged opcode.
+### Native specification execution
+
+[spec.rhm](spec.rhm) constructs typed expressions, validates bindings, and
+exports checked snapshots for both execution engines. Keep new operators as
+typed data with defined behavior on partial inputs. The concrete path is
+independent of the RTL graph and Rosette.
+
+- [spec-cpp.rhm](spec-cpp.rhm) lowers a snapshot to a C++17 header. Standalone
+  drivers and replay share the same generated leaf transition. In a composed
+  tick the parent settles offers in dependency order, binds physical pins,
+  and stages each child’s successor from old state. Commit only after every
+  demanded observation succeeds.
+- [spec-native.hpp](spec-native.hpp) supplies fixed-width arithmetic and
+  bounded sequences. Initialize sequence constants as a single array prefix.
+  Depth-one queues store a presence byte. For a simultaneous tail and append,
+  check the append guard first, apply the pop to old state, check room, and
+  only then demand the payload. Little-endian hosts can update two to eight
+  byte-sized slots in one word.
+- [spec-native.rkt](spec-native.rkt) compiles and loads one library per live
+  leaf identity. The explicit-state adapter encodes maps into per-call buffers
+  with eight-byte sequence counts. For compositions, Rhombus requests each
+  settled offer and child transition separately. An undefined sample or edit
+  eliminates only that alternative during relational replay. A violated
+  assumption carries its index in the sorted predicate names across the FFI.
+  Keep it distinct from both undefined operations and malformed bindings.
+
+#### Lowering invariants
+
+Only share expressions that are total after input validation. A guard may
+justify a fixed slot read when it proves the corresponding input or old-state
+sequence has enough live elements. Inactive slots are initialized but may be
+stale. Check every grant path before eliminating an empty or full check.
+Boolean operations and small selections can evaluate both sides eagerly only
+when doing so cannot introduce errors. Split deep subexpressions into sibling
+lambdas called at the original demand sites, so skipped branches stay lazy.
+
+A common update predicate may be evaluated once when every rejected update
+holds its own field. A successful conjunction establishes both operands.
+Simplify event guards after sampling outputs and reuse payloads only under
+their proven care conditions. An outputs-only tick can skip a remaining event
+only when evaluating both guard and payload is total. Decide forced inlining
+after this simplification, counting rounded word sizes of state and operations.
 
 [The RSPECL reader and language profile](../../rspecl/language.rhm) expose
 [spec-dsl.rhm](spec-dsl.rhm) to `.rspl` authors without loading Rosette.
@@ -711,6 +747,10 @@ For changes to rspecsim, run `moon run rhodium:formal-spec-test`.
 This host-only target enumerates all 21 legal contents and all 32 input samples
 of a depth-two, two-bit FIFO, checks observations and state against a list
 oracle, and exercises invalid models and simultaneous state updates.
+The [native replay tests](tests/native-replay-test.rhm) cover deep searches,
+partial operations, named failures, and byte layouts. The [driver test](tests/native-tick-test.rhm)
+compiles several emitted headers together and checks both tick methods,
+child rollback, initialized state, and retry behavior.
 
 The solver-backed suite includes [the leaf replay](../../examples/formal/tests/queue-traces.rspl).
 The binding instantiates a real two-bit, depth-two ShiftQueue, with pipe, flow

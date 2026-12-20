@@ -151,18 +151,58 @@ should read [`DEVELOPING.md`](DEVELOPING.md).
 
 ## Install and quick start
 
-To run a specification in rspecsim, import `step_spec` directly. For example, on
-an edge that consumes 1 and accepts 2, the old head remains visible:
+To simulate in C++, emit a header for a specialized spec with `emit_spec_cpp`. This depth-two FIFO
+example writes `FIFO.hpp`:
 
 ```rhombus
 import:
-  lib("rhodium/formal/spec.rhm").step_spec
+  lib("rhodium/formal/spec.rhm").emit_spec_cpp
   lib("rhodium/frontend/foundation.rhm").elaborate
   lib("rhodium/frontend/foundation.rhm").Bits
   lib("flow/shift-queue.rhdl") as rtl
   lib("examples/formal/shift-queue.rspl").ShiftQueue
+  lib("racket/file.rkt") as file
 
 def fifo = ShiftQueue(elaborate(rtl.ShiftQueue(Bits(2), 2)).top)
+file.#{display-to-file}(emit_spec_cpp(fifo, "FIFO"), "FIFO.hpp", ~exists: #'replace)
+```
+
+Compile a driver including this header with a C++17 compiler. A model starts
+in the spec’s declared initial state. Each `tick()` samples its typed inputs,
+returns pre-edge outputs and events, and commits the next state. If the edge
+throws, the model retains its old state and the caller may retry. Use
+`tick_outputs()` when a driver consumes only the output pins. It returns
+`Outputs` and advances the same edge, including any errors from event guards
+or active event payloads. The two calls can be mixed on one model. Leaf and
+composed models both execute entirely in the calling C++ process.
+
+```cpp
+#include "FIFO.hpp"
+#include <cassert>
+
+int main() {
+  rspecsim_pFIFO::Model fifo;
+  fifo.inputs.pingress_dvalid = true;
+  fifo.inputs.pingress_dbits = 2;
+  auto push = fifo.tick();
+  assert(push.events.paccepted == 2);
+  fifo.inputs.pingress_dvalid = false;
+  fifo.inputs.pegress_dready = true;
+  auto pop = fifo.tick();
+  assert(pop.outputs.pegress_dbits == 2 && pop.events.pretired == 2);
+}
+```
+
+The header encodes names with a leading `p`, preserves ASCII letters and digits,
+writes dots as `_d`, and escapes other UTF-8 bytes as `_xHH`. An observation
+uses `std::optional` so a present zero or false differs from an absent field.
+For replay from a supplied Rhombus state, import `step_spec`. The first call
+for each leaf compiles a shared library using `CXX` (default `c++`). Replay
+requires a C++17 compiler and a host that can load local shared libraries.
+Reuse the model across samples to amortize compilation. For a long simulation
+loop, use the standalone header to keep state and wiring in C++.
+
+```rhombus
 def edge = step_spec(fifo, {"q": [1]},
                      {"reset": #false, "ingress.valid": #true, "ingress.bits": 2, "egress.ready": #true})
 // edge.outputs["egress.bits"] == 1
@@ -716,6 +756,8 @@ Widths and capacities are positive. Values are Booleans, unsigned naturals
 that fit their width, and immutable lists of at most the declared capacity.
 `model.initial` is a complete concrete state, not an assumption about RTL startup.
 The optional `~assumptions` map binds names to Boolean input predicates.
+When replay raises an exception, `assumption_failure_name(e)` returns the
+violated predicate’s name or `#false` for any other error.
 
 Build expressions using `literal`, `input_ref`, `state_ref`, Boolean `bool_not` /
 `bool_and`, `bits_equal`, `bits_ule`, `bits_add`, or `bits_sub` for equal-width packed operands,
@@ -958,7 +1000,7 @@ choices.
 
 | Command | Coverage |
 |---|---|
-| `moon run rhodium:formal-spec-test` | rspecsim FIFO steps against an independent list oracle; no solver required |
+| `moon run rhodium:formal-spec-test` | Native ticks, explicit-state replay, and FIFO steps against an independent oracle, without a solver |
 | `moon run rhodium:formal-test` | Fixed-priority arbiter and ShiftQueue refinement, FIFO-pair capacity and ordering, arbiter-to-FIFO winner ordering, symbolic/concrete spec agreement, and RTL equivalence, hierarchy, register stepping, replay, and fail-closed tests after a live Rosette/Z3 probe |
 | `moon run rhodium:formal-differential-test` | Independent CIRCT/Verilator replay for structurally different shifts, aggregates, hierarchy, fully cared decode, and assumption-constrained one-hot implementations, plus register traces against native and HDL simulations |
 

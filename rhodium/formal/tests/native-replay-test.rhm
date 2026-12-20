@@ -1,0 +1,347 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  "../spec.rhm" open
+
+def flags = [#false, #true]
+def bit = SpecBits(1)
+def seq = SpecSeq(SpecBits(2), 2)
+def empty = seq([])
+def q = state_ref("q", seq)
+fun view(expr): make_spec({}, {}, {}, {"v": Observed(expr)}, {}, {})
+
+// Cross the native byte boundary with a non-byte-aligned word and a sequence payload.
+def wide_word = SpecBits(77)
+def high_word = 75557863725914323419139
+def wide_q = SpecSeq(wide_word, 2)
+def old_q = state_ref("q", wide_q)
+def rotate = make_spec({"word": wide_word}, {"q": wide_q}, {"q": [high_word]},
+                       {"head": Observed(seq_front(old_q)), "live": Observed(old_q)}, {},
+                       {"q": seq_append(seq_tail(old_q), input_ref("word", wide_word))})
+def rotation = step_spec(rotate, rotate.initial, {"word": 3})
+check:
+  rotation.outputs ~is {"head": high_word, "live": [high_word]}
+  rotation.next_state ~is {"q": [3]}
+  step_spec(view(literal(SpecSeq(SpecBool(), 3), [#false, #true])), {}, {}).outputs ~is {"v": [#false, #true]}
+
+// Marshal a compact one-entry queue as input, old state, output, event and successor.
+def single = SpecSeq(wide_word, 1)
+def previous = state_ref("q", single)
+def incoming = input_ref("incoming", single)
+def needle = literal(wide_word, high_word)
+def transfer = make_spec({"incoming": single}, {"q": single}, {"q": [high_word]},
+                         {"old": Observed(previous), "found": Observed(seq_contains(previous, needle))},
+                         {"offered": Observed(incoming)}, {"q": incoming})
+def drained = step_spec(transfer, transfer.initial, {"incoming": []})
+def filled = step_spec(transfer, drained.next_state, {"incoming": [high_word]})
+check:
+  drained.outputs ~is {"old": [high_word], "found": #true}
+  drained.events ~is {"offered": []}
+  drained.next_state ~is {"q": []}
+  filled.outputs ~is {"old": [], "found": #false}
+  filled.events ~is {"offered": [high_word]}
+  filled.next_state ~is transfer.initial
+
+
+def flag = SpecBool()
+// Exercise eager nested word selection and a partial read hidden inside a Boolean arm.
+def u64 = SpecBits(64)
+def high_bit = 9223372036854775808
+def take = input_ref("take", flag)
+def fail = input_ref("fail", flag)
+def head_matches = bits_equal(seq_front(empty), literal(SpecBits(2), 0))
+def select_model = make_spec({"take": flag, "fail": flag, "word": u64}, {}, {},
+                             {"word": Observed(choose_if(take, input_ref("word", u64),
+                                                         choose_if(fail, literal(u64, 0), literal(u64, 1)))),
+                              "valid": Observed(choose_if(fail, bool_not(head_matches), take))},
+                             {}, {})
+fun selected(take_word, demand_head):
+  step_spec(select_model, {}, {"take": take_word, "fail": demand_head, "word": high_bit}).outputs
+check:
+  selected(#true, #false) ~is {"word": high_bit, "valid": #true}
+  selected(#false, #false) ~is {"word": 1, "valid": #false}
+  selected(#true, #true) ~throws "empty sequence"
+
+
+// A tail used as an observation and a tail feeding a simultaneous pop/push
+// must agree on the surviving prefix at each fixed depth and at larger depths.
+for (capacity in [1, 2, 3, 9, 10]):
+  def kind = SpecSeq(SpecBits(8), capacity)
+  def queue = state_ref("q", kind)
+  def tail = seq_tail(queue)
+  def model = make_spec({}, {"q": kind}, {"q": []}, {"remaining": Observed(tail)}, {},
+                        {"q": seq_append(tail, seq_front(queue))})
+  // Capacities 9 and 10 put byte payloads on either side of the fixed-copy limit.
+  for (n in 0..capacity):
+    def words = for List (i in 0..(n + 1)): i + 1
+    def edge = step_spec(model, {"q": words}, {})
+    check:
+      edge.outputs["remaining"] ~is words.drop(1)
+      edge.next_state["q"] ~is words.drop(1) ++ [1]
+
+// A different hold source remains observable when the append is disabled.
+def alternate = make_spec({"push": flag}, {"q": seq, "other": seq}, {"q": [1,2], "other": [3]},
+                          {}, {}, {"q": choose_if(input_ref("push", flag),
+                                                  seq_append(seq_tail(q), seq_front(q)),
+                                                  state_ref("other", seq))})
+check:
+  step_spec(alternate, alternate.initial, {"push": #false}).next_state ~is {"q": [3], "other": [3]}
+
+def other = state_ref("other", seq)
+// Exercise both comparison directions, unequal thresholds, and a partial selector.
+def gate = guard_sample(input_ref("ok", flag), input_ref("pick", flag), "threshold selector")
+def one = seq_at_least(q, 1)
+def thresholds = make_spec({"ok": flag, "pick": flag}, {"q": seq, "other": seq}, {"q": [], "other": []},
+                           {"room": Observed(choose_if(gate, bool_not(seq_full(q)), bool_not(one))),
+                            "occupied": Observed(choose_if(gate, one, seq_full(q))),
+                            "spaced": Observed(choose_if(gate, seq_full(q), seq_at_least(q, 0))),
+                            "distinct": Observed(choose_if(gate, seq_empty(q), seq_empty(other)))},
+                           {}, {})
+check:
+  step_spec(thresholds, thresholds.initial, {"ok": #false, "pick": #true}) ~throws "threshold selector"
+for (words in [[], [1], [1,2]]):
+  def n = words.length()
+  for (pick in flags):
+    def edge = step_spec(thresholds, {"q": words, "other": []}, {"ok": #true, "pick": pick})
+    check:
+      edge.outputs ~is {"room": n < (if pick | 2 | 1), "occupied": n >= (if pick | 1 | 2),
+                        "spaced": !pick || n == 2, "distinct": !pick || n == 0}
+
+// A partial sequence expression must only run in its selected arm.
+def partial_threshold = make_spec({"pick": flag}, {"q": seq}, {"q": []},
+                                  {"v": Observed(choose_if(input_ref("pick", flag), seq_empty(seq_tail(q)),
+                                                           seq_empty(q)))}, {}, {})
+check:
+  step_spec(partial_threshold, partial_threshold.initial, {"pick": #false}).outputs ~is {"v": #true}
+  step_spec(partial_threshold, partial_threshold.initial, {"pick": #true}) ~throws "empty sequence"
+
+// Bounds proved for a different sequence cannot justify either partial edit.
+def other_rest = choose_if(seq_empty(other), q, seq_tail(q))
+def other_edit = choose_if(seq_full(other), other_rest, seq_append(other_rest, literal(SpecBits(2), 0)))
+def mismatched = make_spec({}, {"q": seq, "other": seq}, {"q": [], "other": []},
+                           {}, {}, {"q": other_edit})
+check:
+  step_spec(mismatched, {"q": [], "other": [1]}, {}) ~throws "empty sequence"
+  step_spec(mismatched, {"q": [1,2], "other": []}, {}) ~throws "full sequence"
+
+// RSPECL lowers first || second to select(first, true, second). Both grants
+// must establish room in q even if one alternative checks a different queue.
+def room = bool_not(seq_full(q))
+def other_room = bool_not(seq_full(other))
+def request0 = guard_sample(input_ref("sample_ok", flag), input_ref("first", flag), "first")
+def request1 = input_ref("second", flag)
+def retained = choose_if(input_ref("pop", flag), seq_tail(q), q)
+fun grant_queue(room0, room1):
+  def grant = choose_if(bool_and(request0, room0), literal(flag, #true), bool_and(request1, room1))
+  make_spec({"first": flag, "second": flag, "pop": flag, "sample_ok": flag},
+            {"q": seq, "other": seq}, {"q": [], "other": []}, {}, {},
+            {"q": choose_if(grant, seq_append(retained, literal(SpecBits(2), 3)), retained)})
+def both_checked = grant_queue(room, room)
+def requests = {"first": #true, "second": #true, "pop": #false, "sample_ok": #true}
+def at_capacity = {"q": [1,2], "other": []}
+check:
+  step_spec(both_checked, at_capacity, requests).next_state ~is at_capacity
+  step_spec(both_checked, both_checked.initial, requests ++ {"first": #false}).next_state ~is {"q": [3], "other": []}
+  step_spec(both_checked, at_capacity, requests ++ {"sample_ok": #false}) ~throws "undefined event sample: first"
+  step_spec(grant_queue(other_room, room), at_capacity, requests) ~throws "full sequence"
+  step_spec(grant_queue(room, other_room), at_capacity, requests) ~throws "full sequence"
+
+// A grant with room only needs the head. A potentially failing full arm must
+// still be evaluated, including reads through a different sequence.
+fun grant_probe(predicate):
+  make_spec({}, {"q": seq, "other": seq}, {"q": [], "other": []},
+            {"grant": Observed(bool_and(predicate, room))}, {}, {"q": q, "other": other})
+fun is_one(sequence): bits_equal(seq_front(sequence), literal(SpecBits(2), 1))
+def live_head = bool_and(bool_not(seq_empty(q)), is_one(q))
+fun probe_full(full_arm): grant_probe(choose_if(seq_full(q), full_arm, live_head))
+def slot_grant = probe_full(is_one(seq_tail(q)))
+fun probe(model, words):
+  step_spec(model, {"q": words, "other": []}, {}).outputs["grant"]
+check:
+  probe(slot_grant, []) ~is #false
+  probe(slot_grant, [1]) ~is #true
+  probe(slot_grant, [2]) ~is #false
+  probe(slot_grant, [1,1]) ~is #false
+  probe(probe_full(is_one(seq_tail(seq_tail(q)))), [1,1]) ~throws "empty sequence"
+  probe(probe_full(is_one(other)), [1,1]) ~throws "empty sequence"
+  probe(grant_probe(choose_if(seq_full(q), literal(flag, #true), is_one(q))), []) ~throws "empty sequence"
+
+// A shared, potentially partial verdict guards both edits. Its public name is arbitrary.
+def previous_verdict = state_ref("seen", flag)
+def verdict = guard_sample(input_ref("defined", flag), input_ref("accept", flag), "verdict")
+def guarded_updates = {"q": choose_if(verdict, seq_tail(q), q),
+                       "seen": choose_if(verdict, literal(flag, #true), previous_verdict)}
+def gated_model = make_spec({"defined": flag, "accept": flag, "domain": flag},
+                            {"q": seq, "seen": flag, "held": bit}, {"q": [], "seen": #false, "held": 1},
+                            {"permit": Observed(verdict), "maybe": Observed(verdict, previous_verdict)}, {},
+                            guarded_updates, ~assumptions: {"domain": input_ref("domain", flag)})
+def denied = {"defined": #true, "accept": #false, "domain": #true}
+def admitted = denied ++ {"accept": #true}
+def before = gated_model.initial ++ {"q": [2,1]}
+def granted_edge = step_spec(gated_model, before, admitted)
+check:
+  step_spec(gated_model, gated_model.initial, denied).next_state ~is gated_model.initial
+  step_spec(gated_model, gated_model.initial, denied).outputs ~is {"permit": #false}
+  granted_edge.outputs ~is {"permit": #true}
+  granted_edge.next_state ~is {"q": [1], "seen": #true, "held": 1}
+  step_spec(gated_model, granted_edge.next_state, denied).outputs ~is {"permit": #false, "maybe": #false}
+  step_spec(gated_model, gated_model.initial, admitted) ~throws "empty sequence"
+  step_spec(gated_model, before, admitted ++ {"defined": #false}) ~throws "sample: verdict"
+  step_spec(gated_model, before, admitted ++ {"defined": #false, "domain": #false}) ~throws "input assumption: domain"
+  defined_alternative(fun (): step_spec(gated_model, gated_model.initial, admitted)) ~is #false
+  defined_alternative(fun (): step_spec(gated_model, before, admitted ++ {"defined": #false})) ~is #false
+  defined_alternative(fun (): step_spec(gated_model, before, admitted ++ {"domain": #false})) ~throws "input assumption: domain"
+
+// A false arm that changes a field prevents the whole state from holding.
+def different_else = make_spec(gated_model.inputs, gated_model.state, gated_model.initial, {}, {},
+                               guarded_updates ++ {"seen": choose_if(verdict, previous_verdict, literal(flag, #true))})
+check:
+  step_spec(different_else, before, denied).next_state ~is before ++ {"seen": #true}
+
+// Acceptance proves both nested conjuncts. An alternative inside one conjunct
+// can still be false, and rejecting early must skip the partial verdict and tail.
+def pick_child = input_ref("pick", flag)
+def alternative = choose_if(input_ref("bypass", flag), literal(flag, #true), pick_child)
+def combined = bool_and(input_ref("domain", flag), bool_and(verdict, alternative))
+def child_queue = choose_if(verdict, seq_tail(q), q)
+def child_seen = choose_if(alternative, choose_if(pick_child, literal(flag, #true), previous_verdict),
+                           previous_verdict)
+def children = make_spec(gated_model.inputs ++ {"pick": flag, "bypass": flag},
+                         gated_model.state, gated_model.initial, {}, {},
+                         {"q": choose_if(combined, child_queue, q),
+                          "seen": choose_if(combined, child_seen, previous_verdict)})
+def child_pins = admitted ++ {"bypass": #true, "pick": #false}
+check:
+  step_spec(children, before, child_pins).next_state ~is before ++ {"q": [1]}
+  step_spec(children, before, child_pins ++ {"pick": #true}).next_state ~is before ++ {"q": [1], "seen": #true}
+  step_spec(children, children.initial, child_pins ++ {"bypass": #false}).next_state ~is children.initial
+  step_spec(children, children.initial, child_pins ++ {"domain": #false, "defined": #false}).next_state ~is children.initial
+  step_spec(children, before, child_pins ++ {"defined": #false}) ~throws "sample: verdict"
+  step_spec(children, children.initial, child_pins) ~throws "empty sequence"
+
+// Three independent roots use the same total word. The public offer still computes
+// its value independently when a parent asks for it during wiring settlement.
+def word2 = SpecBits(2)
+def safe_head = choose_if(seq_empty(q), literal(word2, 0), seq_front(q))
+def shared_read = make_spec({}, {"q": seq, "saved": word2}, {"q": [], "saved": 3},
+                            {"word": Observed(safe_head)}, {"sample": Observed(safe_head)},
+                            {"saved": safe_head})
+for (words in [[], [2,1]]):
+  def value = if words.length() == 0 | 0 | words[0]
+  def edge = step_spec(shared_read, shared_read.initial ++ {"q": words}, {})
+  check:
+    edge.outputs ~is {"word": value}
+    edge.events ~is {"sample": value}
+    edge.next_state ~is {"q": words, "saved": value}
+
+// Occupancy of a different queue cannot make a conditional front safe to hoist.
+def demand = input_ref("demand", flag)
+def partial_head = choose_if(seq_empty(other), literal(word2, 0), seq_front(q))
+def shared_partial = make_spec({"demand": flag}, {"q": seq, "other": seq}, {"q": [], "other": [1]},
+                               {"word": Observed(partial_head, demand)}, {"sample": Observed(partial_head, demand)}, {})
+check:
+  step_spec(shared_partial, shared_partial.initial, {"demand": #false}).events ~is {}
+  step_spec(shared_partial, shared_partial.initial, {"demand": #true}) ~throws "empty sequence"
+
+// Two updates share a guarded second-slot projection. A shorter prefix selects
+// the default, even when the second slot has physical storage.
+def second_word = seq_front(seq_tail(q))
+def second_or_zero = choose_if(bool_not(seq_at_least(q, 2)), literal(word2, 0), second_word)
+def two_writes = make_spec({}, {"q": seq, "a": word2, "b": word2}, {"q": [], "a": 3, "b": 3},
+                           {}, {}, {"a": second_or_zero, "b": second_or_zero})
+for (words in [[], [3], [1,2]]):
+  def prior = two_writes.initial ++ {"q": words}
+  def expected = if words.length() == 2 | words[1] | 0
+  check: step_spec(two_writes, prior, {}).next_state ~is prior ++ {"a": expected, "b": expected}
+
+// A care guard may justify a read from an input. A weaker guard on that same
+// input or a sufficient guard on the identically named state field cannot.
+def input_queue = input_ref("q", seq)
+def incoming_second = seq_front(seq_tail(input_queue))
+fun sampled_second(care):
+  make_spec({"q": seq}, {"q": seq}, {"q": [1,2]}, {"word": Observed(incoming_second, care)}, {}, {})
+def live_second = sampled_second(seq_at_least(input_queue, 2))
+check:
+  step_spec(live_second, live_second.initial, {"q": [3]}).outputs ~is {}
+  step_spec(live_second, live_second.initial, {"q": [3,1]}).outputs ~is {"word": 1}
+  step_spec(sampled_second(seq_at_least(input_queue, 1)), live_second.initial, {"q": [3]}) ~throws "empty sequence"
+  step_spec(sampled_second(seq_at_least(q, 2)), live_second.initial, {"q": [3]}) ~throws "empty sequence"
+
+// Boolean inputs can be combined eagerly. A count of a computed tail can
+// fail, so both conjunction and disjunction must still skip it when decided.
+def lhs = input_ref("lhs", flag)
+def rhs = input_ref("rhs", flag)
+def true_flag = literal(flag, #true)
+def predicates = make_spec({"lhs": flag, "rhs": flag}, {}, {},
+                           {"both": Observed(bool_and(lhs, rhs)),
+                            "either": Observed(choose_if(lhs, true_flag, rhs))}, {}, {})
+// The event's care establishes every nested guard. Only the reduced payload
+// should count toward the inlining budget, even though its source exceeds it.
+fun nested_checks(n):
+  if n == 0 | rhs | guard_sample(lhs, nested_checks(n - 1), "lhs")
+def guarded_event = make_spec({"lhs": flag, "rhs": flag}, {}, {}, {}, {"e": Observed(nested_checks(130), lhs)}, {})
+// Even a hold-only transition can copy a large aggregate into next state.
+def large_hold = make_spec({}, {"q": SpecSeq(SpecBits(8), 4096)}, {"q": []}, {}, {}, {})
+check:
+  step_spec(guarded_event, {}, {"lhs": #true, "rhs": #false}).events ~is {"e": #false}
+  step_spec(guarded_event, {}, {"lhs": #false, "rhs": #true}).events ~is {}
+  step_spec(large_hold, {"q": [1,2]}, {}).next_state ~is {"q": [1,2]}
+for (x in flags):
+  for (y in flags):
+    check:
+      step_spec(predicates, {}, {"lhs": x, "rhs": y}).outputs ~is {"both": x && y, "either": x || y}
+
+def tail_live = seq_at_least(seq_tail(q), 1)
+fun checked_predicate(test):
+  make_spec({"lhs": flag}, {"q": seq}, {"q": []}, {"result": Observed(test)}, {}, {})
+def checked_and = checked_predicate(bool_and(lhs, tail_live))
+def checked_or = checked_predicate(choose_if(lhs, true_flag, tail_live))
+check:
+  step_spec(checked_and, {"q": []}, {"lhs": #false}).outputs ~is {"result": #false}
+  step_spec(checked_and, {"q": []}, {"lhs": #true}) ~throws "empty sequence"
+  step_spec(checked_or, {"q": []}, {"lhs": #true}).outputs ~is {"result": #true}
+  step_spec(checked_or, {"q": []}, {"lhs": #false}) ~throws "empty sequence"
+
+// The last hit crosses multiple deferred subexpressions. A hit before an
+// invalid word must short-circuit, even when both are beyond the first chunk.
+def byte = SpecBits(8)
+def history = SpecSeq(byte, 128)
+def sample = state_ref("history", history)
+def present = seq_contains(sample, byte(17))
+def valid = seq_any(sample, fun (x): guard_sample(bool_not(bits_equal(x, byte(255))), bits_equal(x, byte(17)), "bad byte"))
+def search = make_spec({}, {"history": history}, {"history": []},
+                       {"found": Observed(present)}, {"match": Observed(valid)}, {})
+def prefix = for List (i in 0..126): 0
+fun find(words): step_spec(search, {"history": words}, {})
+check:
+  find([]).outputs ~is {"found": #false}
+  find(prefix).events ~is {"match": #false}
+  find(prefix ++ [0,17]).outputs ~is {"found": #true}
+  find(prefix ++ [17,255]).events ~is {"match": #true}
+  find(prefix ++ [255,17]) ~throws "bad byte"
+
+// A sequence literal must also compile as an observation and an initializer.
+def large = SpecSeq(byte, 512)
+def words = for List (i in 0..512): i mod 256
+def seeded = make_spec({}, {"q": large}, {"q": words}, {"literal": Observed(large(words))}, {}, {})
+def start = step_spec(seeded, seeded.initial, {})
+check:
+  start.outputs["literal"] ~is words
+  start.next_state ~is {"q": words}
+
+// Distinguish multiple named assumptions even when a sample error's label
+// resembles an assumption diagnostic.
+def restricted = make_spec({"lhs": flag, "rhs": flag}, {}, {},
+                           {"v": Observed(guard_sample(bool_not(lhs), rhs, "violated spec input assumption: left"))},
+                           {}, {}, ~assumptions: {"left": lhs, "right": rhs})
+fun rejected(pins):
+  try:
+    step_spec(restricted, {}, pins)
+    #'accepted
+    ~catch e:
+      assumption_failure_name(e)
+check:
+  rejected({"lhs": #false, "rhs": #true}) ~is "left"
+  rejected({"lhs": #true, "rhs": #false}) ~is "right"
+  rejected({"lhs": #true, "rhs": #true}) ~is #false
+  rejected({}) ~is #false
