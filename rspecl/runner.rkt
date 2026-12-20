@@ -5,7 +5,8 @@
 (require racket/match racket/string "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt"
          (submod "proof.rkt" cycle-evidence)
          (only-in "../rhodium/frontend/layers/bool.rhm" Bool)
-         (only-in "../rhodium/formal/refinement.rkt" prove-leaf prove-composition check-refinement-phase!)
+         (only-in "../rhodium/formal/refinement.rkt" prove-leaf prove-composition check-refinement-phase!
+                  call-with-refinement-solver)
          (only-in "../rhodium/formal/transaction-induction.rkt" projection-related?)
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot)
          "../rhodium/formal/spec-engine.rkt")
@@ -262,5 +263,7 @@
                    #:timing exchange-timing #:resolve (match resolvers ['() #f] [(list r) r]))))])))))
   ;; Match the immutable occurrence maps built by child-seal. A caller's mutable
   ;; options table must not become a cache key or miss an identical child proof.
-  (visit top specification supplied source
-         (for/hash ([(path impl) implementations]) (values path impl))))
+  (call-with-refinement-solver
+   (lambda ()
+     (visit top specification supplied source
+            (for/hash ([(path impl) implementations]) (values path impl))))))

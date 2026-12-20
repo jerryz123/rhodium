@@ -3,6 +3,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match (only-in racket/base [equal? host-equal?] [eq? host-eq?])
+         (only-in rosette/solver/smt/z3 z3?)
          "engine.rkt" "spec-engine.rkt" "transaction-induction.rkt" (only-in "snapshot.rhm" formal_snapshot cut_snapshot)
          (only-in "spec.rhm" spec_snapshot composition_snapshot monitor_projection)
          (only-in "wiring.rhm" leaf_protocol leaf_layout bind_occurrences))
@@ -11,7 +12,7 @@
 (provide exn:fail:counterexample? exn:fail:counterexample-obligation)
 (provide exn:fail:counterexample-inputs)
 (provide check-batch-total! check-cycle-monitor! (rename-out [check-phase check-refinement-phase!]))
-(provide check-rtl-exchange!)
+(provide check-rtl-exchange! call-with-refinement-solver)
 (provide symbolic-wrapper-cut)
 
 ;; Private constructors. These are live elaboration identities, not transferable certificates.
@@ -61,17 +62,47 @@
 (define (allowed-inputs? model inputs)
   (andmap identity (hash-values (spec-input-assumptions model inputs))))
 
+;; Bind the solver to this proof's call stack. Child threads and unrelated
+;; Rosette queries must never see a live assertion stack from another proof.
+(define refinement-query (make-continuation-mark-key))
+
+#| Lazily clone the configured Z3 solver for one certification, including its
+   recursive child proofs. Each solve+ call pushes exactly one formula. Pop
+   it before handing a model or an unknown result back to the checker. |#
+(define (call-with-refinement-solver run)
+  (define session #f)
+  #| Keep the process warm but retain no premises between independent queries. |#
+  (define (query claim)
+    (unless session (set! session (solve+)))
+    ;; Rosette shuts down a failed solve+ session itself. Preserve that error
+    ;; instead of trying to shut down the invalidated session a second time.
+    (with-handlers ([exn? (lambda (e) (set! session #f) (raise e))])
+      (begin0 (session claim) (session 1))))
+  (if (z3? (current-solver))
+      (dynamic-wind void
+                    (lambda () (with-continuation-mark refinement-query query (run)))
+                    (lambda () (when session (session 'shutdown))))
+      (run)))
+
+#| Standalone phase checks and other solver backends use ordinary Rosette queries.
+   Only Boolean formulas may reach solve+, which treats integers as pop counts. |#
+(define (solve-claim claim)
+  (clean-vc!)
+  (unless (boolean? claim) (raise-argument-error 'refinement "boolean?" claim))
+  (define query (continuation-mark-set-first #f refinement-query))
+  (if query (query claim) (solve (assert claim))))
+
 #| Never issue evidence from an infeasible premise, failed obligation, or unknown solver answer. |#
 (define (check-phase name premise goals #:inputs [inputs #f])
   (clean-vc!)
-  (define domain (if (host-eq? premise #t) (sat) (solve (assert premise))))
+  (define domain (if (host-eq? premise #t) (sat) (solve-claim premise)))
   (when (unsat? domain)
     (raise (exn:fail:infeasible (format "refinement: ~a: infeasible domain" name)
                                 (current-continuation-marks) (format "~a" name))))
   (unless (sat? domain) (error 'refinement "~a: unknown domain" name))
   #| Seek a violation under this phase's premise without assuming any sibling goal. |#
   (define (violation claim)
-    (solve (assert (&& premise (! claim)))))
+    (solve-claim (&& premise (! claim))))
   ;; Only an unsatisfiable joint query discharges the batch. For a witness or
   ;; unknown, retry in declaration order to retain the first failing label and sample.
   (define pending (filter (lambda (goal) (not (host-eq? (cdr goal) #t))) goals))
@@ -102,7 +133,7 @@
     ;; Check independent premises against the small domain first. In particular,
     ;; one queue's payload history need not enter its sibling's credit query.
     (define-values (proved pending)
-      (partition (lambda (g) (unsat? (solve (assert (&& domain (! (cdr g))))))) remaining))
+      (partition (lambda (g) (unsat? (solve-claim (&& domain (! (cdr g)))))) remaining))
     (cond [(null? pending) (void)]
           [(null? proved) (check-phase phase domain pending)]
           [else (admit-exchanges! phase
@@ -114,6 +145,29 @@
   (define-symbolic first-ok second-ok boolean?)
   (define goals (list (cons 'second second-ok) (cons 'first first-ok)))
   (define verdicts (hash 'first second-ok 'second first-ok))
+  (test-case "incremental queries share no assertions, even after a rejected phase"
+    (call-with-refinement-solver
+     (lambda ()
+       (define witness (solve-claim first-ok))
+       (check-true (sat? (solve-claim (! first-ok))))
+       (check-true (evaluate first-ok witness))
+       (check-exn exn:fail:infeasible?
+                  (lambda () (check-phase 'empty #f '())))
+       (check-exn #rx"batch/second not proved"
+                  (lambda () (check-phase 'batch first-ok goals)))
+       (check-not-exn (lambda () (check-phase 'next (&& first-ok second-ok) goals)))
+       (check-exn exn:fail:contract? (lambda () (solve-claim 1)))
+       (check-true (sat? (solve-claim (! second-ok)))))))
+  (test-case "a failed certification unwinds its private session"
+    (check-exn #rx"cycle/second not proved"
+               (lambda ()
+                 (call-with-refinement-solver
+                  (lambda () (admit-exchanges! 'cycle #t goals verdicts)))))
+    (check-false (continuation-mark-set-first #f refinement-query))
+    (check-not-exn
+     (lambda ()
+       (call-with-refinement-solver
+        (lambda () (admit-exchanges! 'ordered first-ok (reverse goals) verdicts))))))
   (check-not-exn (lambda () (check-phase 'batch (&& first-ok second-ok) goals)))
   (check-exn exn:fail:infeasible?
              (lambda () (check-phase 'empty (&& first-ok (! first-ok)) (list (cons 'trivial #t)))))
@@ -231,7 +285,7 @@
       #| The complete conjunction must hold even for arbitrary outputs of every pending site. |#
       (define (proved? site)
         (define all-hold (andmap cdr (hash-ref goals site)))
-        (unsat? (solve (assert (&& domain (! all-hold))))))
+        (unsat? (solve-claim (&& domain (! all-hold)))))
       (define blocked (filter-not proved? pending))
       (cond
         [(equal? pending blocked)

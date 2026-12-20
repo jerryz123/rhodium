@@ -288,6 +288,14 @@ batch. Otherwise check each goal in order for a named failure and witness.
 Keep admission of conditional siblings separate so a sibling cannot supply
 its own premise.
 
+The RSPECL runner owns one lazy Z3 session per root certification, including
+recursive child proofs. Rosette's `solve+` inherits the configured solver
+options. Push the complete formula for each feasibility or violation check
+and pop it before returning the answer. A sibling must never inherit a
+previous premise, even when retrying a failed batch. Release the session
+when certification returns or raises. Standalone checks and other solvers
+continue to use ordinary `solve`.
+
 [ShiftQueue's spec](../../examples/formal/shift-queue.rspl) owns the private RTL
 encoding. The `refinement:` in `cycle:` builds two stateless IR expressions.
 The state projection and its invariant read registers. The care predicates read
