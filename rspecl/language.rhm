@@ -1095,7 +1095,7 @@ expr.macro 'rtl_relation($cycle, $top, $ports, $sync, $context, $models, ($site,
                                                    checked_predicates($(map_expr(edge_checks))),
                                                    checked_predicates($(map_expr(covers))), {}))')
      def laws = $(laws || '#false')
-     if edge || laws | PairList[hints[0], hints[1], edge, laws] | hints'
+     if (edge != #false) || (laws != #false) | PairList[hints[0], hints[1], edge, laws] | hints'
 
 /* Collect lexical event declarations into the same stateless set for helpers and bound ports. */
 expr.macro 'events: $line; ...':
@@ -1603,7 +1603,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   when specialized
   | transaction := 'check_event_domains($transaction, $(bound_events) . sampler, bound.ports)'
   when requirement | transaction := 'boundary.bind_requirement($transaction, $requirement, $shared_exchange)'
-  when (refinement || composes) && !forward_args && !adjacent_source && !has_projection
+  when (refinement || composes) && !transition_hint && !forward_args && !adjacent_source && !has_projection
   | block:
       unless transaction | syntax_meta.error("refinement requires a transaction view", name)
       let [entry, ...] = children ++ (refinement || [])

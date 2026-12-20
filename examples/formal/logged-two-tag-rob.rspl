@@ -52,19 +52,22 @@ spec for rtl.LoggedTwoTagROB:
     def data = rob.events["retired_value"]
 
     state recorded: Bool initially #false
-    state recorded_tag: Bool initially #false
-    state recorded_data: Bits(w) initially 0
+    state recorded_tag: Bool initially arbitrary
+    state recorded_data: Bits(w) initially arbitrary
 
-    // Reset invalidates the recorder. The resetless data banks may hold arbitrary old bits.
-    observe has_commit = recorded when !reset
-    observe last_tag = recorded_tag when !reset && recorded
-    observe last_payload = recorded_data when !reset && recorded
+    observe has_commit = recorded
+    observe last_tag = recorded_tag when recorded
+    observe last_payload = recorded_data when recorded
     next recorded = !reset && (recorded || tag.care)
-    next recorded_tag = !reset && mux(tag.care, tag.value, recorded_tag)
-    next recorded_data = mux(reset, 0, mux(data.care, data.value, recorded_data))
+    when (tag.care):
+      next recorded_tag = tag.value
+      next recorded_data = data.value
 
     refinement:
-      // use_cycle supplies the ROB state relation. Only the recorder adds local state.
+      // The forwarded cycle shares the child's control state. An inactive bank
+      // has no defined payload, including immediately after reset.
+      relate value_a = rob.value_a when rob.finished_a
+      relate value_b = rob.value_b when rob.finished_b
       register occupied: Bool
       register tag: Bits(1)
       register payload: Bits(w)
@@ -83,9 +86,22 @@ spec for rtl.LoggedTwoTagROB:
       care retire.valid = !rst
       care retire.bits = !rst && offered
       care retire_result = !rst && offered
-      care has_commit = !rst
-      care last_tag = !rst && saved
-      care last_payload = !rst && saved
+      care has_commit = #true
+      care last_tag = saved
+      care last_payload = saved
+      pin old_tag from last_tag
+      pin old_data from last_payload
+      pin winner from retire.bits
+      pin result from retire_result
+      successor after_tag from tag
+      successor after_payload from payload
+      def transfer = !reset && offered && retire.ready
+      check readback = (old_tag === (tag === 1)) && (old_data === payload)
+      check save_tag = (after_tag === 1) === mux(transfer, winner, tag === 1)
+      check save_payload = after_payload === mux(transfer, result, payload)
+      cover reset_offer = reset && offered && retire.ready && occupied
+      cover replace_a = transfer && !winner && (payload =/= result)
+      cover replace_b = transfer && winner && (payload =/= result)
 
   transactions:
     events samples:

@@ -246,3 +246,64 @@ fun impossible_value():
   def clear = sample({"reset": #true, "mark": #false})
   [register_trace("reset is deterministic", rtl.mark_leaf, {key: 1}, [clear],
                   (fun (i, pins, state, sites): #true), ~possible: {key: [0, 1]})]
+
+spec for probes.DelayProbe:
+  cycle:
+    state saved_word: Bits(4) initially arbitrary
+    observe prior = saved_word
+    next saved_word = data
+    refinement:
+      relate saved_word = "saved"
+
+fun false_seed(top, ~proof_plan: plan):
+  spec for probes.DelayProbe:
+    cycle:
+      state saved_word: Bits(4) initially 0
+      observe prior = saved_word
+      next saved_word = data
+      refinement:
+        relate saved_word = "saved"
+  DelayProbe(top, ~proof_plan: plan)
+
+fun pulse_contract(wrong):
+  spec for probes.PulseProbe:
+    cycle:
+      state active: Bool initially #false
+      state word: Bits(4) initially arbitrary
+      event legal when #true
+      observe done = active
+      observe result = word when active
+      next active = !reset && fire
+      next word = data
+      refinement:
+        interval fire(1) under legal
+        history active delayed (0) = (if wrong | "delayed" | "pulse")
+  PulseProbe
+
+def pulse = pulse_contract(#false)
+def wrong_history = pulse_contract(#true)
+export false_seed pulse wrong_history
+
+fun quiet_claim(mode):
+  spec for probes.Qualified:
+    cycle:
+      observe transfer = offered && ready
+      ignore offered_only
+      ignore prior
+      ignore stalled_or_idle
+      refinement:
+        care transfer = #true
+        reference:
+          def condition:
+            cond
+            | mode == "vacuous": !ready
+            | mode == "wrong": #true
+            | mode == "untyped": Bits(1)(1)
+            | ~else: !offered
+          inert ready when condition
+    transactions:
+      monitor:
+        guarantee "transfer" = transfer === (offered && ready)
+  Qualified
+
+export quiet_claim

@@ -422,6 +422,9 @@ even if a lower-priority arm would write it. If no arm matches, all targets
 hold. Two separate writers for the same state are an error. A rejected monitor
 batch still holds the entire history.
 
+Use `signed_product(a, b)` for a full-width two's-complement product and
+`sign_extend(word, width)` for non-narrowing signed extension. Both return packed bits.
+
 For sequences use `front`, `tail`, `append`,
 `seq_concat`, or `seq_count` (the live length, wide enough for capacity). Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
@@ -684,6 +687,68 @@ An ordinary helper can return the observer: see [FIFO ordering](../examples/form
 `prove-design` with `#:from` to reuse a matching seal. Without it the runner
 certifies the source automatically.
 
+## Prove a synchronous cycle model
+
+Use `refinement:` inside `cycle:` when the contract is a clock-by-clock function of
+registers and inputs, without a transaction monitor. The
+[systolic array](../examples/rtl/systolic-array.rspl) uses both proof forms.
+
+For an exact transition, map **every** reference field to an RTL register
+or a certified direct child's state. For example, a resetless delay uses:
+
+```rhombus
+cycle:
+  state saved_word: Bits(4) initially arbitrary
+  observe prior = saved_word
+  next saved_word = data
+  refinement:
+    relate saved_word = "saved"
+```
+
+The checker compares outputs and simultaneous updates from arbitrary register
+values. It also proves that sampling reset establishes every concrete seed.
+`initially arbitrary` makes no reset claim for that Boolean or packed field.
+Pass an explicit value to `step_spec`. The concrete replay driver and generated
+C++ model use zero for unspecified power-up bits; that is not a hardware guarantee.
+This also works with transaction-backed cycle models. For example, the
+[offer register](../examples/formal/offer-register.rspl) resets validity but
+relates the stored word to the register only `when occupied`. Its transaction
+monitor still has a fixed initial history. Reset must establish that history
+for **every** choice of the uninitialized word.
+
+Before the cycle block, bind a direct instance with `child mesh: OutputStationaryMesh`, or a list of
+instance names with `children (sites): OutputStationaryRow`. Fields such as
+`"mesh.sums[0]"` refer to the child's **proved reference state**. Each
+occurrence has independent state. Child outputs must be unconditional and
+computable from old state alone. This form supports one synchronous domain,
+Boolean and packed pins and state, complete output coverage, and no `assume`.
+
+For a repeatable burst, use an interval instead of a field-by-field mapping:
+
+```rhombus
+interval valid(latency) under legal
+invariant remaining = 0
+invariant ("phase") = 0
+history sums[n] delayed (i + j) = member("mesh", "sums", n)
+```
+
+Here `remaining` is reference state and `"phase"` is an implementation
+register. Reset from arbitrary state, one idle edge and a complete burst
+must each establish the invariants. At a boundary either control value is
+legal; high starts the burst. On each interior edge exactly one value must
+be legal, independently of symbolic data. The checker compares the event's
+**presence** with RTL assertion validity for both choices. Operation domains
+must hold independently. Reset may interrupt any burst.
+
+The proof compares every cared output after each admitted edge, including
+the last edge before an immediate restart. A history delay of zero compares
+the two post-edge values directly; delay `d` checks sample one after edge
+`1 + d` and each following sample through completion. Earlier stale values
+are unconstrained. Delays must be nonnegative and shorter than the interval.
+Histories are proof obligations, not additional RTL or executable model state.
+The result is a theorem for any repetition of legal intervals after reset,
+not a transaction seal or an unconditional child transition.
+
 ## Prove a leaf or a parent
 
 A parent with an executable cycle model can declare both proof obligations
@@ -773,6 +838,20 @@ its own input contract.
 
 A transaction-only seal suffices for an ordering proof. To request only
 that proof, omit the parent's cycle refinement.
+
+For a cycle with a transaction monitor, `refinement:` can also check
+individual edges. Bind `successor after from payload` after declaring
+`register payload` to inspect its next value. `check name = predicate when guard`
+must hold, while `cover name = predicate` must be feasible. Both include reset.
+A reset edge can expose the projected pre-edge record; it must still establish
+the new relation independently of any old invariant.
+
+A nested `reference:` block checks the model over all legal states, without
+assuming the physical relation. Read an `output` or `event` and its `.care` and
+`.value`, or a `successor` state update. In [TwoTagROB](../examples/formal/two-tag-rob.rspl),
+`inert complete_a when stale_a` proves that dropping a stale pulse leaves
+every cared output, event and next state unchanged, with the other inputs
+held fixed. The trigger must be feasible.
 
 Proof hints describe how to check the contract.
 

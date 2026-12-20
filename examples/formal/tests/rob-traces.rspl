@@ -59,10 +59,10 @@ fun missing_generation(top, ~proof_plan: plan):
 fun unconditional_payload(top, ~proof_plan: plan):
   let PairList["cycle-parent", model, view, hints, parent] = LoggedTwoTagROB(top, ~proof_plan: plan)
   fun wrong(models):
-    let PairList[relation, pins] = hints(models)
+    let PairList[relation, pins, & checks] = hints(models)
     def fields = relation["outputs"]
     def payload = PairList[fields["recorded"][0], fields["recorded_data"][1]]
-    PairList[relation.set("outputs", fields.set("recorded_data", payload)), pins]
+    PairList[relation.set("outputs", fields.set("recorded_data", payload)), pins, & checks]
   PairList["cycle-parent", model, view, wrong, parent]
 
 fun recorder_checks():

@@ -218,7 +218,8 @@
   (define extra
     (if side
         (cons (cons 'checks-defined (&& (edge-defined side) (edge-legal side)))
-              (for/list ([(name o) (edge-outputs side)])
+              (for/list ([name (sort (hash-keys (edge-outputs side)) string<?)])
+                (define o (hash-ref (edge-outputs side) name))
                 (cons name (=> (observation-care o) (observation-value o)))))
         '()))
   (define start (for/fold ([ok #t]) ([(k type) (hash-ref model "state")])

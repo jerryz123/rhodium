@@ -24,7 +24,8 @@ def idle = {"reset": #false, "issue_a": #false, "issue_b": #false, "retire.ready
             "complete_a": #false, "complete_gen_a": #false, "result_a": 0,
             "complete_b": #false, "complete_gen_b": #false, "result_b": 0}
 fun tick(old, changes): step_spec(logged, old, idle ++ changes)
-def issued_b = tick(logged.initial, {"issue_b": #true})
+def seed = logged.initial ++ {"recorded_tag": #false, "recorded_data": 1, "value_a": 3, "value_b": 2}
+def issued_b = tick(seed, {"issue_b": #true})
 def completed_b = tick(issued_b.next_state, {"complete_b": #true, "result_b": 3})
 def stalled = tick(completed_b.next_state, {})
 def committed = tick(stalled.next_state, {"retire.ready": #true})
@@ -36,8 +37,8 @@ check:
   readback.outputs["has_commit"] ~is #true
   readback.outputs["last_tag"] ~is #true
   readback.outputs["last_payload"] ~is 3
-  cleared.outputs ~is {}
-  cleared.next_state ~is logged.initial
+  cleared.outputs ~is {"has_commit": #true, "last_tag": #true, "last_payload": 3}
+  cleared.next_state ~is seed ++ {"value_b": 3, "recorded_tag": #true, "recorded_data": 3}
   tick(cleared.next_state, {}).outputs ~is {"has_commit": #false, "grant_a": #false, "grant_b": #false, "retire.valid": #false}
 
 def values(recorder_sampler, recorder, _, _) = transaction_parts(logged_view)
@@ -110,11 +111,11 @@ fun check_edge(rows, mask, serials, echoes):
   def incoming = [if ready | 1 | 0, if request[0] | 2 | 3]
   fun index(tag): if tag | 1 | 0
   def entries = rows.map(fun (r): r ++ [serials[index(r[0])] - 1])
-  fun state(rows, counts):
+  fun state(rows, counts, stale = [3, 2]):
     def finished = rows.filter(~keep: fun (r): r[1]).map(fun (r): r[0])
     fun payload(tag):
       def matches = rows.filter(~keep: fun (r): r[0] == tag && r[1])
-      if matches.length() == 0 | 0 | matches[0][2]
+      if matches.length() == 0 | stale[index(tag)] | matches[0][2]
     {"next_gen_a": counts[0] ? 0, "next_gen_b": counts[1] ? 0,
      "value_a": payload(#false), "value_b": payload(#true), "history": rows.map(fun (r): r[0]), "finished_a": #false in finished, "finished_b": #true in finished}
   def old = state(entries, serials)
@@ -143,7 +144,7 @@ fun check_edge(rows, mask, serials, echoes):
   check:
     result.outputs ~is (if reset | {} | offers ++ data ++ issue_pin)
     result.events ~is (if reset | {} | push_event ++ pop_event)
-    result.next_state ~is state(expected, counts)
+    result.next_state ~is state(expected, counts, [old["value_a"], old["value_b"]])
   cases := cases + 1
 
 fun exercise(rows):

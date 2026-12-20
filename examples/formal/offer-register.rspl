@@ -9,26 +9,21 @@ spec for rtl.OfferRegister:
 
   cycle:
     state live: Bool initially #false
-    state stored: word initially 0 as unused
+    state stored: word initially arbitrary
     observe egress.valid = live when !reset
     observe egress.bits = stored when !reset && live
 
     // Ready controls delivery, not replacement: a new update can change the offered word even while the output stalls.
     let keep = live && !egress.ready
     next live = !reset && (update.valid || keep)
-    when (reset):
-      next stored = unused
-    elsewhen (update.valid):
+    when (update.valid):
       next stored = update.bits
-    elsewhen (!keep):
-      next stored = unused
 
     refinement:
       register occupied: Bool
       register payload: word
       relate live = occupied
-      // When the slot is empty the register bits do not matter, so the model represents them by zero.
-      relate stored = mux(occupied, payload, 0)
+      relate stored = payload when occupied
       pin rst from reset
       pin valid from egress.valid
       care egress.valid = !rst

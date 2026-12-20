@@ -3,6 +3,7 @@
 #include "Mixed.hpp"
 #include "Pair.hpp"
 #include "Pipeline.hpp"
+#include "Products.hpp"
 #include "Reader.hpp"
 #include "Rotating.hpp"
 #include "Seeded.hpp"
@@ -160,6 +161,17 @@ int main() {
   check_composed_edits();
   check_mixed_state();
   check_rotating_queue();
+
+  rspecsim_pProducts::Model products;
+  products.inputs.pa = 128;
+  products.inputs.pb = 127;
+  products.inputs.px = {254, 255, 255, 255, 255, 255, 255, 255, 1}; // -2 in 65 bits
+  products.inputs.py = 3;
+  const auto first_product = products.tick_outputs();
+  assert(first_product.psmall == 0);
+  const std::array<std::uint8_t, 10> minus_six{250, 255, 255, 255, 255, 255, 255, 255, 255, 1};
+  assert(first_product.plarge == minus_six);
+  assert(products.tick().outputs.psmall == (1u << 20) - 128 * 127);
   rspecsim_pSeeded::Model seeded;
   for (unsigned i = 0; i < 512; ++i) {
     const auto sample = seeded.tick_outputs();

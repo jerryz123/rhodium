@@ -23,14 +23,17 @@ fun prepare_replay(model :: maybe(ir.LeafModel || ir.Composition),
   prepare_runners(PairList[& cycles, & observers(view), & observers(requirement)], ir.spec_snapshot)
 export prepare_replay
 
+/* Match native replay's zero-filled resetless registers without changing the proof seeds. */
+fun replay_initial(model :: ir.LeafModel):
+  for Map ((k, seed) in model.initial):
+    values(k, if seed === #'arbitrary | (if model.state[k] is_a ir.SpecBool | #false | 0) | seed)
+
 /* Sample pre-edge outputs and events together before committing the next state. */
 fun cycle_stepper(model :: ir.LeafModel || ir.Composition):
-  // Match the concrete RTL stepper's zero-filled registers. Proofs use independent symbolic words.
   def mutable state:
     if model is_a ir.LeafModel
-    | for Map ((k, seed) in model.initial):
-        values(k, if seed === #'arbitrary | (if model.state[k] is_a ir.SpecBool | #false | 0) | seed)
-    | model.initial
+    | replay_initial(model)
+    | for Map ((site, child) in model.children): values(site, replay_initial(child))
   fun (inputs):
     def edge = ir.step_spec(model, state, inputs)
     state := edge.next_state

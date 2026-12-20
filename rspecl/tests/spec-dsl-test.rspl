@@ -10,6 +10,8 @@ import:
   "../../rhodium/formal/spec.rhm".spec_snapshot
   "../../rhodium/formal/spec.rhm".input_ref
   "../../rhodium/formal/spec.rhm".make_spec
+  "../../rhodium/formal/spec.rhm".make_composition
+  "../replay.rhm".cycle_stepper
   "spec-helper.rhm".both as handshake
   "spec-helper.rhm".routed_pair
   lib("rhodium/frontend/foundation.rhm").elaborate
@@ -1297,7 +1299,17 @@ spec for rtl.DelayProbe:
     next prior_data = data
 def probe_model = DelayProbe(elaborate(rtl.DelayProbe(#false)).top)
 def probe_inputs = {"reset": #true, "data": 5}
+def wrapped_probe = make_composition(probe_model.inputs, {"prior": probe_model.state["prior_data"]},
+                                     {"delay": probe_model},
+                                     {"delay.reset": "reset", "delay.data": "data", "prior": "delay.prior"})
+fun probe_samples(model):
+  def tick = cycle_stepper(model)
+  def values(before, _) = tick(probe_inputs)
+  def values(after, _) = tick(probe_inputs)
+  [before["prior"], after["prior"]]
 check:
+  probe_samples(probe_model) ~is [0, 5]
+  probe_samples(wrapped_probe) ~is [0, 5]
   step_spec(probe_model, probe_model.initial, probe_inputs) ~throws "arbitrary"
   step_spec(probe_model, {"prior_data": 11}, probe_inputs).outputs["prior"] ~is 11
   step_spec(probe_model, {"prior_data": 16}, probe_inputs) ~throws "does not fit"

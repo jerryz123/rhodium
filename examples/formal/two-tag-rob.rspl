@@ -18,8 +18,8 @@ spec for rtl.TwoTagROB:
     // The spec counts issues modulo two. While a tag is live its issued bit is the opposite of its next bit.
     state next_gen_a: Bool initially #false
     state next_gen_b: Bool initially #false
-    state value_a: Bits(w) initially 0 as unused
-    state value_b: Bits(w) initially 0
+    state value_a: Bits(w) initially arbitrary
+    state value_b: Bits(w) initially arbitrary
 
     let live = !empty(history)
     let two = full(history)
@@ -49,13 +49,32 @@ spec for rtl.TwoTagROB:
     next next_gen_b = !reset && mux(b, !next_gen_b, next_gen_b)
     next finished_a = !reset && has_a && !(pop && !head_b) && (finished_a || response_a)
     next finished_b = !reset && has_b && !(pop && head_b) && (finished_b || response_b)
-    // Canonicalize inactive spec values; the RTL banks need not hold zero there.
-    next value_a = mux(reset || !has_a || (pop && !head_b), unused,
-                       mux(!finished_a && response_a, result_a, value_a))
-    next value_b = mux(reset || !has_b || (pop && head_b), unused,
-                       mux(!finished_b && response_b, result_b, value_b))
+    // Inactive words are not reset. Only the first matching completion becomes visible.
+    when (!reset && has_a && !finished_a && response_a):
+      next value_a = result_a
+    when (!reset && has_b && !finished_b && response_b):
+      next value_b = result_b
 
     refinement:
+      reference:
+        output ga from grant_a
+        output gb from grant_b
+        event token from issued_gen
+        successor after_a from next_gen_a
+        successor after_b from next_gen_b
+        check issue_a_token = token.care && (token.value === next_gen_a) when !reset && ga.value
+        check issue_b_token = token.care && (token.value === next_gen_b) when !reset && gb.value
+        check advance_a = after_a === (ga.value =/= next_gen_a) when !reset
+        check advance_b = after_b === (gb.value =/= next_gen_b) when !reset
+        def stale_a = !reset && has_a && (complete_gen_a === next_gen_a)
+        def stale_b = !reset && has_b && (complete_gen_b === next_gen_b)
+        inert complete_a when stale_a
+        inert complete_b when stale_b
+        cover stale_a0 = stale_a && complete_a && !finished_a && !next_gen_a
+        cover stale_a1 = stale_a && complete_a && !finished_a && next_gen_a
+        cover stale_b0 = stale_b && complete_b && !finished_b && !next_gen_b
+        cover stale_b1 = stale_b && complete_b && !finished_b && next_gen_b
+
       // The order queue supplies its cycle state. Busy and completion bits belong to this ROB.
       register busy_a: Bool
       register busy_b: Bool
@@ -91,6 +110,15 @@ spec for rtl.TwoTagROB:
       care retire.valid = !rst
       care retire.bits = !rst && offered
       care retire_result = !rst && offered
+      // Even on a reset edge the physical banks follow their write enables.
+      successor after_a from saved_a
+      successor after_b from saved_b
+      def write_a = busy_a && !done_a && complete_a && (complete_gen_a === gen_a)
+      def write_b = busy_b && !done_b && complete_b && (complete_gen_b === gen_b)
+      check bank_a = after_a === mux(write_a, result_a, saved_a)
+      check bank_b = after_b === mux(write_b, result_b, saved_b)
+      cover reset_write = reset && write_a && (saved_a =/= result_a)
+      cover reset_hold = reset && !write_a && (saved_a =/= 0)
 
   transactions:
     events samples:

@@ -3,6 +3,18 @@
   "_license": "SPDX-License-Identifier: Apache-2.0",
   "cases": [
     {
+      "id": "output-stationary-array",
+      "design": "examples/rtl/systolic-array.rhdl",
+      "entry": "OutputStationaryArray",
+      "rows": [
+        ["1", "1", "1", "8"],
+        ["3", "4", "5", "8"],
+        ["16", "16", "16", "8"],
+        ["128", "128", "128", "8"]
+      ],
+      "goals": ["examples/rtl/systolic-array.rspl:OutputStationaryArray"]
+    },
+    {
       "id": "arbiter",
       "design": "flow/arbiter.rhdl",
       "entry": "Arbiter",

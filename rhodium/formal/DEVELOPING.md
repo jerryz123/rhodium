@@ -283,6 +283,17 @@ not assumed. `transition_step_validity(step)` conjoins all obligations; it is
 **not a proof**. Concrete invalid operation domains are rejected. The public
 combinational query API retains its existing restrictions.
 
+### Standalone synchronous transitions
+
+The [transition checker](../../rspecl/cycle-proof.rkt) consumes the same
+occurrence bindings as the transaction runner. Keep exact transition
+evidence private: an interval proves boundary-to-boundary behavior and
+cannot substitute for an unconditional one-edge child. Child offers use
+`spec-pin-at` before drivers settle. Check reset from unconstrained old
+registers; never substitute concrete replay seeds for symbolic state.
+Keep the delay and pulse mutants in the [discovery tests](../../rspecl/tests/discovery.rkt)
+and the array matrix in the [example inventory](../../examples/formal/formal.json).
+
 ### ShiftQueue refinement by depth
 
 The shared [run-local checker](refinement.rkt) takes a completed definition,
@@ -709,7 +720,9 @@ The [ROB proof](../../examples/formal/two-tag-rob.rspl) uses
 `order.pending` and reconciles the RTL's retirement-driven generation with
 the model's issue-driven generation. The transaction relation reads the
 public `order.q`. Both prove that each live word is 0 or 1 before interpreting
-the queue as ordered tags.
+the queue as ordered tags. Check stale pulses against silence on the reference
+model alone. Separately check both physical bank inputs on every edge,
+including reset, even when the bank is absent from the live projection.
 A detached monitor keeps its public identity; when a child needs RTL parameters,
 its history schema is checked against the concrete occurrence before induction.
 The [ROB traces](../../examples/formal/tests/rob-traces.rspl) check

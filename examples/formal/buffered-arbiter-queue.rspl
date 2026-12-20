@@ -4,6 +4,7 @@
 
 import "buffered-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
+import "arbiter-queue.rspl".admission
 import "shift-queue.rspl".ShiftQueue
 import "contracts/fifo.rspl" open
 
@@ -17,13 +18,9 @@ spec for rtl.BufferedArbiterQueue:
 
     // Only an offered head occupies the output slot. Every other word occupies front capacity.
     let room = mux(output_valid, !full(pending), !at_least(pending, depth))
-    def mutable push = #false
-    def mutable winner = ingress[0].bits
+    def values(ready, push, winner, _) = admission(ingress, room, Bits(1)(0), #false, #false)
     for (i in 0..ingress.length()):
-      def grant = room && !push && ingress[i].valid
-      observe ingress[i].ready = grant when !reset
-      winner := mux(grant, ingress[i].bits, winner)
-      push := push || grant
+      observe ingress[i].ready = ready[i] when !reset
     let pop = output_valid && egress.ready
 
     observe egress.valid = output_valid when !reset

@@ -5,6 +5,7 @@
 import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import "gated-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
+import "arbiter-queue.rspl".admission
 import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
 import "contracts/fifo.rspl".fifo_order
 
@@ -17,13 +18,9 @@ spec for rtl.GatedArbiterQueue:
     state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
     let room = admitting && !full(pending)
-    def mutable push = #false
-    def mutable winner = ingress[0].bits
+    def values(ready, push, winner, _) = admission(ingress, room, Bits(1)(0), #false, #false)
     for (i in 0..ingress.length()):
-      def grant = room && !push && ingress[i].valid
-      observe ingress[i].ready = grant when !reset
-      winner := mux(grant, ingress[i].bits, winner)
-      push := push || grant
+      observe ingress[i].ready = ready[i] when !reset
     let valid = !empty(pending)
     let pop = valid && egress.ready
 

@@ -124,9 +124,59 @@ These examples use built-in language features under [`rtl/`](rtl/).
 | [`rtl/multiply.rhdl`](rtl/multiply.rhdl) | Modular same-width unsigned multiplication |
 | [`rtl/expanding-arithmetic.rhdl`](rtl/expanding-arithmetic.rhdl) | Lossless unsigned addition plus signed and unsigned multiplication |
 | [`rtl/fir-filter.rhdl`](rtl/fir-filter.rhdl) | Signed direct-form FIR filtering with generated taps, explicit widths, and balanced summation |
+| [`rtl/systolic-array.rhdl`](rtl/systolic-array.rhdl) | [Output-stationary signed matrix multiply](#output-stationary-matrix-multiply) |
 | [`rtl/priority-encoder.rhdl`](rtl/priority-encoder.rhdl) | Lower-index-first binary and native `MaybeOneHot` selection over packed and aggregate inputs |
 | [`rtl/bit-utilities.rhdl`](rtl/bit-utilities.rhdl) | Negation, reductions, membership predicates, and enum validity |
 | [`rtl/width-ops.rhdl`](rtl/width-ops.rhdl) | Concatenation, slicing, and explicit width changes |
+
+##### Output-stationary matrix multiply
+
+`OutputStationaryArray(rows, cols, depth, width)` computes an M×N result
+from an M×K matrix A and a K×N matrix B. Each cell holds one signed dot
+product. A moves east and B moves south by one cell per clock.
+
+The example exports two square arrays with signed 8-bit operands. Both
+reuse a row of processing elements without adding latency between rows.
+
+| Export | Shape (M×N×K) | MACs | Accumulator | Feed + drain |
+|---|---|---:|---:|---:|
+| `program` | 16×16×16 | 256 | 20 bits | 16 + 30 = 46 clocks |
+| `large_program` | 128×128×128 | 16,384 | 23 bits | 128 + 254 = 382 clocks |
+
+On beat k, drive column A[:, k] on `a` and row B[k, :] on `b` together.
+The array skews the lanes internally. Send K consecutive valid beats,
+then keep `valid` low for M + N − 2 drain clocks.
+Read `result[i][j]` when `result_valid` is high,
+immediately after the last of the K + M + N − 2 edges. The next tile may
+start on the very next edge. There is no backpressure. Synchronous reset
+cancels the tile; the first product of the next tile initializes each sum.
+The signed accumulator width is `2 × width + ceil(log₂ K)` bits.
+
+To lower both sizes with CIRCT, run:
+
+```sh
+FIXTURES="systolic-array systolic-array-128" bash tools/testing/circt/run.sh
+```
+
+The [RSPECL model](rtl/systolic-array.rspl) accumulates one outer product per
+valid beat without skew. Its `legal` event marks edges that obey the feed and
+drain schedule. RSPECL checks that this event agrees with the RTL assertion,
+proves the PE, skew lane, row and mesh transitions, then compares every cell
+with the reference sum delayed by its row plus column index. Only a completed
+tile promises a result. Each completed tile, idle edge or reset restores the
+conditions needed to start the next tile, without assuming cleared accumulators.
+
+With [Rosette installed](../rhodium/formal/README.md#install-and-quick-start),
+prove the default 16×16 design or select another specialization:
+
+```sh
+tools/rspecl-prove prove --design examples/rtl/systolic-array.rhdl
+tools/rspecl-prove prove --design examples/rtl/systolic-array.rhdl --entry OutputStationaryArray 128 128 128 8
+```
+
+The [cycle proof](../rspecl/README.md#prove-a-synchronous-cycle-model)
+covers arbitrary signed inputs for the selected dimensions, not all shapes
+in one solver query. The 128×128 check can take several minutes.
 
 #### Aggregate data and control
 

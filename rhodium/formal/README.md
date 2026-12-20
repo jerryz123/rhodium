@@ -755,7 +755,11 @@ model. The first two maps declare separate namespaces of string names and
 types: `SpecBool()`, `SpecBits(width)`, or `SpecSeq(scalar_type, capacity)`.
 Widths and capacities are positive. Values are Booleans, unsigned naturals
 that fit their width, and immutable lists of at most the declared capacity.
-`model.initial` is a complete concrete state, not an assumption about RTL startup.
+Cycle state can instead declare `#'arbitrary` for a Boolean or packed seed.
+Replace each such marker in `model.initial` with a concrete value before
+calling `step_spec`. The native tick driver and concrete regression replay
+use zero for these fields. Neither that choice nor a fixed model seed
+constrains pre-reset RTL state in a proof.
 The optional `~assumptions` map binds names to Boolean input predicates.
 When replay raises an exception, `assumption_failure_name(e)` returns the
 violated predicate’s name or `#false` for any other error.
@@ -763,6 +767,7 @@ violated predicate’s name or `#false` for any other error.
 Build expressions using `literal`, `input_ref`, `state_ref`, Boolean `bool_not` /
 `bool_and`, `bits_equal`, `bits_ule`, `bits_add`, or `bits_sub` for equal-width packed operands,
 `bits_concat(high, low)` for a word of their combined width,
+`signed_product` for a full-width signed product, `sign_extend` for widening,
 deterministic `choose_if`, and `seq_empty`, `seq_full`, `seq_count`, `seq_at_least`, `seq_front`,
 `seq_tail`, `seq_append`, `seq_any`, and `seq_contains`. Model construction checks the names and types of
 references on both sides of conditionals, even in inactive branches. Output

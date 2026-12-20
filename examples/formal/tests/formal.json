@@ -119,7 +119,7 @@
       "fixture": "rob",
       "goal": "examples/formal/two-tag-rob.rspl:TwoTagROB",
       "mutant": "unchecked_rob",
-      "reject": "preservation/successor",
+      "reject": "reset/bank_a",
       "reject_transactions": "step/successor"
     },
     {

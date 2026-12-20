@@ -53,4 +53,5 @@ sync_circuit PulseProbe(late :: Boolean):
   done <== (if late | delayed | pulse)
   result <== held
 
-export DelayProbe PulseProbe
+def qualified_top = elaborate(Qualified()).top
+export DelayProbe PulseProbe qualified_top

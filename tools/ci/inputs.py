@@ -183,7 +183,8 @@ def catalog_groups(paths=()):
     # Resolve exclusions within their owner; a Moon negative glob can otherwise hide
     # a shared positive input on a different edge of the same check.
     examples = ['examples/formal/**/*']
-    specs['formal-example-designs'] = [*examples, '!examples/formal/tests/**/*']
+    specs['formal-example-designs'] = [*examples, '!examples/formal/tests/**/*',
+                                       'examples/rtl/systolic-array.rhdl', 'examples/rtl/systolic-array.rspl']
     specs['formal-example-tests'] = [*examples, 'rspecl/tests/**/*',
                                      'rhodium/std/tests/formal/**/*', 'flow/tests/formal/**/*']
     groups = scoped_groups(specs, paths)

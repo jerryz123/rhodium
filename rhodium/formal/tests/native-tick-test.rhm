@@ -91,11 +91,21 @@ def pipeline = make_composition({"data": word, "left": flag, "right": flag, "aok
                                 {"a.data": "data", "a.show": "left", "a.ok": "aok",
                                  "b.data": "a.head", "b.show": "right", "b.ok": "bok",
                                  "first": "a.head", "second": "b.head", "prev": "a.last", "last": "b.last"})
+
+// Exercise both integer and byte-array storage, including non-byte-aligned sign bits.
+def narrow = signed_product(input_ref("a", SpecBits(8)), input_ref("b", SpecBits(8)))
+def wide = signed_product(input_ref("x", SpecBits(65)), input_ref("y", SpecBits(3)))
+def products = make_spec({"a": SpecBits(8), "b": SpecBits(8), "x": SpecBits(65), "y": SpecBits(3)},
+                         {"prior": SpecBits(20)}, {"prior": #'arbitrary},
+                         {"small": Observed(state_ref("prior", SpecBits(20))),
+                          "large": Observed(sign_extend(wide, 73))}, {},
+                         {"prior": sign_extend(narrow, 20)})
 runtime_path.def driver: "native-tick.cpp"
 def dir = f.#{make-temporary-file}("rspecsim-test~a", #'directory)
 try:
   for ([name, model] in [["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded],
-                         ["Rotating", rotating], ["Mixed", mixed], ["Pipeline", pipeline]]):
+                         ["Rotating", rotating], ["Mixed", mixed], ["Pipeline", pipeline],
+                         ["Products", products]]):
     f.#{display-to-file}(emit_spec_cpp(model, name), r.#{build-path}(dir, name ++ ".hpp"))
   def exe = r.#{build-path}(dir, "driver")
   def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")
