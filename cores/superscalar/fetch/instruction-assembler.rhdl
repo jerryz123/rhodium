@@ -15,9 +15,10 @@ import:
   lib("rhodium/std/bits.rhdl") open
   lib("flow/main.rhdl") open
 
-/* Retains the fixed compact speculative destination; expansion restores its sign. */
-bundle SuperscalarBlockPrediction(xlen :: XLen):
-  valid: Bool
+/* Only a successful block supplies instruction bytes and a speculative destination. */
+bundle SuperscalarBlockData(xlen :: XLen):
+  data: Bits(64)
+  predicted: Bool
   target: CompactPc(xlen)
 
 /* The exact fetch PC also supplies the fault VA; guest provenance remains independent.
@@ -28,9 +29,9 @@ bundle SuperscalarBlockFault(xlen :: XLen, hypervisor :: Boolean):
   if hypervisor:
     guest: RiscvGuestFault()
 
-/* Faulting blocks cannot contribute a taken prediction; their details reuse target storage. */
+/* Fault provenance shares storage with both the fetched bytes and prediction. */
 tagged_union SuperscalarBlockOutcome(xlen :: XLen, hypervisor :: Boolean):
-  Normal(SuperscalarBlockPrediction(xlen))
+  Normal(SuperscalarBlockData(xlen))
   Fault(SuperscalarBlockFault(xlen, hypervisor))
 
 /* Keeps the parcel's conditional update and both observations used to train the chooser. */
@@ -70,7 +71,6 @@ hardware_enum SuperscalarBlockPredictionOwner:
 /* Stores a fetched block and one recovery-history seed preceding its prefix and parcels. */
 bundle SuperscalarFetchBlock(xlen :: XLen, hypervisor :: Boolean):
   pc: CompactPc(xlen)
-  data: Bits(64)
   outcome: SuperscalarBlockOutcome(xlen, hypervisor)
   prediction_owner: SuperscalarBlockPredictionOwner
   prediction_compressed: Bool
@@ -105,12 +105,18 @@ bundle SuperscalarFetchBlock(xlen :: XLen, hypervisor :: Boolean):
         cause: details.cause
         value: retained.address()
 
+  /* Zero the failed block before joining parcels, preserving a healthy prefix. */
+  method instruction_bytes(block) :: Bits(64):
+    def Outcome = SuperscalarBlockOutcome(xlen, hypervisor)
+    def normal :: SuperscalarBlockData(xlen) = block.outcome.view(Outcome.Normal).payload
+    mux(block.outcome.is(Outcome.Normal), normal.data, Bits(64)(0))
+
   /* Supplies the shared predictor protocol only when a prediction consumer needs it. */
   method prediction_value(block) :: BranchPrediction(xlen, xlen.width):
     def Outcome = SuperscalarBlockOutcome(xlen, hypervisor)
-    def normal :: SuperscalarBlockPrediction(xlen) = block.outcome.view(Outcome.Normal).payload
+    def normal :: SuperscalarBlockData(xlen) = block.outcome.view(Outcome.Normal).payload
     def normal_pc = block.pc.expanded()
-    def predicted = block.outcome.is(Outcome.Normal) & normal.valid
+    def predicted = block.outcome.is(Outcome.Normal) & normal.predicted
     def Owner = SuperscalarBlockPredictionOwner
     def prediction_block = mux(block.prediction_owner === Owner.Previous, normal_pc[3..xlen.width] - Bits(xlen.width - 3)(1), normal_pc[3..xlen.width])
     def prediction_offset = mux_lookup(block.prediction_owner, ~default: Bits(3)(6)):
@@ -179,8 +185,9 @@ fun fetch_block(xlen :: XLen, hypervisor :: Boolean, pc :: Bits(xlen.width), dat
     | empty_fault.updated(~cause: fault.cause)
 
   def details = provenance.updated(~boundary: !CompactPc.fits(xlen, pc))
-  def retained_prediction = SuperscalarBlockPrediction(xlen):
-    valid: prediction_valid
+  def normal = SuperscalarBlockData(xlen):
+    data: data
+    predicted: prediction_valid
     target: CompactPc.prediction(xlen, mux(prediction_valid, prediction_target_value, Bits(xlen.width)(0)))
 
   def Owner = SuperscalarBlockPredictionOwner
@@ -192,8 +199,7 @@ fun fetch_block(xlen :: XLen, hypervisor :: Boolean, pc :: Bits(xlen.width), dat
   def same_block = prediction_pc[3..xlen.width] === pc[3..xlen.width]
   def stored = SuperscalarFetchBlock(xlen, hypervisor):
     pc: CompactPc.capture(xlen, pc)
-    data: data
-    outcome: mux(fault.valid, Outcome.Fault(details), Outcome.Normal(retained_prediction))
+    outcome: mux(fault.valid, Outcome.Fault(details), Outcome.Normal(normal))
     prediction_owner: mux(same_block, parcel, Owner.Previous)
     prediction_compressed: prediction_compressed
     prediction_ras_action: prediction_action
@@ -247,7 +253,7 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
   def discard = clear.valid ||| repairing
   reg consumed(~init: Bits(3)(0))
   def start = first_block.pc.low[1..3].zext(4) + consumed.zext(4)
-  def window = (second_block.data ++ first_block.data) >> (start ++ Bits(4)(0))
+  def window = (second_block.instruction_bytes() ++ first_block.instruction_bytes()) >> (start ++ Bits(4)(0))
   def first_pc = first_block.address() + (consumed.zext(xlen.width) << 1)
   wire fetched: Vec(group_width, SuperscalarInstruction(xlen, hypervisor))
   wire included: Vec(group_width, Bool)

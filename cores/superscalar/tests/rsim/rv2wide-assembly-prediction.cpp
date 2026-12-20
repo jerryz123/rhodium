@@ -218,6 +218,11 @@ void check_fault(const Fault &expected, std::uint64_t pc) {
         same_fetch_guest(fault, expected) &&
         !instruction.pprediction.pvalid && !repair_out.pvalid &&
         !discover_out.pvalid && !speculate_out.pvalid);
+  // Only the successful low halfword of a straddling ADDI may survive.
+  const bool continuation = expected.pvalue != pc;
+  CHECK(bool(fault.pcontinuation) == continuation);
+  CHECK(instruction.praw_uinstruction == (continuation ? 0x13u : 0u));
+  CHECK(instruction.psequential_upc == pc + (continuation ? 4u : 2u));
 }
 
 void offer_fault(std::uint64_t pc, const Fault &fault) {
@@ -225,6 +230,7 @@ void offer_fault(std::uint64_t pc, const Fault &fault) {
   blocks_in = {};
   blocks_in.pvalid = true;
   blocks_in.pbits.ppc = pc;
+  blocks_in.pbits.pdata = UINT64_C(0x040000ef040000ef); // stale calls
   blocks_in.pbits.pfault = fault;
   // A cache/translation fault can arrive alongside a speculative BTB prediction.
   blocks_in.pbits.pprediction = {true, pc, ~pc, true, 0};
@@ -482,25 +488,38 @@ void fault_storage_tests() {
     if (TEST_HYPERVISOR) {
       fault.pvalid = 1;
       fault.pcause = 20;
-      set_fetch_guest(fault, true, UINT64_C(0x123456780010), guest_walk);
+      set_fetch_guest(fault, true, UINT64_C(0x8123456789abcdef), guest_walk);
     }
 
     // Empty-window bypass and retained paths preserve the same exact record.
     clear();
-    instructions_in.pready = true;
+    instructions_in.pready = false;
     expected_pc.push_back(pcs[2]);
     falling();
     blocks_in = {};
     blocks_in.pvalid = true;
     blocks_in.pbits.ppc = pcs[2];
+    blocks_in.pbits.pdata = UINT64_MAX;
     blocks_in.pbits.pfault = fault;
     check_fault(fault, pcs[2]);
+    const Packet bypass = instructions_out.pbits;
+    CHECK(blocks_out.pready);
     rising();
     falling();
     blocks_in = {};
+    for (unsigned stall = 0; stall < 3; ++stall) {
+      blocks_in.pbits.pdata = UINT64_C(0x040000ef040000ef) + stall;
+      check_fault(fault, pcs[2]);
+      CHECK(same_packet(instructions_out.pbits, bypass));
+      rising();
+      falling();
+    }
+    instructions_in.pready = true;
+    rising();
+    falling();
 
     // The failed parcel is PC+2 even when XLEN wraps; its GPA is independent.
-    for (auto pc : {UINT64_C(0x123fe), UINT64_MAX - 1}) {
+    for (auto pc : {UINT64_C(0x123fe), UINT64_C(0xffffffc012345ffe), UINT64_MAX - 1}) {
       clear();
       instructions_in.pready = false;
       expected_pc.push_back(pc);

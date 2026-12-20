@@ -1023,8 +1023,11 @@ A faulting continuation uses the instruction's original PC and the next
 block's fault address. The CSR bank's C configuration must agree with this IALIGN.
 
 The canonical `SuperscalarFetchBlock` keeps a compact PC and a normal/fault tagged
-outcome. The normal valid/compact-target fields share storage with the architectural cause,
-a positive sequential-boundary bit, and optional guest provenance. A failed fetch reports
+outcome. The fetched bytes, prediction valid bit, and compact target share storage
+with the architectural cause, positive sequential-boundary bit, and optional guest
+provenance. Zero a failed block's bytes before assembling the parcel window on
+both bypass and resident reads. A failed continuation then preserves the healthy
+low halfword without exposing stale bytes or guest fault bits. A failed fetch reports
 its own PC as its fault VA; admission asserts that equality, so storage need not
 duplicate it. Reconstruct the full fault before assembly selects an instruction's
 owner: a straddle retains the continuation's VA, not the prefix's PC. Guest

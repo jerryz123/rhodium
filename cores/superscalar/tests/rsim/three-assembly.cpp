@@ -276,17 +276,31 @@ void continuation_faults() {
     clear_assembly();
     enqueue(block(0x5ff8, (UINT64_C(0x0013) << 48) | (UINT64_C(1) << 32) | 0x13));
     CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 2);
-    auto continuation = block(0x6000, 0);
+    auto continuation = block(0x6000, UINT64_C(0x040000ef040000ef));
     continuation.pfault.pvalid = 1;
     continuation.pfault.pcause = cause;
     continuation.pfault.pvalue = 0x6000;
-    set_fetch_guest(continuation.pfault, true, 0x12345678, 1);
-    enqueue(continuation);
-    CHECK(instructions_out.pbits.pcount == 3);
-    const auto &faulting = instructions_out.pbits.pentries[2];
-    CHECK(faulting.ppc == 0x5ffe && parcel_fault_address(faulting) == 0x6000);
-    CHECK(faulting.pfault.pvalid && faulting.pfault.pcause == cause && same_fetch_guest(faulting.pfault, continuation.pfault));
-    CHECK(!instructions_out.pbits.pentries[0].pfault.pvalid && !instructions_out.pbits.pentries[1].pfault.pvalid);
+    set_fetch_guest(continuation.pfault, true, UINT64_C(0xfedcba9876543210), 1);
+    blocks_in.pvalid = true;
+    blocks_in.pbits = continuation;
+    // The live suffix enters retained storage while the packet is stalled.
+    for (unsigned cycle = 0; cycle < 4; ++cycle) {
+      eval();
+      CHECK(blocks_out.pready && instructions_out.pvalid && instructions_out.pbits.pcount == 3);
+      const auto &lanes = instructions_out.pbits.pentries;
+      check_token(lanes[0], {0x5ff8, 4, 0x13});
+      check_token(lanes[1], {0x5ffc, 2, 1});
+      const auto &faulting = lanes[2];
+      CHECK(faulting.ppc == 0x5ffe && parcel_fault_address(faulting) == 0x6000);
+      CHECK(faulting.pfault.pvalid && faulting.pfault.pcause == cause && same_fetch_guest(faulting.pfault, continuation.pfault));
+      CHECK(faulting.praw_uinstruction == 0x13 && faulting.pinstruction == 0x13);
+      CHECK(faulting.psequential_upc == 0x6002 && !faulting.pprediction.pvalid);
+      CHECK(faulting.pdirection.phistory == seed(0x6000));
+      CHECK(!repair_out.pvalid && !discover_out.pvalid && !speculate_out.pvalid);
+      tick_model();
+      blocks_in = {};
+      blocks_in.pbits = block(0x6008, UINT64_MAX - cycle);
+    }
     instructions_in.pready = true;
     eval();
     CHECK(!repair_out.pvalid && !discover_out.pvalid && !speculate_out.pvalid);
@@ -315,6 +329,7 @@ void ordered_branch_and_fault() {
       if (!call) {
         const auto &younger = instructions_out.pbits.pentries[1];
         CHECK(younger.pfault.pvalid && younger.pfault.pcause == 12 && parcel_fault_address(younger) == base + 8);
+        CHECK(younger.praw_uinstruction == 0);
         CHECK(younger.psequential_upc == base + 10 && !younger.pprediction.pvalid);
       }
       CHECK(!repair_out.pvalid && !discover_out.pvalid && !speculate_out.pvalid);
@@ -341,6 +356,7 @@ void ordered_branch_and_fault() {
   enqueue(last);
   const auto &entry = instructions_out.pbits.pentries[0];
   CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 1 && entry.pfault.pvalid);
+  CHECK(entry.praw_uinstruction == 0);
   CHECK(parcel_fault_address(entry) == base + 6 && entry.psequential_upc == base + 8 && !entry.pprediction.pvalid);
 }
 
