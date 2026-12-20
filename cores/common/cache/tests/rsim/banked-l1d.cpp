@@ -711,15 +711,21 @@ void check_demand_window(const Line &a, Line b) {
   }
   auto check_full = [&](unsigned op) {
     auto &req = core_in.prequest;
+    req.pbits.praw_ubeat = op == load || op == store;
     req.pbits.paccess = op; req.pvalid = virtual_lookup_in.pvalid = 1;
     virtual_lookup_in.pbits = req.pbits.paddress;
-    eval(); CHECK(!core_out.prequest.pready);
+    for (unsigned stall = 0; stall < 3; ++stall) {
+      eval(); CHECK(!core_out.prequest.pready);
+      tick_model();
+    }
     req.pvalid = virtual_lookup_in.pvalid = 0;
   };
   // One waiter already occupies a replay slot. The ingress register can
   // still own one final lookup even when its same-line spill must wait.
   constexpr unsigned remaining = replay_slots - write_slots;
   check_full(store);
+  check_full(amo);
+  check_full(sc);
   eval(); CHECK(!cached_load_blocked && cached_store_blocked);
   for (unsigned i = 0; i < remaining; ++i)
     request(dst + 16*(i%4), load, {}, 0xffff, true, first_load_tag+i);
@@ -2196,6 +2202,50 @@ void check_spill_handoff(const Line& a, const Line& b, bool alias) {
   eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid);
 }
 
+void check_serial_return_credit(const Line& a, const Line& b, unsigned op) {
+  request(base, lr, {}, 0xff, false);
+  refill(base, 7, a);
+  const Row old{{a[0].words[0], a[0].words[1], 0, 0}};
+  response(old);
+
+  // Fill only the return queue with captured hits. The serial write needs
+  // both a free operand and a data ticket, unlike an ordinary store.
+  for (unsigned i = 0; i < replay_slots; ++i)
+    request(base + 16*(i%4), load, {}, 0xffff, true, i);
+  tick_model();
+  auto &req = core_in.prequest;
+  req.pbits = {};
+  req.pbits.paddress = virtual_lookup_in.pbits = base;
+  req.pbits.paccess = op;
+  req.pbits.pwidth = doubleword;
+  req.pbits.patomic = atomic_swap;
+  req.pbits.pdata = b[0];
+  req.pbits.pbyte_umask = 0xff;
+  req.pbits.pcontext = 0x70;
+  req.pvalid = virtual_lookup_in.pvalid = 1;
+  for (unsigned i = 0; i < 4; ++i) {
+    core_in.presponse.pready = i == 3;
+    eval();
+    CHECK(cached_load_blocked && !cached_store_blocked && !core_out.prequest.pready);
+    CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 0);
+    CHECK(core_out.presponse.pbits.pdata == a[0]);
+    tick_model();
+  }
+  core_in.presponse.pready = 0;
+  eval(); CHECK(core_out.prequest.pready);
+  tick_model();
+  req.pvalid = virtual_lookup_in.pvalid = 0;
+  eval(); CHECK(cached_load_blocked);
+
+  // All the older captured bytes must precede the serial result. Neither
+  // a successful SC nor an AMOSWAP may take the store ACK shortcut.
+  for (unsigned i = 1; i < replay_slots; ++i) response(a[i%4], i);
+  response(op == amo ? old : Row{}, 0x70);
+  until([] { return core_out.pdrained; });
+  eval(); CHECK(!core_out.presponse.pvalid);
+  hit(base, load, Row{{b[0].words[0], b[0].words[1], a[0].words[2], a[0].words[3]}});
+}
+
 void check_full_return_queue(const Line& a, const Line& b) {
   constexpr unsigned src = base + 64, cold = base + 128;
   request(src, load); refill(src, 2, a); response(a[0]);
@@ -2351,6 +2401,10 @@ int main() {
     for (bool alias : {false, true}) {
       reset = 1; tick_model(); reset = 0;
       check_spill_handoff(a, b, alias);
+    }
+    for (auto op : {amo, sc}) {
+      reset = 1; tick_model(); reset = 0;
+      check_serial_return_credit(a, b, op);
     }
     reset = 1; tick_model(); reset = 0;
     check_full_return_queue(a, b);

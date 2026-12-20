@@ -552,7 +552,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def front_candidate = (demand.bits.locality === RiscvMemoryLocality.Default) & (front_load ||| (front_store & store_first))
   // With a younger store waiting, either the returning lookup hits or it
   // can spill. Both free the lookup slot without a hit-to-ready path.
-  def spill_room = mux(front_req.access === CacheOperation.Store, service_requests.write_room, service_requests.read_room)
+  def spill_store = front_req.access === CacheOperation.Store
+  def spill_room = mux(spill_store, service_requests.write_room, service_requests.read_room)
   def handoff_room = service_requests.write_room & (!front_valid ||| !store_older)
   def first_room = !retry_admission & mux(pending_store_admission, handoff_room, !front_valid ||| spill_room)
   def store_room = !pending_store_admission & service_requests.write_room
@@ -574,7 +575,26 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def Array(spill_parent, store_parent, load_parent) = front |> fork_valid(3)
   def spill = spill_parent |> filter_valid(_req => !retry_admission & !front_done & !store_older) |> offer_decoupled()
   def queued_store = store_admission.egress |> gate_flow(store_older ||| !front_valid ||| front_done)
-  Array(spill, queued_store, straight) |> arbiter() |> service_requests.ingress
+
+  /* Decode resource requirements at each source. Only the winning offer
+     sees window credit; a blocked spill still owns priority over a store. */
+
+  def spill_offer = spill |> map_flow(req => DemandAdmission(Request)):
+    request: req
+    write_operand: spill_store
+    return_ticket: !spill_store
+
+  def store_offer = queued_store |> map_flow(req => DemandAdmission(Request)):
+    request: req
+    write_operand: Bool(#true)
+    return_ticket: Bool(#false)
+
+  def serial_offer = straight |> map_flow(req => DemandAdmission(Request)):
+    request: req
+    write_operand: serial_write
+    return_ticket: !plain_store_offer
+
+  Array(spill_offer, store_offer, serial_offer) |> arbiter() |> service_requests.ingress
   assert(!straight.valid ||| straight.ready, "l1d_serial_owns_window_ingress")
   // If the outgoing load consumed the enqueue port, the waiting store
   // now precedes its replacement and owns the next window enqueue.
@@ -1606,7 +1626,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     L1DReturnEntry(Response):
       captured: Bool(#true)
       response: saved_response
-  def deferred_ticket = observe_transfer(service_requests.ingress) |> filter_valid(request => !request.access.into(CacheOperation).is_store()) |> map_valid(_request):
+  def deferred_ticket = observe_transfer(service_requests.ingress) |> filter_valid(offer => offer.return_ticket) |> map_valid(_offer):
     L1DReturnEntry(Response):
       captured: Bool(#false)
       response: dont_care(Response)

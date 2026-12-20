@@ -6,11 +6,14 @@ int main() {
     reset = 1; tick_model(); reset = 0;
     auto drive = [](unsigned tag, bool store) {
       ingress_in.pvalid = 1;
-      ingress_in.pbits.pcontext = tag;
-      ingress_in.pbits.paddress = 0x1000 + 64 * tag;
-      ingress_in.pbits.paccess = store ? 2 : 1;
-      ingress_in.pbits.pdata.words[0] = tag;
-      ingress_in.pbits.pbyte_umask = tag;
+      auto &offer = ingress_in.pbits;
+      offer.pwrite_uoperand = store;
+      offer.preturn_uticket = !store;
+      offer.prequest.pcontext = tag;
+      offer.prequest.paddress = 0x1000 + 64 * tag;
+      offer.prequest.paccess = store ? 2 : 1;
+      offer.prequest.pdata.words[0] = tag;
+      offer.prequest.pbyte_umask = tag;
     };
     auto offer = [&](unsigned tag, bool store) {
       drive(tag, store);

@@ -17,6 +17,13 @@ def WriteEntries = 16
 def DemandIndex = Bits(index_width(DemandEntries))
 def WriteIndex = Bits(index_width(WriteEntries))
 
+/* Carries predecoded operand and reply requirements through arbitration.
+   Only the request fields survive admission into the window. */
+bundle DemandAdmission(Request :: DataType):
+  request: Request
+  write_operand: Bool
+  return_ticket: Bool
+
 /* Describes an ordered demand even before its hit way or miss slot is known. */
 bundle DemandDescriptor(address_width :: PosInt, Context :: DataType):
   address: Bits(address_width)
@@ -41,7 +48,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def Request = AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, address_width)
   def raw = beat_bytes > xlen.width / 8
   def Descriptor = DemandDescriptor(address_width, Context)
-  interface ingress(Decoupled(Request), ~role: consumer)
+  interface ingress(Decoupled(DemandAdmission(Request)), ~role: consumer)
   interface egress(Decoupled(Request), ~role: producer)
   interface discover(Decoupled(Descriptor), ~role: producer)
   interface issue(Valid(DemandIndex), ~role: producer)
@@ -100,8 +107,12 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   fun has_operand(op :: CacheOperation) :~ Bool:
     op.is_one_of(CacheOperation.Store, CacheOperation.StoreConditional, CacheOperation.Atomic)
 
-  def request :: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, address_width) = ingress.bits
-  def writing = has_operand(request.access)
+  def request :: AddressedPhysicalMemoryBeatReq(xlen, Context, beat_bytes, address_width) = ingress.bits.request
+  def writing = ingress.bits.write_operand
+  when (ingress.valid):
+    assert(writing === has_operand(request.access), "l1d_admission_operand_matches_access")
+    assert(ingress.bits.return_ticket === (request.access =/= CacheOperation.Store), "l1d_admission_ticket_matches_access")
+
   read_room <== occupancy < Count(DemandEntries)
   write_room <== read_room & (write_count < WriteCount(WriteEntries))
   ingress.ready <== mux(writing, write_room, read_room)
@@ -399,4 +410,4 @@ fun describe_replay_waits(source :: Endpoint, observed :: Endpoint, completion :
   describe_interface_selection([!linked, linked], ~name: "lookup-parents")
   describe_interface_contract(Array(ordinary, joined), observed, "lookup-parents", ~trace_model: interface_trace_selection(~name: "lookup-parents"))
 
-export DemandEntries L1DDemandWindow describe_replay_waits
+export DemandEntries DemandAdmission L1DDemandWindow describe_replay_waits
