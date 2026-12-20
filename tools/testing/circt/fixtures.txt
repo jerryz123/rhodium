@@ -38,6 +38,10 @@ std|example|standard-counter||examples/std/standard-counter.rhdl|program|verilog
 language|example|multiply||examples/rtl/multiply.rhdl|program|verilog_reference
 language|example|expanding-arithmetic||examples/rtl/expanding-arithmetic.rhdl|program|verilog_reference
 language|example|fir-filter||examples/rtl/fir-filter.rhdl|program|verilog_reference
+language|example|systolic-array||examples/rtl/systolic-array.rhdl|program|verilog_reference
+language|example|systolic-array-128||examples/rtl/systolic-array.rhdl|large_program|-
+language|example|systolic-array-rectangular||examples/rtl/systolic-array.rhdl|rectangular_program|-
+language|example|systolic-array-scalar||examples/rtl/systolic-array.rhdl|scalar_program|-
 language|example|unsigned-comparisons||examples/rtl/unsigned-comparisons.rhdl|program|verilog_reference
 language|example|signed-integers||examples/rtl/signed-integers.rhdl|program|verilog_reference
 language|example|sync-counter||examples/rtl/sync-counter.rhdl|program|verilog_reference

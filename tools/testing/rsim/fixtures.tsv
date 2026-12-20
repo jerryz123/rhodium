@@ -223,6 +223,9 @@ stack	language	examples/rtl/stack.rhdl	program	rhodium/backend/tests/rsim/stack.
 multiply	language	examples/rtl/multiply.rhdl	program	rhodium/backend/tests/rsim/multiply.cpp
 expanding-arithmetic	language	examples/rtl/expanding-arithmetic.rhdl	program	rhodium/backend/tests/rsim/expanding-arithmetic.cpp
 fir-filter	language	examples/rtl/fir-filter.rhdl	program	rhodium/backend/tests/rsim/fir-filter.cpp
+systolic-array	language	examples/rtl/systolic-array.rhdl	program	rhodium/backend/tests/rsim/systolic-array.cpp
+systolic-array-rectangular	language	examples/rtl/systolic-array.rhdl	rectangular_program	rhodium/backend/tests/rsim/systolic-array.cpp
+systolic-array-scalar	language	examples/rtl/systolic-array.rhdl	scalar_program	rhodium/backend/tests/rsim/systolic-array.cpp
 unsigned-comparisons	language	examples/rtl/unsigned-comparisons.rhdl	program	rhodium/backend/tests/rsim/unsigned-comparisons.cpp
 signed-integers	language	examples/rtl/signed-integers.rhdl	program	rhodium/backend/tests/rsim/signed-integers.cpp
 enable-shift-register	language	examples/rtl/enable-shift-register.rhdl	program	rhodium/backend/tests/rsim/enable-shift-register.cpp

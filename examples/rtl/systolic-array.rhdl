@@ -1,0 +1,1170 @@
+#lang rhodium
+/* Multiplies signed matrix tiles with a rectangular output-stationary systolic array. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/std/bits.rhdl").wrap_increment
+
+
+/* Each cell owns one dot product. Only operands move, one hop per clock.
+   The first product replaces the previous tile's sum without a clear cycle. */
+sync_circuit OutputStationaryPE(width :: PosInt, acc_width :: PosInt):
+  input(west, north): SInt(width)
+  input(valid, first): Bool
+  output(east, south): SInt(width)
+  output result: SInt(acc_width)
+
+  reg a(~next: west)
+  reg b(~next: north)
+  east <== a
+  south <== b
+
+  reg accumulator(SInt(acc_width))
+  def product = (west *& north).sext(acc_width)
+  when valid:
+    accumulator <== mux(first, product, accumulator + product)
+
+  result <== accumulator
+
+
+/* Reuse one row definition across the mesh. A advances east within this
+   row; each PE's registered B output feeds the row below directly. */
+sync_circuit OutputStationaryRow(cols :: PosInt, width :: PosInt, acc_width :: PosInt):
+  input west: SInt(width)
+  input north: Vec(cols, SInt(width))
+  input(active, start): Bits(cols)
+  output south: Vec(cols, SInt(width))
+  output result: Vec(cols, SInt(acc_width))
+
+  def cells :: List.of(InstancePorts) = for List (_ in 0..cols):
+    inst pe(OutputStationaryPE(width, acc_width))
+
+  for (j in 0..cols):
+    def cell = cells[j]
+    cell.west <== (if j == 0 | west | cells[j - 1].east)
+    cell.north <== north[j]
+    cell.valid <== active[j].into(Bool)
+    cell.first <== start[j].into(Bool)
+
+  south <== vec(for List (cell in cells): cell.south)
+  result <== vec(for List (cell in cells): cell.result)
+
+
+/* The west and north boundaries receive already skewed operands. The
+   first and valid inputs describe the beat entering the top-left cell. */
+sync_circuit OutputStationaryMesh(rows :: PosInt, cols :: PosInt,
+                                  width :: PosInt, acc_width :: PosInt):
+  input west: Vec(rows, SInt(width))
+  input north: Vec(cols, SInt(width))
+  input(valid, first): Bool
+  output result: Vec(rows, Vec(cols, SInt(acc_width)))
+
+  // Each diagonal shares control. The first cell uses the inputs directly.
+  def hops = rows + cols - 2
+  def (active :: Bits(hops + 1), start :: Bits(hops + 1)):
+    if hops == 0
+    | values(valid.as_bits(), first.as_bits())
+    | block:
+        reg valids(~init: Bits(hops)(0))
+        reg starts(~init: Bits(hops)(0))
+        def enables = valids ++ valid
+        def heads = starts ++ first
+        valids <== enables[0..hops]
+        starts <== heads[0..hops]
+        values(enables, heads)
+
+  def lines :: List.of(InstancePorts) = for List (_ in 0..rows):
+    inst row(OutputStationaryRow(cols, width, acc_width))
+
+  for (i in 0..rows):
+    def line = lines[i]
+    line.west <== west[i]
+    line.north <== (if i == 0 | north | lines[i - 1].south)
+    // Column j of row i uses diagonal i + j.
+    line.active <== active[i..(i + cols)]
+    line.start <== start[i..(i + cols)]
+
+  result <== vec(for List (line in lines): line.result)
+
+
+/* Lane i holds i prior operands; the oldest enters the mesh first. */
+sync_circuit SkewLane(stages :: PosInt, width :: PosInt):
+  input operand: SInt(width)
+  output skewed: SInt(width)
+  def size = stages * width
+  reg delays(Bits(size))
+  delays <== (delays ++ operand)[0..size]
+  skewed <== delays[(size - width)..size].into(SInt(width))
+
+
+/* Feed A[:, k] and B[k, :] together for depth consecutive clocks, then
+   leave valid low until result_valid. Reset cancels the current tile. */
+sync_circuit OutputStationaryArray(rows :: PosInt, cols :: PosInt,
+                                   depth :: PosInt, width :: PosInt):
+  def acc_width = 2 * width + bits.length(depth - 1)
+  input valid: Bool
+  input a: Vec(rows, SInt(width))
+  input b: Vec(cols, SInt(width))
+  output result_valid: Bool
+  output result: Vec(rows, Vec(cols, SInt(acc_width)))
+
+  /* Phase zero waits for the first beat. The final edge also commits the
+     bottom-right product, so no extra output register stage is needed. */
+
+  def latency = depth + rows + cols - 2
+  def Phase = Bits(index_width(latency))
+  reg phase(~init: Phase(0))
+  def idle = phase === Phase(0)
+  def running = valid ||| !idle
+  def feeding = if depth == latency | Bool(#true) | phase < Phase(depth)
+  assert(idle ||| (valid === feeding), "systolic_tile_schedule")
+  when running:
+    phase <== wrap_increment(phase, latency)
+
+  reg done(~init: Bool(#false), ~next: running & (phase === Phase(latency - 1)))
+  result_valid <== done
+
+
+  /* Delay lane i by i clocks. Horizontal and vertical hops then bring
+     A[i, k] and B[k, j] to the same cell on clock k + i + j. */
+  fun skew(count :: PosInt, lanes :: Vec(count, SInt(width))):
+    def delayed = for List (i in 1..count):
+      inst lane(SkewLane(i, width))
+      lane.operand <== lanes[i]
+      lane.skewed
+
+    vec([lanes[0]] ++ delayed)
+
+  inst mesh(OutputStationaryMesh(rows, cols, width, acc_width))
+  mesh.west <== skew(rows, a)
+  mesh.north <== skew(cols, b)
+  mesh.valid <== valid
+  mesh.first <== idle & valid
+  result <== mesh.result
+
+def program = elaborate(OutputStationaryArray(16, 16, 16, 8))
+def large_program = elaborate(OutputStationaryArray(128, 128, 128, 8))
+def rectangular_program = elaborate(OutputStationaryArray(3, 4, 5, 8))
+def scalar_program = elaborate(OutputStationaryArray(1, 1, 1, 8))
+
+def verilog_reference = @str|<<{
+module OutputStationaryArray(
+  input                     clock,
+                            reset,
+                            valid,
+  input  [15:0][7:0]        a,
+                            b,
+  output                    result_valid,
+  output [15:0][15:0][19:0] result
+);
+
+  wire [7:0] _lane_29_skewed;
+  wire [7:0] _lane_28_skewed;
+  wire [7:0] _lane_27_skewed;
+  wire [7:0] _lane_26_skewed;
+  wire [7:0] _lane_25_skewed;
+  wire [7:0] _lane_24_skewed;
+  wire [7:0] _lane_23_skewed;
+  wire [7:0] _lane_22_skewed;
+  wire [7:0] _lane_21_skewed;
+  wire [7:0] _lane_20_skewed;
+  wire [7:0] _lane_19_skewed;
+  wire [7:0] _lane_18_skewed;
+  wire [7:0] _lane_17_skewed;
+  wire [7:0] _lane_16_skewed;
+  wire [7:0] _lane_15_skewed;
+  wire [7:0] _lane_14_skewed;
+  wire [7:0] _lane_13_skewed;
+  wire [7:0] _lane_12_skewed;
+  wire [7:0] _lane_11_skewed;
+  wire [7:0] _lane_10_skewed;
+  wire [7:0] _lane_9_skewed;
+  wire [7:0] _lane_8_skewed;
+  wire [7:0] _lane_7_skewed;
+  wire [7:0] _lane_6_skewed;
+  wire [7:0] _lane_5_skewed;
+  wire [7:0] _lane_4_skewed;
+  wire [7:0] _lane_3_skewed;
+  wire [7:0] _lane_2_skewed;
+  wire [7:0] _lane_1_skewed;
+  wire [7:0] _lane_skewed;
+  reg  [5:0] phase;
+  wire       _GEN = phase == 6'h0;
+  wire       _GEN_0 = valid | ~_GEN;
+  `ifndef SYNTHESIS
+    systolic_tile_schedule:
+      assert property (@(posedge clock) disable iff (reset)
+                         _GEN | valid == phase < 6'h10);
+  `endif // not def SYNTHESIS
+  wire       _GEN_1 = phase == 6'h2D;
+  reg        done;
+  OutputStationaryMesh mesh (
+    .clock  (clock),
+    .reset  (reset),
+    .west
+      ({{_lane_14_skewed},
+        {_lane_13_skewed},
+        {_lane_12_skewed},
+        {_lane_11_skewed},
+        {_lane_10_skewed},
+        {_lane_9_skewed},
+        {_lane_8_skewed},
+        {_lane_7_skewed},
+        {_lane_6_skewed},
+        {_lane_5_skewed},
+        {_lane_4_skewed},
+        {_lane_3_skewed},
+        {_lane_2_skewed},
+        {_lane_1_skewed},
+        {_lane_skewed},
+        {a[4'h0]}}),
+    .north
+      ({{_lane_29_skewed},
+        {_lane_28_skewed},
+        {_lane_27_skewed},
+        {_lane_26_skewed},
+        {_lane_25_skewed},
+        {_lane_24_skewed},
+        {_lane_23_skewed},
+        {_lane_22_skewed},
+        {_lane_21_skewed},
+        {_lane_20_skewed},
+        {_lane_19_skewed},
+        {_lane_18_skewed},
+        {_lane_17_skewed},
+        {_lane_16_skewed},
+        {_lane_15_skewed},
+        {b[4'h0]}}),
+    .valid  (valid),
+    .first  (_GEN & valid),
+    .result (result)
+  );
+  SkewLane lane (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h1]),
+    .skewed  (_lane_skewed)
+  );
+  SkewLane_1 lane_1 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h2]),
+    .skewed  (_lane_1_skewed)
+  );
+  SkewLane_2 lane_2 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h3]),
+    .skewed  (_lane_2_skewed)
+  );
+  SkewLane_3 lane_3 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h4]),
+    .skewed  (_lane_3_skewed)
+  );
+  SkewLane_4 lane_4 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h5]),
+    .skewed  (_lane_4_skewed)
+  );
+  SkewLane_5 lane_5 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h6]),
+    .skewed  (_lane_5_skewed)
+  );
+  SkewLane_6 lane_6 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h7]),
+    .skewed  (_lane_6_skewed)
+  );
+  SkewLane_7 lane_7 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h8]),
+    .skewed  (_lane_7_skewed)
+  );
+  SkewLane_8 lane_8 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'h9]),
+    .skewed  (_lane_8_skewed)
+  );
+  SkewLane_9 lane_9 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'hA]),
+    .skewed  (_lane_9_skewed)
+  );
+  SkewLane_10 lane_10 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'hB]),
+    .skewed  (_lane_10_skewed)
+  );
+  SkewLane_11 lane_11 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'hC]),
+    .skewed  (_lane_11_skewed)
+  );
+  SkewLane_12 lane_12 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'hD]),
+    .skewed  (_lane_12_skewed)
+  );
+  SkewLane_13 lane_13 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'hE]),
+    .skewed  (_lane_13_skewed)
+  );
+  SkewLane_14 lane_14 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (a[4'hF]),
+    .skewed  (_lane_14_skewed)
+  );
+  SkewLane lane_15 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h1]),
+    .skewed  (_lane_15_skewed)
+  );
+  SkewLane_1 lane_16 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h2]),
+    .skewed  (_lane_16_skewed)
+  );
+  SkewLane_2 lane_17 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h3]),
+    .skewed  (_lane_17_skewed)
+  );
+  SkewLane_3 lane_18 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h4]),
+    .skewed  (_lane_18_skewed)
+  );
+  SkewLane_4 lane_19 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h5]),
+    .skewed  (_lane_19_skewed)
+  );
+  SkewLane_5 lane_20 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h6]),
+    .skewed  (_lane_20_skewed)
+  );
+  SkewLane_6 lane_21 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h7]),
+    .skewed  (_lane_21_skewed)
+  );
+  SkewLane_7 lane_22 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h8]),
+    .skewed  (_lane_22_skewed)
+  );
+  SkewLane_8 lane_23 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'h9]),
+    .skewed  (_lane_23_skewed)
+  );
+  SkewLane_9 lane_24 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'hA]),
+    .skewed  (_lane_24_skewed)
+  );
+  SkewLane_10 lane_25 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'hB]),
+    .skewed  (_lane_25_skewed)
+  );
+  SkewLane_11 lane_26 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'hC]),
+    .skewed  (_lane_26_skewed)
+  );
+  SkewLane_12 lane_27 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'hD]),
+    .skewed  (_lane_27_skewed)
+  );
+  SkewLane_13 lane_28 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'hE]),
+    .skewed  (_lane_28_skewed)
+  );
+  SkewLane_14 lane_29 (
+    .clock   (clock),
+    .reset   (reset),
+    .operand (b[4'hF]),
+    .skewed  (_lane_29_skewed)
+  );
+  always @(posedge clock) begin
+    if (reset) begin
+      phase <= 6'h0;
+      done <= 1'h0;
+    end
+    else begin
+      phase <= _GEN_0 ? (_GEN_1 ? 6'h0 : phase + 6'h1) : phase;
+      done <= _GEN_0 & _GEN_1;
+    end
+  end // always @(posedge)
+  assign result_valid = done;
+endmodule
+
+module OutputStationaryMesh(
+  input                     clock,
+                            reset,
+  input  [15:0][7:0]        west,
+                            north,
+  input                     valid,
+                            first,
+  output [15:0][15:0][19:0] result
+);
+
+  wire [15:0][19:0] _row_15_result;
+  wire [15:0][7:0]  _row_14_south;
+  wire [15:0][19:0] _row_14_result;
+  wire [15:0][7:0]  _row_13_south;
+  wire [15:0][19:0] _row_13_result;
+  wire [15:0][7:0]  _row_12_south;
+  wire [15:0][19:0] _row_12_result;
+  wire [15:0][7:0]  _row_11_south;
+  wire [15:0][19:0] _row_11_result;
+  wire [15:0][7:0]  _row_10_south;
+  wire [15:0][19:0] _row_10_result;
+  wire [15:0][7:0]  _row_9_south;
+  wire [15:0][19:0] _row_9_result;
+  wire [15:0][7:0]  _row_8_south;
+  wire [15:0][19:0] _row_8_result;
+  wire [15:0][7:0]  _row_7_south;
+  wire [15:0][19:0] _row_7_result;
+  wire [15:0][7:0]  _row_6_south;
+  wire [15:0][19:0] _row_6_result;
+  wire [15:0][7:0]  _row_5_south;
+  wire [15:0][19:0] _row_5_result;
+  wire [15:0][7:0]  _row_4_south;
+  wire [15:0][19:0] _row_4_result;
+  wire [15:0][7:0]  _row_3_south;
+  wire [15:0][19:0] _row_3_result;
+  wire [15:0][7:0]  _row_2_south;
+  wire [15:0][19:0] _row_2_result;
+  wire [15:0][7:0]  _row_1_south;
+  wire [15:0][19:0] _row_1_result;
+  wire [15:0][7:0]  _row_south;
+  wire [15:0][19:0] _row_result;
+  reg  [29:0]       valids;
+  reg  [29:0]       starts;
+  OutputStationaryRow row (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h0]),
+    .north  (north),
+    .active ({valids[14:0], valid}),
+    .start  ({starts[14:0], first}),
+    .south  (_row_south),
+    .result (_row_result)
+  );
+  OutputStationaryRow row_1 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h1]),
+    .north  (_row_south),
+    .active (valids[15:0]),
+    .start  (starts[15:0]),
+    .south  (_row_1_south),
+    .result (_row_1_result)
+  );
+  OutputStationaryRow row_2 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h2]),
+    .north  (_row_1_south),
+    .active (valids[16:1]),
+    .start  (starts[16:1]),
+    .south  (_row_2_south),
+    .result (_row_2_result)
+  );
+  OutputStationaryRow row_3 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h3]),
+    .north  (_row_2_south),
+    .active (valids[17:2]),
+    .start  (starts[17:2]),
+    .south  (_row_3_south),
+    .result (_row_3_result)
+  );
+  OutputStationaryRow row_4 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h4]),
+    .north  (_row_3_south),
+    .active (valids[18:3]),
+    .start  (starts[18:3]),
+    .south  (_row_4_south),
+    .result (_row_4_result)
+  );
+  OutputStationaryRow row_5 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h5]),
+    .north  (_row_4_south),
+    .active (valids[19:4]),
+    .start  (starts[19:4]),
+    .south  (_row_5_south),
+    .result (_row_5_result)
+  );
+  OutputStationaryRow row_6 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h6]),
+    .north  (_row_5_south),
+    .active (valids[20:5]),
+    .start  (starts[20:5]),
+    .south  (_row_6_south),
+    .result (_row_6_result)
+  );
+  OutputStationaryRow row_7 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h7]),
+    .north  (_row_6_south),
+    .active (valids[21:6]),
+    .start  (starts[21:6]),
+    .south  (_row_7_south),
+    .result (_row_7_result)
+  );
+  OutputStationaryRow row_8 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h8]),
+    .north  (_row_7_south),
+    .active (valids[22:7]),
+    .start  (starts[22:7]),
+    .south  (_row_8_south),
+    .result (_row_8_result)
+  );
+  OutputStationaryRow row_9 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'h9]),
+    .north  (_row_8_south),
+    .active (valids[23:8]),
+    .start  (starts[23:8]),
+    .south  (_row_9_south),
+    .result (_row_9_result)
+  );
+  OutputStationaryRow row_10 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'hA]),
+    .north  (_row_9_south),
+    .active (valids[24:9]),
+    .start  (starts[24:9]),
+    .south  (_row_10_south),
+    .result (_row_10_result)
+  );
+  OutputStationaryRow row_11 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'hB]),
+    .north  (_row_10_south),
+    .active (valids[25:10]),
+    .start  (starts[25:10]),
+    .south  (_row_11_south),
+    .result (_row_11_result)
+  );
+  OutputStationaryRow row_12 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'hC]),
+    .north  (_row_11_south),
+    .active (valids[26:11]),
+    .start  (starts[26:11]),
+    .south  (_row_12_south),
+    .result (_row_12_result)
+  );
+  OutputStationaryRow row_13 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'hD]),
+    .north  (_row_12_south),
+    .active (valids[27:12]),
+    .start  (starts[27:12]),
+    .south  (_row_13_south),
+    .result (_row_13_result)
+  );
+  OutputStationaryRow row_14 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'hE]),
+    .north  (_row_13_south),
+    .active (valids[28:13]),
+    .start  (starts[28:13]),
+    .south  (_row_14_south),
+    .result (_row_14_result)
+  );
+  OutputStationaryRow row_15 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west[4'hF]),
+    .north  (_row_14_south),
+    .active (valids[29:14]),
+    .start  (starts[29:14]),
+    .south  (/* unused */),
+    .result (_row_15_result)
+  );
+  always @(posedge clock) begin
+    if (reset) begin
+      valids <= 30'h0;
+      starts <= 30'h0;
+    end
+    else begin
+      valids <= {valids[28:0], valid};
+      starts <= {starts[28:0], first};
+    end
+  end // always @(posedge)
+  assign result =
+    {{_row_15_result},
+     {_row_14_result},
+     {_row_13_result},
+     {_row_12_result},
+     {_row_11_result},
+     {_row_10_result},
+     {_row_9_result},
+     {_row_8_result},
+     {_row_7_result},
+     {_row_6_result},
+     {_row_5_result},
+     {_row_4_result},
+     {_row_3_result},
+     {_row_2_result},
+     {_row_1_result},
+     {_row_result}};
+endmodule
+
+module OutputStationaryRow(
+  input               clock,
+                      reset,
+  input  [7:0]        west,
+  input  [15:0][7:0]  north,
+  input  [15:0]       active,
+                      start,
+  output [15:0][7:0]  south,
+  output [15:0][19:0] result
+);
+
+  wire [7:0]  _pe_15_south;
+  wire [19:0] _pe_15_result;
+  wire [7:0]  _pe_14_east;
+  wire [7:0]  _pe_14_south;
+  wire [19:0] _pe_14_result;
+  wire [7:0]  _pe_13_east;
+  wire [7:0]  _pe_13_south;
+  wire [19:0] _pe_13_result;
+  wire [7:0]  _pe_12_east;
+  wire [7:0]  _pe_12_south;
+  wire [19:0] _pe_12_result;
+  wire [7:0]  _pe_11_east;
+  wire [7:0]  _pe_11_south;
+  wire [19:0] _pe_11_result;
+  wire [7:0]  _pe_10_east;
+  wire [7:0]  _pe_10_south;
+  wire [19:0] _pe_10_result;
+  wire [7:0]  _pe_9_east;
+  wire [7:0]  _pe_9_south;
+  wire [19:0] _pe_9_result;
+  wire [7:0]  _pe_8_east;
+  wire [7:0]  _pe_8_south;
+  wire [19:0] _pe_8_result;
+  wire [7:0]  _pe_7_east;
+  wire [7:0]  _pe_7_south;
+  wire [19:0] _pe_7_result;
+  wire [7:0]  _pe_6_east;
+  wire [7:0]  _pe_6_south;
+  wire [19:0] _pe_6_result;
+  wire [7:0]  _pe_5_east;
+  wire [7:0]  _pe_5_south;
+  wire [19:0] _pe_5_result;
+  wire [7:0]  _pe_4_east;
+  wire [7:0]  _pe_4_south;
+  wire [19:0] _pe_4_result;
+  wire [7:0]  _pe_3_east;
+  wire [7:0]  _pe_3_south;
+  wire [19:0] _pe_3_result;
+  wire [7:0]  _pe_2_east;
+  wire [7:0]  _pe_2_south;
+  wire [19:0] _pe_2_result;
+  wire [7:0]  _pe_1_east;
+  wire [7:0]  _pe_1_south;
+  wire [19:0] _pe_1_result;
+  wire [7:0]  _pe_east;
+  wire [7:0]  _pe_south;
+  wire [19:0] _pe_result;
+  OutputStationaryPE pe (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (west),
+    .north  (north[4'h0]),
+    .valid  (active[0]),
+    .first  (start[0]),
+    .east   (_pe_east),
+    .south  (_pe_south),
+    .result (_pe_result)
+  );
+  OutputStationaryPE pe_1 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_east),
+    .north  (north[4'h1]),
+    .valid  (active[1]),
+    .first  (start[1]),
+    .east   (_pe_1_east),
+    .south  (_pe_1_south),
+    .result (_pe_1_result)
+  );
+  OutputStationaryPE pe_2 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_1_east),
+    .north  (north[4'h2]),
+    .valid  (active[2]),
+    .first  (start[2]),
+    .east   (_pe_2_east),
+    .south  (_pe_2_south),
+    .result (_pe_2_result)
+  );
+  OutputStationaryPE pe_3 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_2_east),
+    .north  (north[4'h3]),
+    .valid  (active[3]),
+    .first  (start[3]),
+    .east   (_pe_3_east),
+    .south  (_pe_3_south),
+    .result (_pe_3_result)
+  );
+  OutputStationaryPE pe_4 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_3_east),
+    .north  (north[4'h4]),
+    .valid  (active[4]),
+    .first  (start[4]),
+    .east   (_pe_4_east),
+    .south  (_pe_4_south),
+    .result (_pe_4_result)
+  );
+  OutputStationaryPE pe_5 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_4_east),
+    .north  (north[4'h5]),
+    .valid  (active[5]),
+    .first  (start[5]),
+    .east   (_pe_5_east),
+    .south  (_pe_5_south),
+    .result (_pe_5_result)
+  );
+  OutputStationaryPE pe_6 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_5_east),
+    .north  (north[4'h6]),
+    .valid  (active[6]),
+    .first  (start[6]),
+    .east   (_pe_6_east),
+    .south  (_pe_6_south),
+    .result (_pe_6_result)
+  );
+  OutputStationaryPE pe_7 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_6_east),
+    .north  (north[4'h7]),
+    .valid  (active[7]),
+    .first  (start[7]),
+    .east   (_pe_7_east),
+    .south  (_pe_7_south),
+    .result (_pe_7_result)
+  );
+  OutputStationaryPE pe_8 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_7_east),
+    .north  (north[4'h8]),
+    .valid  (active[8]),
+    .first  (start[8]),
+    .east   (_pe_8_east),
+    .south  (_pe_8_south),
+    .result (_pe_8_result)
+  );
+  OutputStationaryPE pe_9 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_8_east),
+    .north  (north[4'h9]),
+    .valid  (active[9]),
+    .first  (start[9]),
+    .east   (_pe_9_east),
+    .south  (_pe_9_south),
+    .result (_pe_9_result)
+  );
+  OutputStationaryPE pe_10 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_9_east),
+    .north  (north[4'hA]),
+    .valid  (active[10]),
+    .first  (start[10]),
+    .east   (_pe_10_east),
+    .south  (_pe_10_south),
+    .result (_pe_10_result)
+  );
+  OutputStationaryPE pe_11 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_10_east),
+    .north  (north[4'hB]),
+    .valid  (active[11]),
+    .first  (start[11]),
+    .east   (_pe_11_east),
+    .south  (_pe_11_south),
+    .result (_pe_11_result)
+  );
+  OutputStationaryPE pe_12 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_11_east),
+    .north  (north[4'hC]),
+    .valid  (active[12]),
+    .first  (start[12]),
+    .east   (_pe_12_east),
+    .south  (_pe_12_south),
+    .result (_pe_12_result)
+  );
+  OutputStationaryPE pe_13 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_12_east),
+    .north  (north[4'hD]),
+    .valid  (active[13]),
+    .first  (start[13]),
+    .east   (_pe_13_east),
+    .south  (_pe_13_south),
+    .result (_pe_13_result)
+  );
+  OutputStationaryPE pe_14 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_13_east),
+    .north  (north[4'hE]),
+    .valid  (active[14]),
+    .first  (start[14]),
+    .east   (_pe_14_east),
+    .south  (_pe_14_south),
+    .result (_pe_14_result)
+  );
+  OutputStationaryPE pe_15 (
+    .clock  (clock),
+    .reset  (reset),
+    .west   (_pe_14_east),
+    .north  (north[4'hF]),
+    .valid  (active[15]),
+    .first  (start[15]),
+    .east   (/* unused */),
+    .south  (_pe_15_south),
+    .result (_pe_15_result)
+  );
+  assign south =
+    {{_pe_15_south},
+     {_pe_14_south},
+     {_pe_13_south},
+     {_pe_12_south},
+     {_pe_11_south},
+     {_pe_10_south},
+     {_pe_9_south},
+     {_pe_8_south},
+     {_pe_7_south},
+     {_pe_6_south},
+     {_pe_5_south},
+     {_pe_4_south},
+     {_pe_3_south},
+     {_pe_2_south},
+     {_pe_1_south},
+     {_pe_south}};
+  assign result =
+    {{_pe_15_result},
+     {_pe_14_result},
+     {_pe_13_result},
+     {_pe_12_result},
+     {_pe_11_result},
+     {_pe_10_result},
+     {_pe_9_result},
+     {_pe_8_result},
+     {_pe_7_result},
+     {_pe_6_result},
+     {_pe_5_result},
+     {_pe_4_result},
+     {_pe_3_result},
+     {_pe_2_result},
+     {_pe_1_result},
+     {_pe_result}};
+endmodule
+
+module OutputStationaryPE(
+  input         clock,
+                reset,
+  input  [7:0]  west,
+                north,
+  input         valid,
+                first,
+  output [7:0]  east,
+                south,
+  output [19:0] result
+);
+
+  reg  [7:0]  a;
+  reg  [7:0]  b;
+  reg  [19:0] accumulator;
+  wire [15:0] _GEN = {{8{west[7]}}, west} * {{8{north[7]}}, north};
+  wire [19:0] _GEN_0 = {{4{_GEN[15]}}, _GEN};
+  always @(posedge clock) begin
+    a <= west;
+    b <= north;
+    accumulator <= valid ? (first ? _GEN_0 : accumulator + _GEN_0) : accumulator;
+  end // always @(posedge)
+  assign east = a;
+  assign south = b;
+  assign result = accumulator;
+endmodule
+
+module SkewLane(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [7:0] delays;
+  always @(posedge clock)
+    delays <= operand;
+  assign skewed = delays;
+endmodule
+
+module SkewLane_1(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [15:0] delays;
+  always @(posedge clock)
+    delays <= {delays[7:0], operand};
+  assign skewed = delays[15:8];
+endmodule
+
+module SkewLane_2(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [23:0] delays;
+  always @(posedge clock)
+    delays <= {delays[15:0], operand};
+  assign skewed = delays[23:16];
+endmodule
+
+module SkewLane_3(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [31:0] delays;
+  always @(posedge clock)
+    delays <= {delays[23:0], operand};
+  assign skewed = delays[31:24];
+endmodule
+
+module SkewLane_4(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [39:0] delays;
+  always @(posedge clock)
+    delays <= {delays[31:0], operand};
+  assign skewed = delays[39:32];
+endmodule
+
+module SkewLane_5(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [47:0] delays;
+  always @(posedge clock)
+    delays <= {delays[39:0], operand};
+  assign skewed = delays[47:40];
+endmodule
+
+module SkewLane_6(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [55:0] delays;
+  always @(posedge clock)
+    delays <= {delays[47:0], operand};
+  assign skewed = delays[55:48];
+endmodule
+
+module SkewLane_7(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [63:0] delays;
+  always @(posedge clock)
+    delays <= {delays[55:0], operand};
+  assign skewed = delays[63:56];
+endmodule
+
+module SkewLane_8(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [71:0] delays;
+  always @(posedge clock)
+    delays <= {delays[63:0], operand};
+  assign skewed = delays[71:64];
+endmodule
+
+module SkewLane_9(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [79:0] delays;
+  always @(posedge clock)
+    delays <= {delays[71:0], operand};
+  assign skewed = delays[79:72];
+endmodule
+
+module SkewLane_10(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [87:0] delays;
+  always @(posedge clock)
+    delays <= {delays[79:0], operand};
+  assign skewed = delays[87:80];
+endmodule
+
+module SkewLane_11(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [95:0] delays;
+  always @(posedge clock)
+    delays <= {delays[87:0], operand};
+  assign skewed = delays[95:88];
+endmodule
+
+module SkewLane_12(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [103:0] delays;
+  always @(posedge clock)
+    delays <= {delays[95:0], operand};
+  assign skewed = delays[103:96];
+endmodule
+
+module SkewLane_13(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [111:0] delays;
+  always @(posedge clock)
+    delays <= {delays[103:0], operand};
+  assign skewed = delays[111:104];
+endmodule
+
+module SkewLane_14(
+  input        clock,
+               reset,
+  input  [7:0] operand,
+  output [7:0] skewed
+);
+
+  reg [119:0] delays;
+  always @(posedge clock)
+    delays <= {delays[111:0], operand};
+  assign skewed = delays[119:112];
+endmodule
+}>>|
+
+export:
+  SkewLane
+  OutputStationaryRow
+  OutputStationaryPE
+  OutputStationaryMesh
+  OutputStationaryArray
+  program
+  large_program
+  rectangular_program
+  scalar_program
+  verilog_reference
