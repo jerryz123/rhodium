@@ -302,6 +302,31 @@ void replace_dirty_sibling(unsigned demand, unsigned dirty, const Line &fill, co
 void grant_copyback(unsigned txn, unsigned dbid);
 void drain_copyback(unsigned dbid, const Line &line, bool valid, unsigned first);
 
+void check_cleaner_probe_capacity(const Line &a, const Line &b) {
+  constexpr unsigned dirty = 0x1040, sibling = 0x1140, trigger = 0x1c00, prediction = 0x11c0;
+  quiesce_prefetch = 1;
+  request(dirty, store, a[0]); refill(dirty, 7, a); response({});
+  request(sibling, load); refill(sibling, 2, b); response(b[0]);
+  hit(sibling, load, b[0]);
+  request(trigger, load); refill(trigger, 2, b); response(b[0]);
+
+  // Release the queued hint one cycle before the candidate. The cleaner
+  // takes the second slot on its return, leaving only the demand reserve.
+  until([] { return !samples(BeforeCandidateSite, "line").empty(); });
+  tick_model();
+  quiesce_prefetch = 0;
+  const auto clean = accept_request(dirty, 0x17);
+  CHECK(samples(CandidateSite, "line") == std::vector<std::uint64_t>{prediction / 64});
+  CHECK(samples(ProbeSite, "address").empty());
+  grant_copyback(clean, 0x52);
+  drain_copyback(0x52, a, true, 0);
+  refill(prediction, 2, b);
+  until([] { return core_out.pdrained; });
+  CHECK(samples(ProbeSite, "address") == std::vector<std::uint64_t>{prediction});
+  hit(dirty, load, a[0]);
+  hit(prediction, load, b[0]);
+}
+
 void check_resident_handoff(const Line &a, const Line &b, bool second) {
   const unsigned trigger = second ? 0x1dc0 : 0x1d40;
   const unsigned accepted = second ? Accepted1Site : Accepted0Site;
@@ -2444,6 +2469,8 @@ int main() {
     check_candidate_priority(a);
     reset = 1; tick_model(); reset = 0;
     check_last_slot_reserved(a);
+    reset = 1; tick_model(); reset = 0;
+    check_cleaner_probe_capacity(a, b);
     reset = 1; tick_model(); reset = 0;
     check_prefetch_probe_filters(a, b);
     check_prefetch_publication_credit(a, b);

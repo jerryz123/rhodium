@@ -173,6 +173,12 @@ completion. Match demands and snoops against the live slots, not the latest
 probe. Suppress duplicate probes for the same in-flight line (including a
 same-edge allocation); a distinct line can probe independently. Account for
 current MSHR grants and completions when checking the demand reserve before a probe.
+Precompute room with and without one allocation. Count a completion only
+on transfer. Select with the combined demand and cleaner offers: any offer
+takes one free slot, and with no free slots neither case permits a probe.
+A returning prediction can allocate only while a new probe is already blocked.
+Keep the actual grant for set conflicts and ownership.
+
 Reuse the first-use tracker even after first use: a matching physical tag
 and valid marked way prove residency unless the set is still filling or its
 metadata can change on this edge (allocation, publication, copyback release,
@@ -277,7 +283,10 @@ longer ones. Feedback does not update scores, history or the 64-cycle timer.
 Run `cache-mlop` for cycle-by-cycle comparison with a regional timestamp
 oracle, including interleaved regions, cursor replacement and an epoch
 change while the offered line is stalled.
-`cache-mlop-acquisition` makes a demand take the MSHR allocator and train
+`cache-mlop-acquisition` checks probe timing when publication coincides with
+a disjoint store allocation and when CompAck stalls. `cache-banked-l1d`
+checks that a cleaner taking the second free slot defers the probe until release.
+`cache-mlop-acquisition` also makes a demand take the MSHR allocator and train
 MLOP on a prediction's probe-return edge. The same address must remain
 pending through a fresh probe and acquire before demand DAT arrives,
 even if the other lane is selected between attempts.

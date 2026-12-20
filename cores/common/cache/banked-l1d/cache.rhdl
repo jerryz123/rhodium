@@ -200,7 +200,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def miss_busy = misses.occupied.any()
   // Both background clients leave at least one free slot for the next demand.
   def free_slots = !misses.occupied.as_bits()
-  def background_capacity = (free_slots & (free_slots - Bits(mshr_count)(1))).any()
+  def spare_slots = free_slots & (free_slots - Bits(mshr_count)(1))
+  def background_capacity = spare_slots.any()
   def prefetch_slots = vec(for List (i in 0..mshr_count): misses.occupied[i] & misses.targets[i].prefetch)
   /* Match only the speculative acquisition for this line, not a demand or a stale target. */
   fun prefetching_line(address :: Bits(width)) :~ Bool:
@@ -1219,7 +1220,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def clients = if prefetcher && line_allowed | 5 | 4
   inst allocator(Arbiter(L1DMissAllocation(width, ways), clients))
   allocator.egress |> misses.allocate
-  misses.rotating_request <== head_acquisition.valid ||| next_miss.valid ||| early_miss.valid ||| candidate_valid
+  def demand_allocation = head_acquisition.valid ||| next_miss.valid ||| early_miss.valid
+  misses.rotating_request <== demand_allocation ||| candidate_valid
   def background_admit = if prefetcher && line_allowed
   | block:
       wire ready: Bool
@@ -1465,9 +1467,20 @@ sync_circuit BankedL1DCache(xlen :: XLen,
           def skip_resident = known_resident & !acquiring_set & !invalidating_set
           // Don't probe the same speculative fill twice. Independent sets use the spare MSHRs.
           def same_fill = any(for List (i in 0..mshr_count): misses.occupied[i] & misses.targets[i].install & (misses.targets[i].address === address))
-          // Probe only if the registered tag result could allocate without spending the demand reserve.
-          def after_grant = mux(misses.allocate.fire(), free_slots & (free_slots - Bits(mshr_count)(1)), free_slots)
-          def probe_room = (after_grant & (after_grant - Bits(mshr_count)(1))).any() ||| (misses.complete.fire() & after_grant.any())
+
+          /* Precompute both next-cycle capacities, reserving one slot for
+             demand. A returning prediction cannot compete with a new probe,
+             and any other offer takes one slot if one is free. */
+
+          def three_free = (spare_slots & (spare_slots - Bits(mshr_count)(1))).any()
+          def completing = misses.complete.fire()
+          def room_without_allocation = background_capacity ||| (completing & free_slots.any())
+          def room_with_allocation = three_free ||| (completing & background_capacity)
+          def competing_offer = demand_allocation ||| cleaner.allocate.valid
+          def probe_room = mux(competing_offer, room_with_allocation, room_without_allocation)
+          when (!probing & free_slots.any()):
+            assert(competing_offer === misses.allocate.fire(), "prefetch_competitor_matches_allocation")
+
           def already_handled = same_fill ||| skip_resident
           def excluded = Bool(mshr_count < 2) ||| !line_allowed(address)
           skip_probe <== probing ||| already_handled ||| excluded ||| !probe_room ||| reserved_set(probe_set)

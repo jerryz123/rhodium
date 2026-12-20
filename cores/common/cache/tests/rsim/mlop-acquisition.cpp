@@ -84,23 +84,73 @@ void cleaner_contention() {
   }
 }
 
+constexpr unsigned trigger = 127 * 4096 + 64, candidate = trigger + 64;
+
+void train_stride(const Line &data) {
+  reset = 1; tick_model(); reset = 0;
+  quiesce_prefetch = 0;
+  node_id = 3;
+  chi_in.prequester_uresponses.pready = 1;
+  // Two consecutive lines per fresh region. +1 earns 128/256 votes;
+  // the predicted line maps to set 2, which demand has never touched.
+  for (unsigned n = 0; n < 255; ++n) {
+    const unsigned address = (n / 2) * 4096 + (n % 2) * 64;
+    request(address, load); refill(address, 2, data); response(data[0]);
+  }
+  quiesce_prefetch = 1;
+}
+
+void check_probe_capacity(const Line &data, bool delay_completion) {
+  train_stride(data);
+  constexpr unsigned other = 0x780c0;
+  chi_in.prequester_uresponses.pready = 0;
+  request(trigger, store, data[0]);
+  const auto first = accept_request(trigger, 7);
+  request(trigger + 16, store, data[1]);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(first, i, 2, data[i]);
+  until([] { return chi_out.prequester_uresponses.pvalid; });
+
+  // Two free slots. The disjoint store takes one; the prediction can
+  // probe on that edge only if the first store also publishes its line.
+  request(other, store, data[0]);
+  chi_in.prequester_uresponses.pready = !delay_completion;
+  tick_model();
+  quiesce_prefetch = 0;
+  // If stalled, let both prediction lanes take a turn before publication.
+  tick_model();
+  chi_in.prequester_uresponses.pready = 1;
+  const auto second = accept_request(other, 7);
+  const auto prediction = accept_request(candidate, 2);
+
+  const auto &graph = rheg::graph();
+  std::uint64_t allocation = 0, publication = 0, probe = 0;
+  std::vector<std::uint64_t> offers;
+  for (const auto &[ref, node] : graph.nodes) {
+    if (ref.site == OfferSite && graph.field(ref, "address").unsigned_value() == candidate)
+      offers.push_back(node.cycle);
+    if (ref.site == TrainSite && graph.field(ref, "address").unsigned_value() == other)
+      allocation = node.cycle;
+    if (ref.site == InstallSite && graph.field(ref, "index").unsigned_value() == 1)
+      publication = node.cycle;
+    if (ref.site == ProbeSite && graph.field(ref, "address").unsigned_value() == candidate && !probe)
+      probe = node.cycle;
+  }
+  CHECK(allocation && publication == allocation + (delay_completion ? 2 : 0));
+  CHECK(std::find(offers.begin(), offers.end(), allocation) != offers.end());
+  CHECK(probe == publication);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(second, i, 2, data[i]);
+  for (unsigned i = 0; i < 4; ++i) refill_packet(prediction, i, 1, data[i]);
+  response({}); response({}); response({});
+  until([] { return core_out.pdrained; });
+}
+
 int main() {
   rheg::graph().bind_manifest(rheg_generated::manifest());
   return run_test([] {
-    reset = 1; tick_model(); reset = 0;
-    quiesce_prefetch = 0;
-    node_id = 3;
-    chi_in.prequester_uresponses.pready = 1;
     Line data{}, speculative{};
     data[0].words[0] = 0x1234; speculative[1].words[1] = 0xcafe;
-    // Two consecutive lines per fresh region. +1 earns 128/256 votes;
-    // the predicted line maps to set 2, which demand has never touched.
-    for (unsigned n = 0; n < 255; ++n) {
-      const unsigned address = (n / 2) * 4096 + (n % 2) * 64;
-      request(address, load); refill(address, 2, data); response(data[0]);
-    }
-    constexpr unsigned trigger = 127 * 4096 + 64, candidate = trigger + 64;
-    quiesce_prefetch = 1;
+    for (bool delay : {false, true}) check_probe_capacity(data, delay);
+    train_stride(data);
     // A store miss completes the epoch; the resulting prefetch must still be ReadClean.
     request(trigger, store, data[0]);
     const auto demand = accept_request(trigger, 7);

@@ -47,8 +47,15 @@ fun binding(manifest):
   def offers = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.offer")
   def probes = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.probe")
   def acquisitions = manifest.sites.find_index(fun (site): site.label == "dcache/prefetch.acquire")
+  def installs = manifest.sites.find_index(fun (site): site.label == "dcache/install.tags")
   def train = manifest.sites.find_index(fun (site): site.label == "test/train")
   def training_site = if train is_a Int | "constexpr unsigned TrainSite = " ++ to_string(train) ++ ";\n" | ""
-  "constexpr unsigned OfferSite = " ++ to_string(offers) ++ ";\nconstexpr unsigned ProbeSite = " ++ to_string(probes) ++ ";\nconstexpr unsigned AcquireSite = " ++ to_string(acquisitions) ++ ";\n" ++ training_site
+  String.join([
+    "constexpr unsigned OfferSite = " ++ to_string(offers) ++ ";\n",
+    "constexpr unsigned ProbeSite = " ++ to_string(probes) ++ ";\n",
+    "constexpr unsigned AcquireSite = " ++ to_string(acquisitions) ++ ";\n",
+    "constexpr unsigned InstallSite = " ++ to_string(installs) ++ ";\n",
+    training_site
+  ], "")
 def target = traced_target(binding, EventInstrumentationConfig(~partial: #true))
 export standalone integrated concurrent target
