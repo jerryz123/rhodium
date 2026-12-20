@@ -379,8 +379,12 @@ still in the ordered window can discard a line this way.
 A packed list of five-bit slot IDs gives their acceptance order. A normal head
 transfer and an interior load reply may release distinct slots on one edge;
 compact only their IDs, then append any newly accepted ID. Reuse is from the
-registered free mask, not that edge's releases. Shrink the classified prefix
-only for removals within it, including a descriptor classified on that edge.
+registered free mask, not that edge's releases. Prewrite the selected free
+descriptor whenever there is room, even on idle or stalled cycles. Only
+`ingress.fire()` publishes the ID, records its nomination and allocates any
+write operand. A full window cannot prewrite on a release edge.
+Shrink the classified prefix only for removals within it, including a
+descriptor classified on that edge.
 Bank lookups, deferred misses and trace ownership use physical IDs. Write
 operands occupy a separate FIFO: allocate on accepted Store/SC/AMO, release
 only when that descriptor leaves the head. Classification alone releases
@@ -501,8 +505,9 @@ response releases the returning descriptor. The response FIFO owns its data,
 context and ancestry from then on. No row data is stored in the window. A bypass miss stays on the
 ordinary classification/replay path.
 
-Run `cache-demand-window` for simultaneous head retirement, interior-load
-release, enqueue, and classification at the removal boundary.
+Run `cache-demand-window` for stalls with exhausted write operands, full-window
+release and reuse, and simultaneous head retirement, interior-load release,
+enqueue, and classification at the removal boundary.
 The `cache-banked-l1d` fixture holds A and B outstanding while counting C's tag reads, then frees either slot and checks one fresh read and correct slot reuse. It checks
 ordered data and contexts under backpressure. It also fills the replay window
 behind a held store, recycles interior slots while the reply sink is stalled,

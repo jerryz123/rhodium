@@ -264,7 +264,12 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   returned_known <== known[returning]
   returned_way <== ways[returning]
 
-  when enqueue:
+
+  /* Prewrite only a slot that was free before this edge. A stall may change
+     its payload, but only ingress.fire() publishes the ID and owns operands. */
+
+  when read_room:
+    assert(!live[free_slot], "l1d_prewrite_free_descriptor")
     entries[free_slot] <== DemandDescriptor(address_width, Context):
       address: request.address
       access: request.access
@@ -274,6 +279,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
       locality: request.locality
       write_slot: write_tail
       raw_beat: if raw | request.raw_beat | Bool(#false)
+
   occupancy <== survivors + enqueue.as_bits().zext(Count.width)
   when allocate: write_tail <== wrap_increment(write_tail, WriteEntries)
   when (allocate ^ release): write_count <== mux(allocate, write_count + WriteCount(1), write_count - WriteCount(1))

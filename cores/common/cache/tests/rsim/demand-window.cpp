@@ -4,16 +4,88 @@
 int main() {
   return run_test([] {
     reset = 1; tick_model(); reset = 0;
-    auto offer = [](unsigned tag, bool store) {
+    auto drive = [](unsigned tag, bool store) {
       ingress_in.pvalid = 1;
       ingress_in.pbits.pcontext = tag;
       ingress_in.pbits.paddress = 0x1000 + 64 * tag;
       ingress_in.pbits.paccess = store ? 2 : 1;
+      ingress_in.pbits.pdata.words[0] = tag;
+      ingress_in.pbits.pbyte_umask = tag;
+    };
+    auto offer = [&](unsigned tag, bool store) {
+      drive(tag, store);
       eval(); CHECK(ingress_out.pready);
     };
     auto push = [&](unsigned tag, bool store) {
       offer(tag, store); tick_model(); ingress_in.pvalid = 0;
     };
+    auto check_head = [](unsigned tag, bool store) {
+      eval();
+      const auto &req = egress_out.pbits;
+      CHECK(egress_out.pvalid && req.pcontext == tag && req.paddress == 0x1000 + 64 * tag);
+      CHECK(req.paccess == (store ? 2 : 1));
+      if (store) CHECK(req.pdata.words[0] == tag && req.pbyte_umask == tag);
+    };
+
+    // A free descriptor is not a store credit. Change and withdraw stalled
+    // offers, then release the oldest operand while the next store waits.
+    for (unsigned tag = 1; tag <= 16; ++tag) push(tag, true);
+    for (unsigned tag : {81u, 82u, 83u}) {
+      drive(tag, true);
+      ingress_in.pvalid = tag != 82;
+      check_head(1, true);
+      CHECK(count == 16 && read_room && !write_room && !ingress_out.pready);
+      tick_model();
+    }
+    egress_in.pready = 1;
+    check_head(1, true);
+    CHECK(!ingress_out.pready);
+    tick_model();
+    egress_in.pready = 0;
+    push(17, true);
+
+    // Fill all 24 descriptors. An interior release cannot make its ID
+    // available until the next cycle, even with a load waiting at ingress.
+    for (unsigned tag = 18; tag <= 25; ++tag) push(tag, false);
+    for (unsigned tag : {91u, 92u}) {
+      drive(tag, false);
+      check_head(2, true);
+      CHECK(count == 24 && !read_room && !ingress_out.pready);
+      tick_model();
+    }
+    eval();
+    CHECK(row_candidate_out.pvalid && bypass_load.pcontext == 18);
+    bypass_return_in.pbits = row_candidate_out.pbits;
+    bypass_return_in.pvalid = bypass_complete = 1;
+    check_head(2, true);
+    CHECK(returned_live && returned_load.pcontext == 18 && !ingress_out.pready);
+    tick_model();
+    bypass_return_in.pvalid = bypass_complete = 0;
+    eval();
+    CHECK(count == 23 && !returned_live && ingress_out.pready);
+    push(26, false);
+    eval();
+    CHECK(count == 24 && returned_live && returned_load.pcontext == 26);
+
+    // Head retirement also returns credit only after the edge.
+    drive(27, false);
+    egress_in.pready = 1;
+    check_head(2, true);
+    CHECK(!ingress_out.pready);
+    tick_model();
+    egress_in.pready = 0;
+    check_head(3, true);
+    CHECK(count == 23 && ingress_out.pready);
+    push(27, false);
+    egress_in.pready = 1;
+    for (unsigned tag = 3; tag <= 27; ++tag) {
+      if (tag == 18) continue;
+      check_head(tag, tag <= 17);
+      tick_model();
+    }
+    egress_in.pready = 0;
+    eval(); CHECK(!count && !egress_out.pvalid && write_room);
+
     // Reclaim B on the same edge as A retires and E enters. Cover B
     // before, at, and beyond the original classification frontier.
     for (unsigned prefix : {0u, 1u, 2u, 3u}) {
