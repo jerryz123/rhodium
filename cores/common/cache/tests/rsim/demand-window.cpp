@@ -11,8 +11,13 @@ int main() {
       offer.prequest.pcontext = tag;
       offer.prequest.paddress = 0x1000 + 64 * tag;
       offer.prequest.paccess = store ? 2 : 1;
+      offer.prequest.plocality = 0;
       offer.prequest.pdata.words[0] = tag;
       offer.prequest.pbyte_umask = tag;
+      if (store) queued_store_set = tag % 64;
+      else incoming_line = offer.prequest.paddress >> 6;
+      eval();
+      offer.pnominate = store ? nominate_store : nominate_spill;
     };
     auto offer = [&](unsigned tag, bool store) {
       drive(tag, store);
@@ -28,6 +33,56 @@ int main() {
       CHECK(req.paccess == (store ? 2 : 1));
       if (store) CHECK(req.pdata.words[0] == tag && req.pbyte_umask == tag);
     };
+
+    // The two candidates disagree. Release the head as the winner enters;
+    // a different tag in the departing set must still lose its nomination.
+    for (bool store : {false, true}) {
+      for (bool alias : {false, true}) {
+        push(1, true);
+        push(2, false);
+        incoming_line = 64 + (alias ? 3 : 1);
+        queued_store_set = alias ? 3 : 1;
+        const unsigned winner = alias ? 65 : 3;
+        offer(winner, store);
+        CHECK(bool(nominate_spill) == (store ? alias : !alias));
+        CHECK(bool(nominate_store) == (store ? !alias : alias));
+        CHECK(discover_out.pvalid && discover_out.pbits.pcontext == 2);
+        discover_in.pready = egress_in.pready = 1;
+        tick_model();
+        discover_in.pready = egress_in.pready = ingress_in.pvalid = 0;
+        check_head(2, false);
+        CHECK(count == 2 && bool(discover_out.pvalid) == !alias);
+        if (!alias) CHECK(discover_out.pbits.pcontext == winner);
+        egress_in.pready = 1;
+        tick_model(); check_head(winner, store); tick_model();
+        egress_in.pready = 0;
+      }
+    }
+
+    // An interior LR or non-default store blocks both candidates, even in
+    // other sets. Removing it opens discovery for new offers only.
+    for (bool lr : {false, true}) {
+      push(1, true);
+      drive(2, !lr);
+      if (lr) ingress_in.pbits.prequest.paccess = 3;
+      else ingress_in.pbits.prequest.plocality = 1;
+      ingress_in.pbits.pnominate = 0;
+      eval(); CHECK(ingress_out.pready); tick_model();
+      queued_store_set = 4;
+      push(3, false);
+      eval(); CHECK(!nominate_spill && !nominate_store && !discover_out.pvalid);
+      egress_in.pready = 1;
+      tick_model();
+      push(4, true);
+      egress_in.pready = 0;
+      check_head(3, false);
+      CHECK(!discover_out.pvalid);
+      push(5, false);
+      eval(); CHECK(discover_out.pvalid && discover_out.pbits.pcontext == 5);
+      egress_in.pready = 1;
+      tick_model(); tick_model(); tick_model();
+      egress_in.pready = 0;
+    }
 
     // With just one free operand, each transfer consumes the last slot
     // and releases a different one. Stop one past the second wrap so a

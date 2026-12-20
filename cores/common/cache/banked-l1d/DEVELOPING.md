@@ -466,8 +466,12 @@ copyback releases it. A nonallocating read does not pin a way. The integrated
 fixture withholds the copyback grant and CompAck to check sibling hits,
 victim exclusion and ordered responses.
 
-Independently of that prefix, enqueue nominates an ordinary demand if no
-older unfinished entry is in its set or is an ordering barrier. The oldest
+Independently of that prefix, a nonempty window checks the spill line and
+the store queue's actual output set in parallel before arbitration. Both
+checks use the registered live entries, including any retiring on this edge.
+A matching set blocks that candidate; an older nonordinary operation or
+non-default locality blocks both. Carry the resulting nomination bit with
+each offer through arbitration. Serial offers never nominate. The oldest
 nominee may probe tags and state through the auxiliary bank port. A miss
 can allocate after foreground clients, leaving one MSHR free for ordered
 progress. Recheck set ownership, victim state and outstanding mutations

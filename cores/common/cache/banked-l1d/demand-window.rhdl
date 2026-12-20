@@ -17,11 +17,12 @@ def WriteEntries = 16
 def DemandIndex = Bits(index_width(DemandEntries))
 def WriteIndex = Bits(index_width(WriteEntries))
 
-/* Carries the source's operand requirement through arbitration so admission
-   need not decode the winning request's access type. */
+/* Selects operand credit and discovery eligibility with the request, without
+   decoding the winner or comparing its address after arbitration. */
 bundle DemandAdmission(Request :: DataType):
   request: Request
   write_operand: Bool
+  nominate: Bool
 
 /* Describes an ordered demand even before its hit way or miss slot is known. */
 bundle DemandDescriptor(address_width :: PosInt, Context :: DataType):
@@ -86,6 +87,8 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   input bypass_complete: Bool
   input incoming_line: Bits(address_width - offset_width)
   output incoming_disjoint: Bool
+  input queued_store_set: Bits(set_width)
+  output (nominate_spill, nominate_store): Bool
   output (read_room, write_room): Bool
 
   // Only narrow IDs shift when an interior load leaves. SRAM results always
@@ -211,16 +214,38 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   head_waiting <== waiting[head]
   issue_waiting <== waiting[issue_slot]
   def first :: DemandDescriptor(address_width, Context) = entries[head]
-  // Only the earliest live descriptor for a line needs an independent probe.
-  // Defer a second tag in an older demand's set to ordinary service, too:
-  // picking its victim early could evict the very line the head needs.
-  reg nominations(~init: Bits(DemandEntries)(0).as_vec(Bool))
-  def incoming_set = request.address.zext(math.max(address_width, offset_width + set_width))[offset_width..(offset_width + set_width)]
-  def older_conflicts = for List (i in 0..DemandEntries):
+
+
+  /* Discovery admission: compare both ordinary sources with the pre-edge
+     window. Even a departing entry protects its set from early eviction.
+     A nonordinary access or locality blocks both sources in every set. */
+
+  def barriers = for List (i in 0..DemandEntries):
     def e :: DemandDescriptor(address_width, Context) = entries[i]
-    def set = e.address.zext(math.max(address_width, offset_width + set_width))[offset_width..(offset_width + set_width)]
-    live[i] & ((set === incoming_set) ||| !e.access.is_load_or_store() ||| (e.locality =/= RiscvMemoryLocality.Default))
-  def nominate = request.access.is_load_or_store() & (request.locality === RiscvMemoryLocality.Default) & occupancy.any() & !vec(older_conflicts).any()
+    live[i] & (!e.access.is_load_or_store() ||| (e.locality =/= RiscvMemoryLocality.Default))
+
+  def discovery_open = occupancy.any() & !vec(barriers).any()
+
+  /* Zero-fill high set bits when the cacheable map spans only a few sets. */
+  fun line_set(line :: Bits(address_width - offset_width)) :~ Bits(set_width):
+    line.zext(math.max(address_width - offset_width, set_width))[0..set_width]
+
+  /* Reject even a different tag in an older demand's set. */
+  fun can_nominate(candidate :: Bits(set_width)) :~ Bool:
+    def conflicts = for List (i in 0..DemandEntries):
+      def set = line_set(entries[i].address[offset_width..address_width])
+      live[i] & (set === candidate)
+
+    discovery_open & !vec(conflicts).any()
+
+  nominate_spill <== can_nominate(line_set(incoming_line))
+  nominate_store <== can_nominate(queued_store_set)
+  when enqueue:
+    def ordinary = request.access.is_load_or_store() & (request.locality === RiscvMemoryLocality.Default)
+    def accepted_set = line_set(request.address[offset_width..address_width])
+    assert(ingress.bits.nominate === (ordinary & can_nominate(accepted_set)), "l1d_nomination_matches_admitted_request")
+
+  reg nominations(~init: Bits(DemandEntries)(0).as_vec(Bool))
   def nominated = for List (i in 0..DemandEntries): (Count(i) < occupancy) & nominations[order[i]]
   def representative = priority_encoder_oh(vec(nominated))
   def rep_offset = representative.index
@@ -231,7 +256,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   for (i in 0..DemandEntries):
     def id = DemandIndex(i)
     when (enqueue & (free_slot === id)):
-      nominations[i] <== nominate
+      nominations[i] <== ingress.bits.nominate
     elsewhen ((representative.valid & (rep === id) & (!discover.valid ||| discover.ready)) ||| (classified & (next_class === id)) ||| releases[i]):
       nominations[i] <== Bool(#false)
   def allocate = enqueue & writing
@@ -328,7 +353,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
     elsewhen (releases[i]): live[i] <== Bool(#false)
   def compatible = for List (i in 0..DemandEntries):
     def entry :: DemandDescriptor(address_width, Context) = entries[i]
-    def set = entry.address.zext(math.max(address_width, offset_width + set_width))[offset_width..(offset_width + set_width)]
+    def set = line_set(entry.address[offset_width..address_width])
     def woke = wake.valid & (wake.bits === set)
     // Revoke conservatively for the whole set before a replacement (including
     // a cleaner) starts, not when a reused way finally publishes its new tag.
@@ -340,7 +365,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
     elsewhen (installed_line.valid & matched & ordinary):
       known[i] <== Bool(#true)
       ways[i] <== installed_way
-    elsewhen (installed_line.valid & (installed_line.bits.zext(math.max(set_width, address_width - offset_width))[0..set_width] === set)):
+    elsewhen (installed_line.valid & (line_set(installed_line.bits) === set)):
       known[i] <== Bool(#false)
     elsewhen (discovered_way.valid & (lookup_id === DemandIndex(i))):
       known[i] <== Bool(#true)

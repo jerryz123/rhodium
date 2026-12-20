@@ -600,20 +600,27 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def serial_ticket = serial_reply |> filter_valid(_req => !plain_store_offer)
   def deferred_return = Array(spill_ticket, serial_ticket) |> valid_arbiter()
 
-  /* Select the predecoded operand requirement with the window request.
-     A blocked spill still owns priority over a waiting store. */
+  /* Select operand credit and nomination with the request. The spill uses
+     the same line as the fresh hit check. A store can flow through its
+     admission queue, so compare the actual egress even when empty. */
+
+  service_requests.incoming_line <== front_req.address[offset_width..retained_width]
+  service_requests.queued_store_set <== queued_store.bits.address.zext(store_address_width)[offset_width..tag_start]
 
   def spill_offer = spill |> map_flow(req => DemandAdmission(Request)):
     request: req
     write_operand: spill_store
+    nominate: service_requests.nominate_spill
 
   def store_offer = queued_store |> map_flow(req => DemandAdmission(Request)):
     request: req
     write_operand: Bool(#true)
+    nominate: service_requests.nominate_store
 
   def serial_offer = straight |> map_flow(req => DemandAdmission(Request)):
     request: req
     write_operand: serial_write
+    nominate: Bool(#false)
 
   Array(spill_offer, store_offer, serial_offer) |> arbiter() |> service_requests.ingress
   assert(!straight.valid ||| straight.ready, "l1d_serial_owns_window_ingress")
@@ -1590,7 +1597,6 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // or acquisition. All other retained operations are ordering barriers.
   def bypass_load = service_requests.returned_load
   def fresh_load = first_read & !first_store
-  service_requests.incoming_line <== first_req.address[offset_width..retained_width]
   def row_address = mux(fresh_load, first_req.address, bypass_load.address).zext(width)
   def row_set = row_address[offset_width..tag_start]
   def row_tag = row_address[tag_start..(tag_start + tag_width)]

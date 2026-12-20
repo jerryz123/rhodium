@@ -2154,8 +2154,11 @@ void check_scalar_load_order(const Line& a, const Line& b) {
   until([] { return core_out.pdrained; });
 }
 
-void check_store_admission(const Line& a, const Line& b, bool retry, bool cold) {
+void check_store_admission(const Line& a, const Line& b, bool retry, bool cold, bool alias_head) {
   constexpr unsigned src = base + 64;
+  // In the four-set cache a different tag can still conflict with the
+  // waiting store at base. The load's set is independent in both cases.
+  const unsigned dst = alias_head ? base + 256 : src;
   if (!cold) {
     request(src, load); refill(src, 2, a); response(a[0]);
   }
@@ -2173,10 +2176,10 @@ void check_store_admission(const Line& a, const Line& b, bool retry, bool cold) 
   pipeline_lookup_in.pvalid = 0;
   const auto accepted = test_cycles;
   eval(); CHECK(!cached_store_blocked && bool(cached_load_blocked) == retry);
-  request(src+32, store, b[2], 0xffff, true, 4);
+  request(dst+32, store, b[2], 0xffff, true, 4);
   CHECK(test_cycles == accepted+1);
   if (!retry && !cold) CHECK(cycles(RowHitSite, "address", src+32).size() == 1);
-  request(src+32, load, {}, 0xffff, true, 5);
+  request(dst+32, load, {}, 0xffff, true, 5);
   CHECK(test_cycles == accepted+2);
   if (cold) {
     // A miss that spills after the store was accepted must still be first.
@@ -2191,7 +2194,7 @@ void check_store_admission(const Line& a, const Line& b, bool retry, bool cold) 
   response(a[2], 3);
   for (unsigned i = 0; i < 4; ++i) refill_packet(owner, i, 2, b[i]);
   response({}, 1); response({}, 2);
-  refill(src, 7, a);
+  refill(dst, 7, a);
   response({}, 4); response(b[2], 5);
   until([] { return core_out.pdrained; });
   eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid);
@@ -2449,8 +2452,10 @@ int main() {
     }
     for (bool retry : {false, true}) {
       for (bool cold : {false, true}) {
-        reset = 1; tick_model(); reset = 0;
-        check_store_admission(a, b, retry, cold);
+        for (bool alias_head : {false, true}) {
+          reset = 1; tick_model(); reset = 0;
+          check_store_admission(a, b, retry, cold, alias_head);
+        }
       }
     }
     for (bool alias : {false, true}) {
