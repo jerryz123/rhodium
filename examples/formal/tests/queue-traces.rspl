@@ -1,0 +1,101 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+import lib("rspecl/replay.rhm") open
+import "queue-mutants.rhdl" as rtl
+import "../queue-pair-series.rspl".QueuePairSeries
+import "../arbiter-queue.rspl".ArbiterQueue
+import rhombus as host
+export queues
+
+fun drive(reset, offer, word, ready, expected = {}):
+  sample({"reset": reset, "ingress.valid": offer, "ingress.bits": word, "egress.ready": ready},
+         ~outputs: expected)
+
+// Count transfers from the physical boundary independently of the event sampler.
+fun ordered(pins):
+  fun words(port):
+    for List (p in pins):
+      keep_when p[port ++ ".valid"] host.(&&) p[port ++ ".ready"]
+      p[port ++ ".bits"]
+  def accepted = words("ingress")
+  accepted.length() == 6 host.(&&) words("egress") == accepted
+
+fun queues():
+  def fill = for List (i in 1..18):
+    drive(#false, #true, i mod 4, #false, if i <= 2 | {"ingress.ready": i == 1} | {})
+  def drain = for List (_ in 0..16): drive(#false, #false, 0, #true)
+  fun lane(reset, a, b, ready, expected = {}, errors = []):
+    sample({"reset": reset, "ingress[0].valid": a != #false, "ingress[0].bits": (if a | a | 0),
+            "ingress[1].valid": b != #false, "ingress[1].bits": (if b | b | 0), "egress.ready": ready},
+           ~outputs: expected, ~failures: errors)
+  fun contest(room, word, errors):
+    [lane(#true, #false, #false, #false), lane(#false, 1, 2, #false, {"ingress[0].ready": #true}),
+     lane(#false, 3, #false, #false, {"ingress[0].ready": room}),
+     lane(#false, #false, #false, #true, {"egress.valid": #true, "egress.bits": word}, errors)]
+  [replay_case("fill and drain", rtl.pair_series, QueuePairSeries,
+               [drive(#true, #false, 0, #false)] ++ fill ++ drain, ~check: ordered),
+   replay_case("winning word", rtl.mixed, ArbiterQueue, contest(#true, 1, [])),
+   replay_case("undersized", rtl.mixed, ArbiterQueue, contest(#false, 1, []), ~mutant: rtl.undersized),
+   replay_case("losing word", rtl.mixed, ArbiterQueue, contest(#true, 2, ["retire-oldest"]), ~mutant: rtl.wrong_lane)]
+
+import lib("rhodium/frontend/foundation.rhm").elaborate
+import "../../../flow/tests/formal/corrupt-queue.rhdl".CorruptQueue
+import "../shift-queue.rspl".ShiftQueue
+export fifo_storage fifo_traffic
+
+def fifo = rtl.fifo_definition
+def occ = fifo.name ++ ".occupied"
+def payload = fifo.name ++ ".payload"
+def label = "shift_queue_valids_are_compact"
+fun seed(mask, words): {occ: mask, payload: words}
+
+fun fifo_storage():
+  fun probe(mask, bits, reset):
+    def holes = mask == 2 host.(&&) (reset == #false)
+    def row = sample({"reset": reset, "ingress.valid": #true, "ingress.bits": 3, "egress.ready": #true},
+                     ~assertions: (if holes | [label] | []))
+    fun checked(_, pins, state, sites):
+      sites[label] == fifo.name host.(&&) (if reset | state[occ] == 0 | #true)
+    register_trace("occupied mask " ++ to_string(mask), fifo, seed(mask, bits), [row], checked)
+  def reset = for List (i in 0..64): probe(i div 16, i mod 16, #true)
+  def guarded = elaborate(rtl.GuardedAssertion()).top
+  def rows = for List (i in 0..8):
+    sample({"reset": i >= 4, "enabled": (i div 2) mod 2 == 1, "condition": i mod 2 == 1},
+           ~assertions: (if i == 2 | ["sampled"] | []))
+  fun site(_, pins, state, sites): sites["sampled"] == guarded.name
+  reset ++ [probe(2, 15, #false), register_trace("guard without outputs", guarded, {}, rows, site)]
+
+// Reach all 21 possible FIFO contents by enqueueing actual words. Every reset,
+// offer, consume and data combination follows each of those prefixes.
+fun fifo_traffic():
+  def table = for List (i in 0..672):
+    def q = i div 32
+    def words = cond | q == 0: [] | q <= 4: [q - 1] | ~else: [(q - 5) div 4, (q - 5) mod 4]
+    [{"q": words}, {"reset": (i div 16) mod 2 == 1, "ingress.valid": (i div 8) mod 2 == 1,
+                    "ingress.bits": i mod 4, "egress.ready": (i div 4) mod 2 == 1}]
+  def groups = for List (row in table):
+    def fill = row[0]["q"].map(fun (v): drive(#false, #true, v, #false))
+    def last = sample(row[1])
+    [drive(#true, #true, 3, #true)] ++ fill ++ [last]
+  def rows = List.append(& groups)
+  def mutable queue = []
+  fun contents(index, pins, state, sites):
+    def reset = pins["reset"]
+    def n = queue.length()
+    unless reset
+    | block:
+        unless pins["count"] == n host.(&&) pins["mask"] == 2 ** n - 1 | error("bad count or mask")
+        when n > 0 host.(&&) pins["egress.ready"] | queue := queue.drop(1)
+        when n < 2 host.(&&) pins["ingress.valid"] | queue := queue ++ [pins["ingress.bits"]]
+    when reset | queue := []
+    def live = for List (i in 0..queue.length()): (state[payload] div (4 ** i)) mod 4
+    state[occ] == 2 ** queue.length() - 1 host.(&&) live == queue
+  def prefix = [drive(#true, #true, 3, #true), drive(#false, #true, 2, #false)]
+  def faulty = elaborate(CorruptQueue()).top
+  fun stall(word): prefix ++ [drive(#false, #false, 0, #false, {"egress.valid": #true, "egress.bits": word})]
+  [model_table("concrete and symbolic FIFO", ShiftQueue(fifo), table),
+   replay_case("reachable states", fifo, ShiftQueue, rows),
+   register_trace("packed live slots", fifo, seed(2, 15), rows, contents),
+   replay_case("stored head", fifo, ShiftQueue, stall(2)),
+   replay_case("corrupt stalled head", fifo, ShiftQueue, stall(0), ~mutant: faulty),
+   replay_case("repeat failing prefix", fifo, ShiftQueue, stall(0), ~mutant: faulty)]

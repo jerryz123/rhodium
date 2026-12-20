@@ -12,7 +12,6 @@ import "queue-mutants.rhdl".mixed
 import lib("rspecl/rtl-boundary.rhm").event_reader
 def grants = arb.Arbiter(rtl.arbiter_definition, ~transaction_view: #true)
 def grant_events = event_reader(grants.sampler, SampledPorts(grants.inputs, grants.outputs))
-import lib("examples/formal/arbiter-queue.rspl").ArbiterQueue
 
 export QueuePair
 
@@ -21,12 +20,14 @@ fun candidate_series(~swap: swap :: Boolean = #false, ~reverse: reverse :: Boole
   spec for series.QueuePairSeries:
     def front_capacity = 2 * (if swap | back_depth | front_depth)
     def back_capacity = 2 * (if swap | front_depth | back_depth)
-    events transfers = fifo_events(reset, ingress, egress)
-    transactions fifo_monitor(front_capacity + back_capacity, width, transfers)
-    refinement:
-      child front: fifo_contract(front_capacity, width)
-      child back: fifo_contract(back_capacity, width)
-      relate q = if reverse | seq_concat(front.q, back.q) | seq_concat(back.q, front.q)
+    child front: fifo_contract(front_capacity, width)
+    child back: fifo_contract(back_capacity, width)
+
+    transactions:
+      events transfers = fifo_events(reset, ingress, egress)
+      monitor = fifo_monitor(front_capacity + back_capacity, width, transfers)
+      refinement:
+        relate q = if reverse | seq_concat(front.q, back.q) | seq_concat(back.q, front.q)
   QueuePairSeries
 def reversed_series = candidate_series(~reverse: #true)
 def wrong_capacity_series = candidate_series(~swap: #true)
@@ -40,28 +41,30 @@ fun crossed_pair(top):
       event accepted = ingress.bits when !reset && (egress.ready && ingress.ready)
       event retired = egress.bits when !reset && (egress.valid && ingress.valid)
   spec for rtl.QueuePair:
-    events crossed(reset, ingress, egress)
+    transactions:
+      events crossed(reset, ingress, egress)
   QueuePair(top, ~event_view: #true)
 export crossed_pair
 
 // Stronger than the public FIFO guarantee: this particular RTL wires the two endpoints directly.
-fun checked_handoff(top, ~claim_mask: claim_mask = #false):
+fun checked_handoff(claim_mask):
   spec for rtl.QueuePair:
-    events transfers = fifo_events(reset, ingress, egress)
-    transactions fifo_monitor(2 * depth, width, transfers)
-    refinement:
-      child a: ShiftQueue
-      child b: ShiftQueue
-      relate q = seq_concat(b.q, a.q)
-      let source = a.egress
-      let sink = b.ingress
-      check direct_ready = source.ready === sink.ready
-      check same_transfer = source.fire() === sink.fire()
-      check same_word = !sink.fire() || (source.bits === sink.bits)
-      check diagnostic = if claim_mask | a.mask === 0 | #true
-      cover handoff = sink.fire()
-  QueuePair(top, ~transaction_view: #true)
-export checked_handoff
+    child a: ShiftQueue
+    child b: ShiftQueue
+
+    transactions:
+      events transfers = fifo_events(reset, ingress, egress)
+      monitor = fifo_monitor(2 * depth, width, transfers)
+      refinement:
+        relate q = seq_concat(b.q, a.q)
+        let source = a.egress
+        let sink = b.ingress
+        check direct_ready = source.ready === sink.ready
+        check same_transfer = source.fire() === sink.fire()
+        check same_word = !sink.fire() || (source.bits === sink.bits)
+        check diagnostic = if claim_mask | a.mask === 0 | #true
+        cover handoff = sink.fire()
+  QueuePair
 
 // Challenge the observer’s base, step, claim and reachability independently.
 fun faulty_observer(fault):
@@ -92,7 +95,8 @@ fun crossed_sampler(fault):
       event retired = out.bits when !rst && valid && out.ready
     checked_events(transfers, {"exclusive-ingress": rst || !(take_a && take_b)})
   spec for design.ArbiterQueue:
-    events crossed(reset, ingress[0], ingress[1], egress)
+    transactions:
+      events crossed(reset, ingress[0], ingress[1], egress)
   ArbiterQueue(mixed, ~event_view: #true)
 
 // Prove the genuine grants and transfer count, but expose the output word without constraining it.
@@ -116,44 +120,98 @@ def count_producer = extend_leaf_transactions(arb.Arbiter, count_only)
 // Change either the child promise or the parent's pin decoding, keeping the genuine RTL.
 fun candidate(fault :: String):
   spec for design.ArbiterQueue:
-    events transfers = if fault == "word-unconstrained" | fifo_events(reset, ingress, egress) | fun (_): crossed_sampler(fault)
-    transactions fifo_monitor(depth, width, transfers)
-    refinement:
-      child arbiter_stage: (if fault == "word-unconstrained" | count_producer | arb.arbitrated_transfers)
-      child shift_queue_stage: ShiftQueue
-      relate q = shift_queue_stage.q
+    child arbiter_stage: (if fault == "word-unconstrained" | count_producer | arb.arbitrated_transfers)
+    child shift_queue_stage: ShiftQueue
+
+    transactions:
+      events transfers = if fault == "word-unconstrained" | fifo_events(reset, ingress, egress) | fun (_): crossed_sampler(fault)
+      monitor = fifo_monitor(depth, width, transfers)
+      refinement:
+        relate q = shift_queue_stage.q
   ArbiterQueue
-export candidate
+def unconstrained_word = candidate("word-unconstrained")
+def crossed_word = candidate("payload")
+def crossed_ready = candidate("ready")
+export unconstrained_word crossed_word crossed_ready
 
-spec for rtl.LeakyGate:
-  events transfers = fifo_events(reset, ingress, egress)
-  transactions fifo_monitor(depth, ingress[0].bits.type.width, transfers)
-  refinement:
-    forward queue: ArbiterQueue
-
-import lib("rhodium/frontend/foundation.rhm").elaborate
-import "../../../flow/tests/formal/corrupt-queue.rhdl".CorruptQueue
-import "../../../rhodium/formal/snapshot.rhm".formal_snapshot
 import "../../../rhodium/formal/spec.rhm" as ir
 import "queue-mutants.rhdl".fifo_definition
-export snapshot faulty_snapshot guarded_snapshot spec_row fifo_root bad_root in_layout out_layout
-export without_head_promise
+export without_head_promise wrong_pair_start
 
-def snapshot = formal_snapshot(fifo_definition)
-def bad = elaborate(CorruptQueue()).top
-def bad_root = bad.name ++ ".dut"
-def fifo_root = fifo_definition.name
-def PairList[in_layout, out_layout] = rtl.pin_layout(fifo_definition)
-def faulty_snapshot = formal_snapshot(bad)
-def guarded_snapshot = formal_snapshot(elaborate(rtl.GuardedAssertion()))
-def fifo = ShiftQueue(fifo_definition)
+// Claim a word is present at reset while leaving all pin predictions and updates intact.
+fun wrong_pair_start(model):
+  ir.make_spec(model.inputs, model.state, model.initial ++ {"upstream": [0]},
+               model.outputs, model.events, model.updates)
+
 fun without_head_promise(model):
   def never = ir.literal(ir.SpecBool(), #false)
   def outputs = model.outputs ++ {"egress.bits": ir.Observed(model.outputs["egress.bits"].value, never)}
   ir.make_spec(model.inputs, model.state, model.initial, outputs, model.events, model.updates)
-fun spec_row(contents, sample):
-  def edge = ir.step_spec(fifo, {"q": PairList.to_list(contents)}, sample)
-  PairList[edge.outputs, edge.events, PairList[& edge.next_state["q"]]]
-
-export ignored_head
 def ignored_head = ir.spec_snapshot(ir.make_spec({}, {}, {}, {"egress.bits": ir.Observed(ir.literal(ir.SpecBool(), #false))}, {}, {}))
+
+def wrong_initial = faulty_observer("initial")
+def wrong_step = faulty_observer("step")
+def wrong_claim = faulty_observer("claim")
+def unreachable = faulty_observer("cover")
+export wrong_initial wrong_step wrong_claim unreachable
+
+import lib("rspecl/regression.rhm") open
+import "../queue-pair-series.rspl".QueuePairSeries
+import "../arbiter-queue.rspl".ArbiterQueue
+export pair_checks series_checks leaf_checks
+
+fun altered_cycle(specification, change):
+  fun (top, ~proof_plan: plan):
+    let PairList["cycle-parent", model, view, hints, parent] = specification(top, ~proof_plan: plan)
+    PairList["cycle-parent", change(model), view, hints, parent]
+
+fun pair_checks():
+  def leaf = child_evidence(rtl.back, "a", ShiftQueue)
+  def children = {"a": leaf, "b": leaf}
+  fun pair(specification, mutant = #false, ~transactions: only = #false):
+    evidence(rtl.back, specification, ~mutant: mutant, ~children: children, ~transactions: only)
+  def handoff = checked_handoff(#false)
+  [proof_case("independent states from one certificate", pair(QueuePair)),
+   proof_case("public FIFO allows qualified ready", pair(QueuePair, rtl.qualified_ready, ~transactions: #true)),
+   proof_case("direct handoff", pair(handoff)),
+   proof_case("qualified ready is indirect", pair(handoff, rtl.qualified_ready), ~reject: "reset/direct_ready"),
+   proof_case("mask is unconstrained", pair(checked_handoff(#true)), ~reject: "reset/diagnostic"),
+   proof_case("false initial queue", pair(altered_cycle(QueuePair, wrong_pair_start)), ~reject: "reset/initial"),
+   proof_case("unpublished cycle pin", pair(QueuePair, rtl.tapped_mask),
+              ~reject: diagnostic("parent uses an unmodeled child output or clock: b.mask")),
+   proof_case("unpublished transaction pin", pair(QueuePair, rtl.tapped_mask, ~transactions: #true),
+              ~reject: diagnostic("unknown or reversed wire: egress.bits <== b.mask"))]
+
+fun series_checks():
+  def front = evidence(rtl.front, QueuePair)
+  def back = evidence(rtl.back, QueuePair)
+  def children = {"front": front, "back": back}
+  def order_only = children.set("front", evidence(rtl.front, QueuePair, ~transactions: #true))
+  def undersized = evidence(mixed, ArbiterQueue, ~mutant: rtl.undersized, ~transactions: #true,
+                            ~children: {"arbiter_stage": evidence(rtl.arbiter_definition, arb.arbitrated_transfers),
+                                        "shift_queue_stage": evidence(fifo_definition, ShiftQueue)})
+  fun series(cuts, spec_fn = QueuePairSeries, ~transactions: only = #false):
+    evidence(rtl.pair_series, spec_fn, ~children: cuts, ~transactions: only)
+  [proof_case("missing back", series({"front": front}),
+              ~reject: diagnostic("prove-design: #:children expected occurrences (back front); received (front)")),
+   proof_case("swapped definitions", series({"front": back, "back": front}),
+              ~reject: diagnostic("cycle-view: expected cycle evidence for this exact definition and member layout")),
+   proof_case("undersized physical queue", undersized, ~reject: diagnostic("relation type mismatch: q")),
+   proof_case("missing head prediction", series(children, altered_cycle(QueuePairSeries, without_head_promise)),
+              ~reject: "preservation/outputs"),
+   proof_case("ordering alone suffices for order", series(order_only, ~transactions: #true)),
+   proof_case("ordering alone cannot certify timing", series(order_only),
+              ~reject: diagnostic("prove-design: missing certified cycle model for child front"))]
+
+// Removing both care masks still cannot justify the public retirement guarantee.
+fun altered_leaf(mask):
+  fun (top, ~proof_plan: plan):
+    let PairList["leaf", root, model, view, projection, PairList[relation, physical]] = ShiftQueue(top, ~proof_plan: plan)
+    def pins = physical["outputs"].set("egress.bits", ignored_head["outputs"]["egress.bits"])
+    if mask
+    | PairList["leaf", root, model, view, {"q": "mask"}, PairList[relation, physical]]
+    | PairList["leaf", root, without_head_promise(model), view, projection, PairList[relation, physical.set("outputs", pins)]]
+fun leaf_checks():
+  [proof_case("uncared head", evidence(fifo_definition, altered_leaf(#false)), ~reject: "cycle-view-step/retire-oldest"),
+   proof_case("mask is not history", evidence(fifo_definition, altered_leaf(#true)),
+              ~reject: diagnostic("cycle-view: missing or mistyped cycle state: mask"))]

@@ -13,35 +13,56 @@ import "capture-mutants.rhdl" as raw
 def parent_events = public.ArbitratedCapture(raw.arbitrated_capture, ~transaction_view: #true) with (hints = #false)
 fun check_winner(producer, invert):
   spec for rtl.ArbitratedCapture:
-    transactions (public.arbitrated_capture_from_bit(raw.arbitrated_capture, ~transaction_view: #true) with (hints = #false))
-    refinement:
-      child arb: producer
-      child gate: public.GatedCapture
-      relate previous_was_zero = (if invert | gate.previous =/= 0 | gate.previous === 0)
+    child arb: producer
+    child gate: public.GatedCapture
+
+    transactions:
+      monitor = (public.arbitrated_capture_from_bit(raw.arbitrated_capture, ~transaction_view: #true) with (hints = #false))
+      refinement:
+        relate previous_was_zero = (if invert | gate.previous =/= 0 | gate.previous === 0)
   ArbitratedCapture
-export check_winner
+def inverted_winner = check_winner(grants.Arbiter, #true)
+export inverted_winner check_winner
 
 // Same forwarding claim and child contract, but no restriction on the actual gate inputs.
 spec for rtl.GatedCapture:
-  transactions public.GatedCapture(raw.capture_gate, ~transaction_view: #true)
-  refinement:
-    forward lanes: selectors.RegisteredLaneSelector
+  child lanes: selectors.RegisteredLaneSelector
+
+  transactions:
+    monitor = public.GatedCapture(raw.capture_gate, ~transaction_view: #true)
+    refinement:
+      forward lanes
 
 // The bypass has no arbiter occurrence; keep the intended public monitor and gate relation.
 spec for raw.RawCapture:
-  transactions parent_events
-  refinement:
-    child gate: public.GatedCapture
-    relate previous = gate.previous
+  child gate: public.GatedCapture
+
+  cycle:
+    state saved: Bits(2) initially 0
+    observe selected = saved when !reset
+    let take = capture && (request_a || request_b)
+    next saved = mux(reset, 0, mux(take, mux(request_a, word_a, word_b), saved))
+
+    refinement:
+      relate saved = gate.held
+      pin rst from reset
+      care selected = !rst
+
+  transactions:
+    monitor = parent_events
+    refinement:
+      relate previous = gate.previous
 
 // Guessing a representative for nonzero cannot justify the original exact-word guarantee.
 def exact_from_bit:
   spec for rtl.ArbitratedCapture:
-    transactions parent_events
-    refinement:
-      child arb: grants.Arbiter
-      child gate: public.zero_gate
-      relate previous = mux(gate.previous_was_zero, Bits(2)(0), Bits(2)(1))
+    child arb: grants.Arbiter
+    child gate: public.zero_gate
+
+    transactions:
+      monitor = parent_events
+      refinement:
+        relate previous = mux(gate.previous_was_zero, Bits(2)(0), Bits(2)(1))
   ArbitratedCapture
 export exact_from_bit
 
@@ -57,37 +78,201 @@ export reverse_gate reverse_grants wrong_reset_projection
 
 // This real, weaker theorem permits either lane or no grant regardless of requests.
 spec for flow.Arbiter:
-  monitor:
-    sample fixture.grant_events as ev
-    publish []
-    let ga = ev.grant[0].present
-    let gb = ev.grant[1].present
-    guarantee "exclusive" = !(ga && gb)
+  transactions:
+    monitor:
+      sample fixture.grant_events as ev
+      publish []
+      let ga = ev.grant[0].present
+      let gb = ev.grant[1].present
+      guarantee "exclusive" = !(ga && gb)
 
 spec for raw.HighGrant:
-  assume enabled = enable
-  observe grant = #true
-  monitor:
-    guarantee "always-grants" = grant
-  rtl_refinement:
-    care grant = #true
+  cycle:
+    assume enabled = enable
+    observe grant = #true
+
+    refinement:
+      care grant = #true
+
+  transactions:
+    monitor:
+      guarantee "always-grants" = grant
 
 spec for raw.CircularGrants:
-  monitor:
-    guarantee "always-grants" = granted
-  refinement:
-    child a: HighGrant
-    child b: HighGrant
+  child a: HighGrant
+  child b: HighGrant
+
+  // Each child promises a constant, but only if the other child already granted.
+  cycle:
+    observe granted = #true
+    refinement:
+      care granted = #true
+
+  transactions:
+    monitor:
+      guarantee "always-grants" = granted
 
 // Keep the identical public monitor and gate premise, but observe lane B's word for lane A.
 def crossed_payload:
   spec for rtl.ArbitratedCapture:
-    events samples:
-      include capture_sample(reset, capture, request_a, request_b, word_b, word_b, selected)
-    transactions capture_monitor(samples)
-    refinement:
-      child arb: grants.Arbiter
-      child gate: public.GatedCapture
-      relate previous = gate.previous
+    child arb: grants.Arbiter
+    child gate: public.GatedCapture
+
+    transactions:
+      events samples:
+        include capture_sample(reset, capture, request_a, request_b, word_b, word_b, selected)
+      monitor = capture_monitor(samples)
+      refinement:
+        relate previous = gate.previous
   ArbitratedCapture
 export crossed_payload
+
+// Vary only the input assumptions on the production leaf.
+fun with_phase(mode):
+  fun (top, ~proof_plan: plan):
+    let PairList["leaf", name, _, view, projection, hints] = selectors.RegisteredLaneSelector(top, ~proof_plan: plan)
+    PairList["leaf", name, fixture.registered_variant(mode), view, projection, hints]
+def no_reset = with_phase("never-reset")
+def no_active = with_phase("only-reset")
+def unrestricted = with_phase("unrestricted")
+export no_reset no_active unrestricted
+
+import lib("rspecl/regression.rhm") open
+import lib("rspecl/replay.rhm") open
+import rhombus as host
+export selector_checks projection_checks capture_checks
+
+fun require_pins(w, high, low):
+  for (k in high): unless w[k] == #true | error("expected asserted " ++ k)
+  for (k in low): unless w[k] == #false | error("expected deasserted " ++ k)
+
+fun selected(s, value): sample(s, ~outputs: {"selected": value})
+fun inputs(w, names): for Map (k in names): values(k, w[k])
+
+fun registered_replay(w):
+  require_pins(w, ["router.route_a", "lanes.enable_a", "lanes.enable_b"], ["reset"])
+  def s = inputs(w, ["accept", "request_a", "request_b", "swap", "word_a", "word_b", "reset"])
+  def clear = sample(s.set("reset", #true))
+  def hold = selected(s.set("accept", #false), 0)
+  def bad = fixture.registered_model(#true)
+  [model_trace("reset masks both enables", bad, [clear, hold]),
+   model_trace("double enable off reset", bad, [clear, sample(s)], ~violates: "exclusive"),
+   model_trace("real registered path", fixture.registered_model(#false),
+               [clear, selected(s, 0), selected(s.set("accept", #false), s["word_a"])])]
+
+fun gate_witness(w, strict):
+  if strict
+  | require_pins(w, ["reset", "capture", "grant_a", "lanes.enable_a"], [])
+  | require_pins(w, ["grant_a", "grant_b", "capture", "lanes.enable_a", "lanes.enable_b"], ["reset", "lanes.reset"])
+  def s = inputs(w, ["reset", "grant_a", "grant_b", "capture", "word_a", "word_b"])
+  def t = if strict | fixture.registered_variant("idle-on-reset") | selectors.RegisteredLaneSelector(raw.registered_lane)
+  def pins = {"reset": s["reset"], "enable_a": w["lanes.enable_a"], "enable_b": w["lanes.enable_b"],
+              "word_a": s["word_a"], "word_b": s["word_b"]}
+  [model_trace("failed child predicate", t, [sample(pins)], ~violates: (if strict | "idle_on_reset" | "exclusive"))]
+
+fun unguarded(top, ~proof_plan: plan):
+  let PairList["cycle-parent", model, view, hints, parent] = public.GatedCapture(top, ~proof_plan: plan)
+  PairList["cycle-parent", fixture.phase_variant(model, "unrestricted"), view, hints, parent]
+fun adjacent(top, ~proof_plan: plan):
+  PairList["adjacent", public.GatedCapture(top, ~transaction_view: #true), public.GatedCapture]
+
+fun selector_checks():
+  def gate = raw.capture_gate
+  def strict = {"lanes": evidence(raw.registered_lane, with_phase("idle-on-reset"))}
+  fun duplicated(only):
+    evidence(raw.registered_routed, selectors.RegisteredRoutedSelector, ~mutant: raw.registered_duplicate, ~transactions: only)
+  [proof_case("conditional adjacent samples", evidence(gate, adjacent),
+              ~reject: diagnostic("prove-design: adjacent samples require unconditional clocked cycle evidence")),
+   proof_case("duplicated transaction", duplicated(#true), ~reject: "child-input/lanes/exclusive"),
+   proof_case("duplicated enable", duplicated(#false), ~reject: "cycle-input/lanes/exclusive", ~witness: registered_replay),
+   proof_case("unrestricted transaction", evidence(gate, GatedCapture), ~reject: "child-input/lanes/exclusive"),
+   proof_case("unrestricted timing", evidence(gate, unguarded), ~reject: "cycle-input/lanes/exclusive",
+              ~witness: (fun (w): gate_witness(w, #false))),
+   proof_case("reset premise", evidence(gate, public.GatedCapture, ~children: strict), ~reject: "cycle-input/lanes/idle_on_reset",
+              ~witness: (fun (w): gate_witness(w, #true)))]
+
+// Keep the exact cycle model but publish only the weaker exclusivity guarantee.
+fun weak_grants(top, ~proof_plan: plan):
+  let PairList["leaf", name, model, _, projection, hints] = grants.Arbiter(top, ~proof_plan: plan)
+  PairList["leaf", name, model, Arbiter(top, ~transaction_view: #true), projection, hints]
+
+fun projection_checks():
+  def arb = raw.arbiter_definition
+  def gate = evidence(raw.capture_gate, public.GatedCapture)
+  def bit = evidence(raw.capture_gate, public.zero_gate, ~from: gate)
+  def exact = {"gate": bit, "arb": evidence(arb, grants.Arbiter)}
+  def weak = {"gate": gate, "arb": evidence(arb, weak_grants)}
+  def combined = evidence(arb, grants.arbitrated_transfers)
+  def transfers = evidence(arb, grants.queue_transfers, ~from: combined)
+  def top = raw.arbitrated_capture
+  [proof_case("projected premise", bit, ~conditions: ["capture_exclusive"]),
+   proof_case("lossy reconstruction", evidence(top, exact_from_bit, ~children: exact), ~reject: "step/previous-on-capture"),
+   proof_case("different view", evidence(top, public.arbitrated_capture_zero, ~children: weak),
+              ~reject: diagnostic("transaction: expected certified evidence for this transaction view")),
+   proof_case("exclusive alone", evidence(top, check_winner(Arbiter, #false), ~children: weak), ~reject: "step/previous-was-zero"),
+   proof_case("reverse grants", evidence(arb, reverse_grants, ~from: transfers), ~reject: "project-combinational/exclusive"),
+   proof_case("different source", evidence(arb, grants.queue_transfers, ~from: bit),
+              ~reject: diagnostic("project-transaction: expected sealed source for the same RTL occurrence")),
+   proof_case("circular grants", evidence(raw.circular_grants, CircularGrants, ~transactions: #true),
+              ~reject: diagnostic("child-input: circular same-edge transaction premise at a"))]
+
+fun capture_checks():
+  fun check_gate(top, contract, mutant = #false):
+    fun replay(w):
+      require_pins(w, ["gate.grant_a", "gate.grant_b", "gate.capture"], ["reset"])
+      def s = inputs(w, ["request_a", "request_b", "word_a", "word_b", "capture", "reset"])
+      def bad = fixture.capture_model(if mutant | mutant | top)
+      def clear = sample(s.set("reset", #true))
+      [model_trace("violating request", bad, [clear, sample(s)], ~violates: "capture_exclusive"),
+       model_trace("disabled capture", bad, [clear, selected(s.set("capture", #false), 0)])]
+    fun request(only): evidence(top, contract, ~mutant: mutant, ~transactions: only)
+    [proof_case("child input", request(#true), ~reject: "child-input/gate/capture_exclusive"),
+     proof_case("cycle input", request(#false), ~reject: "cycle-input/gate/capture_exclusive", ~witness: replay)]
+  def idle = {"reset": #false, "request_a": #false, "request_b": #false, "capture": #true, "word_a": 1, "word_b": 2}
+  def clear = sample(idle.set("reset", #true))
+  def hold = idle.set("capture", #false)
+  def good = raw.arbitrated_capture
+  def eager = fixture.eager_capture
+  check_gate(raw.raw_capture, RawCapture)
+    ++ check_gate(good, public.ArbitratedCapture, raw.duplicate_capture)
+    ++ check_gate(eager, public.ArbitratedCapture)
+    ++ [model_trace("idle hold", fixture.capture_model(good), [clear, selected(idle, 0), selected(hold, 0)]),
+        model_trace("idle conflict", fixture.capture_model(eager), [clear, sample(idle)], ~violates: "capture_exclusive"),
+        rtl_trace("idle grants", good, [clear, sample(idle), selected(hold, 0)]),
+        rtl_trace("eager grants", eager, [clear, sample(idle), selected(hold, 3)])]
+
+export priority_checks
+
+// A priority inversion changes the winning lane, but still conserves the transfer.
+// Check actual pin values and sparse events independently for every possible input.
+fun arbitration_row(s, reversed):
+  def a = s["ingress[0].valid"]
+  def b = s["ingress[1].valid"]
+  def ready = s["egress.ready"]
+  def second = b host.(&&) (reversed host.(||) host.(!) a)
+  def valid = a host.(||) b
+  def word = if second | s["ingress[1].bits"] | s["ingress[0].bits"]
+  def take = valid host.(&&) ready
+  def pins = {"ingress[0].ready": take host.(&&) host.(!) second,
+              "ingress[1].ready": take host.(&&) second, "egress.valid": valid}
+  def payload = if valid | {"chosen": (if second | 1 | 0), "egress.bits": word} | {}
+  def lane = if second | "lane[1]" | "lane[0]"
+  sample(s, ~outputs: pins ++ payload, ~events: (if take | {lane: word, "sent": word} | {}))
+
+fun arbitration_traces(rows):
+  def good = raw.arbiter_definition
+  [replay_case("priority pins", good, grants.fixed_transfers, rows.map(fun (s): arbitration_row(s, #false))),
+   replay_case("reversed transport", good, grants.fixed_transfers, rows.map(fun (s): arbitration_row(s, #true)),
+               ~mutant: fixture.bad_definition)]
+
+fun replay_winner(s):
+  require_pins(s, ["ingress[0].valid", "ingress[1].valid"], [])
+  // Replay the actual model, then force an observable transfer even if the solver chose a stall or equal data.
+  arbitration_traces([s, s ++ {"egress.ready": #true, "ingress[0].bits": 1, "ingress[1].bits": 2}])
+
+fun priority_checks():
+  def rows = for List (i in 0..128):
+    {"ingress[0].valid": i mod 2 == 1, "ingress[1].valid": (i div 2) mod 2 == 1,
+     "ingress[0].bits": (i div 4) mod 4, "ingress[1].bits": (i div 16) mod 4, "egress.ready": i >= 64}
+  def reversed = evidence(raw.arbiter_definition, grants.Arbiter, ~mutant: fixture.bad_definition)
+  [proof_case("wrong winner", reversed, ~reject: "combinational/outputs", ~witness: replay_winner)] ++ arbitration_traces(rows)

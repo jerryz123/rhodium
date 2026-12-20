@@ -1,0 +1,104 @@
+#lang rhombus
+/* Steps concrete cycle models and public transaction samplers on concrete pins. */
+// SPDX-License-Identifier: Apache-2.0
+import lib("rspecl/rtl-boundary.rhm") open
+import lib("rhodium/core/ir.rhm").Module
+import lib("rhodium/formal/spec.rhm") as ir
+export sample_pins replay_sample sample_events replay_histories
+export replay_case rtl_trace replay_cases sample requirement_of
+
+/* Sample pre-edge outputs and events together before committing the next state. */
+fun cycle_stepper(model :: ir.LeafModel || ir.Composition):
+  def mutable state = model.initial
+  fun (inputs):
+    def edge = ir.step_spec(model, state, inputs)
+    state := edge.next_state
+    values(edge.outputs, edge.events)
+export cycle_stepper
+
+/* Decode only the events present on this physical sample. */
+fun sample_events(view :: TransactionView, pins :: Map):
+  def values(sampler, _, _, _) = transaction_parts(view)
+  ir.step_spec(sampler, {}, pins).events
+
+/* Advance a deterministic monitor from its initial or last accepted state. */
+fun replay_sample(view :: TransactionView, previous :: maybe(Map), pins :: Map):
+  def values(_, monitor, _, _) = transaction_parts(view)
+  def result = step_events(view, previous || monitor.initial, sample_events(view, pins))
+  values(result.next_state, result.outputs)
+
+/* Keep every possible successor when the monitor has abstract choices. */
+fun replay_histories(view :: TransactionView, previous :: maybe(Set), pins :: Map):
+  def values(_, monitor, _, _) = transaction_parts(view)
+  def next = event_successors(view, previous || Set{monitor.initial}, sample_events(view, pins))
+  values(next, next.length() > 0)
+
+/* Sample concrete pre-edge pins in rspecsim; normalize raw one-bit control values but not payloads. */
+fun sample_pins(view :: PinEvents, pins :: Map):
+  def values_by_name = for Map ((name, value) in pins):
+    def flag = view.sampler.inputs.get(name, #false) is_a ir.SpecBool
+    values(name, if flag && value is_a Int && (value == 0 || value == 1) | value == 1 | value)
+  ir.step_spec(view.sampler, {}, values_by_name).events
+
+/* Describe one concrete run from reset. The optional oracle reads only sampled pins. */
+fun replay_case(name :: String, top :: Module, spec :: Function, rows :: List,
+                ~mutant: mutant :: maybe(Module) = #false,
+                ~requirement: requirement :: Boolean || PairList || TransactionView = #false,
+                ~check: check_pins :: maybe(Function.of_arity(1)) = #false, ~same_prefix: prefix :: Nat = 0):
+  PairList["concrete", name, top, spec, mutant, requirement, check_pins, prefix, PairList[& rows]]
+
+/* Check pre-edge outputs from every initial RTL state, including resetless registers. */
+fun rtl_trace(name :: String, top :: Module, rows :: List):
+  PairList["symbolic", name, top, PairList[& rows]]
+
+/* Keep the scenario generators in the design language. Only materialize the selected configuration. */
+fun replay_cases(generate :: Function, args :: PairList):
+  PairList[& generate(& PairList.to_list(args))]
+
+/* Record exact event and error batches. Output maps can select a subset of pins. */
+fun sample(inputs :: Map, ~outputs: outputs :: Map = {}, ~events: events :: maybe(Map) = #false,
+           ~failures: failures :: List.of(String) = [], ~requirements: requirements :: List.of(String) = [],
+           ~assertions: assertions :: List.of(String) = []):
+  PairList[inputs, outputs, events, PairList[& failures], PairList[& requirements], PairList[& assertions]]
+
+/* Sample a child requirement on a parent exposing the same physical pins. */
+fun requirement_of(spec :: Function, top :: Module): PairList[spec, top]
+
+/* Replay a counterexample on the composed cycle model. If specified, the exact
+   input predicate must fail on the final sample and nowhere earlier. */
+fun model_trace(name :: String, model :: ir.LeafModel || ir.Composition, rows :: List,
+                ~violates: predicate :: maybe(String) = #false):
+  PairList["model", name, model, PairList[& rows], predicate]
+export model_trace
+
+/* A physical probe starts at an explicit register image, even if unreachable.
+   Its independent oracle sees only concrete pins, next registers and assertion sites. */
+fun register_trace(name :: String, top :: Module, initial :: Map, rows :: List, check_state :: Function.of_arity(4),
+                   ~possible: possible :: Map = {}):
+  def choices = for Map ((key, words) in possible): values(key, PairList[& words])
+  PairList["registers", name, top, initial, PairList[& rows], check_state, choices]
+export register_trace
+
+export model_table relation_samples
+
+/* Expose bounded sequences as ordinary lists at the solver boundary. */
+fun plain(fields :: Map):
+  for Map ((k, v) in fields): values(k, if v is_a List | PairList[& v] | v)
+
+/* Compare an independent register decoder with the actual cycle refinement.
+   These samples test named physical images, including invalid ones. */
+fun relation_samples(name :: String, top :: Module, spec :: Function, rows :: List):
+  let PairList["leaf", _, _, _, _, PairList[relation, _]] = spec(top, ~proof_plan: #true)
+  def table = for PairList (row in rows):
+    let [inputs, outputs, invariants] = row
+    PairList[{}, plain(inputs), plain(outputs), plain(invariants), {}]
+  PairList["relation", name, relation, table]
+
+/* Concrete execution validates every supplied state and input. The symbolic
+   checker also requires the table to cover the entire legal edge domain. */
+fun model_table(name :: String, model :: ir.LeafModel, rows :: List):
+  def table = for PairList (row in rows):
+    let [old, inputs] = row
+    def edge = ir.step_spec(model, old, inputs)
+    PairList[plain(old), plain(inputs), plain(edge.outputs), plain(edge.events), plain(edge.next_state)]
+  PairList["table", name, ir.spec_snapshot(model), table]

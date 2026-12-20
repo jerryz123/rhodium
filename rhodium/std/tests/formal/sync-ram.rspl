@@ -1,0 +1,38 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+import lib("rspecl/replay.rhm") open
+import lib("rspecl/tests/record-pins.rkt") as pins
+import lib("rhodium/frontend/foundation.rhm") as hw
+import "../../sync-ram.rhdl" as rtl
+import "../../sync-ram.rspl".SyncRam1RW
+import rhombus as host
+export lane_checks
+
+fun lane_checks():
+  def top = hw.elaborate(rtl.SyncRam1RW(3, hw.Bits(5), 3)).top
+  def request = pins.#{packet-type}(top, "port", "inputs", "request")
+  fun drive(reset, valid, write, addr, mask):
+    def bits = {"address": addr, "write": write, "mask": mask}
+    {"reset": reset, "port.request": pins.pack(request, {"valid": valid, "bits": bits})}
+
+  let PairList["parent", _, _, domain, _, _] = SyncRam1RW(top, ~proof_plan: #true)
+  for (i in 0..32):
+    def reset = i >= 16
+    def valid = (i div 8) mod 2
+    def addr = i mod 4
+    def values(after, verdict) = replay_sample(domain, #false, drive(reset, valid, (i div 4) mod 2, addr, 7))
+    def allowed = reset host.(||) valid == 0 host.(||) addr < 3
+    unless after.length() == 0 host.(&&) verdict["in-range"] == allowed | error("incorrect address domain")
+
+  def base = top.name ++ "."
+  def cell = base ++ "storage[1]"
+  def dout = base ++ "storage.read_write.read_data"
+  def seed = {base ++ "storage[0]": 0, cell: 32767, base ++ "storage[2]": 0, dout: 0, base ++ "response_valid": 0}
+  fun probe(name, row, expected, read = #false):
+    fun check(_, inputs, state, sites):
+      state[cell] == expected host.(&&) (if read | state[dout] == 32767 | #true)
+    register_trace(name, top, seed, [sample(row)], check, ~possible: (if read | {} | {dout: [0, 32767]}))
+  [probe("idle reset", drive(#true, 0, 0, 1, 0), 32767),
+   probe("read", drive(#false, 1, 0, 1, 0), 32767, #true),
+   probe("five-bit masked lanes", drive(#false, 1, 1, 1, 5), 992),
+   probe("unused address", drive(#false, 1, 0, 3, 0), 32767)]

@@ -35,12 +35,14 @@ export stable_offer receipt offer_events
 
 spec for queues.ShiftQueue:
   def w = ingress.bits.type.width
-  events offers:
-    include offer_events(reset, egress.valid, egress.ready, egress.bits)
-  transactions stable_offer(offers, w)
-  refinement:
-    // Transfers alone skip stalled cycles; use consecutive samples of the queue's cycle spec to prove stability.
-    adjacent_samples from cycle.ShiftQueue
+
+  transactions:
+    events offers:
+      include offer_events(reset, egress.valid, egress.ready, egress.bits)
+    monitor = stable_offer(offers, w)
+    refinement:
+      // Transfers alone skip stalled cycles; use consecutive samples of the queue's cycle spec to prove stability.
+      adjacent_samples from cycle.ShiftQueue
 
 /* The recorder output is meaningful for this theorem only when the sink actually transfers. */
 fun receipt_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr, saved :: SpecExpr):
@@ -64,39 +66,96 @@ fun receipt(sampler :: Function.of_arity(2), w :: PosInt = 2):
 
 spec for rtl.StallConsumer:
   def w = word.type.width
-  events transfers:
-    include receipt_events(reset, valid, ready, word, remembered)
-  sampler offers:
-    include offer_events(reset, valid, ready, word)
-  requires stable_offer(offers, w)
-  transactions receipt(transfers, w)
-  refinement:
-    local (tracking): Bool
-    local (saved): Bits(w)
-    // This word belongs to the input assumption. The receipt itself remembers only whether a stall is pending.
-    invariant same_stall = tracking === requirement.pending
-    invariant first_word = !tracking || (saved === requirement.last)
-    relate pending = tracking
+
+  cycle:
+    state stalled: Bool initially #false
+    state first: Bits(w) initially 0
+    let hold = valid && !ready
+    observe remembered = first when !reset && stalled
+    next stalled = !reset && hold
+    next first = mux(reset, 0, mux(hold && !stalled, word, first))
+    refinement:
+      pin rst from reset
+      register tracking: Bool
+      register saved: Bits(w)
+      relate stalled = tracking
+      relate first = saved when tracking
+      care remembered = !rst && tracking
+
+  transactions:
+    events transfers:
+      include receipt_events(reset, valid, ready, word, remembered)
+    sampler offers:
+      include offer_events(reset, valid, ready, word)
+    requires stable_offer(offers, w)
+    monitor = receipt(transfers, w)
+    refinement:
+      local (tracking): Bool
+      local (saved): Bits(w)
+      // This word belongs to the input assumption. The receipt itself remembers only whether a stall is pending.
+      invariant same_stall = tracking === requirement.pending
+      invariant first_word = !tracking || (saved === requirement.last)
+      relate pending = tracking
 
 spec for rtl.StallConsumerWrapper:
   def w = payload.type.width
-  events transfers:
-    include receipt_events(reset, valid, ready, payload, remembered)
-  sampler offers:
-    include offer_events(reset, valid, ready, payload)
-  requires stable_offer(offers, w)
-  transactions receipt(transfers, w)
-  refinement:
-    forward recorder: StallConsumer
+  child recorder: StallConsumer
+
+  cycle:
+    state stalled: Bool initially #false
+    state first: Bits(w) initially 0
+    let hold = valid && !ready
+    observe remembered = first when !reset && stalled
+    next stalled = !reset && hold
+    next first = mux(reset, 0, mux(hold && !stalled, payload, first))
+    refinement:
+      pin rst from reset
+      relate stalled = recorder.stalled
+      relate first = recorder.first when recorder.stalled
+      care remembered = !rst && recorder.stalled
+
+  transactions:
+    events transfers:
+      include receipt_events(reset, valid, ready, payload, remembered)
+    sampler offers:
+      include offer_events(reset, valid, ready, payload)
+    requires stable_offer(offers, w)
+    monitor = receipt(transfers, w)
+    refinement:
+      forward recorder
 
 spec for rtl.BufferedStallConsumer:
   def w = data.type.width
-  events transfers:
-    include receipt_events(reset, valid, consume, word, remembered)
-  transactions receipt(transfers, w)
-  refinement:
-    child fifo: ShiftQueue
-    child sink: StallConsumerWrapper
-    // The wrapper must prove the queue supplies stable valid and data at the sink's pins; its caller need not assume it.
-    supply sink from fifo
-    relate pending = sink.pending
+  child fifo: ShiftQueue
+  child sink: StallConsumerWrapper
+
+  cycle:
+    state queued: Seq(Bits(w), 1) initially [] as vacant
+    state stalled: Bool initially #false
+    state first: Bits(w) initially 0
+    let live = !empty(queued)
+    let hold = live && !consume
+    observe valid = live when !reset
+    observe word = front(queued) when !reset && live
+    observe remembered = first when !reset && stalled
+    next queued = mux(reset, vacant, seq_update(queued, ~pop: live && consume, ~push: offer && !live, ~item: data))
+    next stalled = !reset && hold
+    next first = mux(reset, 0, mux(hold && !stalled, front(queued), first))
+    refinement:
+      relate queued = fifo.q
+      relate stalled = sink.stalled
+      relate first = sink.first when sink.stalled
+      pin rst from reset
+      pin offered from valid
+      care valid = !rst
+      care word = !rst && offered
+      care remembered = !rst && sink.stalled
+
+  transactions:
+    events transfers:
+      include receipt_events(reset, valid, consume, word, remembered)
+    monitor = receipt(transfers, w)
+    refinement:
+      // The wrapper must prove the queue supplies stable valid and data at the sink's pins; its caller need not assume it.
+      supply sink from fifo
+      relate pending = sink.pending

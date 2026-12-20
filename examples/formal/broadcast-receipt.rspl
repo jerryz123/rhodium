@@ -2,31 +2,52 @@
 /* Checks the receipt pulse against the deliveries still owed before each edge. */
 // SPDX-License-Identifier: Apache-2.0
 
+import "broadcast.rspl".Broadcast
+import "broadcast.rspl".last_delivery
+import "queued-fork.rspl".QueuedFork
 import "broadcast-receipt.rhdl" as rtl
 import lib("examples/formal/contracts/broadcast.rspl") open
 
 spec for rtl.BroadcastReceipt:
-  events:
-    include broadcast_events(reset, ingress, egress)
-    event pulse when receipt
-  monitor as ev:
-    publish [reset, accepted, pulse, delivery[0..n]]
-    let rst = ev.reset.present
-    let take = ev.accepted.present
-    let pulse = ev.pulse.present
-    state owed[n]: Bool initially #false
-    def mutable live = #false
-    def mutable finished = #true
-    for (i in 0..n):
-      let pop = ev.delivery[i].present
-      live := live || owed[i]
-      finished := finished && (!owed[i] || pop)
-      next owed[i] = !rst && (take || (owed[i] && !pop))
-    guarantee "last-delivery" = pulse === (!rst && live && finished)
-  refinement:
-    child fanout: broadcast_contract
-    // Each physical bookkeeping bit describes one public child history.
-    for (i in 0..n):
-      local bit(rtl.due_site(i)): Bool
-      relate owed[i] = !empty(fanout.owed[i])
-      invariant ("matches-" ++ to_string(i)) = bit === (!empty(fanout.owed[i]))
+  child fanout: broadcast_contract
+
+  cycle:
+    def base = use_cycle("fanout", if queued | QueuedFork | Broadcast)
+    def values(finished, _) = last_delivery(base.outputs, egress)
+    observe receipt = !reset && finished
+
+    refinement:
+      pin rst from reset
+      care ingress.ready = !rst
+      care receipt = #true
+      for (i in 0..n):
+        register bit(rtl.due_site(i)): Bool
+        invariant matches[i] = bit === (!empty(fanout.slot[i]))
+        pin offered from egress[i].valid
+        care egress[i].valid = !rst
+        care egress[i].bits = !rst && offered
+
+  transactions:
+    events:
+      include broadcast_events(reset, ingress, egress)
+      event pulse when receipt
+    monitor as ev:
+      publish [reset, accepted, pulse, delivery[0..n]]
+      let rst = ev.reset.present
+      let take = ev.accepted.present
+      let pulse = ev.pulse.present
+      state owed[n]: Bool initially #false
+      def mutable live = #false
+      def mutable finished = #true
+      for (i in 0..n):
+        let pop = ev.delivery[i].present
+        live := live || owed[i]
+        finished := finished && (!owed[i] || pop)
+        next owed[i] = !rst && (take || (owed[i] && !pop))
+      guarantee "last-delivery" = pulse === (!rst && live && finished)
+    refinement:
+      // Each physical bookkeeping bit describes one public child history.
+      for (i in 0..n):
+        local bit(rtl.due_site(i)): Bool
+        relate owed[i] = !empty(fanout.owed[i])
+        invariant ("matches-" ++ to_string(i)) = bit === (!empty(fanout.owed[i]))

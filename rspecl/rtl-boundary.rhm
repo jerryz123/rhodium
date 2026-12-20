@@ -43,12 +43,12 @@ export monitor_choice
 export:
   only_space annot: EventNamespace
 export step_events event_successors transaction_view check_transaction_ports transaction_parts event_projection_model
-export attach_refinement refinement_parts child_transaction child_definition checked_leaf_hints
-export deferred_refinement monitor_history history_relations group_member local_memory
+export attach_refinement refinement_parts child_transaction child_definition checked_cycle_hints
+export deferred_refinement monitor_history cycle_history history_relations group_member local_memory
 export bind_requirement requirement_history shared_history
 export:
   only_space annot: MonitorHistory RefinementChild SignatureEndpoint SampledReadyValid
-export combine_transactions shared_contract shared_expectation check_shared_contract
+export combine_transactions shared_contract shared_expectation matches_shared_contract
 export projection_target
 export clocked_pin_schema
 export config_field
@@ -342,7 +342,7 @@ class PinEvents(top :: Module, sampler :: LeafModel)
 fun indexed_key(base :: String, lane :: Nat): base ++ "[" ++ to_string(lane) ++ "]"
 
 /* Expose only a named memory owned by this implementation, using its actual depth and cell layout. */
-fun local_memory(top :: Module, name :: String, bind :: Function.of_arity(2)):
+fun local_memory(top :: Module, name :: String, bind :: Function.of_arity(2), ~prefix: prefix :: String = "local."):
   def memory = top.operations.find(fun (op):
                                      (op.opcode == "rtl.memory" || op.opcode == "rtl.sync_memory")
                                        && op.attribute("name") == name)
@@ -350,7 +350,7 @@ fun local_memory(top :: Module, name :: String, bind :: Function.of_arity(2)):
   def depth = memory.attribute("depth")
   def element = sampled_type(memory.attribute("element_type"), Bool)
   def cells = for List (i in 0..depth):
-    bind("local." ++ indexed_key(name, i), element)
+    bind(prefix ++ indexed_key(name, i), element)
   vector_from_cells(SpecVec(depth, element), cells)
 
 /* An ordinary helper may close over a view. Do not let it substitute a different elaborated top. */
@@ -493,16 +493,15 @@ fun shared_contract(build :: Function.of_arity(2), ~synchronous: synchronous :: 
 
 /* Compare all executable public IR, never private hints, solver terms, or just field names.
    The batch snapshot includes event care/payloads, pin sorts and the total pin-to-batch projection. */
-fun check_shared_contract(request :: SharedExpectation, top :: Module, certified :: TransactionView,
-                          batch :: Map, monitor :: Map):
+fun matches_shared_contract(request :: SharedExpectation, top :: Module, certified :: TransactionView,
+                            batch :: Map, monitor :: Map):
   def expected = request.view
   unless request.top === top | error("expected certified evidence for the actual RTL occurrence")
-  unless expected.inputs.keys().sort() == certified.inputs.keys().sort()
+  expected.inputs.keys().sort() == certified.inputs.keys().sort()
          && expected.outputs.keys().sort() == certified.outputs.keys().sort()
          && expected.cycle_names == certified.cycle_names
          && spec_snapshot(event_projection_model(expected)) == batch
          && spec_snapshot(expected.monitor) == monitor
-  | error("expected certified evidence for the exact public contract")
 
 /* A detached public monitor has no occurrence from which to read a parameterized child's signature. */
 class OccurrenceSpec(build :: Function)
@@ -532,6 +531,7 @@ class HistoryScope(prefix :: String, state :: Map, reads :: MutableMap):
     | error((cond
              | prefix == "abstract.": "unknown public monitor state: "
              | prefix.starts_with("required."): "unknown requirement history: " ++ prefix
+             | prefix.starts_with("cycle."): "unknown child cycle state: " ++ prefix
              | ~else: "unknown or mistyped child monitor state: ") ++ key)
     def path = prefix ++ key
     reads[path] := state[key]
@@ -580,6 +580,10 @@ dot.macro 'child_dot $left $dot $right':
 /* Qualify the enclosing monitor's own pre-edge fields independently of the RTL and child histories. */
 fun monitor_history(view :: TransactionView, reads :: MutableMap):
   HistoryScope("abstract.", view.monitor.state, reads)
+
+/* A parent cycle relation sees only the state schema of the certified direct child. */
+fun cycle_history(site :: String, model :: LeafModel, reads :: MutableMap):
+  HistoryScope("cycle." ++ site ++ ".", model.state, reads)
 
 /* Only an accessed cell of the enclosing history supplies a default projection.
    Preserve explicit projections (including their care) and leave unread cells for the coverage check. */
@@ -637,7 +641,7 @@ fun child_definition(top :: Module, site :: String):
   instance.attribute("module")
 
 /* Reject incomplete abstractions, mistyped predicates or missing physical observation care. */
-fun checked_leaf_hints(cycle :: LeafModel, relation :: LeafModel, physical :: LeafModel, synchronous :: Boolean):
+fun checked_cycle_hints(cycle :: LeafModel, relation :: LeafModel, physical :: LeafModel, synchronous :: Boolean):
   unless synchronous || (relation.inputs.length() == 0 && relation.events.length() == 0 && cycle.state.length() == 0)
   | error("a combinational RTL refinement cannot have registers, state, or state invariants")
   unless relation.outputs.keys().sort() == cycle.state.keys().sort()

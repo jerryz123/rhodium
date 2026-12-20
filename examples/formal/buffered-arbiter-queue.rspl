@@ -1,24 +1,57 @@
 #lang rspecl
-/* Relates external FIFO transfers to the ordered histories of an ArbiterQueue and its output buffer. */
+/* Models the buffered arbiter’s cycle boundary with one ordered backlog and an output-valid bit. */
 // SPDX-License-Identifier: Apache-2.0
 
-import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import "buffered-arbiter-queue.rhdl" as rtl
 import "arbiter-queue.rspl".ArbiterQueue
 import "shift-queue.rspl".ShiftQueue
-import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
-import "contracts/fifo.rspl".fifo_order
+import "contracts/fifo.rspl" open
 
 spec for rtl.BufferedArbiterQueue:
-  let word = ingress[0].bits.type
-  events transfers = fifo_events(reset, ingress, egress)
-  // The front can hold depth words and the tail can hold one more. This bound does not promise when ready rises.
-  transactions fifo_monitor(depth + 1, word.width, transfers)
-  refinement:
-    child front: ArbiterQueue
-    child tail_fifo: ShiftQueue
-    // A word in the tail crossed the internal handoff earlier, so it comes before every word still in front.
-    relate q = seq_concat(tail_fifo.q, front.q)
+  child front: ArbiterQueue
+  child tail_fifo: ShiftQueue
+
+  cycle:
+    state pending: Seq(ingress[0].bits.type, depth + 1) initially [] as cleared
+    state output_valid: Bool initially #false
+
+    // Only an offered head occupies the output slot. Every other word occupies front capacity.
+    let room = mux(output_valid, !full(pending), !at_least(pending, depth))
+    def mutable push = #false
+    def mutable winner = ingress[0].bits
+    for (i in 0..ingress.length()):
+      def grant = room && !push && ingress[i].valid
+      observe ingress[i].ready = grant when !reset
+      winner := mux(grant, ingress[i].bits, winner)
+      push := push || grant
+    let pop = output_valid && egress.ready
+
+    observe egress.valid = output_valid when !reset
+    observe egress.bits = front(pending) when !reset && output_valid
+
+    next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+    // An empty output slot can acquire an old word. A retiring head leaves a one-edge refill bubble.
+    next output_valid = !reset && mux(output_valid, !egress.ready, !empty(pending))
+
+    refinement:
+      // The output slot holds the oldest word whenever it is occupied.
+      relate output_valid = !empty(tail_fifo.q)
+      relate pending = seq_concat(tail_fifo.q, front.pending)
+
+      pin rst from reset
+      pin offered from egress.valid
+      care egress.valid = !rst
+      care egress.bits = !rst && offered
+      for (i in 0..ingress.length()):
+        care ingress[i].ready = !rst
+
+  transactions:
+    events transfers = fifo_events(reset, ingress, egress)
+    monitor = fifo_monitor(depth + 1, width, transfers)
+
+    refinement:
+      // A word in the tail crossed the internal handoff earlier, so it comes before every word still in front.
+      relate q = seq_concat(tail_fifo.q, front.q)
 
 theorem ordered_buffer from BufferedArbiterQueue:
   induction: fifo_order(depth + 1)

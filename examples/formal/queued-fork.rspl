@@ -1,21 +1,46 @@
 #lang rspecl
-/* Proves broadcast deliveries using only the fork's joint transfer and independent queue histories. */
+/* Proves atomic admission and independent delivery from the fork and one queue per recipient. */
 // SPDX-License-Identifier: Apache-2.0
 
 import "queued-fork.rhdl" as rtl
+import "broadcast.rspl".fanout_ready
+import "broadcast.rspl".next_copy
 import "atomic-fork.rspl".AtomicFork
 import "shift-queue.rspl".ShiftQueue
 import lib("examples/formal/contracts/broadcast.rspl") open
 
 spec for rtl.QueuedFork:
-  events transfers:
-    include broadcast_events(reset, ingress, egress)
   let sites = for List (i in 0..n): rtl.queue_site(i)
-  transactions broadcast_monitor(n, width, transfers)
-  refinement:
-    child fork: AtomicFork
-    children (sites): ShiftQueue
-    // A recipient owns the outstanding copy in its own queue, not a sibling's copy.
-    for (site in sites, i in 0..n):
-      history copy from (site).q: Seq(ingress.bits.type, 1)
-      relate owed[i] = copy
+  child fork: AtomicFork
+  children (sites): ShiftQueue
+
+  cycle:
+    state slot[n]: Seq(ingress.bits.type, 1) initially []
+    let room = fanout_ready(slot, egress, #true)
+    let accept = room && ingress.valid
+    observe ingress.ready = room when !reset
+    for (i in 0..n):
+      let live = !empty(slot[i])
+      observe egress[i].valid = live when !reset
+      observe egress[i].bits = front(slot[i]) when !reset && live
+      next slot[i] = next_copy(reset, slot[i], egress[i].ready, accept, ingress.bits)
+
+    refinement:
+      pin rst from reset
+      care ingress.ready = !rst
+      for (site in sites, i in 0..n):
+        history copy from (site).q: Seq(ingress.bits.type, 1)
+        relate slot[i] = copy
+        pin offered from egress[i].valid
+        care egress[i].valid = !rst
+        care egress[i].bits = !rst && offered
+
+  transactions:
+    events transfers:
+      include broadcast_events(reset, ingress, egress)
+    monitor = broadcast_monitor(n, width, transfers)
+    refinement:
+      // A recipient owns the outstanding copy in its own queue, not a sibling's copy.
+      for (site in sites, i in 0..n):
+        history copy from (site).q: Seq(ingress.bits.type, 1)
+        relate owed[i] = copy

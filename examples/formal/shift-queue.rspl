@@ -7,6 +7,8 @@ import lib("flow/shift-queue.rhdl") as rtl
 import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
 import "contracts/fifo.rspl".fifo_order
 
+export live_slots
+
 /* Occupied bit i qualifies payload word i; stale words do not enter the abstraction. */
 fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: PosInt):
   def vacant = Seq(Bits(width), 1)([])
@@ -26,37 +28,41 @@ fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: P
 /* Build a fixed-depth reference model; reset begins an empty epoch and hides ordinary offers. */
 spec for rtl.ShiftQueue:
   when pipe || flow || flushable | error("ShiftQueue contract requires pipe, flow, and flushable disabled")
-  ignore count
-  ignore mask
-  state q: Seq(ingress.bits.type, depth) initially [] as cleared
 
-  // Use the queue before the edge: when it starts full, a departure does not make room for a simultaneous arrival.
-  let ready = !full(q)
-  let valid = !empty(q)
-  let push = ready && ingress.valid
-  let pop = valid && egress.ready
-  observe ingress.ready = ready when !reset
-  observe egress.valid = valid when !reset
-  observe egress.bits = front(q) when !reset && valid
-  events transfers = fifo_events(reset, ingress, egress)
-  transactions fifo_monitor(depth, ingress.bits.type.width, transfers)
+  cycle:
+    ignore count
+    ignore mask
+    state q: Seq(ingress.bits.type, depth) initially [] as cleared
 
-  // If both transfers happen, remove the old head and append the arriving word after the survivors.
-  next q = mux(reset, cleared, seq_update(q, ~pop: pop, ~push: push, ~item: ingress.bits))
+    // Use the queue before the edge: when it starts full, a departure does not make room for a simultaneous arrival.
+    let ready = !full(q)
+    let valid = !empty(q)
+    let push = ready && ingress.valid
+    let pop = valid && egress.ready
+    observe ingress.ready = ready when !reset
+    observe egress.valid = valid when !reset
+    observe egress.bits = front(q) when !reset && valid
 
-  rtl_refinement:
-    register occupied: Bits(depth)
-    register payload: Bits(depth * ingress.bits.type.width)
-    def values(contents, compact) = live_slots(occupied, payload, depth, ingress.bits.type.width)
-    // The proof must show the RTL never leaves a hole; then reading the live slots in order gives the model's queue.
-    invariant occupied_prefix = compact
-    relate q = contents
-    pin rst from reset
-    pin offered from egress.valid
-    care ingress.ready = !rst
-    care egress.valid = !rst
-    // There is no promised payload during reset or when valid is low.
-    care egress.bits = !rst && offered
+    // If both transfers happen, remove the old head and append the arriving word after the survivors.
+    next q = mux(reset, cleared, seq_update(q, ~pop: pop, ~push: push, ~item: ingress.bits))
+
+    refinement:
+      register occupied: Bits(depth)
+      register payload: Bits(depth * ingress.bits.type.width)
+      def values(contents, compact) = live_slots(occupied, payload, depth, ingress.bits.type.width)
+      // The proof must show the RTL never leaves a hole; then reading the live slots in order gives the model's queue.
+      invariant occupied_prefix = compact
+      relate q = contents
+      pin rst from reset
+      pin offered from egress.valid
+      care ingress.ready = !rst
+      care egress.valid = !rst
+      // There is no promised payload during reset or when valid is low.
+      care egress.bits = !rst && offered
+
+  transactions:
+    events transfers = fifo_events(reset, ingress, egress)
+    monitor = fifo_monitor(depth, ingress.bits.type.width, transfers)
 
 theorem ordered_shift from ShiftQueue:
   induction: fifo_order(depth)

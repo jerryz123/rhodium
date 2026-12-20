@@ -13,6 +13,7 @@ export:
   only_space annot:
     rename: Expr as SpecExpr
     rename: Model as LeafModel
+    Composition
   rename: same_type as spec_type_equal
   SpecBool SpecBits SpecRecord SpecVec SpecSeq record_layout record_view record_field vector_from_cells
   literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample

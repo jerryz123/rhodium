@@ -3,7 +3,9 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match racket/string "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt"
-         (only-in "../rhodium/formal/refinement.rkt" prove-leaf check-refinement-phase!)
+         (submod "proof.rkt" cycle-evidence)
+         (only-in "../rhodium/frontend/layers/bool.rhm" Bool)
+         (only-in "../rhodium/formal/refinement.rkt" prove-leaf prove-composition check-refinement-phase!)
          (only-in "../rhodium/formal/transaction-induction.rkt" projection-related?)
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot)
          "../rhodium/formal/spec-engine.rkt")
@@ -70,21 +72,37 @@
     (for/hash ([(k sort) (hash-ref model "inputs")])
       (values k (typed sort (lookup k))))))
 
-#| Certify the cycle observations against physical RTL independently of any chosen transaction monitor. |#
-(define (prove-rtl-cycle top root cycle view hints)
+#| Decode boundary observations identically for a physical leaf and a wired composition. |#
+(define (cycle-adapters cycle view hints [root #f])
   (match-define (list relation physical) hints)
   (define model (spec_snapshot cycle))
   (define-values (sampler _monitor _ins _outs) (transaction_parts view))
   (define events (spec_snapshot sampler))
-  #| Register names refer to this elaboration, not a generated instance path in a test. |#
-  (define (related registers abstract)
-    (projection-related?
-     (sample relation (lambda (k) (hash-ref registers (string-append root "." k)))) #t abstract))
+  #| A parent can read its own registers and named child cycle state, never child registers. |#
+  (define (state-value state k sort)
+    (cond
+      [root (typed sort (hash-ref state (string-append root "." k)))]
+      [else
+       (match (string-split k ".")
+         [(list* "cycle" site path) (hash-ref (hash-ref state site) (string-join path "."))]
+         [(list* "local" path) (typed sort (hash-ref (hash-ref state "@local") (string-join path ".")))])]))
+  #| Bind a physical state relation at the old or successor edge. |#
+  (define (related state abstract)
+    (define projection
+      (spec-edge-at relation (hash)
+        (for/hash ([(k sort) (hash-ref relation "inputs")])
+          (values k (state-value state k sort)))))
+    (projection-related? projection #t abstract))
   #| Compute care and event payloads independently of expected values, on the pre-edge RTL sample. |#
-  (define (observe ports inputs)
+  (define (observe ports inputs old)
     #| Both maps describe the same edge; pin names are disjoint across directions. |#
     (define (pin k) (hash-ref inputs k (lambda () (hash-ref ports k))))
-    (define actual (sample physical pin))
+    ;; A recorder may only promise readback while its pre-edge valid bit is set.
+    (define actual
+      (spec-edge-at physical (hash)
+        (for/hash ([(k sort) (hash-ref physical "inputs")])
+          (values k (if (and relation (hash-has-key? (hash-ref relation "inputs") k))
+                        (state-value old k sort) (typed sort (pin k)))))))
     ;; An explicit physical event map is complete. Otherwise reuse the contract's pin sampler.
     (define transfers (if (zero? (hash-count (edge-events actual))) (sample events pin) actual))
     (define outs
@@ -94,7 +112,21 @@
     (values outs (for/hash ([k (hash-keys (hash-ref model "events"))])
                    (values k (hash-ref (edge-events transfers) k)))
             (&& (edge-defined actual) (edge-defined transfers))))
-  (prove-leaf top cycle interface_prefixes observe #:relation (and relation related)))
+  (values observe (and relation related)))
+
+#| Only leaves open an RTL transition and name its register bank. |#
+(define (prove-rtl-cycle top root cycle view hints)
+  (define-values (observe related) (cycle-adapters cycle view hints root))
+  (prove-leaf top cycle interface_prefixes observe #:relation related))
+
+;; Keep the failing occurrence with a counterexample so a child failure cannot
+;; accidentally satisfy an expected parent obligation with the same label.
+(define proof-subject (make-continuation-mark-key))
+(module+ diagnostics
+  (provide failure-subject)
+  #| Recover the innermost definition whose certification raised this failure. |#
+  (define (failure-subject e)
+    (continuation-mark-set-first (exn-continuation-marks e) proof-subject)))
 
 (define automatic-children (gensym 'automatic-children))
 
@@ -132,7 +164,7 @@
       (unless (or (eq? children automatic-children)
                   (and (= (length sites) (hash-count children))
                        (andmap (lambda (site) (hash-has-key? children site)) sites)))
-        (error 'prove-design "#:children expected occurrences ~a; received ~a" sites (hash-keys children))))
+        (error 'prove-design "#:children expected occurrences ~a; received ~a" (sort sites string<?) (sort (hash-keys children) string<?))))
     #| Issuers below validate the seal's view, physical specialization and premises in both modes. |#
     (define (child-seal site child child-spec)
       #| Explicit overrides win. A nominal cut already names the exact spec to prove. |#
@@ -153,47 +185,81 @@
           (visit subject source-spec automatic-children automatic-children choices)
           from))
     ;; A different set of descendant choices must not hit another occurrence's cached result.
-    (hash-ref! (hash-ref! proved definition make-hash) (list spec choices)
-      (lambda ()
-        (define plan (spec definition #:proof_plan #t))
-        (define direct-trace? (match plan [(list "traces" #f _ _ _) #t] [_ #f]))
-        (unless (or (eq? from automatic-children)
-                    (and (or direct-trace? (member (car plan) '("project" "induction"))) (eq? children automatic-children)))
-          (error 'prove-design "#:from requires a projected monitor or sealed theorem and cannot be combined with #:children"))
-        (match plan
-          [(list "induction" base build)
-           (prove-observer definition (source-seal definition base)
-                           (base definition #:transaction_view #t) build)]
-          [(list "traces" #f subject source-spec cases)
-           (prove-traces definition #f subject (source-seal subject source-spec)
-                         (source-spec subject #:transaction_view #t) cases)]
-          [(list "traces" site child child-spec cases)
-           (check-sites (list site))
-           (prove-traces definition site child (child-seal site child child-spec)
-                         (child-spec child #:transaction_view #t) cases)]
-          [(list "project" base target history)
-           (project-transaction definition (source-seal definition base) target history)]
-          [(list "leaf" root cycle view projection hints)
-           (check-sites '())
-           (derive-transaction (prove-rtl-cycle definition root cycle view hints) definition view projection)]
-          [(list "adjacent" view cycle-spec)
-           (check-sites '())
-           (match (cycle-spec definition #:proof_plan #t)
-             [(list "leaf" root cycle base _ hints)
-              (derive-transaction (prove-rtl-cycle definition root cycle base hints) definition view 'adjacent-samples)]
-             [_ (error 'prove-design "adjacent samples require a proved RTL cycle leaf")])]
-          [(list "forward" contract site child-spec requirement)
-           (check-sites (list site))
-           (define child (child_definition definition site))
-           (prove-forwarded-transaction definition contract site (child-seal site child child-spec)
-                                        (child-spec child #:transaction_view #t) #:requires requirement)]
-          [(list* "parent" view bindings requirement suppliers domain resolvers)
-           (check-sites (hash-keys bindings))
-           (prove-transaction definition view
-             (for/hash ([(site binding) bindings])
-               (match-define (list child child-spec) binding)
-               (values site (child-seal site child child-spec))) #:requires requirement #:suppliers suppliers #:under domain
-               #:resolve (match resolvers ['() #f] [(list r) r]))]))))
+    (with-continuation-mark proof-subject definition
+      (hash-ref! (hash-ref! proved definition make-hash) (list spec choices)
+        (lambda ()
+          ;; Resolve each child once. Both obligations consume the same implementation
+          ;; choices, but transaction histories never justify cycle predictions.
+          (define-values (plan prove-cycle exchange-timing)
+            (match (spec definition #:proof_plan #t)
+              [(list "cycle-leaf" root cycle view hints parent)
+               (values parent (lambda (_) (prove-rtl-cycle definition root cycle view hints)) #f)]
+              [(list "cycle-parent" cycle view hints (and parent (list* (or "parent" "forward") _)))
+               (define (build models) (cycle-adapters cycle view (hints models)))
+               (match parent
+                 ;; A temporal contract already opens the exact parent RTL and child pins.
+                 [(list* "parent" _ _ (not #f) _) (values parent #f (list cycle build))]
+                 [_ (values parent
+                      (lambda (seals)
+                        (prove-composition definition cycle interface_prefixes Bool
+                          (for/hash ([(site evidence) seals]) (values site (child-cycle evidence site)))
+                          build))
+                      #f)])]
+              [other (values other #f #f)]))
+          #| Keep the cache empty until both the timing proof and monitor proof have succeeded. |#
+          (define (finish seals check-monitor)
+            (define proof (and prove-cycle (prove-cycle seals)))
+            (define result (check-monitor))
+            (if proof (with-cycle result proof) result))
+          (define direct-trace? (match plan [(list "traces" #f _ _ _) #t] [_ #f]))
+          (unless (or (eq? from automatic-children)
+                      (and (or direct-trace? (member (car plan) '("project" "induction"))) (eq? children automatic-children)))
+            (error 'prove-design "#:from requires a projected monitor or sealed theorem and cannot be combined with #:children"))
+          (match plan
+            [(list "induction" base build)
+             (prove-observer definition (source-seal definition base)
+                             (base definition #:transaction_view #t) build)]
+            [(list "traces" #f subject source-spec cases)
+             (prove-traces definition #f subject (source-seal subject source-spec)
+                           (source-spec subject #:transaction_view #t) cases)]
+            [(list "traces" site child child-spec cases)
+             (check-sites (list site))
+             (prove-traces definition site child (child-seal site child child-spec)
+                           (child-spec child #:transaction_view #t) cases)]
+            [(list "project" base target history)
+             (project-transaction definition (source-seal definition base) target history)]
+            [(list "leaf" root cycle view projection hints)
+             (check-sites '())
+             (define proof (prove-rtl-cycle definition root cycle view hints))
+             (with-cycle (derive-transaction proof definition view projection) proof)]
+            [(list "adjacent" view cycle-spec)
+             ;; A cycle derived under a temporal or input premise must never
+             ;; certify an unconditional stability claim. Reuse the same
+             ;; occurrence proof for leaves and hierarchical sources.
+             (define evidence (source-seal definition cycle-spec))
+             (unless (null? (proof-conditions evidence))
+               (error 'prove-design "adjacent samples require unconditional clocked cycle evidence"))
+             (define proof (child-cycle evidence "adjacent samples"))
+             (with-cycle (derive-transaction proof definition view 'adjacent-samples) proof)]
+            [(list "forward" contract site child-spec requirement)
+             (check-sites (list site))
+             (define child (child_definition definition site))
+             (define evidence (child-seal site child child-spec))
+             (finish (hash site evidence)
+               (lambda ()
+                 (prove-forwarded-transaction definition contract site evidence
+                                              (child-spec child #:transaction_view #t) #:requires requirement)))]
+            [(list* "parent" view bindings requirement suppliers domain resolvers)
+             (check-sites (hash-keys bindings))
+             (define seals
+               (for/hash ([(site binding) bindings])
+                 (match-define (list child child-spec) binding)
+                 (values site (child-seal site child child-spec))))
+             (finish seals
+               (lambda ()
+                 (prove-paired-transaction definition view seals
+                   #:requires requirement #:suppliers suppliers #:under domain
+                   #:timing exchange-timing #:resolve (match resolvers ['() #f] [(list r) r]))))])))))
   ;; Match the immutable occurrence maps built by child-seal. A caller's mutable
   ;; options table must not become a cache key or miss an identical child proof.
   (visit top specification supplied source

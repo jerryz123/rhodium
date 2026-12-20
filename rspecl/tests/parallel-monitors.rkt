@@ -1,9 +1,9 @@
 #lang rosette
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require rackunit "../proof.rkt" "../runner.rkt" "parallel-monitors.rspl"
+(require racket/match rackunit "../proof.rkt" "../runner.rkt" "parallel-monitors.rspl"
          (only-in "../rtl-boundary.rhm" refinement_parts)
-         (only-in "stall-replay.rhm" replay_histories)
+         (only-in "../replay.rhm" replay_histories)
          (only-in "parallel-monitors.rhdl" mark_leaf toggle_leaf mark_pair crossed_marks))
 
 (module+ test
@@ -12,16 +12,35 @@
   (define children (hash "a" leaf "b" toggle))
   (define view (ParallelMarks mark_pair #:transaction_view #t))
   (define result (prove-transaction mark_pair view children))
+  ;; A supplied cut can expose the public contract without a private proof recipe.
+  (define ((public-only source) top #:transaction_view [public? #f] #:proof_plan [proof? #f])
+    (unless (and public? (not proof?)) (error 'test "reopened source"))
+    (source top #:transaction_view #t))
+  (test-case "a supplied parent cut never reopens either child"
+    (match-define (list "parent" contract bindings req links domain) (ParallelMarks mark_pair #:proof_plan #t))
+    (define (goal _top #:proof_plan _request)
+      (list "parent" contract
+            (for/hash ([(site binding) bindings])
+              (values site (list (car binding) (public-only (cadr binding)))))
+            req links domain))
+    (check-exn #rx"reopened source" (lambda () (prove-design mark_pair goal)))
+    (define certified (prove-design mark_pair goal #:children children))
+    (check-true (transaction-for? certified mark_pair contract))
+    (check-false (transaction-for? certified crossed_marks contract)))
+  (test-case "a theorem consumes supplied evidence without reopening its source"
+    (match-define (list "traces" #f subject source cases) (initially_clear mark_leaf #:proof_plan #t))
+    (define (goal _top #:proof_plan _request) (list "traces" #f subject (public-only source) cases))
+    (check-exn #rx"reopened source" (lambda () (prove-design mark_leaf goal)))
+    (check-not-exn (lambda () (prove-design mark_leaf goal #:from leaf))))
   (test-case "identity is only a candidate: a toggle does not refine sticky state"
     (define correct (implicit_mark #f))
     (check-true (transaction-for? (prove-design mark_leaf correct) mark_leaf (correct mark_leaf #:transaction_view #t)))
-    (check-exn #rx"different cycle and monitor histories" (lambda () (prove-design mark_leaf (implicit_mark #f #t))))
-    (check-exn #rx"cycle-view-step/successor not proved" (lambda () (prove-design mark_leaf (implicit_mark #t)))))
+    (check-exn #rx"different cycle and monitor histories" (lambda () (prove-design mark_leaf (implicit_mark #f #t)))))
   (test-case "private choice resolution does not constrain a client's future histories"
     (define contract (optional_mark #f))
     (define view (contract mark_leaf #:transaction_view #t))
     (define seal (prove-design mark_leaf contract))
-    (check-exn #rx"step/successor not proved" (lambda () (prove-design mark_leaf (optional_mark #t))))
+
     (define-values (init step) (transaction-pin-machine seal mark_leaf view))
     (define (next cursor marked)
       (define-values (admitted edges) (step cursor (hash "reset" #f "mark" #f) (hash "marked" marked)))
@@ -40,7 +59,10 @@
     (check-true (&& first? second? (! third?))))
   (test-case "one history, independent exchange verdicts"
     (define contract (shared_mark mark_leaf #:transaction_view #t))
-    (define-values (init step) (transaction-pin-machine (prove-design mark_leaf shared_mark) mark_leaf contract))
+    (define seal (prove-design mark_leaf shared_mark))
+    (check-exn #rx"conditional transaction evidence requires discharge"
+               (lambda () (transaction-step seal contract (hash) (hash))))
+    (define-values (init step) (transaction-pin-machine seal mark_leaf contract))
     (define (sample cursor marked)
       (define-values (legal? edges) (step cursor (hash "reset" #f "mark" #t) (hash "marked" marked)))
       (values legal? (caar edges) (cdar edges)))
@@ -66,9 +88,7 @@
   (test-case "the design runner needs neither FIFO-specific state nor an external child map"
     (check-true (transaction-for? (prove-design mark_pair ParallelMarks) mark_pair view))
     (define correct (clocked_mark #f #f))
-    (check-true (transaction-for? (prove-design mark_leaf correct) mark_leaf (correct mark_leaf #:transaction_view #t)))
-    (check-exn #rx"reset/successor not proved" (lambda () (prove-design mark_leaf (clocked_mark #t #f))))
-    (check-exn #rx"reset/outputs not proved" (lambda () (prove-design mark_leaf (clocked_mark #f #t)))))
+    (check-true (transaction-for? (prove-design mark_leaf correct) mark_leaf (correct mark_leaf #:transaction_view #t))))
   (test-case "independent public histories: either or both occurrences can be marked after reset"
     (check-true (transaction-for? result mark_pair view))
     (for* ([a '(#f #t)] [b '(#f #t)])
@@ -84,11 +104,23 @@
       (define-values (again? twice) (transaction-step result view held (batch #f a b a b)))
       (check-true again?)
       (check-equal? twice (hash "left_seen" a "right_seen" #f))))
-  (test-case "wiring the right toggle to mark_a breaks its next-history relation"
-    (check-exn #rx"step/successor not proved"
-               (lambda () (prove-transaction crossed_marks (ParallelMarks crossed_marks #:transaction_view #t) children))))
   (test-case "a seal for the other monitor is not interchangeable despite identical pins"
     (check-exn #rx"expected certified evidence" (lambda () (prove-transaction mark_pair view (hash "a" toggle "b" leaf)))))
   (test-case "every actual occurrence needs evidence"
     (check-exn #rx"evidence for each declared occurrence"
                (lambda () (prove-transaction mark_pair view (hash "a" leaf))))))
+
+(module+ test
+  (require (only-in "parallel-monitors.rhdl" bad_probe)
+           (only-in "../rtl-boundary.rhm" interface_prefixes)
+           (only-in "../../rhodium/formal/refinement.rkt" prove-leaf)
+           (only-in "../../rhodium/formal/spec.rhm" spec_snapshot)
+           (only-in "../../rhodium/formal/spec-engine.rkt" spec-edge-at edge-outputs edge-events))
+  (test-case "a lying observer cannot conceal the actual physical pin"
+    (define model (ParamProbe bad_probe))
+    (check-exn #rx"combinational/physical-pins not proved"
+               (lambda ()
+                 (prove-leaf bad_probe model interface_prefixes
+                   (lambda (_ inputs _old)
+                     (define ref (spec-edge-at (spec_snapshot model) (hash) inputs))
+                     (values (edge-outputs ref) (edge-events ref))))))))

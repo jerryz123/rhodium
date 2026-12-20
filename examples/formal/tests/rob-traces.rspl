@@ -1,0 +1,78 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+import lib("rspecl/replay.rhm") open
+import "rob-mutants.rhdl" open
+export rob_traces
+
+// Use the same physical prefix on the implementation and each faulty sibling.
+// The checker quantifies over the initial contents of the result banks.
+fun edge(~reset: reset = #false, ~a: a = #false, ~b: b = #false,
+         ~ca: ca = #false, ~cb: cb = #false, ~gen: gen = #false,
+         ~ready: ready = #false, ~expect: expected = {}):
+  sample({"reset": reset, "issue_a": a, "issue_b": b, "complete_a": ca != #false,
+          "complete_b": cb != #false, "complete_gen_a": gen, "complete_gen_b": #false,
+          "result_a": (if ca | ca | 0), "result_b": (if cb | cb | 0), "retire.ready": ready}, ~outputs: expected)
+
+def clear = edge(~reset: #true)
+def blocked = {"retire.valid": #false}
+fun head(tag, data): {"retire.valid": #true, "retire.bits": tag, "retire_result": data}
+fun issue(gen): edge(~a: #true, ~expect: {"grant_a": #true, "issue_gen": gen})
+
+fun rob_traces(bad):
+  def a = head(#false, if bad | 3 | 1)
+  def b = head(#true, if bad | 1 | 3)
+  def prefix = [clear, issue(#false), edge(~ca: 2), edge(~ready: #true, ~expect: head(#false, 2)),
+                issue(#true), edge(~ca: 3)]
+  def late:
+    if bad
+    | [edge(~ready: #true, ~expect: head(#false, 3))]
+    | [edge(~ready: #true, ~expect: blocked), edge(~ca: 1, ~gen: #true, ~expect: blocked),
+       edge(~ready: #true, ~expect: a), issue(#false), edge(~ca: 3),
+       edge(~ready: #true, ~expect: head(#false, 3))]
+  [rtl_trace("only the head retires", if bad | faulty_rob | rob,
+             [clear, edge(~a: #true, ~b: #true, ~expect: {"grant_a": #true, "grant_b": #false}),
+              edge(~a: #true, ~b: #true, ~expect: {"grant_a": #false, "grant_b": #true}),
+              edge(~cb: 0, ~ready: #true, ~expect: blocked),
+              edge(~ready: #true, ~expect: (if bad | {"retire.valid": #true, "retire.bits": #false} | blocked))]),
+   rtl_trace("reverse completion, duplicate and stall", if bad | swapped_rob | rob,
+             [clear, edge(~a: #true), edge(~b: #true), edge(~cb: 3),
+              edge(~ca: 1, ~ready: #true, ~expect: blocked), edge(~ca: 2, ~cb: 0, ~expect: a),
+              edge(~expect: a), edge(~ready: #true, ~expect: a), edge(~ready: #true, ~expect: b)]),
+   rtl_trace("late completion and one-bit wrap", if bad | unchecked_rob | rob, prefix ++ late),
+   rtl_trace("first stall is not a commit", if bad | valid_only_logged_rob | logged_rob,
+             [clear, edge(~b: #true, ~expect: {"grant_b": #true, "issue_gen": #false}), edge(~cb: 3),
+              edge(~expect: head(#true, 3) ++ {"has_commit": #false}),
+              edge(~ready: #true, ~expect: {"retire.valid": #true, "has_commit": bad}),
+              edge(~expect: {"has_commit": #true, "last_tag": #true, "last_payload": 3})])]
+
+import lib("rspecl/regression.rhm") open
+import "../two-tag-rob.rspl".TwoTagROB
+import "../logged-two-tag-rob.rspl".LoggedTwoTagROB
+import "../arbiter-queue.rspl".ArbiterQueue
+export recorder_checks
+
+fun missing_generation(top, ~proof_plan: plan):
+  let PairList["cycle-parent", _, view, _, PairList["parent", _, bindings, req, links, domain]] = TwoTagROB(top, ~proof_plan: plan)
+  PairList["parent", faulty_generation_view(view), bindings, req, links, domain]
+
+// Give the payload the valid bit's unconditional care, even before the first commit.
+fun unconditional_payload(top, ~proof_plan: plan):
+  let PairList["cycle-parent", model, view, hints, parent] = LoggedTwoTagROB(top, ~proof_plan: plan)
+  fun wrong(models):
+    let PairList[relation, pins] = hints(models)
+    def fields = relation["outputs"]
+    def payload = PairList[fields["recorded"][0], fields["recorded_data"][1]]
+    PairList[relation.set("outputs", fields.set("recorded_data", payload)), pins]
+  PairList["cycle-parent", model, view, wrong, parent]
+
+fun recorder_checks():
+  def cuts = {"order": evidence(order_queue, ArbiterQueue)}
+  def recorder = {"rob": evidence(rob, TwoTagROB, ~children: cuts)}
+  fun renamed(only):
+    evidence(logged_rob, LoggedTwoTagROB, ~children: recorder, ~mutant: renamed_logged_rob, ~transactions: only)
+  [proof_case("lost generation", evidence(rob, missing_generation, ~children: cuts), ~reject: "step/grant-generation-pair"),
+   proof_case("retirement recorder", evidence(logged_rob, LoggedTwoTagROB, ~children: recorder)),
+   proof_case("uninitialized payload", evidence(logged_rob, unconditional_payload, ~children: recorder), ~reject: "reset/successor"),
+   proof_case("renamed cycle occurrence", renamed(#false), ~reject: diagnostic("cycle-view: missing cycle evidence for engine")),
+   proof_case("renamed monitor occurrence", renamed(#true),
+              ~reject: diagnostic("transaction evidence does not match the RTL occurrence: rob"))]

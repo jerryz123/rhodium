@@ -269,6 +269,7 @@ tasks:
       fi
       for suite in @files(test-formal); do tools/run-racket-tests.sh "$suite" || exit 1; done
       tools/rspecl-prove check --suite examples/formal/formal.json
+      tools/rspecl-prove check --suite examples/formal/tests/formal.json
       tools/rspecl-prove check --suite chi/subordinate/formal.json
     inputs: []
     deps: ["check-boundaries", "racket-cache"]
@@ -276,12 +277,6 @@ tasks:
     options: *racket-options
   formal-differential-test:
     command: "bash rhodium/formal/tests/run-differential.sh"
-    inputs: []
-    deps: ["check-boundaries", "racket-cache"]
-    env: *test-env
-    options: *racket-options
-  formal-distribution-receipt-test:
-    command: "tools/run-racket-tests.sh examples/formal/tests/arbitrated-broadcast.rkt"
     inputs: []
     deps: ["check-boundaries", "racket-cache"]
     env: *test-env

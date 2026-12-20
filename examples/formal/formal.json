@@ -96,7 +96,8 @@
       ],
       "goals": [
         "examples/formal/two-tag-rob.rspl:TwoTagROB",
-        "examples/formal/two-tag-rob.rspl:ordered_retirement_payload"
+        "examples/formal/two-tag-rob.rspl:ordered_retirement_payload",
+        "examples/formal/two-tag-rob.rspl:stable_retirement"
       ]
     },
     {
@@ -233,9 +234,9 @@
       "design": "examples/formal/queue-pair-series.rhdl",
       "entry": "QueuePairSeries",
       "rows": [
-        ["1", "1", "1"],
+        ["1", "1", ["1", "2"]],
         ["1", "2", "2"],
-        ["2", "1", "8"]
+        ["2", "1", ["2", "8"]]
       ],
       "children": {
         "front": "examples/formal/queue-pair.rspl:QueuePair",
@@ -316,7 +317,6 @@
         ]
       ],
       "children": {
-        "queue/arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers",
         "fanout": "examples/formal/broadcast.rspl:Broadcast"
       },
       "goals": [
@@ -356,7 +356,6 @@
       ],
       "children": {
         "distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
-        "distribution/queue/arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers",
         "distribution/fanout": "examples/formal/broadcast.rspl:Broadcast"
       },
       "goals": [
@@ -395,7 +394,6 @@
         ]
       ],
       "children": {
-        "queue/arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers",
         "fanout": "examples/formal/queued-fork.rspl:QueuedFork"
       },
       "goals": [
@@ -435,7 +433,6 @@
       ],
       "children": {
         "distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
-        "distribution/queue/arbiter_stage": "examples/formal/arbiter.rspl:queue_transfers",
         "distribution/fanout": "examples/formal/queued-fork.rspl:QueuedFork"
       },
       "goals": [
@@ -482,7 +479,6 @@
         ["2", "3", "8", "3", "round_robin=true", "queued=false"]
       ],
       "children": {
-        "queue/arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter",
         "fanout": "examples/formal/broadcast.rspl:Broadcast"
       },
       "goals": [
@@ -501,7 +497,6 @@
       ],
       "children": {
         "distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
-        "distribution/queue/arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter",
         "distribution/fanout": "examples/formal/broadcast.rspl:Broadcast"
       },
       "goals": [
@@ -516,10 +511,10 @@
       "rows": [
         ["1", "1", "1", "1", "round_robin=true", "queued=true"],
         ["2", "2", "2", "2", "round_robin=true", "queued=true"],
+        ["3", "2", "2", "2", "round_robin=true", "queued=true"],
         ["2", "3", "8", "3", "round_robin=true", "queued=true"]
       ],
       "children": {
-        "queue/arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter",
         "fanout": "examples/formal/queued-fork.rspl:QueuedFork"
       },
       "goals": [
@@ -534,11 +529,11 @@
       "rows": [
         ["1", "1", "1", "1", "round_robin=true", "queued=true"],
         ["2", "2", "2", "2", "round_robin=true", "queued=true"],
+        ["3", "2", "2", "2", "round_robin=true", "queued=true"],
         ["2", "3", "8", "3", "round_robin=true", "queued=true"]
       ],
       "children": {
         "distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
-        "distribution/queue/arbiter_stage": "flow/rr-arbiter.rspl:RRArbiter",
         "distribution/fanout": "examples/formal/queued-fork.rspl:QueuedFork"
       },
       "goals": [

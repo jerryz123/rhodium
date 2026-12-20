@@ -54,8 +54,15 @@ annotation is what the example demonstrates.
 Use [formal.json](formal/formal.json) for positive specialization sweeps.
 The runner checks the RTL, its contract, and any named observer. Do not
 maintain a parallel Racket proof or another representation of child evidence.
-The [regression suite](formal/tests/examples-suite.rkt) checks failures and
-concrete behavior that a successful induction alone cannot exercise.
+Use the [regression inventory](formal/tests/formal.json) for named counterexamples
+and concrete [differential replays](../rspecl/README.md#check-counterexamples-and-replays).
+Express generated traffic and pin expectations in RSPECL alongside the
+fixtures. Use `adjacent_samples` for guarantees over two arbitrary inputs.
+Describe supplied children, projected sources and exact rejection reasons
+with [proof cases](../rspecl/regression.rhm). Request a witness replay when
+the physical sample matters. Only the generic runner certifies the inputs,
+inspects evidence and invokes the solver. The [RSPECL suite](../rspecl/tests/suite.rkt)
+uses synthetic designs for proof API and discovery tests.
 Keep mutant RTL and deliberately wrong contracts together by family. When a
 test needs the same child definition in several variants, use the
 [fixture helpers](../rspecl/tests/fixtures.rhm) to elaborate just those variants

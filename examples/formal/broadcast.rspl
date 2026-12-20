@@ -5,37 +5,65 @@
 import lib("flow/broadcast.rhdl") as rtl
 import lib("examples/formal/contracts/broadcast.rspl") open
 
+export fanout_ready next_copy last_delivery
+
+/* A direct fanout can replace a draining word. A bank of non-pipelined queues
+   must start the edge empty, even when all remaining copies will transfer. */
+fun fanout_ready(slots :: List, sinks :: List.of(Endpoint), queued :: Boolean):
+  def mutable room = #true
+  for (slot in slots, sink in sinks):
+    room := room && (if queued | empty(slot) | empty(slot) || sink.ready)
+  room
+
+/* Delivery consumes the old copy before any simultaneous replacement. */
+fun next_copy(reset :: SpecExpr, slot :: SpecExpr, ready :: SpecExpr, accept :: SpecExpr, data :: SpecExpr):
+  def vacant = slot.type([])
+  mux(reset, vacant, mux(accept, append(vacant, data), mux(ready, vacant, slot)))
+
+/* Read only predicted child offers. The last live lane supplies the receipt word
+   when every outstanding copy transfers, even if a new word arrives. */
+fun last_delivery(outputs :: Map, sinks :: List.of(Endpoint)):
+  def mutable live = #false
+  def mutable complete = #true
+  def mutable word = 0
+  for (sink in sinks, i in 0..sinks.length()):
+    def offered = outputs[port_path(egress[i].valid)].value
+    live := live || offered
+    complete := complete && (!offered || sink.ready)
+    word := mux(offered, outputs[port_path(egress[i].bits)].value, word)
+  values(live && complete, word)
+
 spec for rtl.Broadcast:
   def word = ingress.bits.type
-  state slot[n]: Seq(word, 1) initially []
-  def vacant = Seq(word, 1)([])
-  // This RTL can replace a word exactly when all remaining recipients can take it.
-  def mutable room = #true
-  for (i in 0..n): room := room && (empty(slot[i]) || egress[i].ready)
-  let accept = room && ingress.valid
-  observe ingress.ready = room when !reset
-  let arrival = append(vacant, ingress.bits)
-  for (i in 0..n):
-    let live = !empty(slot[i])
-    observe egress[i].valid = live when !reset
-    observe egress[i].bits = front(slot[i]) when !reset && live
-    next slot[i] = mux(reset, vacant, mux(accept, arrival, mux(egress[i].ready, vacant, slot[i])))
 
-  events transfers:
-    include broadcast_events(reset, ingress, egress)
-  transactions broadcast_monitor(n, word.width, transfers)
-  refinement:
-    for (i in 0..n): relate owed[i] = slot[i]
-
-  rtl_refinement:
-    register pending: Bits(n)
-    register payload: word
-    // A pending bit owns a copy of the shared payload; a cleared bit owes nothing, regardless of stale data.
-    def copy = append(vacant, payload)
-    pin rst from reset
-    care ingress.ready = !rst
+  cycle:
+    state slot[n]: Seq(word, 1) initially []
+    def vacant = Seq(word, 1)([])
+    let room = fanout_ready(slot, egress, #false)
+    let accept = room && ingress.valid
+    observe ingress.ready = room when !reset
     for (i in 0..n):
-      relate slot[i] = mux(pending[i] === 1, copy, vacant)
-      pin offered from egress[i].valid
-      care egress[i].valid = !rst
-      care egress[i].bits = !rst && offered
+      let live = !empty(slot[i])
+      observe egress[i].valid = live when !reset
+      observe egress[i].bits = front(slot[i]) when !reset && live
+      next slot[i] = next_copy(reset, slot[i], egress[i].ready, accept, ingress.bits)
+
+    refinement:
+      register pending: Bits(n)
+      register payload: word
+      // A pending bit owns a copy of the shared payload; a cleared bit owes nothing, regardless of stale data.
+      def copy = append(vacant, payload)
+      pin rst from reset
+      care ingress.ready = !rst
+      for (i in 0..n):
+        relate slot[i] = mux(pending[i] === 1, copy, vacant)
+        pin offered from egress[i].valid
+        care egress[i].valid = !rst
+        care egress[i].bits = !rst && offered
+
+  transactions:
+    events transfers:
+      include broadcast_events(reset, ingress, egress)
+    monitor = broadcast_monitor(n, word.width, transfers)
+    refinement:
+      for (i in 0..n): relate owed[i] = slot[i]

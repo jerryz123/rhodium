@@ -21,7 +21,8 @@ import:
   lib("examples/formal/queue-pair-series.rspl").QueuePairSeries
   lib("examples/formal/arbiter-queue.rhdl") as buffered
   lib("flow/arbitration.rspl").arbitration_contract
-  "stall-replay.rhm".sample_pins
+  "../replay.rhm".sample_pins
+  lib("rspecl/rtl-boundary.rhm").child_definition
   lib("rspecl/rtl-boundary.rhm").step_events
   lib("examples/formal/contracts/broadcast.rspl").reset_epoch
   "../../examples/formal/two-tag-rob.rspl" as rob_specs
@@ -39,7 +40,8 @@ import:
   lib("rhodium/frontend/tests/as-bits-fixture.rhdl") as vectors
 
 spec for rtl.RoutedPair:
-  observe result = routed_pair(swap, a, b)
+  cycle:
+    observe result = routed_pair(swap, a, b)
 def routed = elaborate(rtl.RoutedPair()).top
 def routed_spec = RoutedPair(routed)
 for (swap in [#false, #true]):
@@ -53,16 +55,17 @@ for (swap in [#false, #true]):
 // If both guards match, the first arm leaves y alone. All reads use the old x and y.
 def priority_model:
   spec for rtl.Swap:
-    state x: Bits(word_width) initially 1
-    state y: Bits(word_width) initially 2
-    observe old = x
-    when (width):
-      next x = y
-    elsewhen (enable):
-      next x = y
-      next y = x
-    else:
-      next y = Bits(word_width)(0)
+    cycle:
+      state x: Bits(word_width) initially 1
+      state y: Bits(word_width) initially 2
+      observe old = x
+      when (width):
+        next x = y
+      elsewhen (enable):
+        next x = y
+        next y = x
+      else:
+        next y = Bits(word_width)(0)
   Swap(elaborate(rtl.Swap(2)).top)
 fun after_priority(first, second):
   step_spec(priority_model, priority_model.initial, {"width": first, "enable": second}).next_state
@@ -75,7 +78,8 @@ check:
 check:
   block:
     spec for offers.OfferRegister:
-      observe egress.valid = egress.fire()
+      cycle:
+        observe egress.valid = egress.fire()
     OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top)
   ~throws "fire() requires a sampled endpoint"
 
@@ -84,21 +88,23 @@ check:
   import lib("rspecl/language.rhm") as s
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   s.spec for rtl.Swap:
-    state x: s.Bool initially #false
-    when (width):
-      next x = enable
-      next x = width
+    cycle:
+      state x: s.Bool initially #false
+      when (width):
+        next x = enable
+        next x = width
   ~throws "duplicate next in guarded arm"
 check:
   ~eval
   import lib("rspecl/language.rhm") as s
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   s.spec for rtl.Swap:
-    state x: s.Bool initially #false
-    when (width):
-      next x = enable
-    when (enable):
-      next x = width
+    cycle:
+      state x: s.Bool initially #false
+      when (width):
+        next x = enable
+      when (enable):
+        next x = width
   ~throws "duplicate spec declaration"
 
 def inner_record = hw.RecordType([
@@ -193,11 +199,12 @@ for (i in 0..4):
 // Read both sides of an actual RHDL vector boundary. Nothing here redeclares the lane types.
 def sampled_vectors:
   spec for vectors.AsBits:
-    events:
-      event selected = lanes[1] when bool_lanes[0]
-    monitor:
-      publish [selected]
-      guarantee "nonzero" = selected.data =/= 0 when selected.present
+    transactions:
+      events:
+        event selected = lanes[1] when bool_lanes[0]
+      monitor:
+        publish [selected]
+        guarantee "nonzero" = selected.data =/= 0 when selected.present
   AsBits(elaborate(vectors.AsBits()).top, ~transaction_view: #true)
 check step_spec(event_projection_model(sampled_vectors), {}, {"lanes": 42, "bool_lanes": 1}).events ~is {"selected": 5}
 
@@ -230,7 +237,8 @@ def pair_top = elaborate(pairs.QueuePair(1)).top
 // A raw sampler neither hides reset cycles nor equates its input and output handshakes.
 fun endpoints(build):
   spec for pairs.QueuePair:
-    events build(ingress, egress)
+    transactions:
+      events build(ingress, egress)
   QueuePair(pair_top, ~event_view: #true)
 
 fun raw_transfers(a :: SampledReadyValid, b :: SampledReadyValid):
@@ -275,7 +283,8 @@ fun capture_ingress(rst, incoming, outgoing):
   fifo_events(rst, actual, outgoing)
 fun capture_sample():
   spec for pairs.QueuePair:
-    events capture_ingress(reset, ingress, egress)
+    transactions:
+      events capture_ingress(reset, ingress, egress)
   QueuePair(pair_top, ~event_view: #true)
 check:
   capture_sample().sampler.events.has_key("accepted") ~is #true
@@ -316,16 +325,17 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      monitor:
-        sample (fun (_read, write): (events: event value = sample_pin(write, bad, Bool))) as ev
-        publish []
-        let sampled = ev.value.present
-        state flag: Bool initially #true
-        guarantee "ok" = #true
-      refinement:
-        output (bad): Bool
-        invariant hide_bad = !bad
-        relate flag = #true
+      transactions:
+        monitor:
+          sample (fun (_read, write): (events: event value = sample_pin(write, bad, Bool))) as ev
+          publish []
+          let sampled = ev.value.present
+          state flag: Bool initially #true
+          guarantee "ok" = #true
+        refinement:
+          output (bad): Bool
+          invariant hide_bad = !bad
+          relate flag = #true
     ParamProbe(~transaction_view: #true)
   ~throws "undeclared or mistyped spec reference: output.bad"
 
@@ -339,14 +349,15 @@ fun occurred(event_value): event_value.present
 // A named transfer and a direct output can coexist; only actual reads become dependencies.
 def mixed_view:
   spec for offers.OfferRegister:
-    events handshakes:
-      event release when egress.fire()
-    monitor:
-      sample handshakes
-      publish [release]
-      state seen: Bool initially #false
-      guarantee "zero-while-stalled" = egress.bits === 0 when egress.valid && !egress.ready
-      next seen = seen || release.present
+    transactions:
+      events handshakes:
+        event release when egress.fire()
+      monitor:
+        sample handshakes
+        publish [release]
+        state seen: Bool initially #false
+        guarantee "zero-while-stalled" = egress.bits === 0 when egress.valid && !egress.ready
+        next seen = seen || release.present
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
 def held = {"seen": #false}
 fun mixed_sample(v, r, w):
@@ -363,13 +374,14 @@ check:
 // A published-only event stays in the public view. An unrelated read never leaks its pin.
 def shared_view:
   spec for offers.OfferRegister:
-    observations pins:
-      event accepted when egress.fire()
-      event word = egress.bits
-      event epoch when reset
-    monitor:
-      publish [word]
-      guarantee "no-phantom" = accepted.present || !accepted.present
+    transactions:
+      observations pins:
+        event accepted when egress.fire()
+        event word = egress.bits
+        event epoch when reset
+      monitor:
+        publish [word]
+        guarantee "no-phantom" = accepted.present || !accepted.present
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~event_view: #true).sampler
 check:
   shared_view.events.keys().sort() ~is ["accepted", "word"]
@@ -380,14 +392,15 @@ fun zero_when_valid(ep :: Endpoint):
     guarantee "zero" = ep.bits === 0 when ep.valid
 def factory_view:
   spec for offers.OfferRegister:
-    requires monitor zero_when_valid(update)
-    events:
-      event accepted when egress.fire()
-    monitor:
-      publish [accepted]
-      guarantee "transfer" = egress.valid when accepted.present
-    refinement:
-      cover delivery = accepted.present
+    transactions:
+      requires monitor zero_when_valid(update)
+      events:
+        event accepted when egress.fire()
+      monitor:
+        publish [accepted]
+        guarantee "transfer" = egress.valid when accepted.present
+      refinement:
+        cover delivery = accepted.present
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~proof_plan: #true)
 def factory_requirement = factory_view[3]
 def factory_public = factory_view[1]
@@ -401,21 +414,22 @@ for (valid in [#false, #true]):
     check: step_events(factory_requirement, {}, sample.events).outputs["allowed"] ~is (!valid || (word == 0))
 def typed_events:
   spec for offers.OfferRegister:
-    events:
-      event item = egress.bits when egress.valid
-      for (i in 0..1):
-        event flag[i] = reset when egress.valid
-    // Even a later, incompatible sampler must not replace the primary event scope.
-    sampler diagnostic:
-      event item when reset
-    monitor:
-      publish [item, flag[0..1]]
-      guarantee "zero" = item.data === Bits(2)(0) when occurred(item)
-      guarantee "together" = flag[0].present === item.present
-      guarantee "false" = !flag[0].data when occurred(flag[0])
-    refinement:
-      check takes_zero = !occurred(item) || (item.data === Bits(2)(0))
-      cover low_flag = occurred(flag[0]) && !flag[0].data
+    transactions:
+      events:
+        event item = egress.bits when egress.valid
+        for (i in 0..1):
+          event flag[i] = reset when egress.valid
+      // Even a later, incompatible sampler must not replace the primary event scope.
+      sampler diagnostic:
+        event item when reset
+      monitor:
+        publish [item, flag[0..1]]
+        guarantee "zero" = item.data === Bits(2)(0) when occurred(item)
+        guarantee "together" = flag[0].present === item.present
+        guarantee "false" = !flag[0].data when occurred(flag[0])
+      refinement:
+        check takes_zero = !occurred(item) || (item.data === Bits(2)(0))
+        cover low_flag = occurred(flag[0]) && !flag[0].data
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
 def values(_, typed_monitor, _, _) = transaction_parts(typed_events)
 fun typed_sample(valid, word, flag):
@@ -451,12 +465,13 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      monitor:
-        sample one_event as ev
-        publish []
-        guarantee "seen" = ev.item.present
-      refinement as events_seen:
-        check no_hidden_payload = events_seen.item.data
+      transactions:
+        monitor:
+          sample one_event as ev
+          publish []
+          guarantee "seen" = ev.item.present
+        refinement as events_seen:
+          check no_hidden_payload = events_seen.item.data
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "unknown public monitor event property: item.data"
 
@@ -464,26 +479,28 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      monitor:
-        sample one_event as ev
-        publish []
-        guarantee "seen" = ev.item.present
-      refinement as ev:
-        invariant cannot_assume_edge = ev.item.present
+      transactions:
+        monitor:
+          sample one_event as ev
+          publish []
+          guarantee "seen" = ev.item.present
+        refinement as ev:
+          invariant cannot_assume_edge = ev.item.present
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "undeclared or mistyped spec reference: event.item.present"
 
 // Publication is numeric (including lanes 10 and 11), not hash or lexical order.
 fun lane_view(n, selected):
   spec for pairs.QueuePair:
-    events transfers:
-      for (i in 0..12):
-        event item[i] = egress.bits when egress.fire()
-    monitor:
-      sample transfers as ev
-      publish [item[0..n]]
-      let picked = ev.item[selected].present
-      guarantee "ok" = #true
+    transactions:
+      events transfers:
+        for (i in 0..12):
+          event item[i] = egress.bits when egress.fire()
+      monitor:
+        sample transfers as ev
+        publish [item[0..n]]
+        let picked = ev.item[selected].present
+        guarantee "ok" = #true
   QueuePair(pair_top, ~transaction_view: #true)
 check:
   lane_view(12, 11).cycle_names ~is for List (i in 0..12): "item[" ++ to_string(i) ++ "]"
@@ -494,12 +511,13 @@ check:
 check:
   block:
     spec for offers.OfferRegister:
-      events raw:
-        event item = egress.absent when #false
-      monitor:
-        sample raw
-        publish [item]
-        guarantee "ok" = #true
+      transactions:
+        events raw:
+          event item = egress.absent when #false
+        monitor:
+          sample raw
+          publish [item]
+          guarantee "ok" = #true
     OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
   ~throws "unknown physical pin: egress.absent"
 
@@ -507,19 +525,20 @@ check:
 def nested_top = elaborate(nested_rtl.NestedInterfaceSource(2)).top
 fun nested_sampler(~bad: bad = #false):
   spec for nested_rtl.NestedInterfaceSource:
-    events samples:
-      def command :: SampledReadyValid = bus.command
-      def response :: SampledReadyValid = bus.response
-      event sent = command.bits when command.fire()
-      event received = response.bits when response.fire()
-      event epoch when enable
-      for (i in 0..1):
-        event offered[i] when bus.command.valid
-      when bad | bus.command.absent
-    monitor:
-      sample samples
-      publish []
-      guarantee "ok" = #true
+    transactions:
+      events samples:
+        def command :: SampledReadyValid = bus.command
+        def response :: SampledReadyValid = bus.response
+        event sent = command.bits when command.fire()
+        event received = response.bits when response.fire()
+        event epoch when enable
+        for (i in 0..1):
+          event offered[i] when bus.command.valid
+        when bad | bus.command.absent
+      monitor:
+        sample samples
+        publish []
+        guarantee "ok" = #true
   NestedInterfaceSource(nested_top, ~event_view: #true).sampler
 def nested_ports = nested_sampler()
 fun sample_channels(command_ready, response_ready, epoch):
@@ -537,16 +556,17 @@ check:
 check:
   block:
     spec for rtl.Qualified:
-      events samples:
-        def ready = Bool(#true)
-        fun masked(value): value && offered
-        event local_ready = ready
-        event prior = prior
-        event transfer = masked(transfer)
-      monitor:
-        sample samples
-        publish []
-        guarantee "ok" = #true
+      transactions:
+        events samples:
+          def ready = Bool(#true)
+          fun masked(value): value && offered
+          event local_ready = ready
+          event prior = prior
+          event transfer = masked(transfer)
+        monitor:
+          sample samples
+          publish []
+          guarantee "ok" = #true
     def view = Qualified(elaborate(rtl.Qualified()).top, ~event_view: #true)
     spec_snapshot(view.sampler)
   ~is spec_snapshot(make_spec({"offered": Bool, "prior": Bool, "transfer": Bool}, {}, {}, {},
@@ -559,32 +579,39 @@ check:
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   import lib("rhodium/frontend/foundation.rhm").elaborate
   spec for rtl.ParamProbe:
-    observe bad = bad
+    cycle:
+      observe bad = bad
   ParamProbe(elaborate(rtl.ParamProbe(0)).top)
   ~throws "bad: undefined"
 check:
   block:
     spec for offers.OfferRegister:
-      events samples:
-        event seen = egress.valid
-      monitor:
-        sample samples
-        publish []
-        guarantee "ok" = #true
-      observe egress.valid = egress.valid
+      cycle:
+        observe egress.valid = egress.valid
+
+      transactions:
+        events samples:
+          event seen = egress.valid
+        monitor:
+          sample samples
+          publish []
+          guarantee "ok" = #true
     OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top)
   ~throws "not a cycle input: egress.valid"
 check:
   block:
     spec for rtl.ParamProbe:
-      state predicted: Bool initially #false
-      observe bad = predicted
-      events raw:
-        event item = predicted
-      monitor:
-        sample raw
-        publish [item]
-        guarantee "ok" = #true
+      cycle:
+        state predicted: Bool initially #false
+        observe bad = predicted
+
+      transactions:
+        events raw:
+          event item = predicted
+        monitor:
+          sample raw
+          publish [item]
+          guarantee "ok" = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "undeclared or mistyped spec reference: predicted"
 check:
@@ -592,25 +619,27 @@ check:
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.ParamProbe:
-    events raw:
-      event item = bad
-      event item = #false
-    monitor:
-      sample raw
-      publish []
-      guarantee "ok" = #true
-  ~throws "duplicate spec declaration: item"
-check:
-  block:
-    spec for rtl.ParamProbe:
+    transactions:
       events raw:
-        event item[0] = #true
-        for (i in 0..1):
-          event item[i] = bad
+        event item = bad
+        event item = #false
       monitor:
         sample raw
         publish []
         guarantee "ok" = #true
+  ~throws "duplicate spec declaration: item"
+check:
+  block:
+    spec for rtl.ParamProbe:
+      transactions:
+        events raw:
+          event item[0] = #true
+          for (i in 0..1):
+            event item[i] = bad
+        monitor:
+          sample raw
+          publish []
+          guarantee "ok" = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "duplicate spec declaration: item[0]"
 
@@ -618,13 +647,14 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      events raw:
-        for (i in 0..0):
-          event item[i] = bad
-      monitor:
-        sample raw
-        publish []
-        guarantee "ok" = #true
+      transactions:
+        events raw:
+          for (i in 0..0):
+            event item[i] = bad
+        monitor:
+          sample raw
+          publish []
+          guarantee "ok" = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "physical sampler requires a named event"
 
@@ -632,12 +662,15 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      for (name in ["seen"]):
-        event (name) = #true
-      monitor:
-        sample fun (_read, _write): (events: event item = #true)
-        publish []
-        guarantee "ok" = #true
+      cycle:
+        for (name in ["seen"]):
+          event (name) = #true
+
+      transactions:
+        monitor:
+          sample fun (_read, _write): (events: event item = #true)
+          publish []
+          guarantee "ok" = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "missing output observation: bad"
 
@@ -737,28 +770,30 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      monitor:
-        sample one_event
-        publish []
-        state saved: Bool initially #false
-        guarantee "ok" = #true
-      refinement:
-        relate saved = history.bad
+      transactions:
+        monitor:
+          sample one_event
+          publish []
+          state saved: Bool initially #false
+          guarantee "ok" = #true
+        refinement:
+          relate saved = history.bad
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "unknown public monitor state: bad"
 
 // Default only the history cells actually read. An explicit mapping keeps its value and care.
 fun history_projection(read_lanes):
   spec for rtl.ParamProbe:
-    monitor:
-      sample one_event
-      publish []
-      state flags[2]: Bool initially #false
-      guarantee "ok" = #true
-    refinement:
-      for (i in 0..read_lanes):
-        invariant ("seen-" ++ to_string(i)) = history.flags[i]
-      relate flags[0] = #false when history.flags[0]
+    transactions:
+      monitor:
+        sample one_event
+        publish []
+        state flags[2]: Bool initially #false
+        guarantee "ok" = #true
+      refinement:
+        for (i in 0..read_lanes):
+          invariant ("seen-" ++ to_string(i)) = history.flags[i]
+        relate flags[0] = #false when history.flags[0]
   ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true).hints[2]
 def lane_relation = history_projection(2)
 fun projected_flags(first, second):
@@ -770,53 +805,58 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      monitor:
-        sample one_event
-        publish []
-        state saved: Bool initially #false
-        state tracked: Bool initially #false
-        guarantee "ok" = #true
-      refinement:
-        local (saved): Bool
-        invariant matches = saved === history.tracked
+      transactions:
+        monitor:
+          sample one_event
+          publish []
+          state saved: Bool initially #false
+          state tracked: Bool initially #false
+          guarantee "ok" = #true
+        refinement:
+          local (saved): Bool
+          invariant matches = saved === history.tracked
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "relate every monitor state field"
 check:
   block:
     spec for pairs.QueuePair:
-      events:
-        event offered = ingress.bits when ingress.valid
-      monitor:
-        publish [offered]
-        state q: Seq(ingress.bits.type, depth) initially []
-        guarantee "ok" = #true
-      refinement:
-        child a: ShiftQueue
-        invariant child_empty = empty(a.q)
+      child a: ShiftQueue
+
+      transactions:
+        events:
+          event offered = ingress.bits when ingress.valid
+        monitor:
+          publish [offered]
+          state q: Seq(ingress.bits.type, depth) initially []
+          guarantee "ok" = #true
+        refinement:
+          invariant child_empty = empty(a.q)
     refinement_parts(QueuePair(pair_top, ~transaction_view: #true), pair_top, #false)
   ~throws "relate every monitor state field"
 
 // Physical reads belong to an edge; a child's registers and ambiguous public names are not pin bindings.
 fun pin_scope_probe(mode, child_spec = ShiftQueue):
   spec for pairs.QueuePair:
-    events:
-      event offered = ingress.bits when ingress.valid
-    monitor:
-      publish [offered]
-      state seen: Bool initially #false
-      guarantee "ok" = #true
-    refinement:
-      child a: child_spec
-      relate seen = if mode == "relation" | a.ingress.valid | #false
-      invariant state_only = if mode == "invariant" | a.ingress.ready | #true
-      def result:
-        match mode
-        | "internal": a.occupied
-        | "premise": requirement.missing
-        | "child-premise": a.requirement.missing
-        | "typo": a.ingress.typo
-        | ~else: a.ingress.valid
-      check probe = result
+    child a: child_spec
+
+    transactions:
+      events:
+        event offered = ingress.bits when ingress.valid
+      monitor:
+        publish [offered]
+        state seen: Bool initially #false
+        guarantee "ok" = #true
+      refinement:
+        relate seen = if mode == "relation" | a.ingress.valid | #false
+        invariant state_only = if mode == "invariant" | a.ingress.ready | #true
+        def result:
+          match mode
+          | "internal": a.occupied
+          | "premise": requirement.missing
+          | "child-premise": a.requirement.missing
+          | "typo": a.ingress.typo
+          | ~else: a.ingress.valid
+        check probe = result
   refinement_parts(QueuePair(pair_top, ~transaction_view: #true), pair_top, #false)
 check:
   pin_scope_probe("premise") ~throws "unknown requirement history: required.missing"
@@ -831,27 +871,30 @@ check:
 check:
   block:
     spec for queues.ShiftQueue:
-      events:
-        event item = egress.bits when egress.valid
-      monitor:
-        publish [item]
-        state ingress: Bool initially #false
-        guarantee "ok" = #true
+      transactions:
+        events:
+          event item = egress.bits when egress.valid
+        monitor:
+          publish [item]
+          state ingress: Bool initially #false
+          guarantee "ok" = #true
     pin_scope_probe("edge", ShiftQueue)
   ~throws "ambiguous child history and pin: a.ingress"
 
 // An indexed endpoint keeps the actual child's specialized width even with an implementation-independent cut.
 fun child_lane_inputs(width, lanes):
   spec for buffered.ArbiterQueue:
-    events:
-      event taken = egress.bits when egress.fire()
-    monitor:
-      publish [taken]
-      guarantee "ok" = #true
-    refinement:
-      child arbiter_stage: arbitration_contract
-      let last_lane = arbiter_stage.ingress[lanes - 1]
-      cover nonzero = last_lane.fire() && (last_lane.bits =/= 0)
+    child arbiter_stage: arbitration_contract
+
+    transactions:
+      events:
+        event taken = egress.bits when egress.fire()
+      monitor:
+        publish [taken]
+        guarantee "ok" = #true
+      refinement:
+        let last_lane = arbiter_stage.ingress[lanes - 1]
+        cover nonzero = last_lane.fire() && (last_lane.bits =/= 0)
   def top = elaborate(buffered.ArbiterQueue(width, ~lanes: lanes)).top
   refinement_parts(ArbiterQueue(top, ~transaction_view: #true), top, #false)[3]["inputs"]
 for ([width, lanes] in [[1, 1], [8, 3]]):
@@ -864,14 +907,15 @@ for ([width, lanes] in [[1, 1], [8, 3]]):
 check:
   block:
     spec for rtl.ParamProbe:
-      monitor:
-        sample one_event
-        publish []
-        state saved: Bool initially #false
-        guarantee "ok" = #true
-      refinement:
-        local memory missing
-        relate saved = missing[0] === 0
+      transactions:
+        monitor:
+          sample one_event
+          publish []
+          state saved: Bool initially #false
+          guarantee "ok" = #true
+        refinement:
+          local memory missing
+          relate saved = missing[0] === 0
     def top = elaborate(rtl.ParamProbe(0)).top
     refinement_parts(ParamProbe(top, ~transaction_view: #true), top, #false)
   ~throws "no such local RTL memory: missing"
@@ -880,29 +924,33 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      state bit: Bool initially #false
-      observe bad = bit
-      let chosen = bit
-      monitor:
-        sample one_event as ev
-        publish []
-        let fire = ev.item.present
-        state flag: Bool initially #false
-        guarantee "ok" = #true
-      refinement:
-        relate flag = handshake(chosen, chosen)
-      let chosen = !bit
+      cycle:
+        state bit: Bool initially #false
+        observe bad = bit
+        let chosen = bit
+
+      transactions:
+        monitor:
+          sample one_event as ev
+          publish []
+          let fire = ev.item.present
+          state flag: Bool initially #false
+          guarantee "ok" = #true
+        refinement:
+          relate flag = handshake(chosen, chosen)
+        let chosen = !bit
     def values(_, rel) = ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~cycle_derivation: #true)
     step_spec(rel, {}, {"bit": #true}).outputs
   ~is {"flag": #true}
 check:
   block:
     spec for rtl.ParamProbe:
-      monitor:
-        sample one_event as ev
-        publish []
-        let fire = ev.absent.present
-        guarantee "ok" = fire
+      transactions:
+        monitor:
+          sample one_event as ev
+          publish []
+          let fire = ev.absent.present
+          guarantee "ok" = fire
     ParamProbe(~transaction_view: #true)
   ~throws "unknown sampled event: absent"
 
@@ -910,21 +958,24 @@ check:
 // or append(full), and must hold even scalar state that could otherwise advance.
 def probe_monitor:
   spec for rtl.ParamProbe:
-    monitor:
-      sample (fun (_read, write): (events: event sample = sample_pin(write, bad, Bool))) as ev
-      publish ["sample"]
-      let take = ev.sample.present
-      let value = ev.sample.data
-      state q: Seq(Bool, 1) initially []
-      state previous: Bool initially #true
-      state older: Bool initially #false
-      guarantee "can-take" = !take || !empty(q)
-      guarantee "can-put" = take || !full(q)
-      let accepted_value = handshake(!take, value)
-      next q = mux(take, tail(q), append(q, accepted_value))
-      next previous = value
-      next older = previous
-    observe bad = #false
+    cycle:
+      observe bad = #false
+
+    transactions:
+      monitor:
+        sample (fun (_read, write): (events: event sample = sample_pin(write, bad, Bool))) as ev
+        publish ["sample"]
+        let take = ev.sample.present
+        let value = ev.sample.data
+        state q: Seq(Bool, 1) initially []
+        state previous: Bool initially #true
+        state older: Bool initially #false
+        guarantee "can-take" = !take || !empty(q)
+        guarantee "can-put" = take || !full(q)
+        let accepted_value = handshake(!take, value)
+        next q = mux(take, tail(q), append(q, accepted_value))
+        next previous = value
+        next older = previous
   def values(_, model, _, _) = transaction_parts(ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true))
   model
 fun probe_edge(old, take, value):
@@ -943,12 +994,15 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      monitor:
-        sample (fun (_, _write): (events: event word = Bits(1)(0))) as ev
-        publish []
-        let word = ev.word.data
-        guarantee "bad-sort" = word
-      observe bad = #false
+      cycle:
+        observe bad = #false
+
+      transactions:
+        monitor:
+          sample (fun (_, _write): (events: event word = Bits(1)(0))) as ev
+          publish []
+          let word = ev.word.data
+          guarantee "bad-sort" = word
     ParamProbe(~transaction_view: #true)
   ~throws "expected a boolean expression"
 check:
@@ -956,48 +1010,58 @@ check:
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.ParamProbe:
-    monitor:
-      guarantee "capacity" = #true
-      guarantee "capacity" = #false
+    transactions:
+      monitor:
+        guarantee "capacity" = #true
+        guarantee "capacity" = #false
   ~throws "duplicate spec declaration: capacity"
 check:
   ~eval
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.ParamProbe:
-    monitor:
-      guarantee "allowed" = #true
+    transactions:
+      monitor:
+        guarantee "allowed" = #true
   ~throws "allowed is the combined monitor verdict"
 check:
   ~eval
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.ParamProbe:
-    monitor:
-      next flag = #true
+    transactions:
+      monitor:
+        next flag = #true
   ~throws "next requires a declared state: flag"
 check:
   ~eval
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.ParamProbe:
-    monitor:
-      assume precondition = #true
+    transactions:
+      monitor:
+        assume precondition = #true
   ~throws "a monitor judges batches with guarantees, not assumptions"
 check:
   rob_specs.TwoTagROB(pair_top, ~transaction_view: #true) ~throws "specialization of TwoTagROB"
 check:
   block:
     spec for rtl.ParamProbe:
-      transactions transaction_view(make_spec({}, {}, {}, {}, {}, {}), ["sample"], fun (read, _write): (events: event sample = sample_pin(read, bad, Bool)))
-      observe bad = #false
+      cycle:
+        observe bad = #false
+
+      transactions:
+        monitor = transaction_view(make_spec({}, {}, {}, {}, {}, {}), ["sample"], fun (read, _write): (events: event sample = sample_pin(read, bad, Bool)))
     ParamProbe(elaborate(rtl.ParamProbe(0)).top)
   ~throws "transaction pin direction or type mismatch: bad"
 check:
   block:
     spec for rtl.ParamProbe:
-      transactions transaction_view(make_spec({}, {}, {}, {}, {}, {}), ["sample"], fun (_read, write): (events: event sample = sample_pin(write, bad, Bits(1))))
-      observe bad = #false
+      cycle:
+        observe bad = #false
+
+      transactions:
+        monitor = transaction_view(make_spec({}, {}, {}, {}, {}, {}), ["sample"], fun (_read, write): (events: event sample = sample_pin(write, bad, Bits(1))))
     ParamProbe(elaborate(rtl.ParamProbe(0)).top)
   ~throws "transaction pin direction or type mismatch: bad"
 def pair_view = views.QueuePair(pair_top, ~event_view: #true)
@@ -1016,12 +1080,13 @@ def crossed_pins = {"reset": 0, "ingress.valid": 1, "ingress.ready": 1, "ingress
 check:
   sample_pins(pair_view, crossed_pins) ~is {"accepted": 2}
   sample_pins(swapped, crossed_pins) ~is {"retired": 1}
-  views.QueuePair(pair_top) ~throws "passive-only spec"
+  views.QueuePair(pair_top).initial ~is {"upstream": [], "downstream": []}
   QueuePairSeries(pair_top, ~event_view: #true) ~throws "specialization of QueuePairSeries"
 check:
   block:
     spec for pairs.QueuePair:
-      events fun (top): pair_view
+      transactions:
+        events fun (top): pair_view
     QueuePair(elaborate(pairs.QueuePair(2)).top, ~event_view: #true)
   ~throws "event view does not match the elaborated top"
 def flags = [0, 1]
@@ -1040,20 +1105,25 @@ for (rst in flags):
 check:
   block:
     spec for pairs.QueuePair:
-      events fifo_events(reset, egress, ingress)
+      transactions:
+        events fifo_events(reset, egress, ingress)
     QueuePair(pair_top, ~event_view: #true)
   ~throws "wrong sampled pin direction"
 check:
   block:
     spec for pairs.QueuePair:
-      events fifo_events(reset, [ingress, ingress], egress)
+      transactions:
+        events fifo_events(reset, [ingress, ingress], egress)
     QueuePair(pair_top, ~event_view: #true)
   ~throws "distinct sampled pins"
 check:
   block:
     spec for pairs.QueuePair:
-      observe ingress.ready = ingress.valid
-      events fifo_events(reset, ingress, egress)
+      cycle:
+        observe ingress.ready = ingress.valid
+
+      transactions:
+        events fifo_events(reset, ingress, egress)
     QueuePair(pair_top, ~event_view: #true)
   ~throws "undeclared or mistyped spec reference"
 
@@ -1077,9 +1147,10 @@ check:
 def fault = #false
 def _fault = #false
 spec for rtl.ParamProbe:
-  observe bad = fault || _fault
-  event offset_sample = Bits(4)(offset - seed) when enabled
-  event disabled when !enabled
+  cycle:
+    observe bad = fault || _fault
+    event offset_sample = Bits(4)(offset - seed) when enabled
+    event disabled when !enabled
 fun sample_probe(top):
   step_spec(ParamProbe(top), Map{}, Map{})
 def default_probe = sample_probe(elaborate(rtl.ParamProbe(-2)).top)
@@ -1092,7 +1163,8 @@ check:
 check:
   block:
     spec for rtl.ParamProbe:
-      observe bad = extra
+      cycle:
+        observe bad = extra
     ParamProbe(elaborate(rtl.ParamProbe(0)).top)
   ~throws "RTL parameter has no exported scalar or configuration fields: extra"
 
@@ -1104,9 +1176,10 @@ class ProbeConfig(word_width, enabled, hidden = #true):
 
 fun config_sample(cfg, read):
   spec for rtl.ParamProbe:
-    def bus = extra.bus
-    observe bad = read(extra)
-    event word = Bits(bus.width)(1) when extra.enabled
+    cycle:
+      def bus = extra.bus
+      observe bad = read(extra)
+      event word = Bits(bus.width)(1) when extra.enabled
   def model = ParamProbe(elaborate(rtl.ParamProbe(0, ~extra: cfg)).top)
   values(model.events["word"].value.type.width, step_spec(model, {}, {}))
 def small_config = ProbeConfig(2, #false)
@@ -1127,7 +1200,8 @@ check:
   config_sample(ProbeConfig((fun (): 9), #true), fun (c): c.enabled) ~throws "expected an integer, Boolean, or configuration group at extra.bus.width"
 
 spec for sync.Echo:
-  observe echo = payload when !reset
+  cycle:
+    observe echo = payload when !reset
 def echo_model = Echo(elaborate(sync.Echo(3)).top)
 check:
   step_spec(echo_model, Map{}, {"payload": 6, "reset": #false}).outputs ~is {"echo": 6}
@@ -1135,18 +1209,19 @@ check:
 
 def stalled = #false
 spec for rtl.Qualified:
-  fun accepted(ready): handshake(offered, ready)
-  fun apply_to(f, pin): f(pin)
-  def fired = apply_to(accepted, ready)
-  output transfer = fired
-  output offered_only = apply_to(accepted, offered)
-  output prior = stalled
-  let stalled = !fired
-  output stalled_or_idle = stalled
-  event transfer = offered when fired
-  event agree = offered === ready
-  event differ = offered =/= ready
-  event ready_is_false = #false === ready
+  cycle:
+    fun accepted(ready): handshake(offered, ready)
+    fun apply_to(f, pin): f(pin)
+    def fired = apply_to(accepted, ready)
+    output transfer = fired
+    output offered_only = apply_to(accepted, offered)
+    output prior = stalled
+    let stalled = !fired
+    output stalled_or_idle = stalled
+    event transfer = offered when fired
+    event agree = offered === ready
+    event differ = offered =/= ready
+    event ready_is_false = #false === ready
 def qualified = Qualified(elaborate(rtl.Qualified()).top)
 for (a in [#false, #true]):
   for (b in [#false, #true]):
@@ -1289,15 +1364,16 @@ for (w in [1, 2, 4]):
 
 // A specialization chooses the type; a port is a separate lexical model value.
 spec for rtl.Swap:
-  def Word = Bits(word_width)
-  state x: Word initially 2 as start_x
-  state y: Word initially 0
-  state held: Bool initially #true
-  let active = width || enable && !held
-  output old = x when active
-  event old = y when active
-  next x = mux(active, y, start_x)
-  next y = x
+  cycle:
+    def Word = Bits(word_width)
+    state x: Word initially 2 as start_x
+    state y: Word initially 0
+    state held: Bool initially #true
+    let active = width || enable && !held
+    output old = x when active
+    event old = y when active
+    next x = mux(active, y, start_x)
+    next y = x
 
 fun swap(width): Swap(elaborate(rtl.Swap(width)).top)
 def m = swap(3)
@@ -1314,10 +1390,11 @@ check:
   swap(0) ~throws "PosInt"
 
 spec for rtl.LazyView:
-  state q: Seq(Bool, 1) initially []
-  output present_false = !empty(q) && front(q)
-  output present_true = empty(q) || front(q)
-  event payload = front(q) when !empty(q)
+  cycle:
+    state q: Seq(Bool, 1) initially []
+    output present_false = !empty(q) && front(q)
+    output present_true = empty(q) || front(q)
+    event payload = front(q) when !empty(q)
 def lazy_view = LazyView(elaborate(rtl.LazyView()).top)
 check:
   step_spec(lazy_view, lazy_view.initial, Map{}).outputs ~is {"present_false": #false, "present_true": #true}
@@ -1328,8 +1405,59 @@ check:
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.Swap:
-    input width: Bool
+    cycle:
+      input width: Bool
   ~throws "inputs come from the RTL declaration"
+
+// A declaration has one model of each kind. Neither may silently replace the other.
+check:
+  ~eval
+  import lib("rspecl/language.rhm").spec
+  import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
+  spec for rtl.Swap:
+    cycle:
+      ignore old
+    cycle:
+      ignore old
+  ~throws "duplicate cycle block"
+
+check:
+  ~eval
+  import lib("rspecl/language.rhm").spec
+  import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
+  spec for rtl.Swap:
+    transactions:
+      monitor:
+        guarantee "ok" = #true
+    transactions:
+      monitor:
+        guarantee "other" = #true
+  ~throws "duplicate transactions block"
+
+check:
+  ~eval
+  import lib("rspecl/language.rhm").spec
+  import lib("examples/formal/gated-arbiter-queue.rhdl") as rtl
+  import lib("examples/formal/arbiter-queue.rspl").ArbiterQueue
+  spec for rtl.GatedArbiterQueue:
+    child queue: ArbiterQueue
+    child queue: ArbiterQueue
+    transactions:
+      refinement:
+        forward queue
+  ~throws "duplicate child: queue"
+
+check:
+  ~eval
+  import lib("rspecl/language.rhm").spec
+  import lib("examples/formal/gated-arbiter-queue.rhdl") as rtl
+  import lib("examples/formal/arbiter-queue.rspl").ArbiterQueue
+  spec for rtl.GatedArbiterQueue:
+    child queue: ArbiterQueue
+    transactions:
+      refinement:
+        forward other
+  ~throws "forward requires exactly one matching child"
 
 // A forwarding declaration must not silently discard an additional proof obligation.
 check:
@@ -1338,9 +1466,12 @@ check:
   import lib("examples/formal/gated-arbiter-queue.rhdl") as rtl
   import lib("examples/formal/arbiter-queue.rspl").ArbiterQueue
   spec for rtl.GatedArbiterQueue:
-    refinement:
-      forward queue: ArbiterQueue
-      check impossible = #false
+    child queue: ArbiterQueue
+
+    transactions:
+      refinement:
+        forward queue
+        check impossible = #false
   ~throws "exact forwarding must be the only refinement clause"
 
 check:
@@ -1350,10 +1481,12 @@ check:
   import lib("examples/formal/ordered-retirement.rspl").ordered_retirement
   import lib("examples/formal/two-tag-rob.rspl").TwoTagROB
   spec for rtl.LoggedTwoTagROB:
-    transactions ordered_retirement()
-    refinement:
-      child rob: TwoTagROB
-      forward_events other
+    child rob: TwoTagROB
+
+    transactions:
+      monitor = ordered_retirement()
+      refinement:
+        forward_events other
   ~throws "forward_events must name a declared child"
 
 check:
@@ -1362,10 +1495,12 @@ check:
   import lib("examples/formal/stalled-offer.rhdl") as rtl
   import lib("examples/formal/stalled-offer.rspl") as stall
   spec for rtl.BufferedStallConsumer:
-    refinement:
-      child fifo: stall.ShiftQueue
-      child sink: stall.StallConsumerWrapper
-      supply sink from typo
+    child fifo: stall.ShiftQueue
+    child sink: stall.StallConsumerWrapper
+
+    transactions:
+      refinement:
+        supply sink from typo
   ~throws "supply requires two distinct declared children"
 
 check:
@@ -1373,8 +1508,9 @@ check:
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.Swap:
-    observe old = width
-    observe old = width
+    cycle:
+      observe old = width
+      observe old = width
   ~throws "duplicate spec declaration: old"
 
 check:
@@ -1382,9 +1518,10 @@ check:
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.Swap:
-    state s: Bool initially #true
-    next s = #false
-    next s = #true
+    cycle:
+      state s: Bool initially #true
+      next s = #false
+      next s = #true
   ~throws "duplicate spec declaration: s"
 
 check:
@@ -1392,7 +1529,8 @@ check:
   import lib("rspecl/language.rhm").spec
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   spec for rtl.Swap:
-    next width = #true
+    cycle:
+      next width = #true
   ~throws "next requires a declared state"
 
 check:
@@ -1401,21 +1539,24 @@ check:
   import lib("rspecl/tests/spec-dsl-fixture.rhdl") as rtl
   import lib("rhodium/frontend/foundation.rhm").elaborate
   spec for rtl.Swap:
-    observe old = missing when #false
+    cycle:
+      observe old = missing when #false
   Swap(elaborate(rtl.Swap(3)).top)
   ~throws "missing"
 
 check:
   block:
     spec for sync.Echo:
-      observe echo = payload when payload
+      cycle:
+        observe echo = payload when payload
     Echo(elaborate(sync.Echo(1)).top)
   ~throws "boolean"
 
 check:
   block:
     spec for sync.Echo:
-      observe echo = handshake
+      cycle:
+        observe echo = handshake
     Echo(elaborate(sync.Echo(1)).top)
   ~throws "SpecExpr"
 
@@ -1425,13 +1566,18 @@ fun forward_rob(builder):
   use_cycle("rob", builder)
 fun wrapper(builder):
   spec for logged_rtl.LoggedTwoTagROB:
-    forward_rob(builder)
-    ignore has_commit
-    ignore last_tag
-    ignore last_payload
-    transactions tx
-    refinement:
-      forward rob: rob_specs.TwoTagROB
+    child rob: rob_specs.TwoTagROB
+
+    cycle:
+      forward_rob(builder)
+      ignore has_commit
+      ignore last_tag
+      ignore last_payload
+
+    transactions:
+      monitor = tx
+      refinement:
+        forward rob
   LoggedTwoTagROB
 fun restricted(top):
   def base = rob_specs.TwoTagROB(top)
@@ -1447,35 +1593,40 @@ check:
 check:
   block:
     spec for logged_rtl.LoggedTwoTagROB:
-      use_cycle("other", rob_specs.TwoTagROB)
+      cycle:
+        use_cycle("other", rob_specs.TwoTagROB)
     LoggedTwoTagROB(logged_top)
   ~throws "no such direct RTL occurrence: other"
 check:
   block:
     spec for logged_rtl.LoggedTwoTagROB:
-      forward_rob(rob_specs.TwoTagROB)
-      forward_rob(rob_specs.TwoTagROB)
+      cycle:
+        forward_rob(rob_specs.TwoTagROB)
+        forward_rob(rob_specs.TwoTagROB)
     LoggedTwoTagROB(logged_top)
   ~throws "already has a base"
 check:
   block:
     spec for logged_rtl.LoggedTwoTagROB:
-      forward_rob(rob_specs.TwoTagROB)
-      state history: Bool initially #false
+      cycle:
+        forward_rob(rob_specs.TwoTagROB)
+        state history: Bool initially #false
     LoggedTwoTagROB(logged_top)
   ~throws "duplicate cycle field: history"
 check:
   block:
     spec for logged_rtl.LoggedTwoTagROB:
-      forward_rob(rob_specs.TwoTagROB)
-      observe grant_a = #false
+      cycle:
+        forward_rob(rob_specs.TwoTagROB)
+        observe grant_a = #false
     LoggedTwoTagROB(logged_top)
   ~throws "duplicate cycle field: grant_a"
 check:
   block:
     spec for logged_rtl.LoggedTwoTagROB:
-      def base = forward_rob(rob_specs.TwoTagROB)
-      event retired = base.events["retired"].value
+      cycle:
+        def base = forward_rob(rob_specs.TwoTagROB)
+        event retired = base.events["retired"].value
     LoggedTwoTagROB(logged_top)
   ~throws "conflicting cycle event: retired"
 
@@ -1483,22 +1634,65 @@ check:
 check:
   block:
     spec for logged_rtl.LoggedTwoTagROB:
-      forward_rob(rob_specs.TwoTagROB)
-      transactions tx
+      cycle:
+        forward_rob(rob_specs.TwoTagROB)
+
+      transactions:
+        monitor = tx
     LoggedTwoTagROB(logged_top, ~transaction_view: #true)
   ~throws "missing output observation"
+
+// Exercise hint construction independently of the solver. Identical child models
+// must still yield distinct reads, and computed register and invariant names must be unique.
+fun indexed_hints(~sites: sites = ["a", "b"], ~field: field = "q", ~sort: sort = Seq(Bits(2), 1),
+                  ~keys: keys = ["left", "right"], ~indices: indices = [0, 1]):
+  spec for pairs.QueuePair:
+    children (["a", "b"]): ShiftQueue
+    cycle:
+      ignore ingress.ready
+      ignore egress.valid
+      ignore egress.bits
+      state slot[2]: Seq(Bits(2), 1) initially []
+      for (i in 0..2): next slot[i] = slot[i]
+      refinement:
+        for (i in 0..2):
+          history copy from (sites[i], field): sort
+          relate slot[i] = copy
+          register bit(keys[i]): Bool
+          invariant matches[indices[i]] = bit === !empty(copy)
+    transactions:
+      events:
+        event clear when reset
+      monitor:
+        publish [clear]
+        guarantee "ok" = #true
+      refinement:
+        invariant ok = #true
+  def build = QueuePair(pair_top, ~proof_plan: #true)[3]
+  def child = ShiftQueue(child_definition(pair_top, "a"))
+  build({"a": child, "b": child})[0]
+
+check:
+  indexed_hints()["inputs"].keys().sort() ~is ["cycle.a.q", "cycle.b.q", "local.left", "local.right"]
+  indexed_hints(~sites: ["a", "c"]) ~throws "missing cycle child: c"
+  indexed_hints(~field: "occupied") ~throws "unknown child cycle state: cycle.a.occupied"
+  indexed_hints(~sort: Seq(Bits(1), 1)) ~throws "mistyped child cycle state: cycle.a.q"
+  indexed_hints(~keys: ["left", "left"]) ~throws "duplicate spec declaration: local.left"
+  indexed_hints(~indices: [0, 0]) ~throws "duplicate spec declaration: matches[0]"
 
 // A private endpoint can resolve a choice, but never becomes part of the public sampler.
 def witness_plan:
   spec for pairs.QueuePair:
-    monitor:
-      choice passed: Bool
-      guarantee "transfer" = !passed || passed
-    refinement:
-      child a: ShiftQueue
-      child b: ShiftQueue
-      witness middle from a.egress
-      resolve passed = middle.fire()
+    child a: ShiftQueue
+    child b: ShiftQueue
+
+    transactions:
+      monitor:
+        choice passed: Bool
+        guarantee "transfer" = !passed || passed
+      refinement:
+        witness middle from a.egress
+        resolve passed = middle.fire()
   QueuePair(pair_top, ~proof_plan: #true)
 check:
   witness_plan[1].sampler.inputs.keys() ~is []

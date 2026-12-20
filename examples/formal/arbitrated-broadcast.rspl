@@ -5,20 +5,58 @@
 import "arbitrated-broadcast.rhdl" as rtl
 import "contracts/distribution.rspl".distribution_order
 import lib("examples/formal/contracts/distribution.rspl").distribution_events
-import "arbiter-queue.rspl".queue_order
+import lib("rhodium/frontend/layers/memory.rhm").index_width
+import "arbiter-queue.rspl".ArbiterQueue
+import "arbiter-queue.rspl".admission
+import "broadcast.rspl".fanout_ready
+import "broadcast.rspl".next_copy
 import lib("examples/formal/contracts/broadcast.rspl").broadcast_contract
 import lib("examples/formal/contracts/distribution.rspl").distribution_monitor
 
 spec for rtl.ArbitratedBroadcast:
-  events transfers:
-    include distribution_events(reset, ingress, egress)
-  transactions distribution_monitor(lanes, recipients, width, depth + 1, transfers)
-  refinement:
-    child queue: queue_order
-    child fanout: broadcast_contract
-    // An older copy may still be in the fanout after another recipient has already taken it.
+  child queue: ArbiterQueue
+  child fanout: broadcast_contract
+
+  cycle:
+    state pending: Seq(Bits(width), depth) initially [] as cleared
+    state priority: Bits(index_width(lanes)) initially 0
+    state slot[recipients]: Seq(Bits(width), 1) initially []
+
+    def values(ready, push, winner, successor) = admission(ingress, !full(pending), priority, rotating, eager)
+    for (i in 0..lanes):
+      observe ingress[i].ready = ready[i] when !reset
+
+    // The fanout takes the old FIFO head, never a new word accepted on this edge.
+    let move = !empty(pending) && fanout_ready(slot, egress, queued)
+    next priority = mux(reset, 0, successor)
+    next pending = mux(reset, cleared, seq_update(pending, ~pop: move, ~push: push, ~item: winner))
     for (i in 0..recipients):
-      relate owed[i] = seq_concat(fanout.owed[i], queue.q)
+      let live = !empty(slot[i])
+      observe egress[i].valid = live when !reset
+      observe egress[i].bits = front(slot[i]) when !reset && live
+      next slot[i] = next_copy(reset, slot[i], egress[i].ready, move, front(pending))
+
+    refinement:
+      relate pending = queue.pending
+      relate priority = queue.priority
+      invariant legal_priority = queue.priority <= (lanes - 1)
+      pin rst from reset
+      for (i in 0..lanes):
+        care ingress[i].ready = !rst
+      for (i in 0..recipients):
+        relate slot[i] = fanout.slot[i]
+        pin offered from egress[i].valid
+        care egress[i].valid = !rst
+        care egress[i].bits = !rst && offered
+
+  transactions:
+    events transfers:
+      include distribution_events(reset, ingress, egress)
+    monitor = distribution_monitor(lanes, recipients, width, depth + 1, transfers)
+    refinement:
+      // An older copy may still be in the fanout after another recipient has already taken it.
+      for (i in 0..recipients):
+        relate owed[i] = seq_concat(fanout.owed[i], queue.q)
 
 theorem ordered_delivery from ArbitratedBroadcast:
   induction: distribution_order(lanes, recipients, width, depth + 1)

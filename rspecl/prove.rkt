@@ -162,9 +162,12 @@
     [json? (write-json configurations) (newline)]
     [else
      (for ([c configurations])
-       (printf "~a: ~a definitions, ~a occurrences, ~a missing specs, ~a\n"
-               (hash-ref c 'case "design") (hash-ref c 'definitions) (hash-ref c 'occurrences)
-               (hash-ref c 'unspecified) (hash-ref c 'counts))
+       (if (hash-has-key? c 'regression)
+           (printf "~a ~a: ~a\n" (hash-ref c 'case) (hash-ref c 'arguments)
+                   (if (hash-ref c 'passed) "checked" "failed"))
+           (printf "~a: ~a definitions, ~a occurrences, ~a missing specs, ~a\n"
+                   (hash-ref c 'case "design") (hash-ref c 'definitions) (hash-ref c 'occurrences)
+                   (hash-ref c 'unspecified) (hash-ref c 'counts)))
        (unless (null? (hash-ref c 'missing)) (printf "Missing goals: ~a\n" (hash-ref c 'missing)))
        (report-results (filter (lambda (r) (or (hash-ref r 'goal) (not (hash-ref r 'accepted))))
                                (hash-ref c 'results)) #f))])

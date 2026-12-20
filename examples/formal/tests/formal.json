@@ -1,0 +1,559 @@
+{
+  "_purpose": "Check exact counterexamples and compare concrete RTL samples with rspecsim.",
+  "_license": "SPDX-License-Identifier: Apache-2.0",
+  "regressions": [
+    {"id": "lane-ram", "scenarios": "rhodium/std/tests/formal/sync-ram.rspl:lane_checks"},
+    {"id": "fifo-relation", "scenarios": "flow/tests/formal/completion-traces.rspl:queue_samples"},
+    {"id": "fifo-storage", "scenarios": "examples/formal/tests/queue-traces.rspl:fifo_storage"},
+    {"id": "fifo-traffic", "scenarios": "examples/formal/tests/queue-traces.rspl:fifo_traffic"},
+    {"id": "selector-cuts", "scenarios": "examples/formal/tests/capture-derivation.rspl:selector_checks"},
+    {"id": "projection-cuts", "scenarios": "examples/formal/tests/capture-derivation.rspl:projection_checks"},
+    {"id": "capture-cuts", "scenarios": "examples/formal/tests/capture-derivation.rspl:capture_checks"},
+    {"id": "fork-law", "scenarios": "examples/formal/tests/broadcast-traces.rspl:fork_checks", "rows": [[1, 1], [2, 2], [3, 8]]},
+    {"id": "broadcast-law", "scenarios": "examples/formal/tests/broadcast-traces.rspl:broadcast_checks", "rows": [[1, 1], [2, 2], [3, 8]]},
+    {"id": "delivery-cuts", "scenarios": "examples/formal/tests/broadcast-traces.rspl:delivery_checks"},
+    {"id": "distribution-cuts", "scenarios": "examples/formal/tests/broadcast-traces.rspl:distribution_checks", "rows": [[false], [true]]},
+    {"id": "pair-cuts", "scenarios": "examples/formal/tests/queue-negatives.rspl:pair_checks"},
+    {"id": "series-cuts", "scenarios": "examples/formal/tests/queue-negatives.rspl:series_checks"},
+    {"id": "leaf-contract", "scenarios": "examples/formal/tests/queue-negatives.rspl:leaf_checks"},
+    {"id": "recorder-cuts", "scenarios": "examples/formal/tests/rob-traces.rspl:recorder_checks"},
+    {
+      "id": "fifo-cuts",
+      "scenarios": "flow/tests/formal/completion-traces.rspl:fifo_cuts",
+      "rows": [[1, false], [1, true], [2, false], [2, true], [3, false], [3, true]]
+    },
+    {
+      "id": "completion-cuts",
+      "scenarios": "flow/tests/formal/completion-traces.rspl:completion_cuts",
+      "rows": [[false], [true]]
+    },
+    {"id": "reversed-priority", "scenarios": "examples/formal/tests/capture-derivation.rspl:priority_checks"},
+    {
+      "id": "capture-losing-payload",
+      "design": "examples/formal/tests/capture-mutants.rhdl",
+      "fixture": "arbitrated_capture",
+      "goal": "examples/formal/tests/capture-derivation.rspl:crossed_payload",
+      "reject": "step/successor"
+    },
+    {
+      "id": "circular-grants",
+      "design": "examples/formal/tests/capture-mutants.rhdl",
+      "fixture": "circular_grants",
+      "goal": "examples/formal/tests/capture-derivation.rspl:CircularGrants",
+      "reject": "cycle-input/a/enabled"
+    },
+    {
+      "id": "broken-ready",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "back",
+      "goal": "examples/formal/queue-pair.rspl:QueuePair",
+      "mutant": "broken_ready",
+      "reject_transactions": "step/space-for-accept"
+    },
+    {
+      "id": "broken-payload",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "back",
+      "goal": "examples/formal/queue-pair.rspl:QueuePair",
+      "mutant": "broken_payload",
+      "reject_transactions": "step/successor"
+    },
+    {
+      "id": "wrong-ready-series",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "pair_series",
+      "goal": "examples/formal/queue-pair-series.rspl:QueuePairSeries",
+      "mutant": "wrong_ready_series",
+      "children": {"front": "examples/formal/queue-pair.rspl:QueuePair", "back": "examples/formal/queue-pair.rspl:QueuePair"},
+      "reject": "preservation/successor",
+      "reject_transactions": "step/space-for-accept"
+    },
+    {
+      "id": "wrong-lane",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "mixed",
+      "goal": "examples/formal/arbiter-queue.rspl:ArbiterQueue",
+      "mutant": "wrong_lane",
+      "reject": "preservation/successor",
+      "reject_transactions": "step/successor"
+    },
+    {
+      "id": "buffer-crossed-payload",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "buffered",
+      "goal": "examples/formal/buffered-arbiter-queue.rspl:BufferedArbiterQueue",
+      "mutant": "crossed",
+      "reject": "preservation/successor",
+      "reject_transactions": "step/successor"
+    },
+    {
+      "id": "bypassed",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "buffered",
+      "goal": "examples/formal/buffered-arbiter-queue.rspl:BufferedArbiterQueue",
+      "mutant": "bypassed",
+      "reject": "preservation/successor",
+      "reject_transactions": "step/space-for-accept"
+    },
+    {
+      "id": "leaky",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "gated",
+      "goal": "examples/formal/gated-arbiter-queue.rspl:GatedArbiterQueue",
+      "mutant": "leaky",
+      "reject": "preservation/successor",
+      "reject_transactions": "forward/@domain/exclusive-ingress.present"
+    },
+    {
+      "id": "faulty-rob",
+      "design": "examples/formal/tests/rob-mutants.rhdl",
+      "fixture": "rob",
+      "goal": "examples/formal/two-tag-rob.rspl:TwoTagROB",
+      "mutant": "faulty_rob",
+      "reject": "preservation/successor",
+      "reject_transactions": "step/completed-before-retirement"
+    },
+    {
+      "id": "unchecked-rob",
+      "design": "examples/formal/tests/rob-mutants.rhdl",
+      "fixture": "rob",
+      "goal": "examples/formal/two-tag-rob.rspl:TwoTagROB",
+      "mutant": "unchecked_rob",
+      "reject": "preservation/successor",
+      "reject_transactions": "step/successor"
+    },
+    {
+      "id": "swapped-rob",
+      "design": "examples/formal/tests/rob-mutants.rhdl",
+      "fixture": "rob",
+      "goal": "examples/formal/two-tag-rob.rspl:TwoTagROB",
+      "mutant": "swapped_rob",
+      "reject": "preservation/outputs",
+      "reject_transactions": "step/retired-payload"
+    },
+    {
+      "id": "noncanonical-rob",
+      "design": "examples/formal/tests/rob-mutants.rhdl",
+      "fixture": "rob",
+      "goal": "examples/formal/two-tag-rob.rspl:TwoTagROB",
+      "mutant": "noncanonical_rob",
+      "reject": "preservation/successor",
+      "reject_transactions": "step/successor"
+    },
+    {
+      "id": "valid-only-logged-rob",
+      "design": "examples/formal/tests/rob-mutants.rhdl",
+      "fixture": "logged_rob",
+      "goal": "examples/formal/logged-two-tag-rob.rspl:LoggedTwoTagROB",
+      "mutant": "valid_only_logged_rob",
+      "reject": "preservation/successor",
+      "reject_transactions": "step/successor"
+    },
+    {
+      "id": "miswired-logged-rob",
+      "design": "examples/formal/tests/rob-mutants.rhdl",
+      "fixture": "logged_rob",
+      "goal": "examples/formal/logged-two-tag-rob.rspl:LoggedTwoTagROB",
+      "mutant": "miswired_logged_rob",
+      "reject": "preservation/outputs",
+      "reject_transactions": "child-wiring/forwarded-batch"
+    },
+    {
+      "id": "transfer-only-wrapper",
+      "design": "examples/formal/tests/offer-mutants.rhdl",
+      "fixture": "stall_wrapper",
+      "goal": "examples/formal/stalled-offer.rspl:StallConsumerWrapper",
+      "mutant": "transfer_only_wrapper",
+      "reject": "preservation/successor",
+      "reject_transactions": "forward-requirement/offer.data"
+    },
+    {
+      "id": "changing-offer",
+      "design": "examples/formal/tests/offer-mutants.rhdl",
+      "fixture": "stall_parent",
+      "goal": "examples/formal/stalled-offer.rspl:BufferedStallConsumer",
+      "mutant": "changing_offer",
+      "reject": "preservation/successor",
+      "reject_transactions": "history-link/offer.data"
+    },
+    {
+      "id": "bypass-pending-offer",
+      "design": "examples/formal/tests/offer-mutants.rhdl",
+      "fixture": "good_top",
+      "goal": "examples/formal/offer-queue.rspl:OfferQueue",
+      "mutant": "bypass_top",
+      "reject": "preservation/successor",
+      "reject_transactions": "step/successor",
+      "replay": {
+        "pins": ["reset", "update.valid", "update.bits", "egress.ready"],
+        "rows": [[true, false, 0, false], [false, true, 1, false], [false, true, 2, false], [false, false, 2, true], [false, false, 2, true], [false, false, 2, true]],
+        "events": [{"reset": true}, {"install": 1, "ready": true}, {"install": 2, "ready": true}, {"retire": 2}, {"ready": true}, {"retire": 2}],
+        "failures": [[], [], [], ["retire-committed-head"], ["space-for-handoff"], ["retire-committed-head"]]
+      }
+    },
+    {
+      "id": "replaceable-offer",
+      "design": "examples/formal/tests/offer-negatives.rspl",
+      "fixture": "dut",
+      "goal": "examples/formal/tests/offer-negatives.rspl:OfferRegister",
+      "reject": "adjacent-pair/stable-payload"
+    },
+    {
+      "id": "atomic-all-inputs",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "fork_good_top",
+      "goal": "examples/formal/atomic-fork.rspl:AtomicFork",
+      "replay": "exhaustive"
+    },
+    {
+      "id": "atomic-one-sided",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "fork_good_top",
+      "goal": "examples/formal/atomic-fork.rspl:AtomicFork",
+      "mutant": "fork_bad_top",
+      "reject": "combinational/outputs",
+      "replay": {
+        "pins": ["ingress.valid", "ingress.bits", "egress[0].ready", "egress[1].ready"],
+        "rows": [[true, 2, true, false]],
+        "events": [{"delivery[0]": 2}],
+        "failures": [["atomic-transfer"]]
+      }
+    },
+    {
+      "id": "atomic-high-bit",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "wide_fork",
+      "goal": "examples/formal/atomic-fork.rspl:AtomicFork",
+      "mutant": "high_bit_top",
+      "reject": "combinational/outputs",
+      "replay": {
+        "pins": ["ingress.valid", "ingress.bits", "egress[0].ready", "egress[1].ready", "egress[2].ready"],
+        "rows": [[true, 1, true, true, true]],
+        "events": [{"accepted": 1, "delivery[0]": 1, "delivery[1]": 1, "delivery[2]": 129}],
+        "failures": [["payload-2"]]
+      }
+    },
+    {
+      "id": "last-delivery",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "direct",
+      "goal": "examples/formal/broadcast-receipt.rspl:BroadcastReceipt",
+      "mutant": "receipt_bad_top",
+      "children": {"fanout": "examples/formal/broadcast.rspl:Broadcast"},
+      "reject": "preservation/outputs",
+      "reject_transactions": "step/last-delivery"
+    },
+    {
+      "id": "crossed",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "distribution",
+      "goal": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+      "mutant": "crossed",
+      "children": {"fanout": "examples/formal/broadcast.rspl:Broadcast"},
+      "reject": "preservation/successor",
+      "reject_transactions": "step/successor"
+    },
+    {
+      "id": "dropped",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "distribution",
+      "goal": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+      "mutant": "dropped",
+      "children": {"fanout": "examples/formal/broadcast.rspl:Broadcast"},
+      "reject": "preservation/successor",
+      "reject_transactions": "step/space-1"
+    },
+    {
+      "id": "simultaneous",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "recorder",
+      "goal": "examples/formal/distribution-receipt.rspl:DistributionReceipt",
+      "mutant": "simultaneous",
+      "children": {"distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast", "distribution/fanout": "examples/formal/broadcast.rspl:Broadcast"},
+      "reject": "preservation/outputs",
+      "reject_transactions": "step/receipt-edge"
+    },
+    {
+      "id": "queued-crossed",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "queued_distribution",
+      "goal": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+      "mutant": "queued_crossed",
+      "children": {"fanout": "examples/formal/queued-fork.rspl:QueuedFork"},
+      "reject": "preservation/successor",
+      "reject_transactions": "step/successor"
+    },
+    {
+      "id": "queued-dropped",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "queued_distribution",
+      "goal": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast",
+      "mutant": "queued_dropped",
+      "children": {"fanout": "examples/formal/queued-fork.rspl:QueuedFork"},
+      "reject": "preservation/successor",
+      "reject_transactions": "step/space-1"
+    },
+    {
+      "id": "queued-simultaneous",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "queued_recorder",
+      "goal": "examples/formal/distribution-receipt.rspl:DistributionReceipt",
+      "mutant": "queued_simultaneous",
+      "children": {"distribution": "examples/formal/arbitrated-broadcast.rspl:ArbitratedBroadcast", "distribution/fanout": "examples/formal/queued-fork.rspl:QueuedFork"},
+      "reject": "preservation/outputs",
+      "reject_transactions": "step/receipt-edge"
+    },
+    {
+      "id": "broadcast-replace",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "good_top",
+      "goal": "examples/formal/broadcast.rspl:Broadcast",
+      "replay": {
+        "pins": ["reset", "ingress.valid", "ingress.bits", "egress[0].ready", "egress[1].ready"],
+        "rows": [[true, true, 3, true, true], [false, true, 1, false, false], [false, true, 2, false, false], [false, true, 2, true, false], [false, true, 2, false, true], [false, false, 0, false, false], [false, false, 0, false, true], [false, false, 0, true, false]],
+        "events": [{"reset": true}, {"accepted": 1}, {}, {"delivery[0]": 1}, {"accepted": 2, "delivery[1]": 1}, {}, {"delivery[1]": 2}, {"delivery[0]": 2}]
+      }
+    },
+    {
+      "id": "broadcast-clear-both",
+      "design": "examples/formal/tests/broadcast-mutants.rhdl",
+      "fixture": "good_top",
+      "goal": "examples/formal/broadcast.rspl:Broadcast",
+      "mutant": "bad_top",
+      "reject": "preservation/successor",
+      "replay": {
+        "pins": ["reset", "ingress.valid", "ingress.bits", "egress[0].ready", "egress[1].ready"],
+        "rows": [[true, true, 3, true, true], [false, true, 1, false, false], [false, true, 2, false, false], [false, true, 2, true, false], [false, true, 2, false, true]],
+        "events": [{"reset": true}, {"accepted": 1}, {}, {"delivery[0]": 1}, {"accepted": 2}],
+        "failures": [[], [], [], [], ["space-1"]]
+      }
+    },
+    {
+      "id": "inverted-capture",
+      "design": "examples/formal/tests/capture-mutants.rhdl",
+      "fixture": "arbitrated_capture",
+      "goal": "examples/formal/tests/capture-derivation.rspl:inverted_winner",
+      "reject": "reset/initial"
+    },
+    {
+      "id": "capture-projection-reset",
+      "design": "examples/formal/tests/capture-mutants.rhdl",
+      "fixture": "capture_gate",
+      "goal": "examples/formal/tests/capture-derivation.rspl:wrong_reset_projection",
+      "reject": "project-reset/initial"
+    },
+    {
+      "id": "capture-recover-lost-word",
+      "design": "examples/formal/tests/capture-mutants.rhdl",
+      "fixture": "capture_gate",
+      "goal": "examples/formal/tests/capture-derivation.rspl:reverse_gate",
+      "reject": "project-step/previous-on-capture"
+    },
+    {
+      "id": "unconstrained-word",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "mixed",
+      "goal": "examples/formal/tests/queue-negatives.rspl:unconstrained_word",
+      "reject": "step/successor"
+    },
+    {
+      "id": "crossed-word",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "mixed",
+      "goal": "examples/formal/tests/queue-negatives.rspl:crossed_word",
+      "reject": "step/successor"
+    },
+    {
+      "id": "crossed-ready",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "mixed",
+      "goal": "examples/formal/tests/queue-negatives.rspl:crossed_ready",
+      "reject": "step/@domain/exclusive-ingress"
+    },
+    {
+      "id": "stalled-zero",
+      "design": "examples/formal/tests/offer-mutants.rhdl",
+      "fixture": "stall_sink",
+      "goal": "examples/formal/tests/offer-negatives.rspl:StallConsumer",
+      "reject": "step/successor"
+    },
+    {
+      "id": "handoff-committed",
+      "design": "examples/formal/tests/offer-mutants.rhdl",
+      "fixture": "good_top",
+      "goal": "examples/formal/offer-queue.rspl:OfferQueue",
+      "replay": {
+        "pins": ["reset", "update.valid", "update.bits", "egress.ready"],
+        "rows": [[true, false, 0, false], [false, true, 1, false], [false, true, 2, false], [false, false, 2, true], [false, false, 2, true], [false, false, 2, true]],
+        "events": [{"reset": true}, {"install": 1, "ready": true}, {"install": 2, "ready": true}, {"retire": 1}, {"ready": true}, {"retire": 2}]
+      }
+    },
+    {
+      "id": "handoff-replaced",
+      "design": "examples/formal/tests/offer-mutants.rhdl",
+      "fixture": "good_top",
+      "goal": "examples/formal/offer-queue.rspl:OfferQueue",
+      "replay": {
+        "pins": ["reset", "update.valid", "update.bits", "egress.ready"],
+        "rows": [[true, false, 0, false], [false, true, 1, false], [false, true, 2, false], [false, true, 3, false], [false, false, 2, true], [false, false, 2, true], [false, false, 2, true]],
+        "events": [{"reset": true}, {"install": 1, "ready": true}, {"install": 2, "ready": true}, {"install": 3}, {"retire": 1}, {"ready": true}, {"retire": 3}]
+      }
+    },
+    {
+      "id": "rob-traces",
+      "scenarios": "examples/formal/tests/rob-traces.rspl:rob_traces",
+      "rows": [[false], [true]]
+    },
+    {
+      "id": "receipt-traces",
+      "scenarios": "examples/formal/tests/broadcast-traces.rspl:receipts",
+      "rows": [[false, false], [false, true], [true, false], [true, true]]
+    },
+    {
+      "id": "distribution-traces",
+      "scenarios": "examples/formal/tests/broadcast-traces.rspl:distribution",
+      "rows": [[false], [true]]
+    },
+    {
+      "id": "reversed-history",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "pair_series",
+      "goal": "examples/formal/tests/queue-negatives.rspl:reversed_series",
+      "children": {"front": "examples/formal/queue-pair.rspl:QueuePair", "back": "examples/formal/queue-pair.rspl:QueuePair"},
+      "reject": "step/retire-oldest"
+    },
+    {
+      "id": "wrong-capacity",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "pair_series",
+      "goal": "examples/formal/tests/queue-negatives.rspl:wrong_capacity_series",
+      "children": {"front": "examples/formal/queue-pair.rspl:QueuePair", "back": "examples/formal/queue-pair.rspl:QueuePair"},
+      "reject": {"binding": "contract/back"}
+    },
+    {
+      "id": "observer-wrong-initial",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "front",
+      "goal": "examples/formal/tests/queue-negatives.rspl:wrong_initial",
+      "reject": "observer-initial/invariant"
+    },
+    {
+      "id": "observer-wrong-step",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "front",
+      "goal": "examples/formal/tests/queue-negatives.rspl:wrong_step",
+      "reject": "observer-step/invariant"
+    },
+    {
+      "id": "observer-wrong-claim",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "front",
+      "goal": "examples/formal/tests/queue-negatives.rspl:wrong_claim",
+      "reject": "observer-step/token"
+    },
+    {
+      "id": "observer-unreachable",
+      "design": "examples/formal/tests/queue-mutants.rhdl",
+      "fixture": "front",
+      "goal": "examples/formal/tests/queue-negatives.rspl:unreachable",
+      "reject": {"infeasible": "observer-cover/can_choose"}
+    },
+    {
+      "id": "selector-no-reset",
+      "design": "examples/formal/tests/capture-mutants.rhdl",
+      "fixture": "registered_lane",
+      "goal": "examples/formal/tests/capture-derivation.rspl:no_reset",
+      "reject": {"infeasible": "reset"}
+    },
+    {
+      "id": "selector-no-active",
+      "design": "examples/formal/tests/capture-mutants.rhdl",
+      "fixture": "registered_lane",
+      "goal": "examples/formal/tests/capture-derivation.rspl:no_active",
+      "reject": {"infeasible": "preservation"}
+    },
+    {
+      "id": "selector-unrestricted",
+      "design": "examples/formal/tests/capture-mutants.rhdl",
+      "fixture": "registered_lane",
+      "goal": "examples/formal/tests/capture-derivation.rspl:unrestricted",
+      "reject": "preservation/successor"
+    },
+    {
+      "id": "unstable-supplier",
+      "design": "examples/formal/tests/offer-mutants.rhdl",
+      "fixture": "stall_parent",
+      "goal": "examples/formal/tests/offer-negatives.rspl:BufferedStallConsumer",
+      "reject": {"binding": "supplier/sink"}
+    },
+    {
+      "id": "mark-implicit-toggle",
+      "design": "rspecl/tests/parallel-monitors.rhdl",
+      "fixture": "mark_leaf",
+      "goal": "rspecl/tests/parallel-monitors.rspl:implicit_toggle",
+      "reject": "cycle-view-step/successor"
+    },
+    {
+      "id": "mark-inverted-choice",
+      "design": "rspecl/tests/parallel-monitors.rhdl",
+      "fixture": "mark_leaf",
+      "goal": "rspecl/tests/parallel-monitors.rspl:inverted_choice",
+      "reject": "step/successor"
+    },
+    {
+      "id": "mark-wrong-state",
+      "design": "rspecl/tests/parallel-monitors.rhdl",
+      "fixture": "mark_leaf",
+      "goal": "rspecl/tests/parallel-monitors.rspl:wrong_state",
+      "reject": "reset/successor"
+    },
+    {
+      "id": "mark-wrong-care",
+      "design": "rspecl/tests/parallel-monitors.rhdl",
+      "fixture": "mark_leaf",
+      "goal": "rspecl/tests/parallel-monitors.rspl:wrong_care",
+      "reject": "reset/outputs"
+    },
+    {
+      "id": "crossed-marks",
+      "design": "rspecl/tests/parallel-monitors.rhdl",
+      "fixture": "crossed_marks",
+      "goal": "rspecl/tests/parallel-monitors.rspl:ParallelMarks",
+      "reject": "step/successor"
+    },
+    {
+      "id": "queue-traces",
+      "scenarios": "examples/formal/tests/queue-traces.rspl:queues"
+    },
+    {
+      "id": "stall-traces",
+      "scenarios": "examples/formal/tests/offer-negatives.rspl:stalls"
+    },
+    {
+      "id": "completion-wrap",
+      "scenarios": "flow/tests/formal/completion-traces.rspl:wrap",
+      "rows": [[1, false], [1, true], [2, false], [2, true], [3, false], [3, true]]
+    },
+    {
+      "id": "completion-faults",
+      "scenarios": "flow/tests/formal/completion-traces.rspl:faults",
+      "rows": [[false], [true]]
+    },
+    {
+      "id": "completion-request",
+      "design": "flow/tests/formal/completion-binding.rhm",
+      "fixture": "request_pair",
+      "rows": [[false], [true]],
+      "goal": "examples/formal/completion-system.rspl:CompletionSystem",
+      "reject_transactions": "history-link/issue.present"
+    },
+    {
+      "id": "completion-release",
+      "design": "flow/tests/formal/completion-binding.rhm",
+      "fixture": "release_pair",
+      "rows": [[false], [true]],
+      "goal": "flow/completion-queue.rspl:CompletionQueue",
+      "reject_transactions": "step/successor"
+    }
+  ]
+}

@@ -6,62 +6,65 @@ import lib("flow/offer-register.rhdl") as rtl
 
 spec for rtl.OfferRegister:
   def word = update.bits.type
-  state live: Bool initially #false
-  state stored: word initially 0 as unused
-  observe egress.valid = live when !reset
-  observe egress.bits = stored when !reset && live
 
-  // Ready controls delivery, not replacement: a new update can change the offered word even while the output stalls.
-  let keep = live && !egress.ready
-  next live = !reset && (update.valid || keep)
-  when (reset):
-    next stored = unused
-  elsewhen (update.valid):
-    next stored = update.bits
-  elsewhen (!keep):
-    next stored = unused
+  cycle:
+    state live: Bool initially #false
+    state stored: word initially 0 as unused
+    observe egress.valid = live when !reset
+    observe egress.bits = stored when !reset && live
 
-  // Sample the actual offer, including stalls; a simultaneous update is a separate event.
-  events:
-    def rst = reset
-    def has_offer = !rst && egress.valid
-    def outgoing = egress.bits
-    event reset when rst
-    event installed = update.bits when !rst && update.valid
-    event offered = outgoing when has_offer
-    event delivered = outgoing when !rst && egress.fire()
+    // Ready controls delivery, not replacement: a new update can change the offered word even while the output stalls.
+    let keep = live && !egress.ready
+    next live = !reset && (update.valid || keep)
+    when (reset):
+      next stored = unused
+    elsewhen (update.valid):
+      next stored = update.bits
+    elsewhen (!keep):
+      next stored = unused
 
-  monitor:
-    publish [installed, delivered]
-    // An empty list means no offer; a list containing zero means there really is a word to deliver.
-    state slot: Seq(word, 1) initially [] as vacant
+    refinement:
+      register occupied: Bool
+      register payload: word
+      relate live = occupied
+      // When the slot is empty the register bits do not matter, so the model represents them by zero.
+      relate stored = mux(occupied, payload, 0)
+      pin rst from reset
+      pin valid from egress.valid
+      care egress.valid = !rst
+      care egress.bits = !rst && valid
 
-    guarantee "reset-quiets-events" = !(installed.present || offered.present || delivered.present) when reset.present
-    guarantee "offer-presence" = mux(empty(slot), !offered.present, offered.present) when !reset.present
-    guarantee "offer-word" = !empty(slot) && (offered.data === front(slot)) when offered.present
-    guarantee "deliver-old-word" = offered.present && !empty(slot) && (delivered.data === front(slot)) when delivered.present
-    // Judge delivery against the pre-edge slot; a simultaneous install wins ownership of the next slot.
-    when (reset.present):
-      next slot = vacant
-    elsewhen (installed.present):
-      next slot = append(vacant, installed.data)
-    elsewhen (delivered.present):
-      next slot = vacant
+  transactions:
+    // Sample the actual offer, including stalls; a simultaneous update is a separate event.
+    events:
+      def rst = reset
+      def has_offer = !rst && egress.valid
+      def outgoing = egress.bits
+      event reset when rst
+      event installed = update.bits when !rst && update.valid
+      event offered = outgoing when has_offer
+      event delivered = outgoing when !rst && egress.fire()
 
-  refinement:
-    let vacant = Seq(word, 1)([])
-    relate slot = mux(live, append(vacant, stored), vacant)
+    monitor:
+      publish [installed, delivered]
+      // An empty list means no offer; a list containing zero means there really is a word to deliver.
+      state slot: Seq(word, 1) initially [] as vacant
 
-  rtl_refinement:
-    register occupied: Bool
-    register payload: word
-    relate live = occupied
-    // When the slot is empty the register bits do not matter, so the model represents them by zero.
-    relate stored = mux(occupied, payload, 0)
-    pin rst from reset
-    pin valid from egress.valid
-    care egress.valid = !rst
-    care egress.bits = !rst && valid
+      guarantee "reset-quiets-events" = !(installed.present || offered.present || delivered.present) when reset.present
+      guarantee "offer-presence" = mux(empty(slot), !offered.present, offered.present) when !reset.present
+      guarantee "offer-word" = !empty(slot) && (offered.data === front(slot)) when offered.present
+      guarantee "deliver-old-word" = offered.present && !empty(slot) && (delivered.data === front(slot)) when delivered.present
+      // Judge delivery against the pre-edge slot; a simultaneous install wins ownership of the next slot.
+      when (reset.present):
+        next slot = vacant
+      elsewhen (installed.present):
+        next slot = append(vacant, installed.data)
+      elsewhen (delivered.present):
+        next slot = vacant
+
+    refinement:
+      let vacant = Seq(word, 1)([])
+      relate slot = mux(live, append(vacant, stored), vacant)
 
 // Check the delivery on the replacement edge, then check the new word independently.
 // Each terminal has a witness for every pair of words, including equal words and zero.

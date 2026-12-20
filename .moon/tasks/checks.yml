@@ -114,7 +114,10 @@ tasks:
     options: *formal-options
   check--formal-regressions:
     tags: *formal-tags
-    command: "tools/run-racket-tests.sh rspecl/tests/suite.rkt"
+    script: |
+      set -e
+      bash tools/testing/check-formal.sh regressions examples/formal/tests/formal.json
+      tools/run-racket-tests.sh rspecl/tests/suite.rkt
     inputs:
       - "@group(formal-runtime)"
       - "@group(formal-example-tests)"

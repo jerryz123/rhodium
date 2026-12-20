@@ -8,91 +8,161 @@ import "ordered-retirement.rspl" open
 
 spec for rtl.TwoTagROB:
   def w = result_a.type.width
-  events samples:
-    include ordered_events(reset, retire, retire_result, grant_a, grant_b, issue_gen,
-                           complete_a, complete_gen_a, result_a, complete_b, complete_gen_b, result_b)
-  transactions ordered_retirement(samples, w)
+  child order: ArbiterQueue
 
-  // Private induction hints, not statements that a consumer may assume about this RTL.
-  refinement as ev:
-    child order: ArbiterQueue
-    // Read the order queue's proved list of words; its internal registers are not part of this proof.
-    let words = order.q
-    local (busy_a, busy_b, gen_a, gen_b, done_a, done_b): Bool
-    local (saved_a, saved_b): Bits(w)
-    let two = full(words)
-    // Only 0 (A) and 1 (B) may enter the order queue. Prove this before interpreting words as tags.
-    invariant tag_encoding = all(words, fun (w): (w === 0) || (w === 1))
-    let tags = map(words, fun (w): w === 1)
-    let has_a = contains(tags, #false)
-    let has_b = contains(tags, #true)
-    invariant unique = !two || (has_a && has_b)
-    invariant owns_a = busy_a === has_a
-    invariant owns_b = busy_b === has_b
-    invariant completed_live = (!done_a || busy_a) && (!done_b || busy_b)
-    relate order = tags
-    relate gen_a = gen_a when busy_a
-    relate gen_b = gen_b when busy_b
-    relate done_a = done_a when busy_a
-    relate done_b = done_b when busy_b
-    // Only a finished tag has a meaningful result, so stale bits in other RTL banks need not match the model.
-    relate saved_a = saved_a when done_a
-    relate saved_b = saved_b when done_b
+  cycle:
+    state history: Seq(Bool, 2) initially [] as cleared
+    state finished_a: Bool initially #false
+    state finished_b: Bool initially #false
 
-    input (reset, issue_a, issue_b): Bool
-    input ready from retire.ready: Bool
-    output (grant_a, grant_b): Bool
-    check grants = reset || (!(grant_a && grant_b) && (!grant_a || issue_a) && (!grant_b || issue_b))
-    cover retire_a0 = ev.retired.present && !ev.retired.data && !gen_a
-    cover retire_a1 = ev.retired.present && !ev.retired.data && gen_a
-    cover retire_b0 = ev.retired.present && ev.retired.data && !gen_b
-    cover retire_b1 = ev.retired.present && ev.retired.data && gen_b
-    // Look for A at the head with only B finished: even a ready consumer cannot retire B first.
-    cover younger_only = two && !front(tags) && !done_a && done_b && ready && !ev.retired.present
+    // The spec counts issues modulo two. While a tag is live its issued bit is the opposite of its next bit.
+    state next_gen_a: Bool initially #false
+    state next_gen_b: Bool initially #false
+    state value_a: Bits(w) initially 0 as unused
+    state value_b: Bits(w) initially 0
 
-  state history: Seq(Bool, 2) initially [] as cleared
-  state finished_a: Bool initially #false
-  state finished_b: Bool initially #false
+    let live = !empty(history)
+    let two = full(history)
+    let head_b = mux(live, front(history), #false)
+    let has_a = contains(history, #false)
+    let has_b = contains(history, #true)
+    let a = issue_a && !has_a && !two
+    let b = issue_b && !has_b && !two && !a
+    // Completion can arrive out of order, but only the oldest tag's completion makes the output valid.
+    let available = live && mux(head_b, finished_b, finished_a)
+    let pop = available && retire.ready
 
-  // The spec counts issues modulo two. While a tag is live its issued bit is the opposite of its next bit.
-  state next_gen_a: Bool initially #false
-  state next_gen_b: Bool initially #false
-  state value_a: Bits(w) initially 0 as unused
-  state value_b: Bits(w) initially 0
+    // Completions echo the live generation, the opposite of the next generation.
+    let response_a = complete_a && (next_gen_a =/= complete_gen_a)
+    let response_b = complete_b && (next_gen_b =/= complete_gen_b)
+    let issued_bit = mux(b, next_gen_b, next_gen_a)
+    observe issue_gen = issued_bit when !reset && (a || b)
+    observe grant_a = a when !reset
+    observe grant_b = b when !reset
+    observe retire.valid = available when !reset
+    observe retire.bits = head_b when !reset && available
+    let result = mux(head_b, value_b, value_a)
+    observe retire_result = result when !reset && available
 
-  let live = !empty(history)
-  let two = full(history)
-  let head_b = mux(live, front(history), #false)
-  let has_a = contains(history, #false)
-  let has_b = contains(history, #true)
-  let a = issue_a && !has_a && !two
-  let b = issue_b && !has_b && !two && !a
-  // Completion can arrive out of order, but only the oldest tag's completion makes the output valid.
-  let available = live && mux(head_b, finished_b, finished_a)
-  let pop = available && retire.ready
+    next history = mux(reset, cleared, seq_update(history, ~pop: pop, ~push: a || b, ~item: b))
+    next next_gen_a = !reset && mux(a, !next_gen_a, next_gen_a)
+    next next_gen_b = !reset && mux(b, !next_gen_b, next_gen_b)
+    next finished_a = !reset && has_a && !(pop && !head_b) && (finished_a || response_a)
+    next finished_b = !reset && has_b && !(pop && head_b) && (finished_b || response_b)
+    // Canonicalize inactive spec values; the RTL banks need not hold zero there.
+    next value_a = mux(reset || !has_a || (pop && !head_b), unused,
+                       mux(!finished_a && response_a, result_a, value_a))
+    next value_b = mux(reset || !has_b || (pop && head_b), unused,
+                       mux(!finished_b && response_b, result_b, value_b))
 
-  // Completions echo the live generation, the opposite of the next generation.
-  let response_a = complete_a && (next_gen_a =/= complete_gen_a)
-  let response_b = complete_b && (next_gen_b =/= complete_gen_b)
-  let issued_bit = mux(b, next_gen_b, next_gen_a)
-  observe issue_gen = issued_bit when !reset && (a || b)
-  observe grant_a = a when !reset
-  observe grant_b = b when !reset
-  observe retire.valid = available when !reset
-  observe retire.bits = head_b when !reset && available
-  let result = mux(head_b, value_b, value_a)
-  observe retire_result = result when !reset && available
+    refinement:
+      // The order queue supplies its cycle state. Busy and completion bits belong to this ROB.
+      register busy_a: Bool
+      register busy_b: Bool
+      register done_a: Bool
+      register done_b: Bool
+      register gen_a: Bool
+      register gen_b: Bool
+      register saved_a: Bits(w)
+      register saved_b: Bits(w)
+      let words = order.pending
+      invariant tag_encoding = all(words, fun (word): (word === 0) || (word === 1))
+      let tags = map(words, fun (word): word === 1)
+      invariant owns_a = busy_a === contains(tags, #false)
+      invariant owns_b = busy_b === contains(tags, #true)
+      invariant unique = !full(words) || (busy_a && busy_b)
+      invariant completed_live = (!done_a || busy_a) && (!done_b || busy_b)
+      relate history = tags
+      relate finished_a = done_a
+      relate finished_b = done_b
+      // RTL advances the generation on retirement. The model advances it on issue.
+      relate next_gen_a = gen_a =/= busy_a
+      relate next_gen_b = gen_b =/= busy_b
+      relate value_a = saved_a when done_a
+      relate value_b = saved_b when done_b
 
-  next history = mux(reset, cleared, seq_update(history, ~pop: pop, ~push: a || b, ~item: b))
-  next next_gen_a = !reset && mux(a, !next_gen_a, next_gen_a)
-  next next_gen_b = !reset && mux(b, !next_gen_b, next_gen_b)
-  next finished_a = !reset && has_a && !(pop && !head_b) && (finished_a || response_a)
-  next finished_b = !reset && has_b && !(pop && head_b) && (finished_b || response_b)
-  // Canonicalize inactive spec values; the RTL banks need not hold zero there.
-  next value_a = mux(reset || !has_a || (pop && !head_b), unused,
-                     mux(!finished_a && response_a, result_a, value_a))
-  next value_b = mux(reset || !has_b || (pop && head_b), unused,
-                     mux(!finished_b && response_b, result_b, value_b))
+      pin rst from reset
+      pin issued_a from grant_a
+      pin issued_b from grant_b
+      pin offered from retire.valid
+      care grant_a = !rst
+      care grant_b = !rst
+      care issue_gen = !rst && (issued_a || issued_b)
+      care retire.valid = !rst
+      care retire.bits = !rst && offered
+      care retire_result = !rst && offered
+
+  transactions:
+    events samples:
+      include ordered_events(reset, retire, retire_result, grant_a, grant_b, issue_gen,
+                             complete_a, complete_gen_a, result_a, complete_b, complete_gen_b, result_b)
+    monitor = ordered_retirement(samples, w)
+
+    // Private induction hints, not statements that a consumer may assume about this RTL.
+    refinement as ev:
+      // Read the order queue's proved list of words; its internal registers are not part of this proof.
+      let words = order.q
+      local (busy_a, busy_b, gen_a, gen_b, done_a, done_b): Bool
+      local (saved_a, saved_b): Bits(w)
+      let two = full(words)
+      // Only 0 (A) and 1 (B) may enter the order queue. Prove this before interpreting words as tags.
+      invariant tag_encoding = all(words, fun (w): (w === 0) || (w === 1))
+      let tags = map(words, fun (w): w === 1)
+      let has_a = contains(tags, #false)
+      let has_b = contains(tags, #true)
+      invariant unique = !two || (has_a && has_b)
+      invariant owns_a = busy_a === has_a
+      invariant owns_b = busy_b === has_b
+      invariant completed_live = (!done_a || busy_a) && (!done_b || busy_b)
+      relate order = tags
+      relate gen_a = gen_a when busy_a
+      relate gen_b = gen_b when busy_b
+      relate done_a = done_a when busy_a
+      relate done_b = done_b when busy_b
+      // Only a finished tag has a meaningful result, so stale bits in other RTL banks need not match the model.
+      relate saved_a = saved_a when done_a
+      relate saved_b = saved_b when done_b
+
+      input (reset, issue_a, issue_b): Bool
+      input ready from retire.ready: Bool
+      output (grant_a, grant_b): Bool
+      output offered from retire.valid: Bool
+      cover stall = !reset && offered && !ready
+      check grants = reset || (!(grant_a && grant_b) && (!grant_a || issue_a) && (!grant_b || issue_b))
+      cover retire_a0 = ev.retired.present && !ev.retired.data && !gen_a
+      cover retire_a1 = ev.retired.present && !ev.retired.data && gen_a
+      cover retire_b0 = ev.retired.present && ev.retired.data && !gen_b
+      cover retire_b1 = ev.retired.present && ev.retired.data && gen_b
+      // Look for A at the head with only B finished: even a ready consumer cannot retire B first.
+      cover younger_only = two && !front(tags) && !done_a && done_b && ready && !ev.retired.present
 
 theorem ordered_retirement_payload from TwoTagROB:
   induction: retirement_order(width)
+
+// A stalled head keeps the same tag and result through the accepting edge.
+// Use the certified parent cycle so consecutive samples see independent inputs.
+def retirement_cycle = TwoTagROB
+def stable_retirement:
+  spec for rtl.TwoTagROB:
+    transactions:
+      events samples:
+        event clear when reset
+        event waiting when !reset && retire.valid && !retire.ready
+        event tag = retire.bits when !reset && retire.valid
+        event result = retire_result when !reset && retire.valid
+      monitor as ev:
+        publish []
+        state pending: Bool initially #false
+        state saved_tag: Bool initially #false
+        state saved_word: Bits(width) initially 0
+        when (pending && !ev.clear.present):
+          guarantee "head-present" = ev.tag.present && ev.result.present
+          guarantee "head-tag" = saved_tag === ev.tag.data
+          guarantee "head-result" = saved_word === ev.result.data
+        next pending = ev.waiting.present
+        next saved_tag = mux(ev.waiting.present, ev.tag.data, #false)
+        next saved_word = mux(ev.waiting.present, ev.result.data, 0)
+      refinement:
+        adjacent_samples from retirement_cycle
+  TwoTagROB
+export stable_retirement

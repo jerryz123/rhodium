@@ -11,24 +11,29 @@ fun mark_monitor(reset, mark, marked, toggle :: Boolean):
     next seen = !reset && mux(mark, (if toggle | !seen | Bool(#true)), seen)
 
 spec for rtl.StickyMark:
-  monitor mark_monitor(reset, mark, marked, #false)
-  refinement:
-    local (seen): Bool
-    relate seen = seen
+  transactions:
+    monitor mark_monitor(reset, mark, marked, #false)
+    refinement:
+      local (seen): Bool
+      relate seen = seen
 
 fun clocked_mark(wrong_state, wrong_care):
   spec for rtl.StickyMark:
-    state remembered: Bool initially #false
-    observe marked = remembered when !reset
-    next remembered = !reset && (remembered || mark)
-    monitor mark_monitor(reset, mark, marked, #false)
-    refinement:
-      relate seen = remembered
-    rtl_refinement:
-      register seen: Bool
-      relate remembered = (if wrong_state | !seen | seen)
-      pin rst from reset
-      care marked = (if wrong_care | Bool(#true) | !rst)
+    cycle:
+      state remembered: Bool initially #false
+      observe marked = remembered when !reset
+      next remembered = !reset && (remembered || mark)
+
+      refinement:
+        register seen: Bool
+        relate remembered = (if wrong_state | !seen | seen)
+        pin rst from reset
+        care marked = (if wrong_care | Bool(#true) | !rst)
+
+    transactions:
+      monitor mark_monitor(reset, mark, marked, #false)
+      refinement:
+        relate seen = remembered
   StickyMark
 
 export clocked_mark
@@ -42,32 +47,46 @@ fun implicit_mark(toggle, renamed = #false):
         guarantee "marked" = reset || same(marked, prior)
         next prior = !reset && (prior || mark)
   spec for rtl.StickyMark:
-    state seen: Bool initially #false
-    observe marked = seen when !reset
-    next seen = !reset && (seen || mark)
-    monitor contract(reset, mark, marked)
-    rtl_refinement:
-      register seen: Bool
-      relate seen = seen
-      pin rst from reset
-      care marked = !rst
+    cycle:
+      state seen: Bool initially #false
+      observe marked = seen when !reset
+      next seen = !reset && (seen || mark)
+
+      refinement:
+        register seen: Bool
+        relate seen = seen
+        pin rst from reset
+        care marked = !rst
+
+    transactions:
+      monitor contract(reset, mark, marked)
   StickyMark
 
 def shared_mark:
   spec for rtl.StickyMark:
-    monitor exchange:
-      state seen: Bool initially #false
-      when (!reset):
-        assume "once" = !seen || !mark
-        guarantee "read" = marked === seen
-      next seen = !reset && (seen || mark)
-    refinement:
-      local saved from seen: Bool
-      invariant remembered = saved === history.seen
+    cycle:
+      state remembered: Bool initially #false
+      observe marked = remembered when !reset
+      next remembered = !reset && (remembered || mark)
+      refinement:
+        register seen: Bool
+        relate remembered = seen
+        pin rst from reset
+        care marked = !rst
+    transactions:
+      monitor exchange:
+        state seen: Bool initially #false
+        when (!reset):
+          assume "once" = !seen || !mark
+          guarantee "read" = marked === seen
+        next seen = !reset && (seen || mark)
+      refinement:
+        local saved from seen: Bool
+        invariant remembered = saved === history.seen
   StickyMark
 
 fun altered_premise(top, wrong_start):
-  def req = shared_mark(top, ~proof_plan: #true)[3][1]
+  def req = shared_mark(top, ~proof_plan: #true)[5][3][1]
   def model = req.monitor
   def altered:
     if wrong_start
@@ -80,23 +99,25 @@ export implicit_mark shared_mark altered_premise
 // bit may become set and that once set it stays set until reset.
 fun optional_mark(invert):
   spec for rtl.StickyMark:
-    monitor:
-      state seen: Bool initially #false
-      choice set_now: Bool
-      guarantee "read" = marked === seen when !reset
-      next seen = !reset && (seen || set_now)
-    refinement:
-      local saved from seen: Bool
-      relate seen = saved
-      resolve set_now = if invert | !mark | mark
+    transactions:
+      monitor:
+        state seen: Bool initially #false
+        choice set_now: Bool
+        guarantee "read" = marked === seen when !reset
+        next seen = !reset && (seen || set_now)
+      refinement:
+        local saved from seen: Bool
+        relate seen = saved
+        resolve set_now = if invert | !mark | mark
   StickyMark
 export optional_mark
 
 spec for rtl.ToggleMark:
-  monitor mark_monitor(reset, mark, marked, #true)
-  refinement:
-    local (seen): Bool
-    relate seen = seen
+  transactions:
+    monitor mark_monitor(reset, mark, marked, #true)
+    refinement:
+      local (seen): Bool
+      relate seen = seen
 
 fun mark_events(input, output):
   events:
@@ -107,27 +128,29 @@ fun mark_events(input, output):
     event marked_b when sample_pin(output, marked_b, Bool)
 
 spec for rtl.ParallelMarks:
-  monitor:
-    sample mark_events as ev
-    publish []
-    let reset = ev.reset.present
-    let mark_a = ev.mark_a.present
-    let mark_b = ev.mark_b.present
-    let marked_a = ev.marked_a.present
-    let marked_b = ev.marked_b.present
-    state left_seen: Bool initially #false
-    state right_seen: Bool initially #false
-    guarantee "marked-a" = reset || same(marked_a, left_seen)
-    guarantee "marked-b" = reset || same(marked_b, right_seen)
-    next left_seen = !reset && (left_seen || mark_a)
-    next right_seen = !reset && mux(mark_b, !right_seen, right_seen)
-  refinement:
-    child a: StickyMark
-    child b: ToggleMark
-    history left_seen from a.seen: Bool
-    history right_seen from b.seen: Bool
-    relate left_seen = left_seen
-    relate right_seen = right_seen
+  child a: StickyMark
+  child b: ToggleMark
+
+  transactions:
+    monitor:
+      sample mark_events as ev
+      publish []
+      let reset = ev.reset.present
+      let mark_a = ev.mark_a.present
+      let mark_b = ev.mark_b.present
+      let marked_a = ev.marked_a.present
+      let marked_b = ev.marked_b.present
+      state left_seen: Bool initially #false
+      state right_seen: Bool initially #false
+      guarantee "marked-a" = reset || same(marked_a, left_seen)
+      guarantee "marked-b" = reset || same(marked_b, right_seen)
+      next left_seen = !reset && (left_seen || mark_a)
+      next right_seen = !reset && mux(mark_b, !right_seen, right_seen)
+    refinement:
+      history left_seen from a.seen: Bool
+      history right_seen from b.seen: Bool
+      relate left_seen = left_seen
+      relate right_seen = right_seen
 
 // Compare the inferred public input schema and relation against the explicit-history oracle above.
 fun inferred_pair(base):
@@ -135,11 +158,91 @@ fun inferred_pair(base):
     unless top | error("must read public history at the actual occurrence")
     StickyMark(top, ~transaction_view: tx)
   spec for rtl.ParallelMarks:
-    transactions (base with (hints = #false))
-    refinement:
-      child a: actual
-      child b: ToggleMark
-      relate left_seen = a.seen
-      relate right_seen = b.seen
+    child a: actual
+    child b: ToggleMark
+
+    transactions:
+      monitor = (base with (hints = #false))
+      refinement:
+        relate left_seen = a.seen
+        relate right_seen = b.seen
   ParallelMarks(~transaction_view: #true)
 export inferred_pair
+
+def implicit_toggle = implicit_mark(#true)
+def inverted_choice = optional_mark(#true)
+def wrong_state = clocked_mark(#true, #false)
+def wrong_care = clocked_mark(#false, #true)
+export implicit_toggle inverted_choice wrong_state wrong_care
+
+// The nonadjacent declaration is selected explicitly by the discovery tests.
+import "spec-dsl-fixture.rhdl" as probes
+spec for probes.ParamProbe:
+  cycle:
+    observe bad = #false
+    refinement:
+      care bad = #true
+  transactions:
+    monitor:
+      guarantee "clear" = !bad
+
+theorem initially_clear from StickyMark:
+  traces (seen: Bool):
+    def idle = trace_row(fields(), fields())
+    [trace_case(~start: trace_row(fields(~reset: #true), fields()), ~idle_between: idle,
+                ~steps: [idle], ~terminal: trace_row(fields(), fields(~marked: seen)),
+                ~expect: !seen, ~feasible_with: fields(~seen: #false))]
+
+fun sticky_contract(pins, bind):
+  def batch = events:
+    event clear when port_ref(pins, reset)
+    event set_bit when port_ref(pins, mark)
+    event read when port_ref(pins, marked)
+  monitor:
+    sample bind(batch) as ev
+    publish []
+    state seen: Bool initially #false
+    guarantee "marked" = ev.clear.present || (ev.read.present === seen)
+    next seen = !ev.clear.present && (seen || ev.set_bit.present)
+
+def original = ParallelMarks
+def shared_pair:
+  spec for rtl.ParallelMarks:
+    child a: shared_contract(sticky_contract)
+    child b: ToggleMark
+    transactions:
+      monitor = (original(rtl.mark_pair, ~transaction_view: #true) with (hints = #false))
+      refinement:
+        relate left_seen = a.seen
+        relate right_seen = b.seen
+  ParallelMarks
+export shared_pair
+
+import lib("rspecl/regression.rhm") open
+import lib("rspecl/replay.rhm").model_table
+import lib("rspecl/replay.rhm").register_trace
+import lib("rspecl/replay.rhm").sample
+export failed_setup wrong_conditions vacuous_trace incomplete_table impossible_value
+
+fun failed_setup():
+  def children = {"a": evidence(rtl.mark_leaf, inverted_choice), "b": evidence(rtl.toggle_leaf, ToggleMark)}
+  [proof_case("bad child", evidence(rtl.mark_pair, ParallelMarks, ~children: children), ~reject: "step/successor")]
+
+fun wrong_conditions():
+  [proof_case("unreported condition", evidence(rtl.mark_leaf, shared_mark))]
+
+fun vacuous_trace():
+  def bad = events:
+    event marked_a when #true
+  def obligation = evidence(rtl.mark_pair, ParallelMarks)
+  [monitor_trace("rejected prefix", obligation, {}, fun (_): [event_step(bad, #false), event_step({})])]
+
+fun incomplete_table():
+  def model = clocked_mark(#false, #false)(rtl.mark_leaf)
+  [model_table("incomplete", model, [[model.initial, {"reset": #true, "mark": #false}]])]
+
+fun impossible_value():
+  def key = rtl.mark_leaf.name ++ ".seen"
+  def clear = sample({"reset": #true, "mark": #false})
+  [register_trace("reset is deterministic", rtl.mark_leaf, {key: 1}, [clear],
+                  (fun (i, pins, state, sites): #true), ~possible: {key: [0, 1]})]

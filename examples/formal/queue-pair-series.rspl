@@ -1,22 +1,74 @@
 #lang rspecl
-/* Proves FIFO ordering from child contracts sized by the series' elaborated depths. */
+/* Predicts cycle timing and FIFO order for two independently sized queue pairs. */
 // SPDX-License-Identifier: Apache-2.0
 
 import "queue-pair-series.rhdl" as rtl
 import lib("examples/formal/contracts/fifo.rspl") open
 
+/* Slot i is occupied exactly when the count exceeds i. A lone push or pop shifts
+   that threshold by one; simultaneous transfers preserve every occupancy flag. */
+fun occupied_after(slots :: List, i :: Nat, push :: SpecExpr, pop :: SpecExpr):
+  def lower = if i == 0 | #true | slots[i - 1]
+  def higher = if i + 1 == slots.length() | #false | slots[i + 1]
+  mux(push, mux(pop, slots[i], lower), mux(pop, higher, slots[i]))
+
 spec for rtl.QueuePairSeries:
-  // Each QueuePair contains two queues of its declared depth.
   def front_capacity = 2 * front_depth
   def back_capacity = 2 * back_depth
-  events transfers = fifo_events(reset, ingress, egress)
-  // Only the two outer handshakes count here. Moving a word between the pairs neither adds nor removes a word.
-  transactions fifo_monitor(front_capacity + back_capacity, width, transfers)
-  refinement:
-    child front: fifo_contract(front_capacity, width)
-    child back: fifo_contract(back_capacity, width)
-    // Words already downstream leave first, regardless of the relative sizes.
-    relate q = seq_concat(back.q, front.q)
+  def capacity = front_capacity + back_capacity
+  child front: fifo_contract(front_capacity, width)
+  child back: fifo_contract(back_capacity, width)
+
+  cycle:
+    // Only the boundary changes the payload history. Each stage tracks which slots hold words.
+    state pending: Seq(ingress.bits.type, capacity) initially [] as cleared
+    // The four stages run from a at the ingress to d at the egress.
+    state a[front_depth]: Bool initially #false
+    state b[front_depth]: Bool initially #false
+    state c[back_depth]: Bool initially #false
+    state d[back_depth]: Bool initially #false
+
+    let push = ingress.valid && !a[front_depth - 1]
+    let ab = a[0] && !b[front_depth - 1]
+    let bc = b[0] && !c[back_depth - 1]
+    let cd = c[0] && !d[back_depth - 1]
+    let pop = d[0] && egress.ready
+
+    observe ingress.ready = !a[front_depth - 1] when !reset
+    observe egress.valid = d[0] when !reset
+    observe egress.bits = front(pending) when !reset && d[0]
+    next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: ingress.bits))
+    for (i in 0..front_depth):
+      next a[i] = !reset && occupied_after(a, i, push, ab)
+      next b[i] = !reset && occupied_after(b, i, ab, bc)
+    for (i in 0..back_depth):
+      next c[i] = !reset && occupied_after(c, i, bc, cd)
+      next d[i] = !reset && occupied_after(d, i, cd, pop)
+
+    refinement:
+      // Each child exposes two ordered sequences. Drain downstream first.
+      relate pending = seq_concat(seq_concat(back.downstream, back.upstream),
+                                  seq_concat(front.downstream, front.upstream))
+      for (i in 0..front_depth):
+        relate a[i] = at_least(front.upstream, i + 1)
+        relate b[i] = at_least(front.downstream, i + 1)
+      for (i in 0..back_depth):
+        relate c[i] = at_least(back.upstream, i + 1)
+        relate d[i] = at_least(back.downstream, i + 1)
+
+      pin rst from reset
+      pin offered from egress.valid
+      care egress.valid = !rst
+      care egress.bits = !rst && offered
+      care ingress.ready = !rst
+
+  transactions:
+    events transfers = fifo_events(reset, ingress, egress)
+    monitor = fifo_monitor(capacity, width, transfers)
+
+    refinement:
+      // Words already downstream leave first, regardless of the relative sizes.
+      relate q = seq_concat(back.q, front.q)
 
 theorem ordered_series from QueuePairSeries:
   induction: fifo_order(2 * (front_depth + back_depth))

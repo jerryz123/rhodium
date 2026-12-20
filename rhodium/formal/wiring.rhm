@@ -10,7 +10,7 @@ import:
   "port-types.rhm".leaf_layout
   "port-types.rhm".port_leaves
 
-export wiring_cut wrapper_wiring bind_wiring leaf_protocol leaf_layout
+export wiring_cut wrapper_wiring bind_wiring bind_occurrences leaf_protocol leaf_layout
 
 /* The first proof profiles have unrestricted traffic: clockless, or one named rising-edge clock. */
 fun leaf_protocol(top :: Module):
@@ -148,8 +148,25 @@ fun extract_cut(top :: Module, read_port :: Function.of_arity(4), bool :: maybe(
 
 /* Substitute by exact definition identity, checking sampled member types and direct clocking. */
 fun bind_wiring(top :: Module, bindings :: Map, bool :: HardwareType, interface_prefixes :: Function.of_arity(1)):
+  /* Concrete simulation can share one implementation across all sites of a definition. */
+  fun resolve(site :: String, child :: Module):
+    unless bindings.has_key(child) | error("unbound RTL child definition: " ++ site)
+    bindings[child]
   def values(children, wires) = wiring_cut(top, interface_prefixes)
+  link_occurrences(top, resolve, bool, interface_prefixes, children, wires, {})
+
+/* A proof executes the parent's actual logic alongside its independently certified children.
+   Only the extracted RTL supplies the local actor and its register updates. */
+fun bind_occurrences(top :: Module, resolve :: Function.of_arity(2), bool :: HardwareType, interface_prefixes :: Function.of_arity(1)):
+  def values(children, wires, locals) = extract_cut(top, prefix_reader(interface_prefixes), bool)
+  link_occurrences(top, resolve, bool, interface_prefixes, children, wires, locals)
+
+/* Validate named boundary pins and schedule all combinational dependencies across the cut. */
+fun link_occurrences(top :: Module, resolve :: Function.of_arity(2), bool :: HardwareType,
+                     interface_prefixes :: Function.of_arity(1), children :: Map, wires :: Map, locals :: Map):
   def names = MutableSet{}
+  for ((site, actor :: LeafModel) in locals):
+    for (key in actor.outputs.keys()): names.add(site ++ "." ++ key)
   def clocks = MutableSet{}
   /* Keep each public sample, omitting only the named rising-edge clock. */
   fun schema(ports :: List):
@@ -168,8 +185,7 @@ fun bind_wiring(top :: Module, bindings :: Map, bool :: HardwareType, interface_
   def inputs = schema(top.inputs)
   def outputs = schema(top.outputs)
   def models = for Map ((site, child) in children):
-    unless bindings.has_key(child) | error("unbound RTL child definition: " ++ site)
-    def model :: LeafModel = bindings[child]
+    def model :: LeafModel = resolve(site, child)
     def seen = MutableSet{}
     def prefixes = interface_prefixes(child)
     for (p in child.inputs ++ child.outputs):
@@ -202,4 +218,4 @@ fun bind_wiring(top :: Module, bindings :: Map, bool :: HardwareType, interface_
     def source = wires[sink]
     unless source in names | error("parent uses an unmodeled child output or clock: " ++ source)
     values(sink, source)
-  make_composition(inputs, outputs, models, connected)
+  make_composition(inputs, outputs, models ++ locals, connected)

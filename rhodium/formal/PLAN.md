@@ -80,7 +80,7 @@ example is work *within* a milestone, not a milestone of its own.
    Evidence: the [standalone proof](../../examples/formal/arbiter-queue.rspl)
    binds the [shared contract](../../flow/arbitration.rspl) to both
    clockless and clocked arbitration; the [ordering observer](../../examples/formal/contracts/fifo.rspl)
-   uses the same theorem for each seal. The [capture replay](../../examples/formal/tests/selector-refinement.rkt)
+   uses the same theorem for each seal. The [capture replay](../../examples/formal/tests/capture-derivation.rspl)
    checks the raw-ready counterexample at the gate and at the parent's output.
 
 2. **Compose a subsystem with independent backpressure end to end (implemented).** Connect
@@ -104,7 +104,7 @@ example is work *within* a milestone, not a milestone of its own.
    by the queue's public history, using seals at the two actual occurrences.
    The [observer](../../examples/formal/contracts/distribution.rspl) follows
    a marked acceptance through each recipient's outstanding suffix. The
-   [mutant replays](../../examples/formal/tests/arbitrated-broadcast.rkt)
+   [mutant replays](../../examples/formal/tests/broadcast-traces.rspl)
    check crossed words and lost copies. No eventual delivery is assumed.
 
 3. **Make the subsystem proof reusable by its caller (implemented).** Export the subsystem
@@ -127,7 +127,7 @@ example is work *within* a milestone, not a milestone of its own.
    proves that the receipt count equals the minimum recipient delivery count
    in each reset epoch, and receipt *k* carries accepted word *k*. Run
    `moon run rhodium:check--formal-examples` for the proofs and
-   `moon run rhodium:formal-distribution-receipt-test` for replay and both negatives.
+   `moon run rhodium:formal-test` for replay and both negatives.
 
 4. **Derive client views from an existing seal (implemented).** The
    [capture client](../../examples/formal/gated-capture.rspl)
@@ -135,7 +135,7 @@ example is work *within* a milestone, not a milestone of its own.
    premise. The [queue client](../../examples/formal/arbiter-queue.rspl)
    projects combined fixed-priority arbiter evidence to the shared transfer
    contract at the same pins. Neither projection reopens the source RTL.
-   The [negative tests](../../examples/formal/tests/selector-refinement.rkt) reject both reverse
+   The [negative tests](../../examples/formal/tests/capture-derivation.rspl) reject both reverse
    implications and replay why idle eager-ready pins cannot enable capture.
 
 5. **Discharge a real bridge's reservation premise (implemented per specialization).**
@@ -144,7 +144,7 @@ example is work *within* a milestone, not a milestone of its own.
    slot until response **transfer**, not merely response valid. The bridge uses
    [Queue's public FIFO history](../../flow/queue.rspl), not its storage.
    The same proof takes the elaborated depth and both payload types. Only piped
-   admission can replace a full retiring slot. The [proof and replays](../../flow/tests/formal/completion-system.rkt)
+   admission can replace a full retiring slot. The [proof and replays](../../flow/tests/formal/completion-traces.rspl)
    exercise immediate and delayed completions and reject a producer driven by
    raw requests and a valid-only reservation release. Coverage includes depths
    1–3 in both modes. Each seal proves safety of its own specialization, not

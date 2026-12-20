@@ -6,21 +6,88 @@ import "completion-system.rhdl" as rtl
 import lib("flow/completion-queue.rspl") open
 import rhombus.bits as bits
 
+/* A delayed word takes priority. A concurrent issue replaces it for the next edge. */
+fun produce(issued :: SpecExpr, data :: SpecExpr, defer :: SpecExpr, saved :: SpecExpr):
+  def width = saved.type.element.width
+  def converted:
+    cond
+    | data.type.width > width: data[0..width]
+    | data.type.width < width: concat(Bits(width - data.type.width)(0), data)
+    | ~else: data
+  def live = !empty(saved)
+  def vacant = saved.type([])
+  def later = mux(issued && (live || defer), append(vacant, converted), vacant)
+  values(live || (issued && !defer), mux(live, front(saved), converted), later)
+
 spec for rtl.CompletionProducer:
-  events exchange:
-    event reset when reset
-    event issue when issued.valid
-    event completion = completed.bits when completed.valid
-  transactions reservation(exchange, depth)
-  refinement:
-    local (pending): Bool
-    relate unpaid = mux(pending, Bits(bits.length(depth))(1), 0)
+  cycle:
+    state saved: Seq(Bits(response_width), 1) initially [] as vacant
+    def values(valid, result, later) = produce(issued.valid, issued.bits, defer, saved)
+    observe completed.valid = valid when !reset
+    observe completed.bits = result when !reset && valid
+    next saved = mux(reset, vacant, later)
+    refinement:
+      register pending: Bool
+      register word: Bits(response_width)
+      relate saved = mux(pending, append(vacant, word), vacant)
+      pin rst from reset
+      pin offered from completed.valid
+      care completed.valid = !rst
+      care completed.bits = !rst && offered
+
+  transactions:
+    events exchange:
+      event reset when reset
+      event issue when issued.valid
+      event completion = completed.bits when completed.valid
+    monitor = reservation(exchange, depth)
+    refinement:
+      relate unpaid = mux(!empty(saved), Bits(bits.length(depth))(1), 0)
 
 spec for rtl.CompletionSystem:
-  monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
-  refinement:
-    child bridge: CompletionQueue
-    child producer: CompletionProducer
-    supply bridge from producer
-    relate reserved = bridge.reserved
-    relate responses = bridge.responses
+  child bridge: CompletionQueue
+  child producer: CompletionProducer
+
+  cycle:
+    state saved: Seq(Bits(response_width), 1) initially [] as vacant
+    state responses: Seq(Bits(response_width), depth) initially [] as cleared
+    let offered = !empty(responses)
+    let retire = offered && response.ready
+    // A delayed word owns a reservation before it reaches the response FIFO.
+    let room = !at_least(seq_concat(responses, saved), depth)
+    let ready = room || (pipe && retire)
+    let accept = ready && request.valid
+    def values(valid, result, later) = produce(accept, request.bits, defer, saved)
+    observe request.ready = ready when !reset
+    observe issue.valid = accept when !reset
+    observe issue.bits = request.bits when !reset && accept
+    observe completion.valid = valid when !reset
+    observe completion.bits = result when !reset && valid
+    observe response.valid = offered when !reset
+    observe response.bits = front(responses) when !reset && offered
+    next saved = mux(reset, vacant, later)
+    next responses = mux(reset, cleared, seq_update(responses, ~pop: retire, ~push: valid, ~item: result))
+    refinement:
+      relate saved = producer.saved
+      relate responses = bridge.responses
+      let queued = seq_count(bridge.responses)
+      invariant space = empty(producer.saved) || !full(bridge.responses)
+      invariant balance_ok = bridge.reserved === mux(empty(producer.saved), queued, queued + 1)
+      pin rst from reset
+      pin started from issue.valid
+      pin finished from completion.valid
+      pin live from response.valid
+      care request.ready = !rst
+      care issue.valid = !rst
+      care issue.bits = !rst && started
+      care completion.valid = !rst
+      care completion.bits = !rst && finished
+      care response.valid = !rst
+      care response.bits = !rst && live
+
+  transactions:
+    monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
+    refinement:
+      supply bridge from producer
+      relate reserved = bridge.reserved
+      relate responses = bridge.responses

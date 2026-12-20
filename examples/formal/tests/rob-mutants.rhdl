@@ -111,7 +111,6 @@ sync_circuit RecorderVariant(_fault :: String):
 import "../../../rspecl/tests/fixtures.rhm".elaborate_group
 import lib("rspecl/rtl-boundary.rhm").child_definition
 import lib("examples/formal/logged-two-tag-rob.rhdl").LoggedTwoTagROB
-import "../../../rspecl/tests/fixtures.rhm".pin_layout
 
 def [logged_rob, renamed_logged_rob, valid_only_logged_rob, miswired_logged_rob,
      faulty_rob, swapped_rob, unchecked_rob, noncanonical_rob] = elaborate_group(
@@ -120,5 +119,20 @@ def [logged_rob, renamed_logged_rob, valid_only_logged_rob, miswired_logged_rob,
      FaultyROB("any-done"), FaultyROB("swapped"), FaultyROB("ignore-generation"), FaultyROB("noncanonical")])
 def rob = child_definition(logged_rob, "rob")
 def order_queue = child_definition(rob, "order")
-export rob order_queue pin_layout faulty_rob swapped_rob unchecked_rob noncanonical_rob
+export rob order_queue faulty_rob swapped_rob unchecked_rob noncanonical_rob
 export logged_rob renamed_logged_rob valid_only_logged_rob miswired_logged_rob
+
+import "../two-tag-rob.rspl".TwoTagROB as correct_rob
+import lib("rspecl/rtl-boundary.rhm").transaction_parts
+import lib("rhodium/formal/spec.rhm") as ir
+
+export dropped_generation faulty_generation_view
+
+// Keep the real monitor, pins, and batch bindings. Change only the generation event's care:
+// B still carries its generation; a grant of A silently loses it.
+def sampled_rob = correct_rob(rob, ~transaction_view: #true)
+def values(raw, _, _, _) = transaction_parts(sampled_rob)
+def generation = raw.events["issued_gen"]
+def faulty_fields = raw.events ++ {"issued_gen": ir.Observed(generation.value, ir.bool_and(generation.care, raw.events["issued"].value))}
+def dropped_generation = ir.make_spec(raw.inputs, {}, {}, {}, faulty_fields, {})
+fun faulty_generation_view(good): good with (sampler = dropped_generation)

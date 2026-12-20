@@ -1,5 +1,5 @@
 #lang rspecl
-/* Specifies external FIFO transactions and checks their refinement across two ShiftQueue occurrences. */
+/* Predicts the two-stage queue's handoff timing and checks its external FIFO order. */
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("examples/formal/contracts/fifo.rspl").fifo_events
@@ -9,15 +9,38 @@ import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
 import "contracts/fifo.rspl".fifo_order
 
 spec for rtl.QueuePair:
-  events transfers = fifo_events(reset, ingress, egress)
-  // Count accepted words until they leave. The capacity bound does not require ready to be high whenever space remains.
-  transactions fifo_monitor(2 * depth, width, transfers)
-  refinement:
-    // The runner follows the RTL wiring between these children; only their FIFO histories are public.
-    child a: ShiftQueue
-    child b: ShiftQueue
-    // Read the two queues as one oldest-first list: b drains before any word still waiting in a.
-    relate q = seq_concat(b.q, a.q)
+  child a: ShiftQueue
+  child b: ShiftQueue
+
+  cycle:
+    state upstream: Seq(ingress.bits.type, depth) initially [] as cleared
+    state downstream: Seq(ingress.bits.type, depth) initially []
+    let push = ingress.valid && !full(upstream)
+    let move = !empty(upstream) && !full(downstream)
+    let pop = !empty(downstream) && egress.ready
+    observe ingress.ready = !full(upstream) when !reset
+    observe egress.valid = !empty(downstream) when !reset
+    observe egress.bits = front(downstream) when !reset && !empty(downstream)
+    next upstream = mux(reset, cleared, seq_update(upstream, ~pop: move, ~push: push, ~item: ingress.bits))
+    next downstream = mux(reset, cleared, seq_update(downstream, ~pop: pop, ~push: move, ~item: front(upstream)))
+
+    refinement:
+      relate upstream = a.q
+      relate downstream = b.q
+      pin rst from reset
+      pin offered from egress.valid
+      care ingress.ready = !rst
+      care egress.valid = !rst
+      care egress.bits = !rst && offered
+
+  transactions:
+    events transfers = fifo_events(reset, ingress, egress)
+    // Count accepted words until they leave. The capacity bound does not require ready to be high whenever space remains.
+    monitor = fifo_monitor(2 * depth, width, transfers)
+    refinement:
+      // The runner follows the RTL wiring between these children; only their FIFO histories are public.
+      // Read the two queues as one oldest-first list: b drains before any word still waiting in a.
+      relate q = seq_concat(b.q, a.q)
 
 theorem ordered_pair from QueuePair:
   induction: fifo_order(2 * depth)

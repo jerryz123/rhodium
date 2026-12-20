@@ -8,8 +8,7 @@ import lib("examples/formal/broadcast.rspl").Broadcast as FanoutContract
 // safety and non-vacuity separately, using the very same child evidence.
 fun delivery_trace(~duplicate: duplicate = #false, ~wrong_word: wrong = #false, ~circular: circular = #false):
   theorem receipt_pulse for rtl.BroadcastReceipt:
-    refinement:
-      child fanout: FanoutContract
+    child fanout: FanoutContract
     traces (sent: Bits(width), received: Bits(width)):
       def idle = trace_row(fields(), fields())
       def offer = fun (word): fields(~valid: #true, ~bits: word)

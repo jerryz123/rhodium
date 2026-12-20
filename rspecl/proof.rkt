@@ -15,10 +15,32 @@
          transaction-step transaction-cut sample-transaction fresh-transaction-events
          (rename-out [observation event-value] [observation-care event-present] [observation-value event-data]))
 
+(provide exn:fail:binding? exn:fail:binding-reason)
+(struct exn:fail:binding exn:fail (reason))
+
+#| Identify a rejected public contract or supplier without matching diagnostic text. |#
+(define (binding-error reason site message)
+  (raise (exn:fail:binding (format "transaction: ~a: ~a" message site)
+                           (current-continuation-marks) (format "~a/~a" reason site))))
+
 ;; Run-local evidence, constructed only at the end of the induction. Identity includes the
 ;; exact contract, not merely a family name or an equivalent-looking physical interface.
-(struct seal (top layout view sampler monitor ins outs premises requirement shared?))
+(struct seal (top layout view sampler monitor ins outs premises requirement shared? cycle))
 (struct input-requirement (monitor sampler ins outs))
+
+;; Only the design runner pairs the two independent proofs. A monitor projection or
+;; a transaction proof alone carries no evidence about the timing of output pins.
+(module+ cycle-evidence
+  (provide with-cycle child-cycle prove-paired-transaction)
+  #| Return a fresh seal after both independent proof obligations have succeeded. |#
+  (define (with-cycle evidence proof)
+    (struct-copy seal evidence [cycle proof])))
+
+#| Require timing evidence even when a supplied monitor exactly matches the public view. |#
+(define (child-cycle evidence site)
+  (unless (and (seal? evidence) (seal-cycle evidence))
+    (error 'prove-design "missing certified cycle model for child ~a" site))
+  (seal-cycle evidence))
 
 ;; An opaque cursor names the seal as well as its monitor and requester histories.
 ;; Structural equality lets a client find a fixed point without reading those histories.
@@ -156,8 +178,9 @@
   (cond [(shared_expectation expected)
          (unless (and (seal? child) (unrestricted? child))
            (error 'transaction "shared child contract requires unconditional evidence: ~a" site))
-         (check_shared_contract expected (seal-top child) (seal-view child)
-                                (seal-sampler child) (seal-monitor child))]
+         (unless (matches_shared_contract expected (seal-top child) (seal-view child)
+                                         (seal-sampler child) (seal-monitor child))
+           (binding-error 'contract site "expected certified evidence for the exact public contract"))]
         [else (check-view child expected #:at-cut? #t)])
   (when (and (seal-requirement child) (not linked?))
     (error 'transaction "missing temporal supplier for ~a" site))
@@ -193,7 +216,7 @@
     (error 'transaction "public transaction samplers may not depend on private witnesses"))
   (unless (or resolved? (hash-empty? (choice-sorts monitor))) (error 'transaction "abstract choices require a checked resolution"))
   (define premises (prove! model monitor layout ins outs (lambda (i o) (values (sample sampler ins outs i o) #t))))
-  (seal top layout view sampler monitor ins outs premises req (and req (shared_history view))))
+  (seal top layout view sampler monitor ins outs premises req (and req (shared_history view)) #f))
 
 #| Derive a monitor from certified cycle behavior without opening RTL or dropping input premises. |#
 (define derive-transaction
@@ -354,7 +377,7 @@
     (define p (hash-ref evidence source #f))
     (unless (and (seal? s) (seal-requirement s) (seal? p) (unrestricted? p)
                  (same-schema? (seal-monitor p) (input-requirement-monitor (seal-requirement s))))
-      (error 'transaction "expected unconditional matching temporal supplier for ~a" sink)))
+      (binding-error 'supplier sink "expected unconditional matching temporal supplier")))
   (lambda (_external pins)
     (for ([(sink source) links])
       (define r (seal-requirement (hash-ref evidence sink)))
@@ -370,6 +393,15 @@
 (define (prove-transaction top view children #:child-site [implementation-site #f]
                            #:under [parent-spec #f] #:requires [required-view #f] #:suppliers [links (hash)]
                            #:resolve [resolver #f])
+  (prove-paired-transaction top view children #:child-site implementation-site
+                            #:under parent-spec #:requires required-view #:suppliers links
+                            #:resolve resolver #:timing #f))
+
+#| Only the runner supplies cycle adapters for a temporal parent. Reuse the RTL cut
+   while keeping the public transaction checker independent of cycle hints. |#
+(define (prove-paired-transaction top view children #:child-site [implementation-site #f]
+                                  #:under parent-spec #:requires required-view #:suppliers links
+                                  #:resolve resolver #:timing timing)
   (define premises (declared-premises top parent-spec))
   (match-define (list sites cuts relation checks forwarded) (refinement_parts view top implementation-site))
   (define single? (= 1 (length sites)))
@@ -390,36 +422,47 @@
     (for/hash ([(site child) evidence] #:when (and req (seal? child) (seal-requirement child)))
       (values (or implementation-site site) (input-history-at (seal-requirement child) (seal-shared? child) site))))
   (define bindings
-    (for/hash ([site sites])
+    (for/hash ([site (sort sites string<?)])
       (values (or implementation-site site)
               (sealed-site site (hash-ref cuts site) (hash-ref evidence site)
                            (or single-evidence? (member site forwarded))
                            (or (hash-has-key? links site) (hash-has-key? obligations (or implementation-site site)))))))
-  (certify-view top view
-    (lambda (_model monitor layout _ins _outs sample-parent)
-      (define sorts (choice-sorts monitor))
-      (unless (same-schema? (sort (hash-keys sorts) string<?)
-                            (if resolver (sort (hash-keys (hash-ref resolver "outputs")) string<?) '()))
-        (error 'transaction "resolve every abstract choice exactly once"))
-      (when resolver (check-batch-total! resolver))
-      #| Choose a concrete abstract transition only while proving the implementation.
-         The seal retains neither the resolution program nor any of its private pins. |#
-      (define (sample-proof i o)
-        (define-values (batch ok) (sample-parent i o))
-        (if resolver
-            (let ([edge (spec-edge-at resolver (hash)
-                          (for/hash ([k (hash-keys (hash-ref resolver "inputs"))])
-                            (values k (hash-ref i k (lambda () (hash-ref o k))))))])
-              (values (for/fold ([args batch]) ([(k obs) (edge-outputs edge)])
-                        (unless (boolean? (observation-value obs)) (error 'transaction "expected a Boolean choice"))
-                        (hash-set args k (observation-value obs))) (&& ok (edge-defined edge))))
-            (values batch ok)))
-      (if (or req (and (null? sites) (not parent-spec)
-                       (equal? (leaf_protocol top) "single-clock-reset")))
-          (check-rtl-exchange! top layout (clocked_pin_schema top) monitor sample-proof relation checks
-                               (and req (input-history-at req (shared_history view))) bindings clocked_pin_schema #:discharge obligations)
-          (check-monitor-refinement! check-refinement-phase! top layout Bool bindings monitor sample-proof relation checks
-                                #:parent-premises premises
-                                #:check-links check-links))
-      premises)
-    #:requirement req #:resolved? (and resolver #t)))
+  (define cut-timing
+    (and timing
+         (begin
+           (unless req (error 'transaction "exchange timing requires a temporal contract"))
+           (list (first timing) (second timing)
+                 (for/hash ([(site child) evidence]) (values site (child-cycle child site)))))))
+  (define proof #f)
+  (define result
+    (certify-view top view
+      (lambda (_model monitor layout _ins _outs sample-parent)
+        (define sorts (choice-sorts monitor))
+        (unless (same-schema? (sort (hash-keys sorts) string<?)
+                              (if resolver (sort (hash-keys (hash-ref resolver "outputs")) string<?) '()))
+          (error 'transaction "resolve every abstract choice exactly once"))
+        (when resolver (check-batch-total! resolver))
+        #| Choose a concrete abstract transition only while proving the implementation.
+           The seal retains neither the resolution program nor any of its private pins. |#
+        (define (sample-proof i o)
+          (define-values (batch ok) (sample-parent i o))
+          (if resolver
+              (let ([edge (spec-edge-at resolver (hash)
+                            (for/hash ([k (hash-keys (hash-ref resolver "inputs"))])
+                              (values k (hash-ref i k (lambda () (hash-ref o k))))))])
+                (values (for/fold ([args batch]) ([(k obs) (edge-outputs edge)])
+                          (unless (boolean? (observation-value obs)) (error 'transaction "expected a Boolean choice"))
+                          (hash-set args k (observation-value obs))) (&& ok (edge-defined edge))))
+              (values batch ok)))
+        (if (or req (and (null? sites) (not parent-spec)
+                         (equal? (leaf_protocol top) "single-clock-reset")))
+            (set! proof
+              (check-rtl-exchange! top layout (clocked_pin_schema top) monitor sample-proof relation checks
+                                   (and req (input-history-at req (shared_history view))) bindings clocked_pin_schema
+                                   #:discharge obligations #:timing cut-timing))
+            (check-monitor-refinement! check-refinement-phase! top layout Bool bindings monitor sample-proof relation checks
+                                       #:parent-premises premises
+                                       #:check-links check-links))
+        premises)
+      #:requirement req #:resolved? (and resolver #t)))
+  (if proof (struct-copy seal result [cycle proof]) result))

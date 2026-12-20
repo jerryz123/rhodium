@@ -1,20 +1,24 @@
 #lang rosette
-#| Checks stuttering pin traces on a public seal or a real RTL parent with one sealed child. |#
+#| Checks stuttering pin traces and symbolic event batches against sealed contracts. |#
 ;; SPDX-License-Identifier: Apache-2.0
 (require racket/match (only-in racket/base [equal? structural=?] [memq same-member])
          "proof.rkt" "rtl-boundary.rhm"
          (only-in "../rhodium/formal/snapshot.rhm" cut_snapshot)
          (only-in "../rhodium/formal/port-types.rhm" leaf_layout)
-         (only-in "../rhodium/formal/refinement.rkt" unpack-pins)
+         (only-in "../rhodium/formal/refinement.rkt" unpack-pins check-refinement-phase!)
+         (only-in "../rhodium/formal/spec.rhm" spec_snapshot)
+         (only-in "../rhodium/formal/transaction-induction.rkt" equivalent-value?)
          "../rhodium/formal/engine.rkt" "../rhodium/formal/spec-engine.rkt")
-(provide prove-traces)
+(provide prove-traces check-event-trace)
 
 #| A trace result is intentionally not a seal for arbitrary traffic. |#
 (struct trace-theorem (top cases))
 
 #| Fail closed on both a counterexample and an inconclusive solver answer. |#
 (define (establish claim label)
-  (unless (if (concrete? claim) claim (unsat? (verify (assert claim))))
+  (define result (if (concrete? claim) (if claim (unsat) (sat)) (verify (assert claim))))
+  (unless (unsat? result)
+    (unless (sat? result) (error 'prove-design "unknown trace verdict: ~a" label))
     (error 'prove-design "trace theorem failed: ~a" label)))
 
 #| Never discard an alternative merely because its satisfiability is unknown. |#
@@ -98,3 +102,23 @@
     (define domain (for/fold ([p #t]) ([(k v) assignments]) (&& p (equal? (hash-ref symbols k) v))))
     (establish (=> domain terminal-domain) "terminal witness is not feasible for every input"))
   (trace-theorem top (length cases)))
+
+#| Compare monitor behavior on arbitrary event batches, including impossible RTL
+   samples. A rejected prefix cannot justify another row. Demand a feasible
+   prefix at every step, independently of the current verdict and history. |#
+(define (check-event-trace evidence view rows)
+  (unless (pair? rows) (error 'check "empty monitor trace"))
+  (define-values (_sampler monitor _ins _outs) (transaction_parts view))
+  (define model (spec_snapshot monitor))
+  (define inputs (fresh-fields (hash-ref (car rows) "inputs")))
+  (for/fold ([state (spec-initial-state model)] [prefix #t]) ([m rows] [i (in-naturals)])
+    (define row (spec-edge-at m (hash) inputs))
+    (define expected (edge-outputs row))
+    (define-values (allowed next) (transaction-step evidence view state (edge-events row)))
+    (check-refinement-phase! (format "event-trace/~a" i) prefix
+      (list* (cons 'defined (&& (edge-legal row) (edge-defined row)))
+             (cons 'allowed (equal? allowed (observation-value (hash-ref expected "@allowed"))))
+             (for/list ([(k v) (hash-remove expected "@allowed")])
+               (cons k (=> allowed (equivalent-value? (observation-value v) (hash-ref next k)))))))
+    (values next (&& prefix allowed)))
+  (void))

@@ -1,0 +1,131 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("rspecl/replay.rhm") open
+import lib("rspecl/rtl-boundary.rhm").child_definition
+import lib("examples/formal/completion-system.rspl").CompletionSystem
+import "../../completion-queue.rspl".CompletionQueue
+import "completion-binding.rhm" as rtl
+import rhombus as host
+export wrap faults
+
+fun request(data = #false, ready = #false, ~reset: reset = #false):
+  {"reset": reset, "request.valid": data != #false, "request.bits": (if data | data | 0), "response.ready": ready}
+fun system(data = #false, ready = #false, defer = #false, expected = {}, ~reset: reset = #false):
+  sample(request(data, ready, ~reset: reset) ++ {"defer": defer}, ~outputs: expected)
+fun bridge(data = #false, ready = #false, word = #false, expected = {}, ~reset: reset = #false):
+  sample(request(data, ready, ~reset: reset) ++ {"completion.valid": word != #false, "completion.bits": (if word | word | 0)},
+         ~outputs: expected)
+fun retired(pins):
+  for List (p in pins):
+    keep_when p["response.valid"] host.(&&) p["response.ready"]
+    p["response.bits"]
+
+// Fill and wrap the physical ring twice. Both width conversions and pipeline settings are covered.
+fun wrap(depth, pipe):
+  def width = if pipe | 2 | 8
+  def top = rtl.specialized(depth, (if pipe | 8 | 2), width, pipe)
+  def queue = child_definition(top, "bridge")
+  def fill = for List (i in 0..depth): system(i)
+  def replace = for List (i in 0..(2 * depth)): system((i + 1) mod 4, #true)
+  def drain = for List (_ in 0..depth): system(#false, #true)
+  fun ordered(pins):
+    def words = for List (p in pins):
+      keep_when p["completion.valid"]
+      p["completion.bits"]
+    retired(pins) == words
+  def reserve = for List (i in 0..depth): bridge(i)
+  def words = for List (i in 0..depth): 2 ** width - 1 - i
+  def pay = words.map(fun (v): bridge(#false, #false, v))
+  def pull = words.map(fun (v): bridge(#false, #true, #false, {"response.valid": #true, "response.bits": v}))
+  [replay_case("wrap", top, CompletionSystem, [system(~reset: #true)] ++ fill ++ replace ++ drain, ~check: ordered),
+   replay_case("all credits delayed", queue, CompletionQueue, [bridge(~reset: #true)] ++ reserve ++ pay ++ pull,
+               ~requirement: #true)]
+
+fun faults(pipe):
+  def top = rtl.system(pipe)
+  def queue = child_definition(top, "bridge")
+  def start = [system(~reset: #true), system(1, #false, #false, {"issue.valid": #true, "completion.valid": #true})]
+  def delayed = [system(2), system(2, #true, #true, {"request.ready": pipe}),
+                 system((if pipe | #false | 2), #false, #true), system(), system(), system(#false, #true)]
+  def clear = bridge(~reset: #true)
+  def unpaid = ["completion_queue_completion_has_request"]
+  def prefix = [clear, bridge(1, #false, 1), bridge()]
+  def bad = sample(request(2) ++ {"defer": #false},
+                   ~outputs: {"request.ready": #false, "issue.valid": #false, "completion.valid": #true},
+                   ~requirements: ["reserved-completion"], ~assertions: (["@unlabeled"] ++ unpaid ++ ["completion_queue_slot_reserved"]), ~failures: ["space-for-completion"])
+  [replay_case("delayed replacement", top, CompletionSystem, start ++ delayed, ~check: (fun (pins): retired(pins) == [1, 2])),
+   replay_case("unreserved", queue, CompletionQueue,
+               [clear, sample(request() ++ {"completion.valid": #true, "completion.bits": 1},
+                              ~assertions: unpaid, ~requirements: ["reserved-completion"]),
+                sample(request() ++ {"completion.valid": #false, "completion.bits": 0},
+                       ~outputs: {"response.valid": #true}, ~assertions: unpaid)], ~requirement: #true),
+   replay_case("one completion per issue", top, CompletionSystem, start ++ [system(2)],
+               ~requirement: requirement_of(CompletionQueue, queue)),
+   replay_case("request without issue", top, CompletionSystem, start ++ [bad], ~mutant: rtl.raw_system(pipe),
+               ~requirement: requirement_of(CompletionQueue, queue)),
+   replay_case("held reservation", queue, CompletionQueue,
+               prefix ++ [bridge(2, #false, #false, {"request.ready": #false})], ~requirement: #true),
+   replay_case("early release", queue, CompletionQueue,
+               prefix ++ [sample(request(2) ++ {"completion.valid": #false, "completion.bits": 0},
+                                 ~outputs: {"request.ready": #true}, ~failures: ["admission"])],
+               ~mutant: rtl.early_bridge(pipe), ~same_prefix: 3, ~requirement: #true)]
+
+import lib("rspecl/regression.rhm") open
+import "../../queue.rspl".Queue
+import lib("examples/formal/completion-system.rspl").CompletionProducer
+export fifo_cuts completion_cuts
+
+fun fifo_cuts(depth, pipe):
+  def top = rtl.specialized(depth, (if pipe | 8 | 2), (if pipe | 2 | 8), pipe)
+  def bridge = child_definition(top, "bridge")
+  def fifo = child_evidence(bridge, "completed", Queue)
+  def cut = evidence(bridge, CompletionQueue, ~children: {"completed": fifo})
+  [proof_case("missing FIFO", evidence(bridge, CompletionQueue, ~children: {}),
+              ~reject: diagnostic("prove-design: #:children expected occurrences (completed); received ()")),
+   proof_case("asymmetric widths", evidence(top, CompletionSystem, ~children: {"bridge": cut, "producer": child_evidence(top, "producer", CompletionProducer)}))]
+
+// A correct reservation monitor cannot compensate for a false valid-bit care mask.
+fun wrong_care(top, ~proof_plan: plan):
+  let PairList["cycle-parent", cycle, view, hints, parent] = CompletionQueue(top, ~proof_plan: plan)
+  fun wrong(models):
+    let PairList[relation, physical] = hints(models)
+    def cares = physical["outputs"]
+    PairList[relation, physical.set("outputs", cares.set("response.valid", cares["response.bits"]))]
+  PairList["cycle-parent", cycle, view, wrong, parent]
+
+fun completion_cuts(pipe):
+  def top = rtl.system(pipe)
+  def bridge = child_definition(top, "bridge")
+  def cut = evidence(bridge, CompletionQueue)
+  def children = {"bridge": cut, "producer": child_evidence(top, "producer", CompletionProducer)}
+  [proof_case("bad physical care", evidence(bridge, wrong_care), ~reject: "preservation/outputs"),
+   proof_case("reservation premise", cut, ~conditions: ["requirement:reserved-completion"]),
+   proof_case("producer supplies reservation", evidence(top, CompletionSystem, ~children: children)),
+   proof_case("unlinked producer", evidence(top, without_suppliers(CompletionSystem), ~children: children),
+              ~reject: diagnostic("transaction: missing temporal supplier for bridge"))]
+
+export queue_samples
+fun queue_samples():
+  fun queue(depth): child_definition(child_definition(rtl.specialized(depth, 2, 2, #false), "bridge"), "completed")
+  def rows = for List (i in 0..36):
+    def rd = i div 12
+    def n = (i div 3) mod 4
+    def wr = i mod 3
+    def words = for List (j in 0..n): 1 + ((rd + j) mod 3)
+    [{"read_pointer.state": rd, "write_pointer.state": wr, "occupancy": n,
+      "storage[0]": 1, "storage[1]": 2, "storage[2]": 3},
+     {"q": words}, {"pointer_distance": wr == ((rd + n) mod 3)}]
+
+  // Check the monitor on an impossible stalled head independently of RTL.
+  def view = Queue(queue(1), ~transaction_view: #true)
+  fun pins(full, head):
+    {"reset": #false, "ingress.valid": full == #false, "ingress.ready": full == #false, "ingress.bits": 2,
+     "egress.valid": full, "egress.ready": #false, "egress.bits": head, "count": (if full | 1 | 0)}
+  def values(saved, installed) = replay_sample(view, #false, pins(#false, 0))
+  unless installed["allowed"] | error("expected admission")
+  for (word in [2, 3]):
+    def values(held, verdict) = replay_sample(view, saved, pins(#true, word))
+    unless held == saved host.(&&) verdict["allowed"] == (word == 2) host.(&&) verdict["oldest"] == (word == 2)
+    | error("incorrect stalled head verdict")
+  [relation_samples("circular live prefix and write pointer", queue(3), Queue, rows)]

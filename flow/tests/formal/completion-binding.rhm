@@ -22,3 +22,8 @@ fun early_bridge(pipe :: Boolean): early[pipe]
 fun specialized(depth :: PosInt, request_width :: PosInt, response_width :: PosInt, pipe :: Boolean):
   elaborate(rtl.CompletionSystem(request_width, pipe, ~depth: depth, ~response_width: response_width)).top
 export system raw_system early_bridge specialized
+
+import lib("rspecl/rtl-boundary.rhm").child_definition
+export request_pair release_pair
+fun request_pair(pipe): PairList[system(pipe), raw_system(pipe)]
+fun release_pair(pipe): PairList[child_definition(system(pipe), "bridge"), early_bridge(pipe)]

@@ -5,7 +5,7 @@
 (require racket/match)
 (provide fresh-event-sample checked-event-sample monitor-event-inputs
          symbolic-spec-edge symbolic-spec-state spec-initial-state fresh-fields spec-state-legal? spec-edge-at spec-pin-at wired-edge-at
-         spec-input-assumptions
+         spec-input-assumptions wired-sample-at
          (struct-out edge) (struct-out sequence-value) (struct-out observation))
 
 ;; Only the prefix of slots below count denotes a value; unused slots are unconstrained.
@@ -196,8 +196,9 @@
     (define pred (interpret expr (hash) inputs))
     (values name (&& (result-defined pred) (result-value pred)))))
 
-#| Execute local RTL in dependency order. All sinks of an uncared offer share one choice. |#
-(define (wired-edge-at graph children states inputs)
+#| Settle the actual wires without advancing state. Until a child's input contract is
+   established, each of its output pins is one unconstrained value shared by all sinks. |#
+(define (wired-sample-at graph children states inputs open-sites)
   (check-fields (hash-ref graph "inputs") inputs)
   (define expected (hash-ref graph "children"))
   (unless (and (= (hash-count children) (hash-count expected))
@@ -213,6 +214,8 @@
   (define offers (for/hash ([row (hash-ref graph "order")])
                    (values (pin-name (first row) (second row)) row)))
   (define nets (hash-copy inputs))
+  (for* ([site open-sites] [(port field) (hash-ref (hash-ref children site) "outputs")])
+    (hash-set! nets (pin-name site port) (fresh (second (second field)))))
   (define defined #t)
   #| Read the physical driver of this sink. |#
   (define (wire sink) (offer (hash-ref drivers sink)))
@@ -229,5 +232,13 @@
   (for ([row (hash-ref graph "order")]) (offer (pin-name (first row) (second row))))
   (values (for/hash ([p (hash-ref graph "outputs")]) (values p (wire p)))
           (for/hash ([(site child) children])
-            (values site (spec-edge-at child (hash-ref states site) (bind site (hash-keys (hash-ref child "inputs"))))))
+            (values site (bind site (hash-keys (hash-ref child "inputs")))))
+          defined))
+
+#| Every occurrence steps from old state on the same fully connected pre-edge sample. |#
+(define (wired-edge-at graph children states inputs)
+  (define-values (pins samples defined) (wired-sample-at graph children states inputs '()))
+  (values pins
+          (for/hash ([(site child) children])
+            (values site (spec-edge-at child (hash-ref states site) (hash-ref samples site))))
           defined))

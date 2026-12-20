@@ -3,7 +3,9 @@
 
 import:
   "../arbiter-queue.rspl".ArbiterQueue
-  "../../../rspecl/tests/stall-replay.rhm".sample_pins
+  "../gated-arbiter-queue.rspl".GatedArbiterQueue
+  "../gated-arbiter-queue.rhdl" as gate
+  "../../../rspecl/replay.rhm".sample_pins
   lib("examples/formal/arbiter-queue.rhdl") as design
   lib("rhodium/frontend/foundation.rhm").elaborate
   "../../../rhodium/formal/spec.rhm".step_spec
@@ -37,6 +39,34 @@ check:
   win.events ~is {"accepted": 0}
   sample_pins(sampler, offers ++ win.outputs) ~is win.events
 
+// An enable pulse opens the next edge only. Closing admission must still allow retirement.
+def gated = GatedArbiterQueue(elaborate(gate.GatedArbiterQueue(8, ~lanes: 3)).top)
+def opening = step_spec(gated, gated.initial, inputs ++ {"enable": #true})
+def accepting = step_spec(gated, opening.next_state, inputs ++ {"enable": #false})
+def draining = step_spec(gated, accepting.next_state, inputs ++ {"enable": #false})
+check:
+  opening.events ~is {}
+  accepting.events ~is {"accepted": 0}
+  draining.events ~is {"retired": 0}
+  draining.next_state ~is gated.initial
+
 def separate = elaborate(rtl.SeparateRegisterReset()).top
 check:
   bridge.wrapper_wiring(separate, rtl.pin_layout(separate), {}, (fun (_, _): #false), rtl_bool) ~throws "expected direct parent clock/reset"
+
+// Physical grants can be asserted even on a lane with no request.
+import "selector-binding.rhm".grant_view_for
+import "../../../rspecl/replay.rhm".sample_events
+import "../../../rspecl/replay.rhm".replay_sample
+def grants = grant_view_for(3, 8)
+def conflict_pins = {"egress.ready": #true, "ingress[0].valid": #true, "ingress[0].ready": #true,
+                     "ingress[1].valid": #true, "ingress[1].ready": #false, "ingress[2].valid": #false, "ingress[2].ready": #true}
+def valid_grants = conflict_pins ++ {"ingress[0].valid": #false, "ingress[0].ready": #false,
+                                     "ingress[1].ready": #true, "ingress[2].valid": #true, "ingress[2].ready": #false}
+def values(_, verdict) = replay_sample(grants, #false, conflict_pins)
+check:
+  sample_events(grants, conflict_pins) ~is {"ready": #true, "request[0]": #true, "request[1]": #true, "grant[0]": #true, "grant[2]": #true}
+  sample_events(grants, valid_grants) ~is {"ready": #true, "request[1]": #true, "grant[1]": #true, "request[2]": #true}
+  verdict["grant-2"] ~is #false
+  verdict["exclusive"] ~is #false
+  verdict["allowed"] ~is #false

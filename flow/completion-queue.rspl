@@ -48,19 +48,51 @@ fun bridge_monitor(reset :: SpecExpr, request :: Endpoint, issue :: Endpoint, co
     next responses = mux(reset, cleared, mux(completion.valid, append(rest, completion.bits), rest))
 
 spec for rtl.CompletionQueue:
-  sampler exchange:
-    event reset when reset
-    event issue when issue.valid
-    event completion when completion.valid
-  requires exchange reservation(exchange, depth)
-  monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
-  refinement:
-    child completed: Queue
-    def size = Bits(bits.length(depth))
-    local (outstanding): size
-    let unpaid = requirement.unpaid
-    // The inequality rules out modular wrap in the accounting equality.
-    invariant accounted = (unpaid <= outstanding) && (outstanding === (unpaid + seq_count(completed.q)))
-    invariant bounded = outstanding <= depth
-    relate reserved = outstanding
-    relate responses = completed.q
+  child completed: Queue
+
+  cycle:
+    state reserved: Bits(bits.length(depth)) initially 0
+    state responses: Seq(completion.bits.type, depth) initially [] as vacant
+    let valid = !empty(responses)
+    let retire = valid && response.ready
+    let ready = (reserved < depth) || (pipe && retire)
+    let accept = ready && request.valid
+    observe request.ready = ready when !reset
+    observe issue.valid = accept when !reset
+    observe issue.bits = request.bits when !reset && accept
+    observe response.valid = valid when !reset
+    observe response.bits = front(responses) when !reset && valid
+    // Model storage acceptance even for an invalid completion. The independent
+    // exchange proof establishes that a permitted completion always fits.
+    let store = completion.valid && (!full(responses) || (pipe && retire))
+    next reserved = mux(reset, 0, balance(reserved, accept, retire))
+    next responses = mux(reset, vacant, seq_update(responses, ~pop: retire, ~push: store, ~item: completion.bits))
+    refinement:
+      register outstanding: Bits(bits.length(depth))
+      relate reserved = outstanding
+      relate responses = completed.q
+      pin rst from reset
+      pin issued from issue.valid
+      pin offered from response.valid
+      care request.ready = !rst
+      care issue.valid = !rst
+      care issue.bits = !rst && issued
+      care response.valid = !rst
+      care response.bits = !rst && offered
+
+  transactions:
+    sampler exchange:
+      event reset when reset
+      event issue when issue.valid
+      event completion when completion.valid
+    requires exchange reservation(exchange, depth)
+    monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
+    refinement:
+      def size = Bits(bits.length(depth))
+      local (outstanding): size
+      let unpaid = requirement.unpaid
+      // The inequality rules out modular wrap in the accounting equality.
+      invariant accounted = (unpaid <= outstanding) && (outstanding === (unpaid + seq_count(completed.q)))
+      invariant bounded = outstanding <= depth
+      relate reserved = outstanding
+      relate responses = completed.q

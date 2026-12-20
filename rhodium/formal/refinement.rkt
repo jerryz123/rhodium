@@ -1,21 +1,26 @@
 #lang rosette
-#| Certifies RTL cycle leaves and checks their transaction projections and pin exchanges. |#
+#| Certifies leaf and composed cycle models and checks transaction projections and pin exchanges. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match (only-in racket/base [equal? host-equal?] [eq? host-eq?])
          "engine.rkt" "spec-engine.rkt" "transaction-induction.rkt" (only-in "snapshot.rhm" formal_snapshot cut_snapshot)
-         (only-in "spec.rhm" spec_snapshot monitor_projection)
-         (only-in "wiring.rhm" leaf_protocol leaf_layout))
-(provide prove-leaf view-agrees? pack-pins unpack-pins)
-(provide exn:fail:input-contract? exn:fail:input-contract-goal exn:fail:input-contract-inputs)
+         (only-in "spec.rhm" spec_snapshot composition_snapshot monitor_projection)
+         (only-in "wiring.rhm" leaf_protocol leaf_layout bind_occurrences))
+(provide prove-leaf prove-composition view-agrees? pack-pins unpack-pins)
+(provide exn:fail:infeasible? exn:fail:infeasible-phase)
+(provide exn:fail:counterexample? exn:fail:counterexample-obligation)
+(provide exn:fail:counterexample-inputs)
 (provide check-batch-total! check-cycle-monitor! (rename-out [check-phase check-refinement-phase!]))
 (provide check-rtl-exchange!)
 (provide symbolic-wrapper-cut)
 
 ;; Private constructors. These are live elaboration identities, not transferable certificates.
 ;; A conditional result carries its current-input premises in the exact model snapshot.
-(struct refinement-result (definition model protocol layout))
-(struct exn:fail:input-contract exn:fail (goal inputs) #:transparent)
+(struct refinement-result (definition model protocol layout source))
+;; Only a satisfiable violation gets a named counterexample. Unknown, errors and
+;; infeasible premises cannot satisfy an expected-failure regression.
+(struct exn:fail:infeasible exn:fail (phase) #:transparent)
+(struct exn:fail:counterexample exn:fail (obligation inputs) #:transparent)
 
 #| Pack the public logical samples in declared physical member order. |#
 (define (pack-pins layout samples)
@@ -59,17 +64,26 @@
 #| Never issue evidence from an infeasible premise, failed obligation, or unknown solver answer. |#
 (define (check-phase name premise goals #:inputs [inputs #f])
   (clean-vc!)
-  (unless (sat? (solve (assert premise))) (error 'refinement "~a: infeasible or unknown domain" name))
+  (define domain (solve (assert premise)))
+  (when (unsat? domain)
+    (raise (exn:fail:infeasible (format "refinement: ~a: infeasible domain" name)
+                                (current-continuation-marks) (format "~a" name))))
+  (unless (sat? domain) (error 'refinement "~a: unknown domain" name))
   (for ([goal goals])
     (define answer (solve (assert (&& premise (! (cdr goal))))))
-    (when (and inputs (string? (car goal)) (sat? answer))
-      (define full (complete-solution answer (symbolics (hash-values inputs))))
-      (define sample (for/hash ([(k v) inputs])
-                       (define x (evaluate v full))
-                       (values k (if (bv? x) (bitvector->natural x) x))))
-      (raise (exn:fail:input-contract (format "~a/~a not proved: ~a" name (car goal) sample)
-                                     (current-continuation-marks) (car goal) sample)))
-    (unless (unsat? answer) (error 'refinement "~a/~a not proved: ~a" name (car goal) answer))))
+    (unless (unsat? answer)
+      (define label (format "~a/~a" name (car goal)))
+      (unless (sat? answer) (error 'refinement "~a not proved: ~a" label answer))
+      (define marks (current-continuation-marks))
+      (cond
+        [inputs
+         (define full (complete-solution answer (symbolics (hash-values inputs))))
+         (define sample (for/hash ([(k v) inputs])
+                          (define x (evaluate v full))
+                          (values k (if (bv? x) (bitvector->natural x) x))))
+         (raise (exn:fail:counterexample (format "~a not proved: ~a" label sample) marks label sample))]
+        [else (raise (exn:fail:counterexample (format "refinement: ~a not proved: ~a" label answer)
+                                               marks label #f))]))))
 
 #| Admit a conditional sibling only after independently proving its entire premise.
    Each round uses the same pins and old histories. Cyclic support cannot start a round. |#
@@ -117,7 +131,8 @@
 
 #| Every permitted reset must establish the start and relation from arbitrary old RTL state.
    Check the non-reset domain separately so a reset-only contract cannot pass preservation. |#
-(define (check-synchronous! model spec old-domain related-old related-next common #:allowed-inputs [allowed #t])
+(define (check-synchronous! model spec old-domain related-old related-next common
+                            #:allowed-inputs [allowed #t] #:admit-children [admit void])
   (define reset (hash-ref (edge-inputs spec) "reset"))
   (unless (boolean? reset) (error 'refinement "expected Boolean synchronous reset"))
   (define next (edge-next spec))
@@ -125,8 +140,12 @@
                   (&& ok (at-start? (hash-ref next k) type (hash-ref (hash-ref model "initial") k)))))
   (define legal (&& old-domain (edge-legal spec) allowed))
   (define goals (list* (cons 'successor related-next) (cons 'legal-next (spec-state-legal? next)) common))
-  (check-phase 'reset (&& legal reset) (cons (cons 'initial start) goals))
-  (check-phase 'preservation (&& legal (! reset) related-old) goals))
+  (define base (&& legal reset))
+  (define step (&& legal (! reset) related-old))
+  ;; Child predicates are obligations on both domains. They never restrict either query.
+  (admit (|| base step))
+  (check-phase 'reset base (cons (cons 'initial start) goals))
+  (check-phase 'preservation step goals))
 
 #| Take the snapshot of the definition being certified. The binding supplies trusted physical
    observation care and event decoding and, for synchronous leaves, an abstraction relation. |#
@@ -146,19 +165,7 @@
   (define old (and plan (symbolic_transition_state plan)))
   (define rtl (if plan (step_transition plan old packed) (combinational_sample snapshot packed)))
   (define ports (unpack-pins (second layout) (transition_step_outputs rtl)))
-  (define-values (outputs events observations-defined)
-    (call-with-values (lambda () (observe ports inputs))
-      (case-lambda [(outs evs) (values outs evs #t)] [(outs evs ok) (values outs evs ok)])))
-  ;; Even a mistaken observer must not be able to relabel a cared physical output's value.
-  (define physical (for/hash ([(key field) outputs])
-                     (define bits (hash-ref ports key))
-                     (define v (if (boolean? (observation-value field)) (bveq bits (bv 1 1)) bits))
-                     (values key (observation (observation-care field) v))))
-  (define common
-    (list (cons 'rtl-domain (transition_step_validity rtl)) (cons 'defined (&& observations-defined (edge-defined spec)))
-          (cons 'outputs (view-agrees? outputs (edge-outputs spec)))
-          (cons 'physical-pins (view-agrees? physical (edge-outputs spec)))
-          (cons 'transfers (view-agrees? events (edge-events spec)))))
+  (define common (cycle-obligations spec ports observe (transition_step_validity rtl) old))
   (cond
     [plan
      (check-synchronous! model spec #t (relation old (edge-state spec))
@@ -166,14 +173,103 @@
     [else
      (unless (zero? (hash-count (edge-state spec))) (error 'prove-leaf "expected a stateless model"))
      (check-phase 'combinational allowed
-                  (cons (cons 'domain (edge-legal spec)) common))])
-  (refinement-result definition model protocol layout))
+                  (cons (cons 'domain (edge-legal spec)) common) #:inputs inputs)])
+  (refinement-result definition model protocol layout spec-model))
+
+#| Both proof paths check care, physical pin values and transfers on the same pre-edge sample. |#
+(define (cycle-obligations spec ports observe valid old)
+  (define inputs (edge-inputs spec))
+  (define-values (outputs events observations-defined)
+    (call-with-values (lambda () (observe ports inputs old))
+      (case-lambda [(outs evs) (values outs evs #t)] [(outs evs ok) (values outs evs ok)])))
+  ;; Even a mistaken observer must not be able to relabel a cared physical output's value.
+  (define physical (for/hash ([(key field) outputs])
+                     (define bits (hash-ref ports key))
+                     (define v (if (boolean? (observation-value field)) (bveq bits (bv 1 1)) bits))
+                     (values key (observation (observation-care field) v))))
+  (list (cons 'rtl-domain valid) (cons 'defined (&& observations-defined (edge-defined spec)))
+        (cons 'outputs (view-agrees? outputs (edge-outputs spec)))
+        (cons 'physical-pins (view-agrees? physical (edge-outputs spec)))
+        (cons 'transfers (view-agrees? events (edge-events spec)))))
+
+#| Prove every predicate of an occurrence before using any of its outputs. Each round
+   reconnects only newly admitted models. Mutual promises cannot bootstrap one another. |#
+(define (admit-cycle-inputs! graph children old inputs domain)
+  (define guarded
+    (for/list ([(site child) children] #:unless (hash-empty? (hash-ref child "assumptions"))) site))
+  (let loop ([pending (sort guarded string<?)])
+    (unless (null? pending)
+      (clean-vc!)
+      (define-values (_pins samples _defined) (wired-sample-at graph children old inputs pending))
+      ;; Definedness is checked on the final edge. Assuming it here could hide a bad input.
+      (define goals
+        (for/hash ([site pending])
+          (define predicates (spec-input-assumptions (hash-ref children site) (hash-ref samples site)))
+          (values site (for/list ([name (sort (hash-keys predicates) string<?)])
+                         (cons (format "~a/~a" site name) (hash-ref predicates name))))))
+      #| The complete conjunction must hold even for arbitrary outputs of every pending site. |#
+      (define (proved? site)
+        (define all-hold (andmap cdr (hash-ref goals site)))
+        (unsat? (solve (assert (&& domain (! all-hold))))))
+      (define blocked (filter-not proved? pending))
+      (cond
+        [(equal? pending blocked)
+         ;; Report parent inputs and the failed occurrence's pins with their actual drivers.
+         (define site (car pending))
+         (define witness
+           (for/fold ([w inputs]) ([(pin v) (hash-ref samples site)])
+             (define sink (string->immutable-string (format "~a.~a" site pin)))
+             (hash-set (hash-set w sink v) (hash-ref (hash-ref graph "wires") sink) v)))
+         (check-phase 'cycle-input domain (hash-ref goals site) #:inputs witness)
+         (error 'cycle-input "could not establish all child predicates at ~a" site)]
+        [else (loop blocked)]))))
+
+#| Cut at certified direct occurrences. Parent-local logic is lowered from the actual
+   RTL and shares the dependency schedule, but never receives a child certificate. |#
+(define (prove-composition definition spec-model prefixes bool evidence build)
+  (clean-vc!)
+  (define layout (leaf_layout definition (prefixes definition)))
+  (define models (make-hash))
+  #| Keep the typed IR for scheduling and check it against the snapshot actually proved. |#
+  (define (resolve site child)
+    (define proof (hash-ref evidence site (lambda () (error 'cycle-view "missing cycle evidence for ~a" site))))
+    (define snapshot (certified-cycle-model proof child (leaf_layout child (prefixes child)) #t (leaf_protocol child)))
+    (define source (refinement-result-source proof))
+    (unless (host-equal? (spec_snapshot source) snapshot) (error 'cycle-view "changed child cycle model"))
+    (hash-set! models site source)
+    source)
+  (define graph (composition_snapshot (bind_occurrences definition resolve bool prefixes)))
+  (unless (= (hash-count models) (hash-count evidence)) (error 'cycle-view "unexpected child cycle evidence"))
+  (define children (hash-ref graph "children"))
+  (for ([(site proof) evidence]
+        #:when (host-equal? (refinement-result-protocol proof) "single-clock-reset"))
+    (define pin (string->immutable-string (string-append site ".reset")))
+    (unless (host-equal? (hash-ref (hash-ref graph "wires") pin #f) "reset")
+      (error 'cycle-view "expected direct parent reset at ~a" site)))
+  (define-values (observe related) (build (make-immutable-hash (hash->list models))))
+  (define model (spec_snapshot spec-model))
+  (define spec (symbolic-spec-edge model))
+  (define inputs (edge-inputs spec))
+  ;; Reset starts from arbitrary local registers as well as independent child states.
+  ;; In particular the local actor's concrete replay seeds impose no proof assumptions.
+  (define old (for/hash ([(site child) children]) (values site (symbolic-spec-state child))))
+  (define-values (pins steps settled) (wired-edge-at graph children old inputs))
+  (define next (for/hash ([(site e) steps]) (values site (edge-next e))))
+  (define valid (for/fold ([ok settled]) ([e (hash-values steps)])
+                  (&& ok (edge-legal e) (edge-defined e) (spec-state-legal? (edge-next e)))))
+  (define ports (unpack-pins (second layout) (pack-pins (second layout) pins)))
+  (check-synchronous! model spec (andmap spec-state-legal? (hash-values old))
+                      (related old (edge-state spec)) (related next (edge-next spec))
+                      (cycle-obligations spec ports observe valid old)
+                      #:allowed-inputs (allowed-inputs? model inputs)
+                      #:admit-children (lambda (domain) (admit-cycle-inputs! graph children old inputs domain)))
+  (refinement-result definition model "single-clock-reset" layout spec-model))
 
 #| Induct directly over a clocked implementation and an independent exchange monitor.
    Admission reads the actual output pins, never outputs predicted by the consumer spec.
    All enabled assertions and partial-operation domains remain conclusions. |#
 (define (check-rtl-exchange! definition layout signature monitor sample relation checks environment sites signature-of
-                             #:discharge [requirements (hash)])
+                             #:discharge [requirements (hash)] #:timing [timing #f])
   (match-define (list root input-types output-types) signature)
   (define defs (for/hash ([(k s) sites])
                  (when (guarded-site? s) (error 'exchange "a child with current-edge premises requires a combinational supplier"))
@@ -250,7 +346,10 @@
   ;; current-edge guarantee (or another unresolved guarantee) to justify its premise.
   (unless (hash-empty? required-edges)
     (define legal (&& unconditional (spec-state-legal? abstract) (spec-state-legal? req-old) (spec-state-legal? prior)))
-    (define goals (for/list ([(site p) required-edges]) (cons site (monitor-allowed? (car p)))))
+    ;; Report the same failing occurrence even when several siblings violate their premises.
+    (define goals
+      (for/list ([site (sort (hash-keys required-edges) string<?)])
+        (cons site (monitor-allowed? (car (hash-ref required-edges site))))))
     (define reset (hash-ref inputs "reset"))
     (admit-exchanges! 'child-premise-reset (&& reset legal) goals conditional-verdicts)
     (admit-exchanges! 'child-premise-step (&& (! reset) legal (monitor-allowed? env)
@@ -265,7 +364,61 @@
     #:abstract-fields (for/list ([k (hash-keys abstract)]
                                  #:when (ormap (lambda (h) (hash-has-key? (hash-ref h "inputs") (string-append "abstract." k)))
                                                (list relation checks))) k)
-    #:reset-projection (hint-edge relation later after #:required req-next #:abstract (spec-initial-state monitor))))
+    #:reset-projection (hint-edge relation later after #:required req-next #:abstract (spec-initial-state monitor)))
+  ;; Assertions have just been discharged on the admitted protocol. Check pin
+  ;; timing separately, without importing any monitor invariant or verdict.
+  (and timing
+       (prove-exchange-cycle definition layout root timing sites inputs pins old rtl opened connected)))
+
+#| Reuse the cut transition for parents with temporal contracts. Each child's
+   actual output is one open net shared by all consumers. Constrain only cared
+   samples by its independently proved, unconditional timing equations. This
+   also handles registered feedback without ordering actors by instance name. |#
+(define (prove-exchange-cycle definition layout root timing sites inputs pins old rtl opened connected)
+  (match-define (list source build evidence) timing)
+  (define model (spec_snapshot source))
+  (unless (hash-empty? (hash-ref model "assumptions"))
+    (error 'exchange "temporal contracts require unconditional cycle predictions"))
+  (define children
+    (for/hash ([(site binding) sites])
+      (define proof (hash-ref evidence site))
+      (define child (certified-cycle-model proof (monitor-site-definition binding) (monitor-site-layout binding)))
+      (define src (refinement-result-source proof))
+      (unless (host-equal? child (spec_snapshot src)) (error 'exchange "changed child cycle model"))
+      (values site src)))
+  (define-values (observe related) (build children))
+  (define spec (spec-edge-at model (symbolic-spec-state model) inputs))
+  (define steps
+    (for/hash ([(site child) children])
+      (define m (spec_snapshot child))
+      (define step (spec-edge-at m (symbolic-spec-state m) (hash-ref connected site)))
+      (for ([pin (hash-keys (hash-ref opened site))])
+        (unless (hash-has-key? (edge-outputs step) pin)
+          (error 'exchange "unmodeled child output: ~a.~a" site pin)))
+      (values site step)))
+  #| Qualify local registers separately from the public state of each occurrence. |#
+  (define (state registers select)
+    (define prefix (string-append root "."))
+    (define local (for/hash ([(key value) registers] #:when (string-prefix? key prefix))
+                    (values (substring key (string-length prefix)) value)))
+    (hash-set (for/hash ([(site e) steps]) (values site (select e))) "@local" local))
+  (define wired
+    (for/fold ([ok #t]) ([(site e) steps])
+      (for/fold ([ok (&& ok (edge-legal e))]) ([(pin v) (edge-outputs e)])
+        (&& ok (=> (observation-care v)
+                   (equal? (observation-value v) (hash-ref (hash-ref opened site) pin)))))))
+  ;; Partial RTL operations must be defined even outside the protocol domain.
+  (define valid
+    (for/fold ([ok (for/and ([e (hash-values steps)])
+                     (&& (edge-defined e) (spec-state-legal? (edge-next e))))])
+              ([ob (transition_step_obligations rtl)] #:when (host-equal? (hash-ref ob "kind") "domain"))
+      (&& ok (hash-ref ob "condition"))))
+  (check-synchronous! model spec wired
+    (related (state old edge-state) (edge-state spec))
+    (related (state (transition_step_state rtl) edge-next) (edge-next spec))
+    (cycle-obligations spec pins observe valid (state old edge-state)))
+  (refinement-result definition model "single-clock-reset" layout source))
+
 
 #| Histories are occurrence-qualified; duplicate names at a sealed cut are invalid. |#
 (define (join-history a b)
@@ -347,9 +500,13 @@
      (define later (spec-edge-at model (edge-next e) (fresh-fields (hash-ref model "inputs"))))
      (define-values (b ok p) (read-edge later))
      (define second (spec-edge-at monitor (edge-next first) b))
+     (define-values (aggregate named)
+       (partition (lambda (v) (equal? (car v) "allowed")) (verdicts second)))
      (check-phase 'adjacent-pair (&& legal (monitor-allowed? first))
-       (cons (cons 'defined (&& ok p (edge-legal later) (edge-defined later) (monitor-allowed? second)))
-             (verdicts second)))]
+       ;; Report the violated guarantee before its aggregate acceptance bit.
+       (append (list (cons 'defined (&& ok p (edge-legal later) (edge-defined later) (edge-defined second))))
+               named aggregate
+               (list (cons 'accepted (monitor-allowed? second)))))]
     [(host-equal? protocol "combinational")
      (unless (and (zero? (hash-count (hash-ref monitor "state"))) (zero? (hash-count (hash-ref projection "events"))))
        (error 'cycle-view "a clockless monitor must be stateless with no projection invariants"))

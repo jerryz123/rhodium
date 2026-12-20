@@ -3,6 +3,7 @@
 
 import lib("examples/formal/broadcast.rspl").Broadcast
 import lib("rhodium/formal/spec.rhm") as ir
+import lib("rspecl/rtl-boundary.rhm").event_projection_model
 import rhombus as host
 
 // Keep the sampler, history schema and even the label. Erase just the left-delivery
@@ -15,7 +16,10 @@ fun weaker_view(view, label :: String = "delivery-0"):
   def outputs = for Map ((key, field) in model.outputs):
     values(key, ir.Observed(weaken(field.value), field.care))
   def updates = for Map ((key, expr) in model.updates): values(key, weaken(expr))
-  view with (monitor = ir.make_spec(model.inputs, model.state, model.initial, outputs, {}, updates))
+  def weak = view with (monitor = ir.make_spec(model.inputs, model.state, model.initial, outputs, {}, updates))
+  unless ir.spec_snapshot(event_projection_model(weak)) == ir.spec_snapshot(event_projection_model(view))
+  | error("weakening changed the sampler")
+  weak
 
 // A genuine second proof on the same physical Broadcast, using the real RTL and cycle relations.
 fun weak_leaf(top, ~proof_plan: plan :: Boolean):

@@ -8,35 +8,52 @@ import "granted-selector.rspl" as selectors
 import "capture-history.rspl" open
 spec for rtl.GatedCapture:
   def w = word_a.type.width
-  // A user of this gate must rule out two simultaneous grants on a non-reset capture edge.
-  assume capture_exclusive = reset || !capture || !(grant_a && grant_b)
-  state held: Bits(w) initially 0 as cleared
-  observe selected = held when !reset
-  let grant_word = mux(grant_b, word_b, mux(grant_a, word_a, held))
-  next held = mux(reset, cleared, mux(capture, grant_word, held))
+  child lanes: selectors.RegisteredLaneSelector
 
-  events samples:
-    include capture_sample(reset, capture, grant_a, grant_b, word_a, word_b, selected)
-  transactions capture_monitor(samples, w)
-  refinement:
-    forward lanes: selectors.RegisteredLaneSelector
+  cycle:
+    // A user of this gate must rule out two simultaneous grants on a non-reset capture edge.
+    assume capture_exclusive = reset || !capture || !(grant_a && grant_b)
+    state held: Bits(w) initially 0 as cleared
+    observe selected = held when !reset
+    let grant_word = mux(grant_b, word_b, mux(grant_a, word_a, held))
+    next held = mux(reset, cleared, mux(capture, grant_word, held))
+
+    refinement:
+      relate held = lanes.last_word
+      pin rst from reset
+      care selected = !rst
+
+  transactions:
+    events samples:
+      include capture_sample(reset, capture, grant_a, grant_b, word_a, word_b, selected)
+    monitor = capture_monitor(samples, w)
+    refinement:
+      forward lanes
 
 spec for rtl.ArbitratedCapture:
   def w = word_a.type.width
-  state saved: Bits(w) initially 0 as cleared
-  observe selected = saved when !reset
-  let take = capture && (request_a || request_b)
-  next saved = mux(reset, cleared, mux(take, mux(request_a, word_a, word_b), saved))
+  child arb: grants.Arbiter
+  child gate: GatedCapture
 
-  events samples:
-    include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
-  transactions capture_monitor(samples, w)
+  cycle:
+    state saved: Bits(w) initially 0 as cleared
+    observe selected = saved when !reset
+    let take = capture && (request_a || request_b)
+    next saved = mux(reset, cleared, mux(take, mux(request_a, word_a, word_b), saved))
 
-  refinement:
-    child arb: grants.Arbiter
-    child gate: GatedCapture
-    // Both external requests are allowed. It is the arbiter's grants at the gate pins that must be exclusive.
-    relate previous = gate.previous
+    refinement:
+      relate saved = gate.held
+      pin rst from reset
+      care selected = !rst
+
+  transactions:
+    events samples:
+      include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
+    monitor = capture_monitor(samples, w)
+
+    refinement:
+      // Both external requests are allowed. It is the arbiter's grants at the gate pins that must be exclusive.
+      relate previous = gate.previous
 
 /* A weaker observer: all nonzero winners are indistinguishable, including on readback. */
 fun zero_monitor(sampler :: Function.of_arity(2)):
@@ -58,9 +75,11 @@ fun zero_monitor(sampler :: Function.of_arity(2)):
 def bit_view:
   spec for rtl.GatedCapture:
     def w = word_a.type.width
-    events samples:
-      include capture_sample(reset, capture, grant_a, grant_b, word_a, word_b, selected)
-    transactions zero_monitor(samples)
+
+    transactions:
+      events samples:
+        include capture_sample(reset, capture, grant_a, grant_b, word_a, word_b, selected)
+      monitor = zero_monitor(samples)
   GatedCapture
 def zero_from_word = history_projection(previous):
   relate previous_was_zero = previous === 0
@@ -71,13 +90,15 @@ export zero_gate
 def arbitrated_capture_zero:
   spec for rtl.ArbitratedCapture:
     def w = word_a.type.width
-    events samples:
-      include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
-    transactions zero_monitor(samples)
-    refinement:
-      child arb: grants.Arbiter
-      child gate: GatedCapture
-      relate previous_was_zero = gate.previous === 0
+    child arb: grants.Arbiter
+    child gate: GatedCapture
+
+    transactions:
+      events samples:
+        include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
+      monitor = zero_monitor(samples)
+      refinement:
+        relate previous_was_zero = gate.previous === 0
   ArbitratedCapture
 export arbitrated_capture_zero
 
@@ -85,13 +106,15 @@ export arbitrated_capture_zero
 def arbitrated_capture_from_bit:
   spec for rtl.ArbitratedCapture:
     def w = word_a.type.width
-    events samples:
-      include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
-    transactions zero_monitor(samples)
-    refinement:
-      child arb: grants.Arbiter
-      child gate: zero_gate
-      // This parent proof can use the child's yes/no answer; it need not recover the original word.
-      relate previous_was_zero = gate.previous_was_zero
+    child arb: grants.Arbiter
+    child gate: zero_gate
+
+    transactions:
+      events samples:
+        include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
+      monitor = zero_monitor(samples)
+      refinement:
+        // This parent proof can use the child's yes/no answer; it need not recover the original word.
+        relate previous_was_zero = gate.previous_was_zero
   ArbitratedCapture
 export arbitrated_capture_from_bit

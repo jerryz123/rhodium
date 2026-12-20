@@ -2,69 +2,92 @@
 /* Judges receipts by the undelivered accepted words, independently of the subsystem implementation. */
 // SPDX-License-Identifier: Apache-2.0
 
+import "arbitrated-broadcast.rspl".ArbitratedBroadcast
+import "broadcast.rspl".last_delivery
 import "distribution-receipt.rhdl" as rtl
 import "contracts/distribution.rspl".distribution_order
 import lib("examples/formal/contracts/distribution.rspl").distribution_contract
 import lib("examples/formal/contracts/distribution.rspl").distribution_events
 
-/* Is there a word at this offset? Never inspect a tail past the live prefix. */
-fun has_word(q :: SpecExpr, offset :: Nat):
-  if offset == 0 | !empty(q) | !empty(q) && has_word(tail(q), offset - 1)
-
 spec for rtl.DistributionReceipt:
   def capacity = depth + 1
   def word = Bits(width)
   def suffix = Seq(word, capacity)
-  events:
-    include distribution_events(reset, ingress, egress)
-    event receipt = receipt_word when receipt
-  monitor as ev:
-    publish [reset, accepted[0..lanes], delivery[0..recipients], receipt]
-    let rst = ev.reset.present
-    let pulse = ev.receipt.present
-    let recorded = ev.receipt.data
-    state pending[recipients]: suffix initially []
-    def mutable push = #false
-    def mutable incoming = 0
-    for (i in 0..lanes):
-      let take = ev.accepted[i].present
-      let data = ev.accepted[i].data
-      guarantee ("one-input-" ++ to_string(i)) = !push when take
-      incoming := mux(take, data, incoming)
-      push := push || take
-    def mutable remaining = []
-    def mutable active = push
-    for (i in 0..recipients):
-      let pop = ev.delivery[i].present
-      guarantee ("can-deliver-" ++ to_string(i)) = !empty(pending[i]) when pop
-      guarantee ("room-" ++ to_string(i)) = pop || !full(pending[i]) when push
-      let rest = mux(pop, tail(pending[i]), pending[i])
-      remaining := remaining ++ [rest]
-      active := active || pop
-      next pending[i] = mux(rst, suffix([]), mux(push, append(rest, incoming), rest))
-    // The oldest word completed iff the longest pre-existing suffix shrank.
-    // An acceptance on this edge is not one of those pre-existing words.
-    def mutable finished = #false
-    def mutable oldest = 0
-    for (level in 0..capacity):
-      def mutable before = #false
-      def mutable after = #false
+  child distribution: distribution_contract(capacity)
+
+  cycle:
+    def base = use_cycle("distribution", ArbitratedBroadcast)
+    def values(finished, data) = last_delivery(base.outputs, egress)
+    observe receipt = !reset && finished
+    observe receipt_word = data when !reset && finished
+
+    refinement:
+      pin rst from reset
+      pin pulse from receipt
+      care receipt = #true
+      care receipt_word = pulse
+      for (i in 0..lanes):
+        care ingress[i].ready = !rst
       for (i in 0..recipients):
-        def live = has_word(pending[i], level)
-        before := before || live
-        after := after || has_word(remaining[i], level)
-        oldest := mux(live, front(pending[i]), oldest)
-      finished := finished || (before && !after)
-    guarantee "quiet-reset" = !active when rst
-    guarantee "receipt-edge" = pulse === (!rst && finished)
-    guarantee "receipt-word" = recorded === oldest when pulse
-  refinement:
-    child distribution: distribution_contract(capacity)
-    for (i in 0..recipients):
-      relate pending[i] = distribution.owed[i]
+        pin offered from egress[i].valid
+        care egress[i].valid = !rst
+        care egress[i].bits = !rst && offered
+        // Every buffered word is still owed in addition to this lane's old copy.
+        let owed = seq_concat(distribution.slot[i], distribution.pending)
+        for (level in 0..capacity):
+          register bit(rtl.backlog_site(i, level)): Bool
+          invariant (rtl.backlog_site(i, level)) = bit === at_least(owed, level + 1)
+
+  transactions:
+    events:
+      include distribution_events(reset, ingress, egress)
+      event receipt = receipt_word when receipt
+    monitor as ev:
+      publish [reset, accepted[0..lanes], delivery[0..recipients], receipt]
+      let rst = ev.reset.present
+      let pulse = ev.receipt.present
+      let recorded = ev.receipt.data
+      state pending[recipients]: suffix initially []
+      def mutable push = #false
+      def mutable incoming = 0
+      for (i in 0..lanes):
+        let take = ev.accepted[i].present
+        let data = ev.accepted[i].data
+        guarantee ("one-input-" ++ to_string(i)) = !push when take
+        incoming := mux(take, data, incoming)
+        push := push || take
+      def mutable remaining = []
+      def mutable active = push
+      for (i in 0..recipients):
+        let pop = ev.delivery[i].present
+        guarantee ("can-deliver-" ++ to_string(i)) = !empty(pending[i]) when pop
+        guarantee ("room-" ++ to_string(i)) = pop || !full(pending[i]) when push
+        let rest = mux(pop, tail(pending[i]), pending[i])
+        remaining := remaining ++ [rest]
+        active := active || pop
+        next pending[i] = mux(rst, suffix([]), mux(push, append(rest, incoming), rest))
+      // The oldest word completed iff the longest pre-existing suffix shrank.
+      // An acceptance on this edge is not one of those pre-existing words.
+      def mutable finished = #false
+      def mutable oldest = 0
       for (level in 0..capacity):
-        local bit(rtl.backlog_site(i, level)): Bool
-        invariant (rtl.backlog_site(i, level)) = bit === has_word(distribution.owed[i], level)
+        def mutable before = #false
+        def mutable after = #false
+        for (i in 0..recipients):
+          def live = at_least(pending[i], level + 1)
+          before := before || live
+          after := after || at_least(remaining[i], level + 1)
+          oldest := mux(live, front(pending[i]), oldest)
+        finished := finished || (before && !after)
+      guarantee "quiet-reset" = !active when rst
+      guarantee "receipt-edge" = pulse === (!rst && finished)
+      guarantee "receipt-word" = recorded === oldest when pulse
+    refinement:
+      for (i in 0..recipients):
+        relate pending[i] = distribution.owed[i]
+        for (level in 0..capacity):
+          local bit(rtl.backlog_site(i, level)): Bool
+          invariant (rtl.backlog_site(i, level)) = bit === at_least(distribution.owed[i], level + 1)
 
 theorem ordered_receipt from DistributionReceipt:
   induction: distribution_order(lanes, recipients, width, depth + 1, ~receipt: #true)

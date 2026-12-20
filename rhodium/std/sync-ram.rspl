@@ -22,38 +22,40 @@ spec for rtl.SyncRam1RW:
   def bank = Vec(depth, word)
   def ones = mt(2 ** n - 1)
   def zero = word(0)
-  // Only an enabled request outside reset needs an in-range address.
-  monitor domain():
-    publish []
-    guarantee "in-range" = port.request.bits.address <= (depth - 1) when !reset && port.request.valid
-  requires domain()
-  monitor:
-    publish []
-    // Each write makes its selected lanes known. A read saves that mask for the response edge.
-    state known: flags initially 0 as blank
-    state care: mt initially 0
-    state words: bank initially 0 as cleared
-    state returned_word: word initially 0
-    state pending: Bool initially #false
-    let rd = port.request.valid && !port.request.bits.write
-    let wr = port.request.valid && port.request.bits.write
-    def update_known = fun (i):
-      def old = known[i]
-      mux(wr && (port.request.bits.address === i), replace_lanes(old, ones, port.request.bits.mask), old)
-    def update_word = fun (i):
-      def old = words[i]
-      mux(wr && (port.request.bits.address === i), replace_lanes(old, port.request.bits.data, port.request.bits.mask), old)
-    guarantee "read-valid" = port.response.valid === pending when !reset
-    guarantee "read-data" = replace_lanes(zero, port.response.bits, care) === returned_word when !reset && port.response.valid
-    next known = mux(reset, blank, build_word(depth, update_known))
-    next care = mux(!reset && rd, known[port.request.bits.address], 0)
-    next words = mux(reset, cleared, build_word(depth, update_word))
-    next pending = !reset && rd
-    next returned_word = mux(!reset && rd, words[port.request.bits.address], zero)
-  refinement:
-    local (response_valid): Bool
-    local memory storage
-    local dout from storage.read_write.read_data: word
-    relate words = build_word(depth, fun (i): replace_lanes(zero, storage[i], history.known[i]))
-    relate pending = response_valid
-    relate returned_word = replace_lanes(zero, dout, history.care)
+
+  transactions:
+    // Only an enabled request outside reset needs an in-range address.
+    monitor domain():
+      publish []
+      guarantee "in-range" = port.request.bits.address <= (depth - 1) when !reset && port.request.valid
+    requires domain()
+    monitor:
+      publish []
+      // Each write makes its selected lanes known. A read saves that mask for the response edge.
+      state known: flags initially 0 as blank
+      state care: mt initially 0
+      state words: bank initially 0 as cleared
+      state returned_word: word initially 0
+      state pending: Bool initially #false
+      let rd = port.request.valid && !port.request.bits.write
+      let wr = port.request.valid && port.request.bits.write
+      def update_known = fun (i):
+        def old = known[i]
+        mux(wr && (port.request.bits.address === i), replace_lanes(old, ones, port.request.bits.mask), old)
+      def update_word = fun (i):
+        def old = words[i]
+        mux(wr && (port.request.bits.address === i), replace_lanes(old, port.request.bits.data, port.request.bits.mask), old)
+      guarantee "read-valid" = port.response.valid === pending when !reset
+      guarantee "read-data" = replace_lanes(zero, port.response.bits, care) === returned_word when !reset && port.response.valid
+      next known = mux(reset, blank, build_word(depth, update_known))
+      next care = mux(!reset && rd, known[port.request.bits.address], 0)
+      next words = mux(reset, cleared, build_word(depth, update_word))
+      next pending = !reset && rd
+      next returned_word = mux(!reset && rd, words[port.request.bits.address], zero)
+    refinement:
+      local (response_valid): Bool
+      local memory storage
+      local dout from storage.read_write.read_data: word
+      relate words = build_word(depth, fun (i): replace_lanes(zero, storage[i], history.known[i]))
+      relate pending = response_valid
+      relate returned_word = replace_lanes(zero, dout, history.care)

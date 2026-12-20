@@ -35,3 +35,17 @@ def [mark_pair, crossed_marks, mark_leaf, toggle_leaf] = elaborate_group(
   fun ():
     [ParallelMarks(), ParallelMarks(~cross: #true), StickyMark(), ToggleMark()])
 export mark_pair crossed_marks mark_leaf toggle_leaf
+
+// A repeated nominal family with no adjacent declaration. Discovery must
+// distinguish identical and different specializations before selecting a spec.
+import "spec-dsl-fixture.rhdl".ParamProbe
+circuit ProbePair(left :: PosInt = 1, right :: PosInt = 2):
+  output (first_bad, second_bad): Bool
+  inst first(ParamProbe(left))
+  inst second(ParamProbe(right))
+  first_bad <== first.bad
+  second_bad <== second.bad
+
+import lib("rhodium/frontend/foundation.rhm").elaborate
+def bad_probe = elaborate(ParamProbe(1, ~fault: #true)).top
+export ProbePair bad_probe

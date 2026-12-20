@@ -1,0 +1,56 @@
+#lang rhombus
+/* Describe proof inputs and expected outcomes for the regression runner without exposing live seals. */
+// SPDX-License-Identifier: Apache-2.0
+import "rtl-boundary.rhm".child_definition
+import lib("rhodium/core/ir.rhm").Module
+import lib("rhodium/formal/spec.rhm") as ir
+import lib("rhodium/formal/spec-dsl.rhm").operand
+export without_suppliers monitor_trace event_step
+export evidence child_evidence proof_case diagnostic binding_failure
+
+/* Reuse a request object to supply the same certificate at multiple cuts. Omission
+   requests recursive discovery, while an explicit empty map tests a missing cut. */
+fun evidence(top :: Module, spec :: Function, ~children: children :: maybe(Map) = #false,
+             ~from: source :: maybe(PairList) = #false, ~mutant: mutant :: maybe(Module) = #false,
+             ~transactions: only :: Boolean = #false):
+  when children && source | error("choose child or source evidence")
+  PairList["evidence", top, spec, children, source, mutant, only]
+
+/* Select the live definition at this occurrence, including its actual parameter bindings. */
+fun child_evidence(top :: Module, site :: String, spec :: Function):
+  evidence(child_definition(top, site), spec)
+
+/* A structural error must match the complete diagnostic, never a solver result. */
+fun diagnostic(message :: String): {#'diagnostic: message}
+
+/* Name the public contract or supplier rejected at a particular occurrence. */
+fun binding_failure(reason :: String): {#'binding: reason}
+
+/* A witness consumer sees concrete solver inputs only. It returns ordinary replay scenarios. */
+fun proof_case(name :: String, request :: PairList, ~reject: reject :: maybe(String || Map) = #false,
+               ~conditions: conditions :: List.of(String) = [], ~witness: witness :: maybe(Function.of_arity(1)) = #false):
+  when witness && !(reject is_a String) | error("expected a counterexample obligation for witness replay")
+  when reject && conditions.length() > 0 | error("a rejected proof cannot have conditions")
+  PairList["proof", name, request, reject, PairList[& conditions], witness]
+
+/* Test the public guarantee in isolation, without the parent's temporal links. */
+fun without_suppliers(spec :: Function):
+  fun (top, ~proof_plan: plan):
+    let PairList["cycle-parent", _, _, _, PairList["parent", view, bindings, _, _, _]] = spec(top, ~proof_plan: plan)
+    PairList["parent", view, bindings, #false, {}, #false]
+
+/* Compare a public event batch with an independently authored acceptance predicate.
+   History expectations apply only when the monitor accepts the edge. */
+fun event_step(batch :: Map, allowed :: Boolean || ir.SpecExpr = #true, ~history: history :: Map = {}):
+  PairList[batch, operand(allowed), history]
+
+/* A trace shares its universally quantified inputs across all rows. Only checked
+   spec IR crosses into Rosette, so a fixture cannot discharge a goal itself. */
+fun monitor_trace(name :: String, request :: PairList, inputs :: Map, build :: Function):
+  def symbols = for Map ((k, t) in inputs): values(k, ir.input_ref(k, t))
+  def rows = for PairList (row in build(symbols)):
+    let PairList[batch, allowed, history] = row
+    unless allowed.type is_a ir.SpecBool | error("expected a Boolean monitor verdict")
+    def fields = for Map ((k, value) in history): values(k, ir.Observed(value))
+    ir.spec_snapshot(ir.make_spec(inputs, {}, {}, fields ++ {"@allowed": ir.Observed(allowed)}, batch, {}))
+  PairList["monitor", name, request, rows]

@@ -1,5 +1,5 @@
 #lang rspecl
-/* Models registered admission and proves that the gate forwards the queue's complete transfer batch. */
+/* Proves registered admission timing and transfer preservation against the queue child. */
 // SPDX-License-Identifier: Apache-2.0
 
 import lib("examples/formal/contracts/fifo.rspl").fifo_events
@@ -10,32 +10,49 @@ import "contracts/fifo.rspl".fifo_order
 
 /* Record accepted external words, oldest first. A full queue cannot accept on its retirement edge. */
 spec for rtl.GatedArbiterQueue:
-  state admitting: Bool initially #false
-  state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
+  child queue: ArbiterQueue
 
-  let room = admitting && !full(pending)
-  def mutable push = #false
-  def mutable winner = ingress[0].bits
-  for (i in 0..ingress.length()):
-    def grant = room && !push && ingress[i].valid
-    observe ingress[i].ready = grant when !reset
-    winner := mux(grant, ingress[i].bits, winner)
-    push := push || grant
-  let valid = !empty(pending)
-  let pop = valid && egress.ready
+  cycle:
+    state admitting: Bool initially #false
+    state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
-  observe egress.valid = valid when !reset
-  observe egress.bits = front(pending) when !reset && valid
-  events transfers = fifo_events(reset, ingress, egress)
-  transactions fifo_monitor(depth, ingress[0].bits.type.width, transfers)
+    let room = admitting && !full(pending)
+    def mutable push = #false
+    def mutable winner = ingress[0].bits
+    for (i in 0..ingress.length()):
+      def grant = room && !push && ingress[i].valid
+      observe ingress[i].ready = grant when !reset
+      winner := mux(grant, ingress[i].bits, winner)
+      push := push || grant
+    let valid = !empty(pending)
+    let pop = valid && egress.ready
 
-  // This edge samples enable for the next cycle.
-  next admitting = !reset && enable
-  next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+    observe egress.valid = valid when !reset
+    observe egress.bits = front(pending) when !reset && valid
 
-  refinement:
-    // To reuse the child's ordering promise, the proof must show that parent and child see the same transfers.
-    forward queue: ArbiterQueue
+    // This edge samples enable for the next cycle.
+    next admitting = !reset && enable
+    next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+
+    refinement:
+      // The wrapper owns admission. The certified queue owns every outstanding word.
+      register gate_open: Bool
+      relate admitting = gate_open
+      relate pending = queue.pending
+      pin rst from reset
+      pin offered from egress.valid
+      care egress.valid = !rst
+      care egress.bits = !rst && offered
+      for (i in 0..ingress.length()):
+        care ingress[i].ready = !rst
+
+  transactions:
+    events transfers = fifo_events(reset, ingress, egress)
+    monitor = fifo_monitor(depth, ingress[0].bits.type.width, transfers)
+
+    refinement:
+      // To reuse the child's ordering promise, the proof must show that parent and child see the same transfers.
+      forward queue
 
 theorem ordered_gate from GatedArbiterQueue:
   induction: fifo_order(depth)

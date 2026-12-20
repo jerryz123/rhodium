@@ -1,0 +1,185 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+import lib("rspecl/replay.rhm") open
+import "../broadcast-receipt.rspl".BroadcastReceipt
+import "../distribution-receipt.rspl".DistributionReceipt
+import "../arbitrated-broadcast.rspl".ArbitratedBroadcast
+import "broadcast-mutants.rhdl" as rtl
+export receipts distribution
+
+fun receipts(queued, left):
+  def top = if queued | rtl.queued | rtl.direct
+  fun edge(reset, offer, a, b, events, failures = []):
+    sample({"reset": reset, "ingress.valid": offer != #false, "ingress.bits": (if offer | offer | 0),
+            "egress[0].ready": a, "egress[1].ready": b}, ~events: events, ~failures: failures)
+  def first = if left | "delivery[0]" | "delivery[1]"
+  def last = if left | "delivery[1]" | "delivery[0]"
+  def prefix = [edge(#true, #false, #true, #true, {"reset": #true}),
+                edge(#false, 1, #false, #false, {"accepted": 1}),
+                edge(#false, #false, left, (if left | #false | #true), {first: 1}),
+                edge(#false, 2, #false, #false, {})]
+  def retire = {last: 1, "pulse": #true}
+  def good = prefix ++ [edge(#false, 2, (if left | #false | #true), left, if queued | retire | retire ++ {"accepted": 2}),
+                        edge(#false, 2, #false, #false, if queued | {"accepted": 2} | {}),
+                        edge(#false, #false, #true, #true, {"delivery[0]": 2, "delivery[1]": 2, "pulse": #true}),
+                        edge(#false, #false, #true, #true, {})]
+  def missing = edge(#false, 2, (if left | #false | #true), left, {last: 1, "accepted": 2}, ["last-delivery"])
+  def bad = replay_case("missing last pulse", top, BroadcastReceipt, prefix ++ [missing], ~mutant: rtl.receipt_bad_top)
+  [replay_case("split and simultaneous", top, BroadcastReceipt, good)] ++ (if queued | [] | [bad])
+
+fun distribution(queued):
+  def child = if queued | rtl.queued_distribution | rtl.distribution
+  def parent = if queued | rtl.queued_recorder | rtl.recorder
+  fun edge(a, b, left, right, events, failures = [], ~reset: reset = #false):
+    sample({"reset": reset, "ingress[0].valid": a != #false, "ingress[0].bits": (if a | a | 0),
+            "ingress[1].valid": b != #false, "ingress[1].bits": (if b | b | 0),
+            "egress[0].ready": left, "egress[1].ready": right}, ~events: events, ~failures: failures)
+  fun idle(events = {}): edge(#false, #false, #true, #true, events)
+  def clear = edge(#false, #false, #true, #true, {"reset": #true}, ~reset: #true)
+  def enter = [edge(1, 3, #false, #false, {"accepted[0]": 1}), edge(#false, 2, #false, #false, {"accepted[1]": 2})]
+  def prefix = [edge(#false, #false, #false, #false, {"reset": #true}, ~reset: #true)] ++ enter
+  def left = edge(#false, #false, #true, #false, {"delivery[0]": 1})
+  def lost = prefix ++ [left] ++ (if queued | [edge(#false, #false, #false, #true, {})] | [])
+  def start = [clear] ++ enter ++ [left]
+  def last = {"accepted[0]": 3, "delivery[1]": 1}
+  fun complete(i): idle({"delivery[0]": i, "delivery[1]": i, "receipt": i})
+  def drain = if queued | [idle(), complete(2), idle(), complete(3)] | [complete(2), complete(3), idle(), idle()]
+  [replay_case("first delivery", child, ArbitratedBroadcast, prefix ++ [left]),
+   replay_case("crossed payload", child, ArbitratedBroadcast,
+               prefix ++ [edge(#false, #false, #true, #false, {"delivery[0]": 2}, ["ordered-0"])],
+               ~mutant: (if queued | rtl.queued_crossed | rtl.crossed)),
+   replay_case("missed delivery", child, ArbitratedBroadcast,
+               lost ++ [edge(#false, #false, #false, #true, {"delivery[1]": 2}, ["ordered-1"])],
+               ~mutant: (if queued | rtl.queued_dropped | rtl.dropped)),
+   replay_case("consecutive receipts", parent, DistributionReceipt,
+               start ++ [edge(3, #false, #false, #true, last ++ {"receipt": 1})] ++ drain),
+   replay_case("missing split receipt", parent, DistributionReceipt,
+               start ++ [edge(3, #false, #false, #true, last, ["receipt-edge"])],
+               ~mutant: (if queued | rtl.queued_simultaneous | rtl.simultaneous)),
+   replay_case("epoch cancellation", parent, DistributionReceipt,
+               start ++ [clear, edge(0, #false, #false, #false, {"accepted[0]": 0}),
+                         edge(#false, #false, #false, #false, {}), complete(0)])]
+
+import lib("rspecl/regression.rhm") open
+import lib("rspecl/rtl-boundary.rhm").child_definition
+import "../atomic-fork.rspl".AtomicFork
+import "../broadcast.rspl".Broadcast
+import "../queued-fork.rspl".QueuedFork
+import "../arbiter-queue.rspl".ArbiterQueue
+import "delivery-trace.rspl" open
+import "weak-broadcast.rspl" open
+export delivery_checks fork_checks broadcast_checks distribution_checks
+
+// Symbolic independent recipients, including impossible combinations of grants.
+fun fork_checks(n, width):
+  def flags = for Map (i in 0..n): values("sent" ++ to_string(i), Bool)
+  def words = for Map (i in 0..n): values("copy" ++ to_string(i), Bits(width))
+  def types = flags ++ words ++ {"take": Bool, "data": Bits(width)}
+  fun trace(x):
+    def mutable allowed = #true
+    for (i in 0..n):
+      def sent = x["sent" ++ to_string(i)]
+      def word = x["copy" ++ to_string(i)]
+      allowed := allowed && (sent === x["take"]) && (!sent || (word === x["data"]))
+    def batch = events:
+      event accepted = x["data"] when x["take"]
+      for (i in 0..n):
+        def sent = x["sent" ++ to_string(i)]
+        def word = x["copy" ++ to_string(i)]
+        event delivery[i] = word when sent
+    [event_step(batch, allowed)]
+  [monitor_trace("atomic delivery", evidence(rtl.fork_top(n, width), AtomicFork), types, trace)]
+
+// Every possible last recipient must see the old word before simultaneous replacement.
+fun broadcast_checks(n, width):
+  def word = Bits(width)
+  def one = Seq(word, 1)([])
+  def words = for Map (i in 0..n): values("copy" ++ to_string(i), word)
+  def types = words ++ {"a": word, "b": word, "first": word, "last": word}
+  def cut = evidence(rtl.broadcast_top(n, width), Broadcast)
+  fun cases(last):
+    fun trace(x, fault):
+      def saved = for Map (i in 0..n):
+        values("owed[" ++ to_string(i) ++ "]", if i == last | append(one, x["a"]) | one)
+      def enter = events:
+        event accepted = x["a"] when #true
+      def split = events:
+        for (i in 0..n):
+          event delivery[i] = x["first"] when (i != last)
+      def repeat = events:
+        for (i in 0..n):
+          event delivery[i] = x["a"] when (i != last)
+      def early = events:
+        event accepted = x["b"] when #true
+      def replace = events:
+        include early
+        event delivery[last] = x["last"] when #true
+      def mutable ok = #true
+      for (i in 0..n): ok := ok && (x["copy" ++ to_string(i)] === x["b"])
+      def drain = events:
+        for (i in 0..n):
+          def data = x["copy" ++ to_string(i)]
+          event delivery[i] = data when #true
+      def extra = events:
+        event delivery[last] = x["b"] when #true
+      def prefix = [event_step(enter), event_step(split, (n == 1) || (x["first"] === x["a"]), ~history: saved)]
+      match fault
+      | "repeat": prefix ++ [event_step(repeat, n == 1)]
+      | "early": prefix ++ [event_step(early, #false)]
+      | ~else: prefix ++ [event_step(replace, x["last"] === x["a"]), event_step(drain, ok), event_step(extra, #false)]
+    for List (mode in ["repeat", "early", "replace"]):
+      monitor_trace(mode ++ " lane " ++ to_string(last), cut, types, fun (x): trace(x, mode))
+  def groups = for List (i in 0..n): cases(i)
+  List.append(& groups)
+
+fun delivery_checks():
+  def top = rtl.single_direct
+  def child = child_evidence(top, "fanout", Broadcast)
+  def other = child_evidence(rtl.direct, "fanout", Broadcast)
+  def wrong = {"fanout": child_evidence(rtl.queued, "fanout", QueuedFork)}
+  fun terminal(goal, from = child):
+    evidence(child_definition(top, "fanout"), goal, ~from: from)
+  fun receipt(goal): evidence(top, goal, ~children: {"fanout": child})
+  fun failed(what): diagnostic("prove-design: trace theorem failed: " ++ what)
+  def impossible = failed("terminal witness is not feasible for every input")
+  [proof_case("automatic source", evidence(child_definition(top, "fanout"), single_delivery)),
+   proof_case("supplied source", terminal(terminal_delivery())),
+   proof_case("wrong terminal", terminal(terminal_delivery(~bad_claim: #true)), ~reject: failed("terminal predicate")),
+   proof_case("bad terminal witness", terminal(terminal_delivery(~bad_witness: #true)), ~reject: impossible),
+   proof_case("wrong specialization", terminal(terminal_delivery(), other),
+              ~reject: diagnostic("transaction: expected certified evidence for this transaction view")),
+   proof_case("parent pulse", receipt(delivery_trace())),
+   proof_case("duplicate receipt", receipt(delivery_trace(~duplicate: #true)), ~reject: failed("receipt")),
+   proof_case("wrong word", receipt(delivery_trace(~wrong_word: #true)), ~reject: impossible),
+   proof_case("circular witness", receipt(delivery_trace(~circular: #true)),
+              ~reject: diagnostic("prove-design: a trace witness depends on a witnessed symbol")),
+   proof_case("wrong timing", evidence(rtl.direct, BroadcastReceipt, ~children: wrong),
+              ~reject: diagnostic("cycle-view: expected cycle evidence for this exact definition and member layout")),
+   proof_case("wrong occurrence", evidence(rtl.direct, BroadcastReceipt, ~children: wrong, ~transactions: #true),
+              ~reject: diagnostic("expected certified evidence for the actual RTL occurrence")),
+   proof_case("weaker fanout", evidence(rtl.direct, BroadcastReceipt, ~children: {"fanout": child_evidence(rtl.direct, "fanout", weak_leaf)}),
+              ~reject: binding_failure("contract/fanout"))]
+
+fun weak_distribution(top, ~proof_plan: plan):
+  let PairList["cycle-parent", model, strong, hints, PairList["parent", _, sites, req, links, domain]] = ArbitratedBroadcast(top, ~proof_plan: plan)
+  def weak = weaker_view(strong, "ordered-1")
+  PairList["cycle-parent", model, weak, hints, PairList["parent", weak, sites, req, links, domain]]
+
+fun distribution_checks(queued):
+  def top = if queued | rtl.queued_recorder | rtl.recorder
+  def child = child_definition(top, "distribution")
+  def cuts = {"queue": child_evidence(child, "queue", ArbiterQueue),
+              "fanout": child_evidence(child, "fanout", if queued | QueuedFork | Broadcast)}
+  def weak = evidence(child, weak_distribution, ~children: cuts)
+  def strong = evidence(child, ArbitratedBroadcast, ~children: cuts)
+  fun crossed_word(admit):
+    fun (_):
+      def enter = events:
+        event accepted[0] = Bits(2)(1) when #true
+      def wrong = events:
+        event delivery[1] = Bits(2)(2) when #true
+      [event_step(enter), event_step(wrong, admit)]
+  [monitor_trace("weakened right recipient", weak, {}, crossed_word(#true)),
+   monitor_trace("certified right recipient", strong, {}, crossed_word(#false)),
+   proof_case("same pins but weaker delivery", evidence(top, DistributionReceipt, ~children: {"distribution": weak}),
+              ~reject: binding_failure("contract/distribution"))]

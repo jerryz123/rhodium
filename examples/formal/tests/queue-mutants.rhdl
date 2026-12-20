@@ -132,3 +132,7 @@ def arbiter_definition = child_definition(mixed, "arbiter_stage")
 def fifo_definition = child_definition(mixed, "shift_queue_stage")
 export mixed wrong_lane undersized buffered crossed bypassed leaky arbiter_definition fifo_definition
 export pin_layout interface_prefixes
+
+import lib("examples/formal/gated-arbiter-queue.rhdl").GatedArbiterQueue
+def gated = elaborate(GatedArbiterQueue(2)).top
+export gated

@@ -27,16 +27,17 @@ import:
   lib("rhodium/formal/spec.rhm").step_spec
 
 spec for rtl.RegisteredLaneSelector:
-  state saved: word_a.type initially 0 as cleared
-  assume exclusive = reset || !(enable_a && enable_b)
-  observe selected = saved when !reset
-  event captured = mux(enable_a, word_a, word_b) when !reset && (enable_a || enable_b)
-  when (reset):
-    next saved = cleared
-  elsewhen (enable_a):
-    next saved = word_a
-  elsewhen (enable_b):
-    next saved = word_b
+  cycle:
+    state saved: word_a.type initially 0 as cleared
+    assume exclusive = reset || !(enable_a && enable_b)
+    observe selected = saved when !reset
+    event captured = mux(enable_a, word_a, word_b) when !reset && (enable_a || enable_b)
+    when (reset):
+      next saved = cleared
+    elsewhen (enable_a):
+      next saved = word_a
+    elsewhen (enable_b):
+      next saved = word_b
 
 module main:
   def model = RegisteredLaneSelector(elaborate(rtl.RegisteredLaneSelector()).top)
@@ -152,6 +153,127 @@ See the [example suite](../examples/formal/formal.json). For one explicit goal
 use `tools/rspecl-prove check --design examples/formal/queue-pair.rhdl --entry QueuePair --goal examples/formal/queue-pair.rspl ordered_pair 1`.
 Use plain `check` without selectors for exhaustive discovery.
 
+### Check counterexamples and replays
+
+Run a [regression inventory](../examples/formal/tests/formal.json) with the
+same command as the proof matrix. Keep its top-level `regressions` array
+separate from `cases`. Success checks the expected behavior of a test fixture
+and contributes no proof coverage.
+
+```sh
+tools/rspecl-prove check --suite examples/formal/tests/formal.json --case buffer-crossed-payload
+```
+
+```json
+{
+  "id": "buffer-crossed-payload",
+  "design": "examples/formal/tests/queue-mutants.rhdl",
+  "fixture": "buffered",
+  "mutant": "crossed",
+  "goal": "examples/formal/buffered-arbiter-queue.rspl:BufferedArbiterQueue",
+  "reject": "preservation/successor",
+  "reject_transactions": "step/successor"
+}
+```
+
+The design exports an elaborated `fixture` and optionally a faulty `mutant`.
+The runner binds the declaration to the fixture and checks the selected RTL
+with the same child identities. Use `children` for shared implementation
+choices. Omit `mutant` to exercise a faulty declaration on the original RTL.
+`reject` names the exact obligation that must have a counterexample.
+`reject_transactions` checks the transaction proof independently when a
+cycle failure would otherwise stop certification. To test a different kind
+of rejection, use an object such as `{"infeasible": "reset"}` or
+`{"binding": "supplier/sink"}`. A failed child, solver uncertainty or
+a different rejection always fails the case. With top-level `rows`, the
+fixture is a function returning `PairList[reference, mutant]` for each
+argument row. Both definitions must share the same child identities.
+
+Use `"replay": "exhaustive"` to enumerate a combinational fixture with at most
+12 input bits. For a directed trace use a `replay` object with input column
+names in `pins` and a list of `rows`. Start a clocked trace with reset.
+Each row drives uncut RTL and, for a reference fixture, the concrete cycle
+model. The runner compares every cared pin and the published cycle events
+on the pre-edge sample. The transaction monitor always reads actual RTL pins.
+Optional `events` lists the exact sparse event map for each edge, including
+payloads of zero. Use `outputs` to check selected physical pins. Each of
+`failures`, `requirements` and `assertions` lists the sorted names of the
+expected violations per edge. Include `requirements` to sample the
+declaration’s input or exchange monitor. Unlabeled RTL assertions appear
+as `@unlabeled`. A faulty implementation needs an explicit output
+expectation or a failing edge. Unexpected failures always fail the replay.
+
+For parameterized traffic, export a function from an RSPECL test module.
+The [queue traces](../examples/formal/tests/queue-traces.rspl) show how
+to check ordering independently of the contract’s event sampler.
+
+```json
+{
+  "id": "rob-traces",
+  "scenarios": "examples/formal/tests/rob-traces.rspl:rob_traces",
+  "rows": [[false], [true]]
+}
+```
+
+Each argument row calls the function once. Return a nonempty list of
+scenarios built with [replay](replay.rhm) or [proof](regression.rhm) helpers. Each `sample` gives
+all physical inputs and optional expectations on the same pre-edge sample.
+
+- `replay_case` compares the reference cycle, RTL and transaction monitor.
+  Use `~requirement: #true` to check the environment, or `requirement_of`
+  to sample a child’s requirement on matching parent pins. A `~mutant`
+  uses the reference monitor on faulty RTL. Use `~same_prefix` to compare
+  the first few edges with the reference and `~check` for a Boolean oracle
+  over the complete list of physical pin maps.
+- `rtl_trace` checks RTL assertions and selected outputs for every initial
+  register value. It leaves inputs fixed to the supplied sequence and
+  requires at least one output expectation. See the [ROB traces](../examples/formal/tests/rob-traces.rspl).
+- `register_trace` starts at an explicit register image. Its oracle receives
+  the edge number, pins, next registers and assertion sites. For an unspecified
+  register, `~possible` lists candidate words. Each needs a separate witness
+  at every edge. The oracle sees only the remaining concrete registers.
+- `model_table` compares concrete execution with symbolic execution over the
+  entire legal state and input domain. Missing rows fail. `relation_samples`
+  checks only the supplied register images against a leaf’s cycle projection
+  and invariants, including images that violate an invariant.
+
+For a test that supplies specific child evidence, import
+`lib("rspecl/regression.rhm") open`. The runner proves each request and
+keeps the resulting certificates private. For example, the
+[delivery tests](../examples/formal/tests/broadcast-traces.rspl) include a
+theorem that uses an existing child contract.
+
+```rhombus
+def child = child_evidence(top, "fanout", Broadcast)
+def request = evidence(top, delivery_trace(), ~children: {"fanout": child})
+[proof_case("parent pulse", request)]
+```
+
+Omitting `~children` requests recursive proof. An explicit map supplies
+exactly those occurrences. Reuse a request within a scenario group to share
+the certificate. Use `~from` for a projection or theorem over one source.
+Use `~transactions: #true` to exercise the monitor independently of timing.
+A successful `proof_case` must be unconditional unless `~conditions` lists
+the exact outstanding obligations.
+
+For a negative case, `~reject` takes an obligation name, a `binding_failure`
+or an exact structural `diagnostic`. The runner checks explicit dependencies
+first. Only the requested root failure can satisfy the case. With a named
+counterexample, `~witness` receives concrete input values and returns replay
+scenarios. The [selector checks](../examples/formal/tests/capture-derivation.rspl)
+use `model_trace` with `~violates` to require the named input error on the
+last edge, after an accepted prefix.
+
+Use `monitor_trace` to test a sealed monitor on symbolic batches, including
+events that the physical circuit cannot produce. Each `event_step` gives
+the expected acceptance condition and optionally the history after acceptance.
+The solver checks all inputs reaching that step and rejects infeasible prefixes.
+
+For a property over arbitrary consecutive inputs, use
+`adjacent_samples from` with an unconditional clocked cycle specification.
+The [retirement monitor](../examples/formal/two-tag-rob.rspl) uses this
+to check that the tag and payload stay stable during a stall.
+
 ### Prove one specialization
 
 Run `tools/rspecl-prove [options] RTL-FILE CONSTRUCTOR [arguments ...]` from the
@@ -185,9 +307,22 @@ seal in the same process. Regression sweeps and mutant replays run under
 
 `spec for rtl.Name:` binds a constructor named `Name`. A top-level declaration
 exports it automatically. Helpers and locally declared specs follow ordinary
-Rhombus scope; export helpers explicitly to share them. Call `Name(top)` on
-the matching elaborated specialization to get its cycle model. Port names,
-interface members and supported integer and Boolean parameters are lexical
+Rhombus scope. Export helpers explicitly to share them.
+
+Declare shared bindings and direct RTL occurrences such as `child a: ShiftQueue`
+at the spec boundary. Then give one or both behaviors. Each has its own
+optional `refinement:` block.
+
+| Block | Behavior | What its refinement relates |
+|---|---|---|
+| `cycle:` | Predict outputs and state on each edge. | Relate local registers and direct child cycle states to model state, with care on boundary pins. |
+| `transactions:` | Sample events and check the monitor's history and guarantees. | Cycle state, local implementation state or public child histories to monitor history. |
+
+Call `Name(top)` to get the cycle model and `Name(top, ~transaction_view: #true)`
+to get the monitor. A passive sampler can use `transactions:` with just an
+unnamed `events` expression and expose only `~event_view: #true`.
+
+Port names, interface members and supported integer and Boolean parameters are lexical
 bindings. Read a structured parameter with the same field names as in RTL,
 for example `config.size_bytes` or `config.flit.data_width` in
 [CHIRam](../chi/subordinate/ram.rspl). Fields exposed by `CircuitParameterFields`
@@ -207,7 +342,7 @@ A loop can also declare a named cycle or physical transfer with `event (name) = 
 See the [AtomicFork spec](../examples/formal/atomic-fork.rspl) for a complete example.
 
 A monitor that also needs to run without an RTL instance can write
-`specialize w = word_a.type.width ~default: 2`. With an elaborated top,
+`specialize w = word_a.type.width ~default: 2` inside `transactions:`. With an elaborated top,
 the RTL expression always sets `w`; the default applies only to a detached
 `~transaction_view: #true` request. This describes a monitor, not proof
 evidence. A monitor with a bound `events` reader already specializes to
@@ -227,8 +362,10 @@ can read `rob.events["retired"]` and declare just its extra state, outputs
 and updates. Both sets of updates sample the same pre-edge state. Each
 declaration can reuse one base. Local field names must be distinct, except
 that a public event may be republished with identical care and payload
-expressions. Specify the RTL proof separately in `refinement`.
-[LoggedTwoTagROB](../examples/formal/logged-two-tag-rob.rspl)
+expressions. In a composed cycle refinement, `use_cycle` proposes an identity
+relation for inherited state fields unless you supply an explicit `relate`.
+The checker proves that relation on the actual wiring. You still specify care
+for every observed output, including forwarded pins.
 
 | Inside a spec | Meaning |
 |---|---|
@@ -236,7 +373,7 @@ expressions. Specify the RTL proof separately in `refinement`.
 | `observe`, `ignore` | In a cycle spec, account for an output or explicitly leave it unspecified. A false `when` guard means **not observed**, not zero. |
 | `event`, `events` | Name a payload and when it occurs, or bind a reusable event sampler. A present false or zero payload is still an event. |
 | `assume` | Name a predicate on current input pins. rspecsim rejects a violating sample. A parent must establish the predicate on the child's actual pins before using its guarantee. |
-| `monitor:`, `transactions` | Describe legal joint event batches and their history. A named `guarantee` must be proved, not assumed. |
+| `monitor:`, `monitor = expression` | Define an inline monitor or attach an existing transaction view inside `transactions:`. A named `guarantee` must be proved. |
 
 Values include `Bool`, fixed-width `Bits(w)`, and bounded `Seq(element, capacity)`.
 Call the type descriptor to construct a literal, as in `Bool(#true)`, `Bits(8)(3)`,
@@ -293,7 +430,7 @@ operations such as reading an empty sequence. See the [capture monitor](../examp
 for a complete `sample` / `publish` / `guarantee` example, and the
 [ordinary FIFO helper](../examples/formal/contracts/fifo.rspl) for a sequence monitor that different modules reuse.
 
-An inline `monitor:` in a `spec for` can read the circuit's pins directly,
+An inline `monitor:` in `transactions:` can read the circuit's pins directly,
 including DUT outputs. For example, [Queue](../flow/queue.rspl) checks
 `guarantee "oldest" = egress.bits === front(q) when egress.valid`.
 The check still applies while stalled: `valid` is an offer, not a transfer.
@@ -309,6 +446,9 @@ the helper's arguments to the current occurrence; a call does not share
 sampled pins with another contract. A local `monitor name(args...):` can
 instead read the enclosing ports directly: the [slot manager](../chi/subordinate/subordinate-slots.rspl)
 uses one transition for its exchange requirement and its guarantee.
+If the helper already has a sampler,
+attach the resulting view with `monitor = fifo_monitor(depth, width, transfers)`.
+The expression uses ordinary lexical bindings, including the `transfers` reader.
 
 If a primary `events:` block precedes the monitor, its declared
 events are lexical values: `.present` is Boolean and `.data` has the payload
@@ -368,7 +508,7 @@ This is shorthand for guarding each guarantee individually. A false outer guard
 disables all verdict bodies in the group; it does not guard unrelated updates or
 imply a reset policy. Use separate guarded blocks for state updates.
 
-For custom transfers, declare an `events` block inside `spec for`. Within
+For custom transfers, declare an `events` block inside `transactions:`. Within
 that block, scalar ports and interface members in either direction refer to
 the sampled boundary. Their sorts come from the elaborated RTL. Only the
 ports actually read enter the sampler:
@@ -460,7 +600,7 @@ fun delivery_events(outputs :: List):
       event delivery[i] = out.bits when out.fire()
 ```
 
-Use `include` to combine these deliveries with the input handshake, as in
+Inside `transactions:`, use `include` to combine these deliveries with the input handshake, as in
 [AtomicFork](../examples/formal/atomic-fork.rspl):
 
 ```rhombus
@@ -548,31 +688,122 @@ certifies the source automatically.
 
 ## Prove a leaf or a parent
 
-Proof hints say **how to check** the contract; they cannot grant it:
+A parent with an executable cycle model can declare both proof obligations
+in one `spec for`, as in [QueuePairSeries](../examples/formal/queue-pair-series.rspl).
+The two refinements use the same direct children and actual RTL wiring.
+Inside the cycle refinement, `child.field` reads that occurrence's certified
+cycle state. Inside the transaction refinement it reads the public monitor
+history. For example, [BufferedArbiterQueue](../examples/formal/buffered-arbiter-queue.rspl)
+uses two different relations for the same handoff.
 
-- A leaf's `rtl_refinement:` relates physical registers to cycle state and
-  identifies which physical outputs or events to check. Its `refinement:`
+| In the cycle refinement | In the transaction refinement |
+|---|---|
+| `relate pending = seq_concat(tail_fifo.q, front.pending)` | `relate q = seq_concat(tail_fifo.q, front.q)` |
+| `relate output_valid = !empty(tail_fifo.q)` | The ordering contract makes no prediction about valid. |
+
+The cycle proof checks reset, successor state, cared outputs and published
+events using the child cycle models. Each occurrence has independent state,
+even when two occurrences share a certificate. The transaction proof checks
+the monitor separately. The runner returns evidence only after both succeed.
+
+For repeated children, bind each occurrence in an elaboration loop.
+[QueuedFork](../examples/formal/queued-fork.rspl) declares `children (sites): ShiftQueue`
+and relates each recipient to its own queue.
+
+```rspecl
+for (site in sites, i in 0..n):
+  history copy from (site).q: Seq(ingress.bits.type, 1)
+  relate slot[i] = copy
+```
+
+The child must expose the named field with the declared type. The cycle
+refinement reads the queue's cycle state. The same binding inside a
+transaction refinement reads the queue's public monitor history.
+
+[BroadcastReceipt](../examples/formal/broadcast-receipt.rspl) uses a computed
+register name to check the parent’s bookkeeping for each recipient.
+
+```rspecl
+for (i in 0..n):
+  register bit(rtl.due_site(i)): Bool
+  invariant matches[i] = bit === (!empty(fanout.slot[i]))
+```
+
+Register names and invariant labels must each be unique. A nested loop
+can compute an entire label with `invariant (key) = predicate`, as in
+[DistributionReceipt](../examples/formal/distribution-receipt.rspl).
+
+In [LoggedTwoTagROB](../examples/formal/logged-two-tag-rob.rspl), the cycle
+refinement adds only the recorder's state relations to the inherited ROB state.
+
+```rspecl
+register occupied: Bool
+register tag: Bits(1)
+register payload: Bits(w)
+relate recorded = occupied
+relate recorded_tag = tag === 1 when occupied
+relate recorded_data = payload when occupied
+```
+
+`register` reads a register owned by this module. A guarded `relate` requires
+equality only when the guard holds. Here reset clears the valid bit, so the
+tag and payload can retain arbitrary bits until a retirement handshake.
+The proof still checks the recorder's next state and all cared outputs.
+
+A cycle refinement can also accompany a temporal `requires` contract.
+In [CompletionQueue](../flow/completion-queue.rspl), the cycle model predicts
+pin timing even when the environment returns a completion without a credit.
+The separate exchange proof checks credit requirements and RTL assertions
+on admitted traces. A parent with its own exchange requirement reuses the
+same cut through its RTL for both proofs. Its children must provide cycle
+predictions without current-input assumptions. This supports the registered
+feedback in the [CHI backend](../chi/subordinate/memory-controller.rspl).
+
+The ordinary wiring checker supports wiring, Boolean logic, packed comparisons,
+binary muxes, bit conversions, resettable Boolean registers and resetless
+packed registers. They require one clock and a direct reset to each
+synchronous child. Every connected child output must be modeled. Outside
+its care condition a pin can take any value, shared by all its consumers.
+
+Both combinational and clocked children can have current-input assumptions.
+The parent must prove these on the child's actual pins before relying on
+its outputs, including during reset. In [RoutedSelector](../examples/formal/granted-selector.rspl),
+the arbiter's grants establish the router's exclusivity requirement.
+The router's outputs then establish the selector's requirement. The checker
+rejects circular dependencies between assumptions. The parent exports only
+its own input contract.
+
+A transaction-only seal suffices for an ordering proof. To request only
+that proof, omit the parent's cycle refinement.
+
+Proof hints describe how to check the contract.
+
+- A leaf's cycle refinement relates physical registers to cycle state and
+  identifies which physical outputs or events to check. Its transaction refinement
   can relate monitor history to cycle state. For a clocked leaf whose entire
   cycle and monitor histories have the same names and types, omit that second
   block to propose the identity relation. The runner still proves reset and
   preservation. Different histories require an explicit projection.
-- A private `refinement:` can bind a directly owned RTL `mem` or `sync_mem` with
-  `local memory storage`. Its value is a `Vec` whose depth and element
-  layout come from the elaborated memory. The binding is resolved when
-  checking the implementation, not by a consumer of its public seal.
-  [Queue](../flow/queue.rspl) selects the register or RAM relation by depth
-  and uses a private helper to recover the live
-  words and the address immediately after them. [SyncRam1RW](../rhodium/std/sync-ram.rspl)
-  uses `storage[i]` for a cell and binds the registered read result separately.
-- A parent's `refinement:` names direct RTL occurrences with `child`, reads
-  their public history directly, and proposes a `relate` expression. For example,
+- A cycle refinement's `care` predicate may read pre-edge registers and
+  certified child state. The [stall recorder](../examples/formal/stalled-offer.rspl)
+  checks readback only while a saved word is live.
+- Bind a directly owned RTL `mem` or `sync_mem` with `register memory storage`
+  in a leaf cycle refinement or `local memory storage` in a private transaction
+  refinement. The binding exposes a `Vec` with the elaborated memory's
+  depth and element layout. Only the implementation proof can read
+  `storage[i]`. [Queue](../flow/queue.rspl) selects register or memory
+  bindings at elaboration time according to its depth.
+  [SyncRam1RW](../rhodium/std/sync-ram.rspl) binds the registered read result separately.
+- A parent declares `child` or `children` at the spec boundary. Its transaction
+  refinement reads their public histories and proposes a `relate` expression. For example,
   `relate saved_a = rob.saved_a when has_a && rob.done_a` takes its types from
   the child’s specialized public monitor, never its RTL registers or private
   requirements. Each occurrence
   has independent history even when two instances reuse one proof. The runner
   follows the elaborated RTL wiring and checks the relation at reset and across
-  steps, as in [QueuePair](../examples/formal/queue-pair.rspl). Use `forward`
-  when the obligation is that a wrapper preserves a child's event batch.
+  steps, as in [QueuePair](../examples/formal/queue-pair.rspl). A wrapper with
+  one child named `queue` can use `forward queue` to prove it preserves that
+  child's entire monitor and event batch.
   A parent adding its own history can use `forward_events rob` to check the
   forwarded child observations. In an edge check or cover, read a primary
   sampler's declared events directly: `req.present` is the handshake and
@@ -658,7 +889,9 @@ Proof hints say **how to check** the contract; they cannot grant it:
   [OfferRegister](../examples/formal/offer-register.rspl)'s `payload_type(update)`.
   A top-level `theorem` exports its own name; a theorem inside a function stays local.
   For example, [ram.rspl](../chi/subordinate/ram.rspl) exports both the
-  `CHIRam` contract and the `masked_readback` theorem. The declaration has this shape:
+  `CHIRam` contract and the `masked_readback` theorem. The
+  [delivery regression](../examples/formal/tests/delivery-trace.rspl) checks a
+  terminal handshake and a parent output. The direct form has this shape:
 
   ```rhombus
   theorem masked_readback from CHIRam:
@@ -681,7 +914,7 @@ Proof hints say **how to check** the contract; they cannot grant it:
   each prefix or terminal edge. The predicate must hold for **every** allowed
   terminal response. The witness separately proves at least one such response for **every** input,
   without forcing the response used for safety.
-  When testing an actual parent register or output, use `theorem name for rtl.Parent:` with `refinement: child`,
+  When testing an actual parent register or output, use `theorem name for rtl.Parent:` with a direct `child` declaration,
   `traces (name: sort, ...):`, and an occurrence-to-seal map instead. In that
   form `~expect_next: fields(...)` observes the parent's outputs on the next idle edge.
   Success in either form is evidence for these cases, not an unrestricted transaction seal or a
@@ -792,9 +1025,10 @@ The [series spec](../examples/formal/queue-pair-series.rspl) uses
 contract samples `reset`, `ingress`, and `egress` on each child using
 `fifo_events`. The parent joins the downstream history followed by the upstream
 history to describe a FIFO bounded by their sum. The runner checks
-this relation on the actual RTL handoff. A successful proof returns an opaque seal for that
-specialization and contract. It does **not** promise that `ready` is high
-whenever space remains, or that every word eventually retires.
+this relation on the actual RTL handoff. The same declaration checks exact
+backpressure and output timing against the four physical queues. A consumer
+of its transaction seal can rely on FIFO order and capacity. It cannot assume
+that `ready` is high whenever space remains or that every word eventually retires.
 
 For the concrete model API, solver setup, supported RTL, and proof limits,
 see the [formal engine guide](../rhodium/formal/README.md). Proofs here are

@@ -200,12 +200,17 @@ for proof implementation. Only explicitly budgeted cases may be deferred.
 The [SoC suite](../../socs/configs/formal.json) limits SyncRam1RW depth
 to eight; smaller RAMs and the standalone RAM suite still run.
 
-Keep engine-only checks in `rhodium/formal/tests`. RSPECL language tests and
-the cross-package regression suite live in `rspecl/tests`; design oracles,
-mutants and replays live under their owners' tests. Run Rosette suites in
+Keep engine checks in `rhodium/formal/tests` and exercise the language and
+proof APIs on synthetic fixtures in `rspecl/tests`. Put design oracles,
+mutants and declarative scenarios under their owners’ tests. Use the generic
+runner for every design proof, including evidence substitution and replay. Run Rosette suites in
 separate wrapper invocations so they cannot inherit another test's term cache.
 [Example configurations](../../examples/formal/formal.json) select proof goals;
-test code is not a dependency of those proofs.
+test code is not a dependency of those proofs. The [regression inventory](../../examples/formal/tests/formal.json)
+runs separately through the same driver. Match each negative case to its
+exact root obligation, infeasible domain or binding error. Author generated
+traffic with the [replay helpers](../../rspecl/README.md#check-counterexamples-and-replays).
+Regression results stay separate from production proof coverage.
 
 Static engine, example and library checks live in
 [checks.yml](../../.moon/tasks/checks.yml). For [CHI configurations](../../chi/subordinate/formal.json) and

@@ -44,56 +44,84 @@ fun last_record(samples :: Function, w :: PosInt):
 
 spec for rtl.LoggedTwoTagROB:
   def w = result_a.type.width
-  def rob = use_cycle("rob", TwoTagROB)
-  def tag = rob.events["retired"]
-  def data = rob.events["retired_value"]
+  child rob: TwoTagROB
 
-  state recorded: Bool initially #false
-  state recorded_tag: Bool initially #false
-  state recorded_data: Bits(w) initially 0
+  cycle:
+    def rob = use_cycle("rob", TwoTagROB)
+    def tag = rob.events["retired"]
+    def data = rob.events["retired_value"]
 
-  observe has_commit = recorded
-  observe last_tag = recorded_tag when recorded
-  observe last_payload = recorded_data when recorded
-  next recorded = !reset && (recorded || tag.care)
-  next recorded_tag = mux(tag.care, tag.value, recorded_tag)
-  next recorded_data = mux(data.care, data.value, recorded_data)
+    state recorded: Bool initially #false
+    state recorded_tag: Bool initially #false
+    state recorded_data: Bits(w) initially 0
 
-  events samples:
-    include ordered_events(reset, retire, retire_result, grant_a, grant_b, issue_gen,
-                           complete_a, complete_gen_a, result_a, complete_b, complete_gen_b, result_b)
-  sampler recorder:
-    include recorder_events(reset, retire, retire_result, has_commit, last_tag, last_payload)
-  transactions combine_transactions(ordered_retirement(samples, w), last_record(recorder, w))
+    // Reset invalidates the recorder. The resetless data banks may hold arbitrary old bits.
+    observe has_commit = recorded when !reset
+    observe last_tag = recorded_tag when !reset && recorded
+    observe last_payload = recorded_data when !reset && recorded
+    next recorded = !reset && (recorded || tag.care)
+    next recorded_tag = !reset && mux(tag.care, tag.value, recorded_tag)
+    next recorded_data = mux(reset, 0, mux(data.care, data.value, recorded_data))
 
-  refinement as ev:
-    child rob: TwoTagROB
-    // Check that the public retirement events match the child's. The separate record check still has to prove what was saved.
-    forward_events rob
-    local has_record from occupied: Bool
-    local (tag): Bits(1)
-    local (payload): Bits(w)
-    relate occupied = has_record
-    relate tag = tag === 1 when has_record
-    relate data = payload when has_record
+    refinement:
+      // use_cycle supplies the ROB state relation. Only the recorder adds local state.
+      register occupied: Bool
+      register tag: Bits(1)
+      register payload: Bits(w)
+      relate recorded = occupied
+      relate recorded_tag = tag === 1 when occupied
+      relate recorded_data = payload when occupied
 
-    // Use the child's abstract pre-edge history, never its RTL register banks.
-    let has_a = contains(rob.order, #false)
-    let has_b = contains(rob.order, #true)
-    relate order = rob.order
-    relate gen_a = rob.gen_a when has_a
-    relate gen_b = rob.gen_b when has_b
-    relate done_a = rob.done_a when has_a
-    relate done_b = rob.done_b when has_b
-    relate saved_a = rob.saved_a when has_a && rob.done_a
-    relate saved_b = rob.saved_b when has_b && rob.done_b
-    cover capture_a = ev.retired.present && !ev.retired.data
-    cover capture_b = ev.retired.present && ev.retired.data
-    input ready from retire.ready: Bool
-    output offered from retire.valid: Bool
-    // Look for stalls both before the first recorded retirement and after it, when there is a record to preserve.
-    cover first_stall = offered && !ready && !has_record
-    cover holding_stall = offered && !ready && has_record
+      pin rst from reset
+      pin issued_a from grant_a
+      pin issued_b from grant_b
+      pin offered from retire.valid
+      pin saved from has_commit
+      care grant_a = !rst
+      care grant_b = !rst
+      care issue_gen = !rst && (issued_a || issued_b)
+      care retire.valid = !rst
+      care retire.bits = !rst && offered
+      care retire_result = !rst && offered
+      care has_commit = !rst
+      care last_tag = !rst && saved
+      care last_payload = !rst && saved
+
+  transactions:
+    events samples:
+      include ordered_events(reset, retire, retire_result, grant_a, grant_b, issue_gen,
+                             complete_a, complete_gen_a, result_a, complete_b, complete_gen_b, result_b)
+    sampler recorder:
+      include recorder_events(reset, retire, retire_result, has_commit, last_tag, last_payload)
+    monitor = combine_transactions(ordered_retirement(samples, w), last_record(recorder, w))
+
+    refinement as ev:
+      // Check that the public retirement events match the child's. The separate record check still has to prove what was saved.
+      forward_events rob
+      local has_record from occupied: Bool
+      local (tag): Bits(1)
+      local (payload): Bits(w)
+      relate occupied = has_record
+      relate tag = tag === 1 when has_record
+      relate data = payload when has_record
+
+      // Use the child's abstract pre-edge history, never its RTL register banks.
+      let has_a = contains(rob.order, #false)
+      let has_b = contains(rob.order, #true)
+      relate order = rob.order
+      relate gen_a = rob.gen_a when has_a
+      relate gen_b = rob.gen_b when has_b
+      relate done_a = rob.done_a when has_a
+      relate done_b = rob.done_b when has_b
+      relate saved_a = rob.saved_a when has_a && rob.done_a
+      relate saved_b = rob.saved_b when has_b && rob.done_b
+      cover capture_a = ev.retired.present && !ev.retired.data
+      cover capture_b = ev.retired.present && ev.retired.data
+      input ready from retire.ready: Bool
+      output offered from retire.valid: Bool
+      // Look for stalls both before the first recorded retirement and after it, when there is a record to preserve.
+      cover first_stall = offered && !ready && !has_record
+      cover holding_stall = offered && !ready && has_record
 
 theorem ordered_commit from LoggedTwoTagROB:
   induction: retirement_order(width, ~logged: #true)

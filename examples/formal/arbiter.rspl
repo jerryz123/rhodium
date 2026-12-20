@@ -33,53 +33,59 @@ fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
 def raw_view:
   spec for rtl.Arbiter:
     def count = ingress.length()
-    events samples:
-      event ready when egress.ready
-      for (i in 0..count):
-        event request[i] when ingress[i].valid
-        event grant[i] when ingress[i].ready
-    transactions raw_grants(samples, count, eager_ready)
+
+    transactions:
+      events samples:
+        event ready when egress.ready
+        for (i in 0..count):
+          event request[i] when ingress[i].valid
+          event grant[i] when ingress[i].ready
+      monitor = raw_grants(samples, count, eager_ready)
   Arbiter
 
 /* Both public views are independently proved from the same fixed-priority cycle model. */
 fun fixed_policy(only_transfers :: Boolean):
   spec for rtl.Arbiter:
     def count = ingress.length()
-    def mutable valid = #false
-    def mutable data = ingress[0].bits
-    def index = Bits(index_width(count))
-    def mutable winner = index(0)
-    for (i in 0..count):
-      def lane = ingress[i]
-      def first = !valid && lane.valid
-      def take = egress.ready && first
-      observe ingress[i].ready = egress.ready && !valid && (if eager_ready | #true | lane.valid)
-      event accepted[i] = lane.bits when take
-      data := mux(first, lane.bits, data)
-      winner := mux(first, i, winner)
-      valid := valid || lane.valid
-    observe egress.valid = valid
-    observe egress.bits = data when valid
-    observe chosen = winner when valid
-    event out = data when egress.ready && valid
-    events samples = (if only_transfers
-                      | arbitration_events(ingress, egress)
-                      | fun (top): raw_view(top, ~event_view: #true))
-    transactions (if only_transfers
-                  | arbitration_monitor(count, ingress[0].bits.type.width, samples)
-                  | raw_grants(samples, count, eager_ready))
 
-    rtl_refinement:
-      pin offered from egress.valid
-      pin word from egress.bits
+    cycle:
+      def mutable valid = #false
+      def mutable data = ingress[0].bits
+      def index = Bits(index_width(count))
+      def mutable winner = index(0)
       for (i in 0..count):
-        pin grant from ingress[i].ready
-        care ingress[i].ready = #true
-        event accepted[i] = ingress[i].bits when ingress[i].valid && grant
-      care egress.valid = #true
-      care egress.bits = offered
-      care chosen = offered
-      event out = word when offered && egress.ready
+        def lane = ingress[i]
+        def first = !valid && lane.valid
+        def take = egress.ready && first
+        observe ingress[i].ready = egress.ready && !valid && (if eager_ready | #true | lane.valid)
+        event accepted[i] = lane.bits when take
+        data := mux(first, lane.bits, data)
+        winner := mux(first, i, winner)
+        valid := valid || lane.valid
+      observe egress.valid = valid
+      observe egress.bits = data when valid
+      observe chosen = winner when valid
+      event out = data when egress.ready && valid
+
+      refinement:
+        pin offered from egress.valid
+        pin word from egress.bits
+        for (i in 0..count):
+          pin grant from ingress[i].ready
+          care ingress[i].ready = #true
+          event accepted[i] = ingress[i].bits when ingress[i].valid && grant
+        care egress.valid = #true
+        care egress.bits = offered
+        care chosen = offered
+        event out = word when offered && egress.ready
+
+    transactions:
+      events samples = (if only_transfers
+                        | arbitration_events(ingress, egress)
+                        | fun (top): raw_view(top, ~event_view: #true))
+      monitor = (if only_transfers
+                 | arbitration_monitor(count, ingress[0].bits.type.width, samples)
+                 | raw_grants(samples, count, eager_ready))
   Arbiter
 
 def Arbiter = fixed_policy(#false)

@@ -1,8 +1,6 @@
 #lang rhodium
 // SPDX-License-Identifier: Apache-2.0
 
-import lib("examples/formal/atomic-fork.rspl") as spec
-import lib("rhodium/formal/spec.rhm").step_spec
 import "../../../rspecl/tests/fixtures.rhm".elaborate_group
 import lib("examples/formal/queued-fork.rhdl").QueuedFork
 import lib("rhodium/frontend/support/clocking.rhm").ambient_reset_register
@@ -34,10 +32,10 @@ circuit HighBitFork():
 fun fork_top(count :: PosInt, width :: PosInt): elaborate(AtomicFork(Bits(width), count)).top
 def fork_good_top = fork_top(2, 2)
 def fork_bad_top = elaborate(OneSidedFork()).top
+def wide_fork = fork_top(3, 8)
+export wide_fork
 def high_bit_top = elaborate(HighBitFork()).top
-def cycle = spec.AtomicFork(fork_good_top)
-fun spec_events(inputs): step_spec(cycle, {}, inputs).events
-export fork_good_top fork_bad_top spec_events fork_top high_bit_top
+export fork_good_top fork_bad_top fork_top high_bit_top
 
 sync_circuit ClearBothBroadcast():
   interface ingress(Decoupled(Bits(2)), ~role: consumer)
@@ -59,11 +57,7 @@ sync_circuit ClearBothBroadcast():
 fun broadcast_top(count :: PosInt, width :: PosInt): elaborate(Broadcast(Bits(width), count)).top
 def good_top = broadcast_top(2, 2)
 def bad_top = elaborate(ClearBothBroadcast()).top
-def bad_root = bad_top.name
-fun cycle_row(model, old, inputs):
-  def edge = step_spec(model, old || model.initial, inputs)
-  values(edge.next_state, edge.events)
-export good_top bad_top bad_root cycle_row broadcast_top
+export good_top bad_top broadcast_top
 
 sync_circuit BothOnlyReceipt():
   interface ingress(Decoupled(Bits(2)), ~role: consumer)
@@ -125,4 +119,10 @@ fun fixtures(queued :: Boolean):
       [DistributionReceipt(2, 2, 2, 2, ~queued: queued), SimultaneousReceipt(queued),
        FaultyDistribution(#true, queued), FaultyDistribution(#false, queued)])
   values(good, bad, crossed, dropped)
-export fixtures
+import lib("rspecl/rtl-boundary.rhm").child_definition
+def values(recorder, simultaneous, crossed, dropped) = fixtures(#false)
+def values(queued_recorder, queued_simultaneous, queued_crossed, queued_dropped) = fixtures(#true)
+def distribution = child_definition(recorder, "distribution")
+def queued_distribution = child_definition(queued_recorder, "distribution")
+export recorder simultaneous distribution crossed dropped
+export queued_recorder queued_simultaneous queued_distribution queued_crossed queued_dropped

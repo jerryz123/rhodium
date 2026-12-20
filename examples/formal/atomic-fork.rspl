@@ -13,31 +13,33 @@ fun all_ready_except(lanes :: List.of(Endpoint), excluded :: maybe(Nat)):
   ready
 
 spec for rtl.AtomicFork:
-  observe ingress.ready = all_ready_except(egress, #false)
-  for (i in 0..n):
-    def offered = ingress.valid && all_ready_except(egress, i)
-    observe egress[i].valid = offered
-    observe egress[i].bits = ingress.bits when offered
-
-  events transfers:
-    event accepted = ingress.bits when ingress.fire()
-    include delivery_events(egress)
-  monitor as ev:
-    publish [accepted, delivery[0..n]]
-    let take = ev.accepted.present
-    let incoming = ev.accepted.data
-    // Each handshake is sampled separately. Agreement is a guarantee, not an assumption.
-    def mutable together = #true
+  cycle:
+    observe ingress.ready = all_ready_except(egress, #false)
     for (i in 0..n):
-      let sent = ev.delivery[i].present
-      let word = ev.delivery[i].data
-      together := together && (take === sent)
-      guarantee ("payload-" ++ to_string(i)) = incoming === word when take && sent
-    guarantee "atomic-transfer" = together
+      def offered = ingress.valid && all_ready_except(egress, i)
+      observe egress[i].valid = offered
+      observe egress[i].bits = ingress.bits when offered
 
-  rtl_refinement:
-    care ingress.ready = #true
-    for (i in 0..n):
-      pin offered from egress[i].valid
-      care egress[i].valid = #true
-      care egress[i].bits = offered
+    refinement:
+      care ingress.ready = #true
+      for (i in 0..n):
+        pin offered from egress[i].valid
+        care egress[i].valid = #true
+        care egress[i].bits = offered
+
+  transactions:
+    events transfers:
+      event accepted = ingress.bits when ingress.fire()
+      include delivery_events(egress)
+    monitor as ev:
+      publish [accepted, delivery[0..n]]
+      let take = ev.accepted.present
+      let incoming = ev.accepted.data
+      // Each handshake is sampled separately. Agreement is a guarantee, not an assumption.
+      def mutable together = #true
+      for (i in 0..n):
+        let sent = ev.delivery[i].present
+        let word = ev.delivery[i].data
+        together := together && (take === sent)
+        guarantee ("payload-" ++ to_string(i)) = incoming === word when take && sent
+      guarantee "atomic-transfer" = together
