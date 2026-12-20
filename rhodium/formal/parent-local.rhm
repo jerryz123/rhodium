@@ -80,9 +80,8 @@ fun lower_local(ops :: List, sources :: MutableMap, sinks :: MutableMap, bool ::
           when state.has_key(name) | error("duplicate parent register name: " ++ name)
           def type = sampled_type(result.type, bool)
           state[name] := type
-          // make_spec needs a concrete simulation seed. Proof cuts allocate fresh symbolic
-          // old state for every register, including on reset; the actual D has no reset mux.
-          initial[name] := 0
+          // There is no reset mux. Concrete replay must supply the old word.
+          initial[name] := #'arbitrary
           updates[name] := tap(op.places[0].driver)
           state_ref(name, type)
       | "rtl.register_reset":

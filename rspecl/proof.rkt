@@ -5,7 +5,7 @@
 (require racket/match (only-in racket/base [eq? same?] [equal? same-schema?])
          "rtl-boundary.rhm" "../rhodium/formal/spec-engine.rkt"
          (only-in "../rhodium/formal/refinement.rkt" check-cycle-monitor! check-refinement-phase! check-rtl-exchange!
-                  check-batch-total! symbolic-wrapper-cut certified-combinational-site)
+                  check-batch-total! symbolic-wrapper-cut certified-combinational-site refinement-conditions)
          "../rhodium/formal/transaction-induction.rkt"
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot input_premise_snapshot monitor_projection)
          (only-in "../rhodium/formal/wiring.rhm" leaf_protocol)
@@ -43,7 +43,7 @@
                  (if (null? labels) '("requirement:allowed")
                      (for/list ([label (sort labels string<?)]) (string-append "requirement:" label)))]
                 [else '()]))
-      '()))
+      (refinement-conditions evidence)))
 
 #| Open a sealed trace at reset for this exact implementation and view. Return the premise
    separately from all possible transitions; a client must establish it before relying on any

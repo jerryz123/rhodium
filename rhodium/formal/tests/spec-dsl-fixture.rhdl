@@ -35,3 +35,22 @@ circuit ParamProbe(seed :: Int, ~amount: offset :: Int = seed + 1,
   bad <== Bool(_fault)
 
 export Qualified Swap LazyView ParamProbe RoutedPair
+
+sync_circuit DelayProbe(fault :: Boolean):
+  input data: Bits(4)
+  output prior: Bits(4)
+  reg saved(~next: (if fault | data + Bits(4)(1) | data))
+  prior <== saved
+
+sync_circuit PulseProbe(late :: Boolean):
+  input fire: Bool
+  input data: Bits(4)
+  output done: Bool
+  output result: Bits(4)
+  reg held(~next: data)
+  reg pulse(~init: Bool(#false), ~next: fire)
+  reg delayed(~init: Bool(#false), ~next: pulse)
+  done <== (if late | delayed | pulse)
+  result <== held
+
+export DelayProbe PulseProbe

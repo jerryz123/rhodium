@@ -210,14 +210,17 @@ fun bind_wiring(top :: Module, bindings :: Map, bool :: HardwareType, interface_
 class ProofCut(top :: Module, layout :: PairList, graph :: Map, definitions :: Map, layouts :: Map, locals :: Map)
 
 /* Build an unproved candidate without snapshotting the child implementations. */
-fun proof_cut(top :: Module, bindings :: Map, bool :: HardwareType, interface_prefixes :: Function.of_arity(1)):
+fun proof_cut(top :: Module, bindings :: Map, bool :: HardwareType, interface_prefixes :: Function.of_arity(1),
+              ~by_site: by_site :: Boolean = #false):
   def prefixes = MutableMap.by(===){}
   /* Use the same captured naming map to decode the wires and to identify the expected sampled view. */
   fun fields(module_def :: Module):
     unless prefixes.has_key(module_def) | prefixes[module_def] := interface_prefixes(module_def)
     prefixes[module_def]
   def values(children, wires, locals) = extract_cut(top, prefix_reader(fields), bool)
-  def model = link_cut(top, bindings, bool, fields, children, wires, locals)
+  when by_site && bindings.keys().sort() != children.keys().sort()
+  | error("cycle bindings must cover exactly the direct RTL children")
+  def model = link_cut(top, bindings, bool, fields, children, wires, locals, by_site)
   for ((site, child) in children):
     when leaf_protocol(child) == "single-clock-reset" && wires.get(site ++ ".reset", #false) != "reset"
     | error("expected direct parent reset at " ++ site)
@@ -230,7 +233,7 @@ fun cut_parts(cut :: ProofCut): values(cut.top, cut.layout, cut.graph, cut.defin
 
 /* Check a single extraction before constructing either a concrete model or a proof candidate. */
 fun link_cut(top :: Module, bindings :: Map, bool :: HardwareType, interface_prefixes :: Function.of_arity(1),
-             children :: Map, wires :: Map, locals :: Map = {}):
+             children :: Map, wires :: Map, locals :: Map = {}, by_site :: Boolean = #false):
   def names = MutableSet{}
   def clocks = MutableSet{}
   /* Keep each public sample, omitting only the named rising-edge clock. */
@@ -250,8 +253,9 @@ fun link_cut(top :: Module, bindings :: Map, bool :: HardwareType, interface_pre
   def inputs = schema(top.inputs)
   def outputs = schema(top.outputs)
   def models = for Map ((site, child) in children):
-    unless bindings.has_key(child) | error("unbound RTL child definition: " ++ site)
-    def model :: LeafModel = bindings[child]
+    def key = if by_site | site | child
+    unless bindings.has_key(key) | error("unbound RTL child definition: " ++ site)
+    def model :: LeafModel = bindings[key]
     def seen = MutableSet{}
     def prefixes = interface_prefixes(child)
     for (p in child.inputs ++ child.outputs):

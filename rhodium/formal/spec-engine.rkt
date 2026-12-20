@@ -58,6 +58,10 @@
     [(list "guarded" predicate value) (result value (&& predicate all-defined))]
     [(list "bits-equal" p q) (result (bveq p q) all-defined)]
     [(list "bits-add" p q) (result (bvadd p q) all-defined)]
+    [(list "signed-product" p q)
+     (define wide (bitvector (second type)))
+     (result (bvmul (sign-extend p wide) (sign-extend q wide)) all-defined)]
+    [(list "sign-extend" p) (result (sign-extend p (bitvector (second type))) all-defined)]
     [(list "bits-sub" p q) (result (bvsub p q) all-defined)]
     [(list "bits-concat" high low) (result (concat high low) all-defined)]
     [(list "bits-ule" p q) (result (bvule p q) all-defined)]
@@ -100,10 +104,13 @@
 #| Allocate a distinct abstract state for one occurrence, not an implicit initial state. |#
 (define (symbolic-spec-state snapshot) (fresh-fields (hash-ref snapshot "state")))
 
-#| Encode every declared initial value, including bounded sequences, in the symbolic stepper's representation. |#
-(define (spec-initial-state snapshot)
+#| Monitors require fixed seeds. A cycle projection must work for every resetless seed. |#
+(define (spec-initial-state snapshot #:arbitrary? [allow? #f])
   (for/hash ([(name sort) (hash-ref snapshot "state")])
-    (values name (literal sort (hash-ref (hash-ref snapshot "initial") name)))))
+    (define seed (hash-ref (hash-ref snapshot "initial") name))
+    (when (and (eq? seed 'arbitrary) (not allow?))
+      (error 'spec-initial-state "arbitrary field ~a has no fixed initial value" name))
+    (values name (if (eq? seed 'arbitrary) (fresh sort) (literal sort seed)))))
 
 #| Check solver sorts and shapes without assuming any domain predicate on symbolic counts. |#
 (define (fits? type v)
@@ -149,9 +156,12 @@
 
 #| Reject missing, extra, or mistyped pins; only offer evaluation permits partial input bindings. |#
 (define (check-fields schema bindings [partial? #f])
-  (unless (and (or partial? (= (hash-count schema) (hash-count bindings)))
-               (for/and ([(k v) bindings]) (and (hash-has-key? schema k) (fits? (hash-ref schema k) v))))
-    (error 'spec-binding "incomplete or mistyped spec binding")))
+  (unless (or partial? (= (hash-count schema) (hash-count bindings)))
+    (error 'spec-binding "incomplete or mistyped spec binding"))
+  (for ([(k v) bindings])
+    (unless (and (hash-has-key? schema k) (fits? (hash-ref schema k) v))
+      (error 'spec-binding "incomplete or mistyped spec binding: ~a expected ~a, got ~a"
+             k (hash-ref schema k #f) (type-of v)))))
 
 #| Compute care, value and definedness from the same pre-edge environment. |#
 (define (view fields state inputs)

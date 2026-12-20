@@ -20,6 +20,13 @@
 ;; Private constructors. These are live elaboration identities, not transferable certificates.
 ;; A conditional result carries its current-input premises in the exact model snapshot.
 (struct refinement-result (definition model protocol layout spec))
+(provide refinement-conditions)
+
+#| Standalone cycle proofs can have undischarged pin premises just like transaction seals. |#
+(define (refinement-conditions result)
+  (if (refinement-result? result)
+      (sort (hash-keys (hash-ref (refinement-result-model result) "assumptions")) string<?)
+      '()))
 (struct proved-cut (definition layout graph models))
 (struct exn:fail:input-contract exn:fail (goal inputs) #:transparent)
 
@@ -123,16 +130,19 @@
 
 #| Every permitted reset must establish the start and relation from arbitrary old RTL state.
    Check the non-reset domain separately so a reset-only contract cannot pass preservation. |#
-(define (check-synchronous! model spec old-domain related-old related-next common #:allowed-inputs [allowed #t])
+(define (check-synchronous! model spec old-domain related-old related-next common #:allowed-inputs [allowed #t]
+                            #:reset-observations [reset-obs #f])
   (define reset (hash-ref (edge-inputs spec) "reset"))
   (unless (boolean? reset) (error 'refinement "expected Boolean synchronous reset"))
   (define next (edge-next spec))
   (define start (for/fold ([ok #t]) ([(k type) (hash-ref model "state")])
-                  (&& ok (at-start? (hash-ref next k) type (hash-ref (hash-ref model "initial") k)))))
+                  (define seed (hash-ref (hash-ref model "initial") k))
+                  (&& ok (or (eq? seed 'arbitrary) (at-start? (hash-ref next k) type seed)))))
   (define legal (&& old-domain (edge-legal spec) allowed))
-  (define goals (list* (cons 'successor related-next) (cons 'legal-next (spec-state-legal? next)) common))
-  (check-phase 'reset (&& legal reset) (cons (cons 'initial start) goals))
-  (check-phase 'preservation (&& legal (! reset) related-old) goals))
+  (define successor (list (cons 'successor related-next) (cons 'legal-next (spec-state-legal? next))))
+  (check-phase 'reset (&& legal reset)
+               (cons (cons 'initial start) (append successor (or reset-obs common))))
+  (check-phase 'preservation (&& legal (! reset) related-old) (append successor common)))
 
 #| Take the snapshot of the definition being certified. The binding supplies trusted physical
    observation care and event decoding and, for synchronous leaves, an abstraction relation. |#
@@ -333,7 +343,8 @@
 
 #| Prove a synchronous parent from an unrestricted plan, or discharge a raw cut with
    child evidence inside this proof. Only the full parent contract can leave as evidence. |#
-(define (prove-parent cut spec-model observe #:relation relation #:child-evidence [results #f])
+(define (prove-parent cut spec-model observe #:relation relation #:child-evidence [results #f]
+                      #:projection [project #f] #:checks [checks #f])
   (clean-vc!)
   (define model (spec_snapshot spec-model))
   (define plan (cond [results (admit-wiring cut results model)]
@@ -342,21 +353,47 @@
   (define states (symbolic-cut-state plan))
   (define-values (pins edges settled) (proved-edge-at plan states (edge-inputs spec)))
   (define after (for/hash ([(site e) edges]) (values site (edge-next e))))
-  (define-values (outputs events) (observe pins (edge-inputs spec)))
+  (define-values (outputs events observations-defined)
+    (call-with-values (lambda () (observe pins (edge-inputs spec)))
+      (case-lambda [(outs evs) (values outs evs #t)] [(outs evs ok) (values outs evs ok)])))
   ;; The observer defines care and transfers, but cannot replace a physical value on a cared pin.
   (define physical (for/hash ([(k field) outputs])
                      (values k (observation (observation-care field) (hash-ref pins k)))))
-  (define common
-    (list (cons 'children
+  (define side (and checks (checks states after (edge-inputs spec) pins)))
+  (define allowed (allowed-inputs? model (edge-inputs spec)))
+  (define legal (andmap spec-state-legal? (hash-values states)))
+  (define related-old (relation states (edge-state spec)))
+  (define side-goals
+    (if side
+        (cons (cons 'checks-defined (&& (edge-defined side) (edge-legal side)))
+              (for/list ([(name o) (edge-outputs side)])
+                (cons name (=> (observation-care o) (observation-value o)))))
+        '()))
+  #| Reset may expose a pre-edge record. Compare it with the projection of the actual old
+     state, never an unrelated fresh word. Reset still has to establish the relation unconditionally. |#
+  (define (observations expected)
+    (list* (cons 'children
                 (for/fold ([ok settled]) ([e (hash-values edges)])
                   (&& ok (edge-legal e) (edge-defined e) (spec-state-legal? (edge-next e)))))
-          (cons 'defined (edge-defined spec))
-          (cons 'outputs (view-agrees? outputs (edge-outputs spec)))
-          (cons 'physical-pins (view-agrees? physical (edge-outputs spec)))
-          (cons 'transfers (view-agrees? events (edge-events spec)))))
-  (check-synchronous! model spec (andmap spec-state-legal? (hash-values states))
-                      (relation states (edge-state spec)) (relation after (edge-next spec)) common
-                      #:allowed-inputs (allowed-inputs? model (edge-inputs spec)))
+          (cons 'defined (&& observations-defined (edge-legal expected) (edge-defined expected)))
+          (cons 'outputs (view-agrees? outputs (edge-outputs expected)))
+          (cons 'physical-pins (view-agrees? physical (edge-outputs expected)))
+          (cons 'transfers (view-agrees? events (edge-events expected))) side-goals))
+  (define reset-checks
+    (and project
+         (let* ([projection (project states)]
+                [prior (for/hash ([(k o) (edge-outputs projection)])
+                         (values k (if (observation-care o) (observation-value o) (hash-ref (edge-state spec) k))))])
+           (cons (cons 'projection (&& (edge-defined projection) (edge-defined spec)))
+                 (observations (spec-edge-at model prior (edge-inputs spec)))))))
+  (check-synchronous! model spec legal
+                      related-old (relation after (edge-next spec)) (observations spec)
+                      #:reset-observations reset-checks
+                      #:allowed-inputs allowed)
+  (when side
+    (for ([(name o) (edge-events side)])
+      (check-phase name (&& legal allowed (edge-legal spec) (|| (hash-ref (edge-inputs spec) "reset") related-old)
+                            (observation-care o) (observation-value o)) '())))
   (refinement-result (proved-cut-definition plan) model "single-clock-reset" (proved-cut-layout plan) spec-model))
 
 ;; Only certification can construct evidence. No child states, transition plan, or cycle pins escape.
@@ -524,7 +561,7 @@
     [else
      (check-monitor-edge! (lambda (phase premise goals) (check-phase (format "cycle-view-~a" phase) premise goals))
                           monitor batch (hash-ref inputs "reset") domain
-                          (project (edge-state e)) (project (edge-next e)) (project (spec-initial-state model))
+                          (project (edge-state e)) (project (edge-next e)) (project (spec-initial-state model #:arbitrary? #t))
                           obligations)])
   (hash-ref model "assumptions"))
 

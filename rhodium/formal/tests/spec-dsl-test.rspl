@@ -1179,6 +1179,29 @@ for (n in [1, 2, 3]):
 def three = Bits(2)(3)
 def unit = Bits(2)(1)
 def logical = Bool(#true)
+spec for rtl.DelayProbe:
+  state prior_data: Bits(4) initially arbitrary
+  observe prior = prior_data
+  next prior_data = data
+def probe_model = DelayProbe(elaborate(rtl.DelayProbe(#false)).top)
+def probe_inputs = {"reset": #true, "data": 5}
+check:
+  step_spec(probe_model, probe_model.initial, probe_inputs) ~throws "arbitrary"
+  step_spec(probe_model, {"prior_data": 11}, probe_inputs).outputs["prior"] ~is 11
+  step_spec(probe_model, {"prior_data": 16}, probe_inputs) ~throws "does not fit"
+// Treat the top bit of each operand as its own sign, including one-bit words.
+fun product_bits(a, b, w):
+  def value = sign_extend(signed_product(a, b), w)
+  def model = make_spec({}, {}, {}, {"p": Observed(value)}, {}, {})
+  step_spec(model, {}, {}).outputs["p"]
+check:
+  product_bits(Bits(8)(128), Bits(8)(128), 16) ~is 16384
+  product_bits(Bits(8)(128), Bits(8)(127), 20) ~is (2 ** 20 - 16256)
+  product_bits(Bits(1)(1), Bits(3)(3), 4) ~is 13
+  product_bits(Bits(8)(0), Bits(8)(255), 23) ~is 0
+  signed_product(unit, logical) ~throws "two packed words"
+  sign_extend(three, 1) ~throws "non-narrowing"
+  sign_extend(logical, 2) ~throws "packed word"
 check:
   (three + unit) ~is bits_add(three, unit)
   (unit <= three) ~is bits_ule(unit, three)
