@@ -4,7 +4,7 @@
 
 import rhombus.bits as bits
 
-export required find_by_id find_module diagnostic supported_opcode validate_snapshot interfaces port_map
+export required index_rows indexed_row diagnostic supported_opcode validate_and_index interfaces port_map
 export validate_assumptions check_interface snapshot_diagnostic reject_diagnostic
 
 /* Read a mandatory field; false is a valid stored value. */
@@ -12,14 +12,16 @@ fun required(row :: Map, key :: String, context :: String = "snapshot"):
   unless row.has_key(key) | error(context ++ " is missing required field " ++ repr(key))
   row[key]
 
-/* Resolve an identity in its owning table, not in another occurrence. */
-fun find_by_id(rows :: PairList, id :: Int, context :: String):
-  rows.find(fun (row): required(row, "id", context) == id)
-    || error(context ++ " references missing id " ++ to_string(id))
+/* IDs are sparse and local to one definition and table. Keep the ordered rows
+   for traversal and reject ambiguity instead of silently overwriting a row. */
+fun index_rows(rows :: PairList, context :: String):
+  def result = for Map.by(is_now) (row in rows): values(required(row, "id", context), row)
+  unless result.length() == rows.length() | error(context ++ " has duplicate ids")
+  result
 
-/* Resolve a definition from the snapshot's module inventory. */
-fun find_module(snapshot :: Map, id :: Int):
-  find_by_id(required(snapshot, "modules", "formal snapshot"), id, "module")
+/* Report malformed references in the namespace that owns the missing ID. */
+fun indexed_row(index :: Map, id :: Int, context :: String):
+  index.get(id, #false) || error(context ++ " references missing id " ++ to_string(id))
 
 /* Preserve original operation and occurrence attribution after flattening. */
 fun diagnostic(mod :: maybe(Map), op :: maybe(Map), message :: ReadableString, path :: maybe(ReadableString) = #false):
@@ -106,7 +108,7 @@ fun validate_op(mod :: Map, op :: Map, ids :: Set, reject :: Function.of_arity(1
     when expected && k != expected | error("operation " ++ code ++ " has malformed snapshot arity")
   /* Read a packed width only for operations whose shape depends on it. */
   fun width(id :: Int):
-    def v = find_by_id(required(mod, "values", "module"), id, "value")
+    def v = indexed_row(mod["value_index"], id, "value")
     required(required(v, "type", "value"), "width", "type")
   match code
   | "rtl.constant": required(attrs, "value", "constant attributes")
@@ -144,13 +146,16 @@ fun validate_op(mod :: Map, op :: Map, ids :: Set, reject :: Function.of_arity(1
       unless id in ids | error("instance references missing child module " ++ to_string(id))
   | ~else: #void
 
-/* Walk every definition, including unused operations and outputless instances. */
-fun validate_snapshot(snapshot :: Map, reject :: Function.of_arity(1)):
+/* Validate every definition, including unused operations and outputless instances.
+   Return immutable lookup tables for symbolic evaluation and concrete replay. */
+fun validate_and_index(snapshot :: Map, reject :: Function.of_arity(1)):
   def mods = required(snapshot, "modules", "formal snapshot")
   when mods == PairList[] | error("formal snapshot has no modules")
-  find_module(snapshot, required(snapshot, "top", "formal snapshot"))
+  def top = required(snapshot, "top", "formal snapshot")
   def ids = for Set (m in mods): required(m, "id", "module")
-  for (m in mods):
+  unless top in ids | error("module references missing id " ++ to_string(top))
+  unless ids.length() == mods.length() | error("module has duplicate ids")
+  def modules = for Map.by(is_now) (m in mods):
     for (kind in ["inputs", "outputs", "values", "places"]):
       def context:
         match kind
@@ -161,18 +166,26 @@ fun validate_snapshot(snapshot :: Map, reject :: Function.of_arity(1)):
         validate_type(required(row, "type", context), m, reject)
         when kind == "places" && !(required(row, "driver", context) is_a NonnegInt)
         | error("place " ++ required(row, "name", context) ++ " has no final driver")
-    for (op in required(m, "operations", "module")): validate_op(m, op, ids, reject)
-  #true
+    def with_values = m.set("value_index", index_rows(m["values"], "value"))
+    def indexed = with_values.set("place_index", index_rows(m["places"], "place"))
+    def producers = MutableMap{}
+    for (op in required(m, "operations", "module")):
+      validate_op(indexed, op, ids, reject)
+      for (id in op["results"]):
+        when producers.has_key(id) | error("value has multiple defining operations")
+        producers[id] := op
+    values(m["id"], indexed.set("producers", producers.snapshot()))
+  Map.by(is_now){"top": top, "modules": modules}
 
 /* Return the first unsupported diagnostic, or false; malformed snapshots still raise. */
 fun snapshot_diagnostic(snapshot :: Map):
   try ~escape_as escape:
-    validate_snapshot(snapshot, escape)
+    validate_and_index(snapshot, escape)
     #false
 
-/* Read both directed port lists from the selected top. */
-fun interfaces(snapshot :: Map):
-  def top = find_module(snapshot, required(snapshot, "top", "formal snapshot"))
+/* Read both directed port lists from the validated top definition. */
+fun interfaces(index :: Map):
+  def top = index["modules"][index["top"]]
   values(top, required(top, "inputs", "top module"), required(top, "outputs", "top module"))
 
 /* Use current string contents for names, including Racket callers' mutable strings. */

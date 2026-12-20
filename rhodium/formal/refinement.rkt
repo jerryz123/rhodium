@@ -64,13 +64,22 @@
 #| Never issue evidence from an infeasible premise, failed obligation, or unknown solver answer. |#
 (define (check-phase name premise goals #:inputs [inputs #f])
   (clean-vc!)
-  (define domain (solve (assert premise)))
+  (define domain (if (host-eq? premise #t) (sat) (solve (assert premise))))
   (when (unsat? domain)
     (raise (exn:fail:infeasible (format "refinement: ~a: infeasible domain" name)
                                 (current-continuation-marks) (format "~a" name))))
   (unless (sat? domain) (error 'refinement "~a: unknown domain" name))
-  (for ([goal goals])
-    (define answer (solve (assert (&& premise (! (cdr goal))))))
+  #| Seek a violation under this phase's premise without assuming any sibling goal. |#
+  (define (violation claim)
+    (solve (assert (&& premise (! claim)))))
+  ;; Only an unsatisfiable joint query discharges the batch. For a witness or
+  ;; unknown, retry in declaration order to retain the first failing label and sample.
+  (define pending (filter (lambda (goal) (not (host-eq? (cdr goal) #t))) goals))
+  (define proved-together?
+    (and (pair? pending) (pair? (cdr pending))
+         (unsat? (violation (andmap cdr pending)))))
+  (for ([goal (if proved-together? '() pending)])
+    (define answer (violation (cdr goal)))
     (unless (unsat? answer)
       (define label (format "~a/~a" name (car goal)))
       (unless (sat? answer) (error 'refinement "~a not proved: ~a" label answer))
@@ -105,6 +114,18 @@
   (define-symbolic first-ok second-ok boolean?)
   (define goals (list (cons 'second second-ok) (cons 'first first-ok)))
   (define verdicts (hash 'first second-ok 'second first-ok))
+  (check-not-exn (lambda () (check-phase 'batch (&& first-ok second-ok) goals)))
+  (check-exn exn:fail:infeasible?
+             (lambda () (check-phase 'empty (&& first-ok (! first-ok)) (list (cons 'trivial #t)))))
+  (check-exn
+   (lambda (e)
+     (and (exn:fail:counterexample? e)
+          (host-equal? (exn:fail:counterexample-obligation e) "batch/second")
+          (host-eq? (hash-ref (exn:fail:counterexample-inputs e) "second") #f)))
+   (lambda ()
+     (check-phase 'batch first-ok
+                  (list (cons 'first first-ok) (cons 'second second-ok) (cons 'last (! first-ok)))
+                  #:inputs (hash "second" second-ok))))
   (check-exn #rx"cycle/second not proved" (lambda () (admit-exchanges! 'cycle #t goals verdicts)))
   (check-not-exn (lambda () (admit-exchanges! 'ordered first-ok goals verdicts)))
   (check-not-exn (lambda () (admit-exchanges! 'ordered first-ok (reverse goals) verdicts))))

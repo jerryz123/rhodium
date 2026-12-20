@@ -7,11 +7,11 @@ import "preflight.rhm" open
 export prepare_transition_snapshot
 
 /* Bind each child input to its parent's driver; repeated definitions never share state. */
-class Occurrence(mod :: Map, path :: String, bindings :: Map, children :: MutableMap)
+class Occurrence(mod :: Map, index :: Map, path :: String, bindings :: Map, children :: MutableMap)
 
 /* Resolve a numeric ID in the current definition's table. */
 fun row(occ :: Occurrence, table :: String, id :: Int):
-  find_by_id(occ.mod[table], id, table)
+  indexed_row(occ.index[table], id, table)
 
 /* Return the value driving a place in this occurrence. */
 fun driver(occ :: Occurrence, id :: Int): row(occ, "places", id)["driver"]
@@ -32,6 +32,8 @@ fun raise_diagnostic(d :: Map): error(d["message"])
 /* Inventory occurrences before following data drivers, then validate the resulting combinational snapshot. */
 fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject :: Function.of_arity(1) = raise_diagnostic,
                                 watch_sync :: Boolean = #false):
+  def modules = index_rows(snapshot["modules"], "module")
+  def indexes = MutableMap{}
   def occurrences = MutableList[]
   def sites = MutableList[]
   /* Reject a non-representable operation at the original hierarchy path. */
@@ -49,7 +51,11 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
   fun visit(mod :: Map, path :: String, bindings :: Map, ancestors :: Set):
     def id = mod["id"]
     when id in ancestors | error("recursive module hierarchy at " ++ path)
-    def occ = Occurrence(mod, path, bindings, MutableMap{})
+    // Only structural rows are shared between occurrences of the same definition.
+    unless indexes.has_key(id)
+    | indexes[id] := for Map (table in ["values", "places", "operations"]):
+        values(table, index_rows(mod[table], table))
+    def occ = Occurrence(mod, indexes[id], path, bindings, MutableMap{})
     occurrences.add(occ)
     for (op in mod["operations"]):
       def code :: ReadableString.to_string = op["opcode"]
@@ -58,12 +64,12 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
       when code == "rtl.instance"
       | block:
           def attrs = op["attributes"]
-          def child = find_module(snapshot, attrs["child_module"])
+          def child = indexed_row(modules, attrs["child_module"], "module")
           unless child["inputs"].length() == op["places"].length() | error("instance input arity mismatch")
           def ports = for Map (p in child["inputs"], place in op["places"]): values(p["value"], [occ, driver(occ, place)])
           occ.children[op["id"]] := visit(child, path ++ "." ++ attrs["name"], ports, ancestors ++ {id})
     occ
-  def top = find_module(snapshot, snapshot["top"])
+  def top = indexed_row(modules, snapshot["top"], "module")
   def root = visit(top, to_string(top["name"]), {}, Set{})
   def clocks = (for List (p in top["inputs"]): p).filter(~keep: fun (p): p["type"]["kind"] is_now "clock")
   unless clocks.length() == 1 && clock is_now clocks[0]["name"]
@@ -387,8 +393,8 @@ fun prepare_transition_snapshot(snapshot :: Map, clock :~ matching(_), reject ::
     "id": 0, "name": top["name"], "values": PairList[& vs], "places": PairList[& places],
     "operations": PairList[& ops], "inputs": PairList[& ins], "outputs": PairList[& outs]}
   def lowered = Map.by(is_now){"top": 0, "modules": PairList[flat]}
-  validate_snapshot(lowered, reject)
+  def index = validate_and_index(lowered, reject)
   Map.by(is_now){
-    "snapshot": lowered, "clock": clock, "inputs": inputs, "registers": PairList[& flops, & cells],
+    "snapshot": lowered, "index": index, "clock": clock, "inputs": inputs, "registers": PairList[& flops, & cells],
     "unknowns": PairList[& unknowns], "watches": PairList[& watches],
     "outputs": outputs, "assertions": PairList[& assertions]}

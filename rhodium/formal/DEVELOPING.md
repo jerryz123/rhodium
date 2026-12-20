@@ -209,6 +209,11 @@ child inputs: feedback through a child register must not become a false
 combinational cycle. Retain outputless instances, unused partial operations,
 and occurrence/source diagnostics. Unsupported operations fail before lowering.
 
+Index sparse IDs within each definition and table. Keep the ordered rows for
+traversal and diagnostics. A transition plan retains the validated flat index
+across steps. Symbolic evaluation and concrete replay can share structural
+indexes, but each occurrence and sample needs fresh bindings and value caches.
+
 `transition_registers(plan)` returns deterministic descriptors keyed by
 `Top.instance.register`. `symbolic_transition_state(plan)` creates independent,
 unconstrained bitvectors for every register, including resettable registers;
@@ -276,6 +281,12 @@ cared physical outputs and event agreement. Callers own the interpretation of
 care and transfer events and the abstraction relation. Only input assumptions
 in the matched leaf contract can restrict external traffic. A counterexample, unknown, or ambient constraint
 cannot mint a result.
+
+Check feasibility even when every goal simplifies to true. Within a feasible
+phase, one unsatisfiable query for a violation of any goal proves the whole
+batch. Otherwise check each goal in order for a named failure and witness.
+Keep admission of conditional siblings separate so a sibling cannot supply
+its own premise.
 
 [ShiftQueue's spec](../../examples/formal/shift-queue.rspl) owns the private RTL
 encoding. The `refinement:` in `cycle:` builds two stateless IR expressions.

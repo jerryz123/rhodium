@@ -5,7 +5,7 @@
 (require racket/list
          racket/match
          racket/set
-         (rename-in "preflight.rhm" [find_by_id find-by-id] [find_module find-module]
+         (rename-in "preflight.rhm" [indexed_row indexed-row]
                     [port_map port-map] [validate_assumptions validate-assumptions])
          (prefix-in plan: "transition-plan.rhm"))
 
@@ -62,8 +62,8 @@
 (define (reject-diagnostic d)
   (raise (exn:fail:formal:unsupported (hash-ref d "message") (current-continuation-marks) d)))
 
-#| Validate all concrete operations before interpreting any symbolic value. |#
-(define (validate-snapshot snapshot) (validate_snapshot snapshot reject-diagnostic))
+#| Validate the whole snapshot and index its definitions before symbolic execution. |#
+(define (validate-and-index snapshot) (validate_and_index snapshot reject-diagnostic))
 
 #| Report unsupported semantics before starting a solver query. |#
 (define (preflight_snapshot snapshot)
@@ -80,11 +80,11 @@
 
 #| Resolve a value ID in this module's value table. |#
 (define (module-value module id)
-  (find-by-id (required module "values" "module") id "value"))
+  (indexed-row (hash-ref module "value_index") id "value"))
 
 #| Resolve a place ID in this module's place table. |#
 (define (module-place module id)
-  (find-by-id (required module "places" "module") id "place"))
+  (indexed-row (hash-ref module "place_index") id "place"))
 
 #| Read an opcode-specific attribute from its snapshot record. |#
 (define (operation-attribute operation name)
@@ -138,19 +138,13 @@
       (bveq (bvand value (bvsub value (bv 1 width))) zero)))
 
 #| Evaluate one occurrence with local value caching and optional domain collection. |#
-(define (interpret-module snapshot module-id input-values path [obligations #f])
-  (define module (find-module snapshot module-id))
-  (define value-snapshots (required module "values" "module"))
-  (define place-snapshots (required module "places" "module"))
+(define (interpret-module modules module input-values path obligations)
   (define operations (required module "operations" "module"))
   (define environment (make-hash))
   (define memo (make-hash))
   (define active (mutable-set))
   (define instance-cache (make-hash))
-  (define result-operations (make-hash))
-  (for ([operation (in-list operations)])
-    (for ([result-id (in-list (required operation "results" "operation"))])
-      (hash-set! result-operations result-id operation)))
+  (define result-operations (hash-ref module "producers"))
   (for ([port (in-list (required module "inputs" "module"))])
     (define name (required port "name" "input port"))
     (define value-id (required port "value" "input port"))
@@ -185,7 +179,7 @@
     (define operation-id (required operation "id" "instance"))
     (unless (hash-has-key? instance-cache operation-id)
       (define child-id (operation-attribute operation "child_module"))
-      (define child (find-module snapshot child-id))
+      (define child (hash-ref modules child-id))
       (define child-inputs (required child "inputs" "child module"))
       (define instance-places (required operation "places" "instance"))
       (unless (= (length child-inputs) (length instance-places))
@@ -198,7 +192,7 @@
                   (eval-value (required place "driver" "instance input place")))))
       (define instance-name (operation-attribute operation "name"))
       (define child-outputs
-        (interpret-module snapshot child-id child-values
+        (interpret-module modules child child-values
                           (string-append path "." instance-name)
                           obligations))
       (define result-ids (required operation "results" "instance"))
@@ -352,10 +346,10 @@
             (eval-value (required port "driver" "output port")))))
 
 #| Evaluate the top occurrence on the supplied bitvector inputs. |#
-(define (interpret-top-bv snapshot inputs [obligations #f])
-  (define top-id (required snapshot "top" "formal snapshot"))
-  (define top (find-module snapshot top-id))
-  (interpret-module snapshot top-id inputs (required top "name" "top module") obligations))
+(define (interpret-top-bv index inputs [obligations #f])
+  (define modules (hash-ref index "modules"))
+  (define top (hash-ref modules (hash-ref index "top")))
+  (interpret-module modules top inputs (required top "name" "top module") obligations))
 
 #| Route mismatched concrete interfaces through the public diagnostic boundary. |#
 (define (check-interface left right) (check_interface left right reject-diagnostic))
@@ -474,11 +468,11 @@
             "Rosette solver returned an unknown result while checking formal assumptions")]))))
 
 #| Interpret both designs on shared inputs and solve for a differing output. |#
-(define (run-equivalence-query left-snapshot right-snapshot assumptions solve-query left-top left-inputs left-outputs)
+(define (run-equivalence-query left-index right-index assumptions solve-query left-top left-inputs left-outputs)
   (define symbolic-inputs (make-symbolic-inputs left-inputs))
   (define obligations (box '()))
-  (define left-values (interpret-top-bv left-snapshot symbolic-inputs obligations))
-  (define right-values (interpret-top-bv right-snapshot symbolic-inputs obligations))
+  (define left-values (interpret-top-bv left-index symbolic-inputs obligations))
+  (define right-values (interpret-top-bv right-index symbolic-inputs obligations))
   (define ordered-obligations (reverse (unbox obligations)))
   (define mismatches
     (for/list ([port (in-list left-outputs)])
@@ -492,8 +486,8 @@
   (define (counterexample-result solution)
     (define assignments (model-assignments left-inputs symbolic-inputs solution))
     (define concrete-inputs (assignments->inputs assignments input-map))
-    (define concrete-left-values (interpret-top-bv left-snapshot concrete-inputs))
-    (define concrete-right-values (interpret-top-bv right-snapshot concrete-inputs))
+    (define concrete-left-values (interpret-top-bv left-index concrete-inputs))
+    (define concrete-right-values (interpret-top-bv right-index concrete-inputs))
     (define differences
       (for/list ([port (in-list left-outputs)]
                  #:when
@@ -523,24 +517,24 @@
                       (exn:fail:formal:unsupported-diagnostic exception)))])
     ;; Keep fail-closed preflight outside Rosette's verification-condition
     ;; exception wrapper so unsupported IR remains a typed formal result.
-    (validate-snapshot left-snapshot)
-    (validate-snapshot right-snapshot)
+    (define left-index (validate-and-index left-snapshot))
+    (define right-index (validate-and-index right-snapshot))
     (define-values (left-top left-inputs left-outputs
                               _right-inputs _right-outputs)
-      (check-interface left-snapshot right-snapshot))
+      (check-interface left-index right-index))
     (validate-assumptions assumptions left-inputs)
     (define isolated
       (with-terms '()
         (with-vc vc-true
-          (run-equivalence-query left-snapshot right-snapshot assumptions solve-query left-top left-inputs left-outputs))))
+          (run-equivalence-query left-index right-index assumptions solve-query left-top left-inputs left-outputs))))
     (cond
       [(normal? isolated) (result-value isolated)]
       [else (raise (result-value isolated))])))
 
 #| Evaluate a concrete combinational assignment and return packed natural outputs. |#
 (define (interpret_snapshot snapshot concrete-inputs)
-  (validate-snapshot snapshot)
-  (define-values (_top inputs _outputs) (interfaces snapshot))
+  (define index (validate-and-index snapshot))
+  (define-values (_top inputs _outputs) (interfaces index))
   (define bitvector-inputs
     (for/hash ([port (in-list inputs)])
       (define name (required port "name" "input port"))
@@ -549,7 +543,7 @@
         (hash-ref concrete-inputs name
                   (lambda () (error 'rhodium-formal "missing concrete input ~a" name))))
       (values name (if (bitvector? value) value (bv value width)))))
-  (for/hash ([(name value) (in-hash (interpret-top-bv snapshot bitvector-inputs))])
+  (for/hash ([(name value) (in-hash (interpret-top-bv index bitvector-inputs))])
     (values name (bitvector->natural value))))
 
 #| Adapt concrete single-clock lowering diagnostics to the engine's result protocol. |#
@@ -607,11 +601,11 @@
 #| Sample a clockless RTL hierarchy with exact pins and return outputs plus domain obligations.
    Combinational preflight rejects state and effects; no dummy clock or reset is introduced. |#
 (define (combinational_sample snapshot inputs)
-  (validate-snapshot snapshot)
-  (define-values (_top ports _outputs) (interfaces snapshot))
+  (define index (validate-and-index snapshot))
+  (define-values (_top ports _outputs) (interfaces index))
   (define pins (packed-bindings ports inputs "inputs" "name" 'combinational_sample))
   (define collected (box '()))
-  (define outputs (interpret-top-bv snapshot pins collected))
+  (define outputs (interpret-top-bv index pins collected))
   (transition-step outputs (hash) (domain-obligations collected)))
 
 #| Observe pre-edge outputs and compute next state. A relational caller may couple
@@ -633,7 +627,7 @@
         (error 'step_transition "watched address width differs from memory port"))
       (hash-set ports (hash-ref w "name") index)))
   (define obligations (box '()))
-  (define observed (interpret-top-bv (hash-ref plan "snapshot") all-inputs obligations))
+  (define observed (interpret-top-bv (hash-ref plan "index") all-inputs obligations))
   #| Translate synthetic port names back to externally identified results. |#
   (define (project descriptors field)
     (for/hash ([entry (in-list descriptors)])

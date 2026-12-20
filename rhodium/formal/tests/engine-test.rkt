@@ -337,6 +337,22 @@
 (for ([value (in-range 8)])
   (check-equal? (hash-ref (interpret_snapshot wire-design (hash "x" value)) "y") value))
 
+;; IDs belong to a table, independently of traversal order or the position of a row.
+(define wire-module (car (hash-ref wire-design "modules")))
+(define (read-wire module)
+  (hash-ref (interpret_snapshot (single-module-snapshot module) (hash "x" 5)) "y"))
+(check-equal? (read-wire (for/fold ([m wire-module]) ([key '("values" "places" "operations")])
+                           (hash-update m key reverse)))
+              5)
+(check-exn #rx"value references missing id 1000"
+           (lambda () (read-wire (hash-update wire-module "values" (lambda (vs) (drop-right vs 1))))))
+(check-exn #rx"place references missing id 1200"
+           (lambda () (read-wire (hash-update wire-module "places" cdr))))
+(check-exn #rx"value has duplicate ids"
+           (lambda () (read-wire (hash-update wire-module "values" (lambda (vs) (cons (car vs) vs))))))
+(check-exn #rx"value has multiple defining operations"
+           (lambda () (read-wire (hash-update wire-module "operations" (lambda (ops) (cons (car ops) ops))))))
+
 (define add-design
   (operation-design "rtl.add" (list (flat-type 4) (flat-type 4)) (flat-type 4)))
 (define reversed-add-design
