@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Latch.hpp"
+#include "Mixed.hpp"
 #include "Pair.hpp"
+#include "Pipeline.hpp"
 #include "Reader.hpp"
+#include "Rotating.hpp"
 #include "Seeded.hpp"
 #include <cassert>
+#include <deque>
 #include <initializer_list>
 #include <string_view>
 
@@ -50,7 +54,112 @@ void check_byte_queue() {
   }
 }
 
+void check_rotating_queue() {
+  using Model = rspecsim_pRotating::Model;
+  Model q;
+  Model::State old{};
+  q.inputs.ppush = true;
+  q.inputs.pdata = 17;
+  expect_error("cannot append to a full sequence", [&] { q.tick(); });
+  q.inputs.ppop = true;
+  expect_error("undefined event sample: item", [&] { q.tick_outputs(); });
+  for (unsigned i = 0; i < 68; ++i) {
+    // A rejected replacement must not overwrite the head, even at wraparound.
+    q.inputs.pdata = 42;
+    if (i % 2) expect_error("undefined event sample: removed", [&] { q.tick(); });
+    else expect_error("undefined event sample: removed", [&] { q.tick_outputs(); });
+    q.inputs.pdata = 100 + i;
+    Model::State next{};
+    const auto ref = Model::transition(old, q.inputs, next);
+    const auto edge = q.tick();
+    assert(edge.outputs.pcount == 17 && edge.outputs.phead == (i < 17 ? i : 100 + i - 17));
+    assert(edge.outputs.psecond == ref.outputs.psecond);
+    assert(edge.events.premoved == edge.outputs.phead && edge.events.premoved == ref.events.premoved);
+    old = next;
+  }
+  q.inputs = {};
+  q.inputs.pclear = true;
+  assert(q.tick_outputs().pcount == 17);
+  q.inputs.pclear = false;
+  q.inputs.ppop = true;
+  expect_error("cannot read or remove from an empty sequence", [&] { q.tick(); });
+  q.inputs.ppop = false;
+  q.inputs.pdata = 17;
+  assert(!q.tick_outputs().phead); // Holding must not demand the append payload.
+  q.inputs.ppush = true;
+  q.inputs.pdata = 51;
+  assert(q.tick().outputs.pcount == 0);
+  q.inputs.ppush = false;
+  const auto held = q.tick_outputs();
+  assert(held.phead == 51 && !held.psecond && held.pcount == 1);
+}
+
+void check_mixed_state() {
+  using Model = rspecsim_pMixed::Model;
+  Model m;
+  Model::State old{};
+  for (unsigned i = 0; i < 80; ++i) {
+    m.inputs.pshow = (i % 3 != 0);
+    // Even a hold must check the event. No field may advance on failure.
+    m.inputs.pdata = 42;
+    if (i % 2) expect_error("undefined event sample: mixed event", [&] { m.tick(); });
+    else expect_error("undefined event sample: mixed event", [&] { m.tick_outputs(); });
+    m.inputs.pdata = 100 + i;
+    Model::State next{};
+    const auto ref = Model::transition(old, m.inputs, next);
+    const auto out = (i % 2) ? m.tick().outputs : m.tick_outputs();
+    assert(out.pfirst == old.pa.front() && out.psecond == old.pb.front());
+    assert(out.pheld == old.pheld && ref.events.pcheck == old.pheld);
+    assert(out.psnapshot && out.psnapshot->size() == 1 && out.psnapshot->front() == old.pc.front());
+    assert(next.pheld == (m.inputs.pshow ? old.pb.front() : old.pheld));
+    assert(next.pb.front() == (m.inputs.pshow ? old.pa.front() : old.pb.front()));
+    old = next;
+  }
+}
+
+void check_composed_edits() {
+  rspecsim_pPipeline::Model m;
+  std::deque<unsigned> a, b;
+  for (unsigned i = 1; i <= 17; ++i) {
+    a.push_back(i);
+    b.push_back(i);
+  }
+  unsigned prev = 99, last = 99;
+  for (unsigned i = 0; i < 100; ++i) {
+    m.inputs.pdata = 100 + i;
+    m.inputs.pleft = i % 4 != 0;
+    m.inputs.pright = i % 5 != 0;
+    // Reject each occurrence in turn so rollback is tested in either child order.
+    m.inputs.paok = false;
+    m.inputs.pbok = true;
+    expect_error("undefined event sample: stage event", [&] { m.tick(); });
+    m.inputs.paok = true;
+    m.inputs.pbok = false;
+    expect_error("undefined event sample: stage event", [&] { m.tick_outputs(); });
+    m.inputs.pbok = true;
+    const auto out = i % 2 ? m.tick_outputs() : m.tick().outputs;
+    assert(out.pprev == prev && out.plast == last);
+    assert(out.pfirst.has_value() == m.inputs.pleft);
+    assert(out.psecond.has_value() == m.inputs.pright);
+    if (m.inputs.pright) {
+      assert(out.psecond == b.front());
+      last = b.front();
+      b.pop_front();
+      b.push_back(m.inputs.pleft ? a.front() : 0);
+    }
+    if (m.inputs.pleft) {
+      assert(out.pfirst == a.front());
+      prev = a.front();
+      a.pop_front();
+      a.push_back(m.inputs.pdata);
+    }
+  }
+}
+
 int main() {
+  check_composed_edits();
+  check_mixed_state();
+  check_rotating_queue();
   rspecsim_pSeeded::Model seeded;
   for (unsigned i = 0; i < 512; ++i) {
     const auto sample = seeded.tick_outputs();

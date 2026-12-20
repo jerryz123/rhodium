@@ -43,10 +43,59 @@ def saved = state_ref("q", history)
 def seeded = make_spec({}, {"q": history}, {"q": for List (i in 0..512): i + 1},
                        {"head": Observed(seq_front(saved)), "count": Observed(seq_count(saved))},
                        {}, {"q": seq_tail(saved)})
+
+// A full, non-power-of-two queue can replace its head on one edge. Both
+// the append payload and the later event can independently reject that edge.
+def fifo_type = SpecSeq(word, 17)
+def fifo = state_ref("q", fifo_type)
+def pop = input_ref("pop", flag)
+def push = input_ref("push", flag)
+def kept = choose_if(pop, seq_tail(fifo), fifo)
+def appended = seq_append(kept, guard_sample(care_ok, data, "item"))
+def update = choose_if(input_ref("clear", flag), fifo_type([]), choose_if(push, appended, kept))
+def rotating = make_spec({"data": word, "pop": flag, "push": flag, "clear": flag},
+                         {"q": fifo_type}, {"q": for List (i in 0..17): i},
+                         {"head": Observed(seq_front(fifo), seq_at_least(fifo, 1)),
+                          "second": Observed(seq_front(seq_tail(fifo)), seq_at_least(fifo, 2)),
+                          "count": Observed(seq_count(fifo))},
+                         {"removed": Observed(guard_sample(payload_ok, seq_front(fifo), "removed"), pop)},
+                         {"q": update})
+
+// The queues and register sample one another's old contents. Observing the
+// entire third queue requires a value even when the others use circular storage.
+def a = state_ref("a", fifo_type)
+def b = state_ref("b", fifo_type)
+def c = state_ref("c", fifo_type)
+def mixed = make_spec({"data": word, "show": flag},
+                      {"a": fifo_type, "b": fifo_type, "c": fifo_type, "held": word},
+                      {"a": [1,2], "b": [3], "c": [4], "held": 5},
+                      {"first": Observed(seq_front(a)), "second": Observed(seq_front(b)),
+                       "snapshot": Observed(c), "held": Observed(old)},
+                      {"check": Observed(guard_sample(payload_ok, old, "mixed event"))},
+                      {"a": choose_if(show, seq_append(seq_tail(a), data), a),
+                       "b": choose_if(show, seq_append(seq_tail(b), seq_front(a)), b),
+                       "c": choose_if(show, seq_append(seq_tail(c), old), c),
+                       "held": choose_if(show, seq_front(b), old)})
+// Each occurrence independently rotates a full queue and records its previous
+// head. A hidden head drives zero on the wire to the second occurrence.
+def stage = make_spec({"data": word, "show": flag, "ok": flag},
+                      {"q": fifo_type, "held": word},
+                      {"q": for List (i in 0..17): i + 1, "held": 99},
+                      {"head": Observed(seq_front(fifo), show), "last": Observed(old)},
+                      {"check": Observed(guard_sample(ok, old, "stage event"))},
+                      {"q": choose_if(show, seq_append(seq_tail(fifo), data), fifo),
+                       "held": choose_if(show, seq_front(fifo), old)})
+def pipeline = make_composition({"data": word, "left": flag, "right": flag, "aok": flag, "bok": flag},
+                                {"first": word, "second": word, "prev": word, "last": word},
+                                {"a": stage, "b": stage},
+                                {"a.data": "data", "a.show": "left", "a.ok": "aok",
+                                 "b.data": "a.head", "b.show": "right", "b.ok": "bok",
+                                 "first": "a.head", "second": "b.head", "prev": "a.last", "last": "b.last"})
 runtime_path.def driver: "native-tick.cpp"
 def dir = f.#{make-temporary-file}("rspecsim-test~a", #'directory)
 try:
-  for ([name, model] in [["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded]]):
+  for ([name, model] in [["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded],
+                         ["Rotating", rotating], ["Mixed", mixed], ["Pipeline", pipeline]]):
     f.#{display-to-file}(emit_spec_cpp(model, name), r.#{build-path}(dir, name ++ ".hpp"))
   def exe = r.#{build-path}(dir, "driver")
   def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")

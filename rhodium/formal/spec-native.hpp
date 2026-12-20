@@ -119,6 +119,20 @@ template<class T> void store(Byte* p, const T& value) {
   std::memcpy(p, &value, sizeof value);
 }
 
+// Validate the pop before checking append capacity. Both storage forms defer
+// payload evaluation until these checks succeed.
+template<bool PopHasItem, bool PushHasRoom, std::size_t N>
+std::size_t retained_count(std::size_t used, bool pop, bool push) {
+  if constexpr (!PopHasItem) {
+    if (pop && !used) undefined("cannot read or remove from an empty sequence");
+  }
+  const auto retained = used - pop;
+  if constexpr (!PushHasRoom) {
+    if (push && retained == N) undefined("cannot append to a full sequence");
+  }
+  return retained;
+}
+
 // The count occupies eight bytes, followed by fixed-capacity scalar slots.
 template<class T, std::size_t N> struct Seq {
   Bits<8> count{};
@@ -131,6 +145,7 @@ template<class T, std::size_t N> struct Seq {
     return result;
   }
   std::uint64_t size() const { return load<std::uint64_t>(count.data()); }
+  T slot(std::size_t i) const { return items[i]; }
   bool full() const { return size() == N; }
   T front() const {
     if (!size()) undefined("cannot read or remove from an empty sequence");
@@ -147,14 +162,7 @@ template<class T, std::size_t N> struct Seq {
   // A payload may be partial: demand it only after confirming the append has room.
   template<bool PopHasItem, bool PushHasRoom, class Payload>
   void update_into(Seq& next, bool pop, bool push, Payload payload) const {
-    const auto count_before = size();
-    if constexpr (!PopHasItem) {
-      if (pop && count_before == 0) undefined("cannot read or remove from an empty sequence");
-    }
-    const auto retained = count_before - pop;
-    if constexpr (!PushHasRoom) {
-      if (push && retained == N) undefined("cannot append to a full sequence");
-    }
+    const auto retained = retained_count<PopHasItem, PushHasRoom, N>(size(), pop, push);
     if constexpr (head_in_low_byte && std::is_same_v<T, std::uint8_t> && N <= sizeof(std::uint64_t)) {
       std::uint64_t slots = 0;
       std::memcpy(&slots, items.data(), N);
@@ -203,6 +211,7 @@ template<class T> struct Seq<T, 1> {
     return {Byte(used), values};
   }
   std::size_t size() const { return present; }
+  T slot(std::size_t) const { return items[0]; }
   bool full() const { return present != 0; }
   T front() const {
     if (!present) undefined("cannot read or remove from an empty sequence");
@@ -227,6 +236,42 @@ template<class T> struct Seq<T, 1> {
     }
     next.items[0] = push ? payload() : items[0];
     next.present = keep || push;
+  }
+};
+
+// Private FIFO storage for owned ticks. The explicit-state API still uses Seq.
+// An empty edit clears the queue. A hold stages the existing head and count.
+template<class T, std::size_t N> class Ring {
+  std::array<T, N> items{};
+  std::size_t head = 0, used = 0;
+public:
+  struct Edit {
+    std::size_t head = 0, used = 0;
+    bool push = false;
+    T item{};
+  };
+  explicit Ring(const Seq<T, N>& initial) : items(initial.items), used(initial.size()) {}
+  std::size_t size() const { return used; }
+  bool full() const { return used == N; }
+  T slot(std::size_t i) const { return items[(head + i) % N]; }
+  T front() const {
+    if (!used) undefined("cannot read or remove from an empty sequence");
+    return items[head];
+  }
+  template<bool PopHasItem, bool PushHasRoom, class Payload>
+  void update_into(Edit& next, bool pop, bool push, Payload payload) const {
+    const auto retained = retained_count<PopHasItem, PushHasRoom, N>(used, pop, push);
+    next.head = (head + pop) % N;
+    next.used = retained + push;
+    next.push = push;
+    if (push) next.item = payload();
+  }
+  // Even a full replacement must leave the old head readable until all
+  // observations and event checks have finished.
+  void commit(const Edit& next) noexcept {
+    if (next.push) items[(head + used) % N] = next.item;
+    head = next.head;
+    used = next.used;
   }
 };
 

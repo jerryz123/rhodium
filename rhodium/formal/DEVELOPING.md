@@ -42,15 +42,24 @@ independent of the RTL graph and Rosette.
 
 - [spec-cpp.rhm](spec-cpp.rhm) lowers a snapshot to a C++17 header. Standalone
   drivers and replay share the same generated leaf transition. In a composed
-  tick the parent settles offers in dependency order, binds physical pins,
-  and stages each child’s successor from old state. Commit only after every
-  demanded observation succeeds.
+  tick the parent settles offers in dependency order and binds physical pins.
+  Each occurrence has separate owned storage and stages its own pending edits
+  from old state. Run every child transition and sample the external outputs
+  before calling any child’s nonthrowing commit. A failure in a later child
+  must leave all earlier children ready to retry the same edge.
 - [spec-native.hpp](spec-native.hpp) supplies fixed-width arithmetic and
   bounded sequences. Initialize sequence constants as a single array prefix.
   Depth-one queues store a presence byte. For a simultaneous tail and append,
   check the append guard first, apply the pop to old state, check room, and
   only then demand the payload. Little-endian hosts can update two to eight
   byte-sized slots in one word.
+  For standalone and composed ticks, select circular storage independently for each sequence
+  deeper than eight entries with a fused pop and append and optional clear.
+  Read scalar projections from any old queue. Keep a queue contiguous if a
+  consumer needs its whole value. Stage ring edits and ordinary successor
+  fields together, then commit only after all observations and event checks
+  succeed. A rejected shared update guard skips commit but still samples the
+  edge. Explicit-state replay keeps contiguous sequences.
 - [spec-native.rkt](spec-native.rkt) uses a weak identity cache for live leaves.
   During a regression matrix, [the checker](../../rspecl/check.rkt) also keeps
   runners keyed by the complete checked snapshot. Both caches keep only the
@@ -86,7 +95,8 @@ only when evaluating both guard and payload is total.
 For small models, inline both `tick()` and `tick_outputs()` through `advance`
 and the leaf transition. Estimate work during scalar discovery so repeated
 references do not charge for a shared expression's entire tree.
-Count input and state widths, assumptions and event expressions.
+Count input and state widths, assumptions and event expressions. Charge a
+ring for its pending metadata and one payload, independent of capacity.
 For compositions, include wiring and every child occurrence in the budget.
 Leave inlining above the budget to the host compiler.
 
