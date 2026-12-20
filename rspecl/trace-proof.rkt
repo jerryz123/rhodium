@@ -14,18 +14,55 @@
 #| A trace result is intentionally not a seal for arbitrary traffic. |#
 (struct trace-theorem (top cases))
 
-#| Fail closed on both a counterexample and an inconclusive solver answer. |#
-(define (establish claim label)
-  (define result (if (concrete? claim) (if claim (unsat) (sat)) (verify (assert claim))))
-  (unless (unsat? result)
-    (unless (sat? result) (error 'prove-design "unknown trace verdict: ~a" label))
-    (error 'prove-design "trace theorem failed: ~a" label)))
+#| Different idle histories often produce the same Rosette term. Cache only
+   definite satisfiability answers for this case, never models or evidence. |#
+(define (make-trace-checks query)
+  (define answers (make-hasheq))
+  #| A formula alone identifies the query only in an unconstrained context. |#
+  (define (possible? formula [label #f])
+    (unless (structural=? (vc) vc-true)
+      (error 'prove-design "unexpected ambient verification condition"))
+    (cond
+      [(concrete? formula) formula]
+      [else
+       (hash-ref! answers formula
+         (lambda ()
+           (define answer (query formula))
+           (cond [(sat? answer) #t]
+                 [(unsat? answer) #f]
+                 [label (error 'prove-design "unknown trace verdict: ~a" label)]
+                 [else (error 'prove-design "unknown trace feasibility")])))]))
+  #| Validity asks whether the negated claim has a counterexample. Keep the
+     diagnostic at the use site even if this formula was queried earlier. |#
+  (define (establish claim label)
+    (when (possible? (! claim) label)
+      (error 'prove-design "trace theorem failed: ~a" label)))
+  (values possible? establish))
 
-#| Never discard an alternative merely because its satisfiability is unknown. |#
-(define (possible? guard)
-  (cond [(concrete? guard) guard]
-        [else (define r (solve (assert guard)))
-              (cond [(sat? r) #t] [(unsat? r) #f] [else (error 'prove-design "unknown trace feasibility")])]))
+(module+ test
+  (require rackunit)
+  (define-symbolic bit boolean?)
+  (define-symbolic word (bitvector 4))
+  (test-case "one answer per formula and case, with validity checked at the opposite polarity"
+    (define calls 0)
+    #| Count real queries, including those that find no model. |#
+    (define (ask p)
+      (set! calls (add1 calls))
+      (solve (assert p)))
+    (define impossible (bveq (bvmul word word) (bv 3 4)))
+    (for ([i '(1 2)])
+      (define-values (possible? establish) (make-trace-checks ask))
+      (check-true (possible? bit))
+      (check-true (possible? bit))
+      (check-false (possible? impossible))
+      (establish (! impossible) "no square")
+      (check-exn #rx"trace theorem failed: opposite" (lambda () (establish (! bit) "opposite")))
+      (check-exn #rx"trace theorem failed: universal" (lambda () (establish bit "universal")))
+      (check-equal? calls (* 3 i))))
+  (test-case "an unknown answer cannot prune an alternative or prove a claim"
+    (define-values (possible? establish) (make-trace-checks (lambda (_) (unknown))))
+    (check-exn #rx"unknown trace feasibility" (lambda () (possible? bit)))
+    (check-exn #rx"unknown trace verdict: terminal" (lambda () (establish (! bit) "terminal")))))
 
 #| Convert a logical pin value to its exact physical representation. |#
 (define (pack v) (if (boolean? v) (if v (bv 1 1) (bv 0 1)) v))
@@ -44,6 +81,7 @@
       (values k (if (equal? (hash-ref types k) '("bool")) (bveq v (bv 1 1)) v))))
   (for ([c cases])
     (match-define (list reset wait rows last expect witness) c)
+    (define-values (possible? establish) (make-trace-checks (lambda (p) (solve (assert p)))))
     (define symbols (fresh-fields (hash-ref reset "inputs")))
     #| Check all expression domains, independently of the child's response constraints. |#
     (define (evaluate-row m)
