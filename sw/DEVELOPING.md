@@ -48,11 +48,11 @@ cannot repair paths already embedded in archives. Real build paths remain in
 manifests for diagnosis. Include the mapping helper in content keys so older
 unmapped outputs cannot be reused.
 
-Multihart benchmarks materialize [`riscv-isa-tests-patches/series`](riscv-isa-tests-patches/series)
-through the shared materializer. The series owns startup and collective exit;
-`RHODIUM_BENCHMARK_HARTS` is a compiler definition, not a source substitution.
-Single-hart benchmarks and ISA tests use the unmodified upstream tree. Hash the
-series, ordered patches, and materializer for every multihart build.
+All riscv-tests benchmarks use [one patch series](riscv-isa-tests-patches/series).
+Verification uses ordinary loads; explicit sort warmups retain volatile reads.
+Define `RHODIUM_BENCHMARK_HARTS` only for multihart builds to select worker
+startup and collective exit. Hash the series, ordered patches, and materializer
+for every benchmark build. ISA tests use the unmodified upstream tree.
 
 First-party bare-metal ports align each HTIF mailbox symbol to the platform's
 64-byte cache line and pad the `.tohost` output section through its final line.

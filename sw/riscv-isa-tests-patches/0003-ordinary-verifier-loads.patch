@@ -1,0 +1,53 @@
+Use ordinary loads for verification and volatile reads for sort warmup.
+SPDX-License-Identifier: Apache-2.0
+
+Only the PREALLOCATE self-comparisons need to force reads. Keep those
+accesses explicit so verification can optimize ordinary result arrays.
+
+diff --git a/benchmarks/common/util.h b/benchmarks/common/util.h
+--- a/benchmarks/common/util.h
++++ b/benchmarks/common/util.h
+@@ -13,4 +13,4 @@
+-static int verify(int n, const volatile int* test, const int* verify)
++static int verify(int n, const int* test, const int* verify)
+ {
+   int i;
+   // Unrolled for faster verification
+@@ -29,4 +29,4 @@
+-static int verifyDouble(int n, const volatile double* test, const double* verify)
++static int verifyDouble(int n, const double* test, const double* verify)
+ {
+   int i;
+   // Unrolled for faster verification
+@@ -45,4 +45,4 @@
+-static int verifyFloat(int n, const volatile float* test, const float* verify)
++static int verifyFloat(int n, const float* test, const float* verify)
+ {
+   int i;
+   // Unrolled for faster verification
+diff --git a/benchmarks/qsort/qsort_main.c b/benchmarks/qsort/qsort_main.c
+--- a/benchmarks/qsort/qsort_main.c
++++ b/benchmarks/qsort/qsort_main.c
+@@ -139,6 +139,7 @@
+ #if PREALLOCATE
+   // If needed we preallocate everything in the caches
+   sort(DATA_SIZE, verify_data);
+-  if (verify(DATA_SIZE, input_data, input_data))
+-    return 1;
++  const volatile type *warm = input_data;
++  for (int i = 0; i < DATA_SIZE; ++i)
++    (void)warm[i];
+ #endif
+diff --git a/benchmarks/rsort/rsort.c b/benchmarks/rsort/rsort.c
+--- a/benchmarks/rsort/rsort.c
++++ b/benchmarks/rsort/rsort.c
+@@ -108,6 +108,7 @@
+ #if PREALLOCATE
+   // If needed we preallocate everything in the caches
+   sort(DATA_SIZE, verify_data, scratch);
+-  if (verify(DATA_SIZE, input_data, input_data))
+-    return 1;
++  const volatile type *warm = input_data;
++  for (int i = 0; i < DATA_SIZE; ++i)
++    (void)warm[i];
+ #endif

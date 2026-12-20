@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Builds pinned upstream workloads with ordered multihart runtime patches and target-bound manifests.
+# Builds pinned ISA tests and patched benchmarks with target-bound manifests.
 # SPDX-License-Identifier: Apache-2.0
 import argparse
 import hashlib
@@ -170,7 +170,7 @@ def main():
     parser.add_argument('--benchmark-mode', choices=('target', 'baseline'), default='target')
     parser.add_argument('--benchmark-selection', choices=('single-hart', 'multihart'), default='single-hart')
     parser.add_argument('--benchmark-hart-count', type=int, choices=(2, 4, 8))
-    parser.add_argument('--multihart-patch-series', type=Path,
+    parser.add_argument('--patch-series', type=Path,
                         default=HERE.parent / 'riscv-isa-tests-patches/series')
     args = parser.parse_args()
     try:
@@ -194,8 +194,8 @@ def main():
         parser.error('--benchmark-hart-count applies only to multihart benchmark builds')
     source, output = args.source.resolve(), args.output.resolve()
     patch_inputs = []
-    if args.benchmark_selection == 'multihart':
-        series, patches = read_series(args.multihart_patch_series)
+    if args.suite == 'benchmark':
+        series, patches = read_series(args.patch_series)
         patch_inputs = [series, *patches, HERE.parents[1] / 'riscv/patched_submodule.py']
     compiler = shutil.which(args.compiler)
     if not compiler or not (source / 'env/p/link.ld').is_file():
@@ -228,7 +228,7 @@ def main():
     compiler_arch = None
     path_flags = shlex.join(compilation_flags(compiler, build, sources=[
         (source, '/rhodium/sw/riscv-tests'),
-        (build / 'multihart-source', '/rhodium/sw/riscv-tests')], cwd=build))
+        (build / 'benchmark-source', '/rhodium/sw/riscv-tests')], cwd=build))
     if args.suite == 'isa':
         command = ['make', '--no-print-directory', '-s', '-f', str(HERE / 'isa.mk'),
                    f'XLEN={target["xlen"]}', f'src_dir={source / "isa"}', f'RISCV_GCC={compiler}',
@@ -269,12 +269,11 @@ def main():
         march = target['march'] if args.benchmark_mode == 'target' else BASELINE_MARCH
         mabi = target['mabi'] if args.benchmark_mode == 'target' else BASELINE_MABI
         compiler_arch = probe_compiler(compiler, march, mabi, build)
-        benchmark_source = source / 'benchmarks'
+        benchmark_source = materialize(source, series, build / 'benchmark-source') / 'benchmarks'
         benchmark_flags = FLAGS + f' -mabi={mabi} ' + path_flags
         if args.benchmark_selection == 'multihart':
-            benchmark_source = materialize(source, series, build / 'multihart-source') / 'benchmarks'
             benchmark_flags += f' -DRHODIUM_BENCHMARK_HARTS={args.benchmark_hart_count}'
-        command = ['make', '--no-print-directory', '-f', str(source / 'benchmarks/Makefile'),
+        command = ['make', '--no-print-directory', '-f', str(benchmark_source / 'Makefile'),
                    f'XLEN={target["xlen"]}', f'src_dir={benchmark_source}', f'RISCV_GCC={compiler}',
                    f'RISCV_MARCH={march}', f'RISCV_VMARCH={march}', f'RISCV_GCC_OPTS={benchmark_flags}',
                    f'RISCV_LINK_OPTS=-static -nostdlib -nostartfiles -lm -lgcc -T {benchmark_source / "common/test.ld"}']
