@@ -1,0 +1,159 @@
+#lang rhodium
+/* Multiplies signed matrix tiles with a rectangular output-stationary systolic array. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/std/bits.rhdl").wrap_increment
+
+
+/* Each cell owns one dot product. Only operands move, one hop per clock.
+   The first product replaces the previous tile's sum without a clear cycle. */
+sync_circuit OutputStationaryPE(width :: PosInt, acc_width :: PosInt):
+  input(west, north): SInt(width)
+  input(valid, first): Bool
+  output(east, south): SInt(width)
+  output result: SInt(acc_width)
+
+  reg a(~next: west)
+  reg b(~next: north)
+  east <== a
+  south <== b
+
+  reg accumulator(SInt(acc_width))
+  def product = (west *& north).sext(acc_width)
+  when valid:
+    accumulator <== mux(first, product, accumulator + product)
+
+  result <== accumulator
+
+
+/* Reuse one row definition across the mesh. A advances east within this
+   row; each PE's registered B output feeds the row below directly. */
+sync_circuit OutputStationaryRow(cols :: PosInt, width :: PosInt, acc_width :: PosInt):
+  input west: SInt(width)
+  input north: Vec(cols, SInt(width))
+  input(active, start): Bits(cols)
+  output south: Vec(cols, SInt(width))
+  output result: Vec(cols, SInt(acc_width))
+
+  def cells :: List.of(InstancePorts) = for List (_ in 0..cols):
+    inst pe(OutputStationaryPE(width, acc_width))
+
+  for (j in 0..cols):
+    def cell = cells[j]
+    cell.west <== (if j == 0 | west | cells[j - 1].east)
+    cell.north <== north[j]
+    cell.valid <== active[j].into(Bool)
+    cell.first <== start[j].into(Bool)
+
+  south <== vec(for List (cell in cells): cell.south)
+  result <== vec(for List (cell in cells): cell.result)
+
+
+/* The west and north boundaries receive already skewed operands. The
+   first and valid inputs describe the beat entering the top-left cell. */
+sync_circuit OutputStationaryMesh(rows :: PosInt, cols :: PosInt,
+                                  width :: PosInt, acc_width :: PosInt):
+  input west: Vec(rows, SInt(width))
+  input north: Vec(cols, SInt(width))
+  input(valid, first): Bool
+  output result: Vec(rows, Vec(cols, SInt(acc_width)))
+
+  // Each diagonal shares control. The first cell uses the inputs directly.
+  def hops = rows + cols - 2
+  def (active :: Bits(hops + 1), start :: Bits(hops + 1)):
+    if hops == 0
+    | values(valid.as_bits(), first.as_bits())
+    | block:
+        reg valids(~init: Bits(hops)(0))
+        reg starts(~init: Bits(hops)(0))
+        def enables = valids ++ valid
+        def heads = starts ++ first
+        valids <== enables[0..hops]
+        starts <== heads[0..hops]
+        values(enables, heads)
+
+  def lines :: List.of(InstancePorts) = for List (_ in 0..rows):
+    inst row(OutputStationaryRow(cols, width, acc_width))
+
+  for (i in 0..rows):
+    def line = lines[i]
+    line.west <== west[i]
+    line.north <== (if i == 0 | north | lines[i - 1].south)
+    // Column j of row i uses diagonal i + j.
+    line.active <== active[i..(i + cols)]
+    line.start <== start[i..(i + cols)]
+
+  result <== vec(for List (line in lines): line.result)
+
+
+/* Lane i holds i prior operands; the oldest enters the mesh first. */
+sync_circuit SkewLane(stages :: PosInt, width :: PosInt):
+  input operand: SInt(width)
+  output skewed: SInt(width)
+  def size = stages * width
+  reg delays(Bits(size))
+  delays <== (delays ++ operand)[0..size]
+  skewed <== delays[(size - width)..size].into(SInt(width))
+
+
+/* Feed A[:, k] and B[k, :] together for depth consecutive clocks, then
+   leave valid low until result_valid. Reset cancels the current tile. */
+sync_circuit OutputStationaryArray(rows :: PosInt, cols :: PosInt,
+                                   depth :: PosInt, width :: PosInt):
+  def acc_width = 2 * width + bits.length(depth - 1)
+  input valid: Bool
+  input a: Vec(rows, SInt(width))
+  input b: Vec(cols, SInt(width))
+  output result_valid: Bool
+  output result: Vec(rows, Vec(cols, SInt(acc_width)))
+
+  /* Phase zero waits for the first beat. The final edge also commits the
+     bottom-right product, so no extra output register stage is needed. */
+
+  def latency = depth + rows + cols - 2
+  def Phase = Bits(index_width(latency))
+  reg phase(~init: Phase(0))
+  def idle = phase === Phase(0)
+  def running = valid ||| !idle
+  def feeding = if depth == latency | Bool(#true) | phase < Phase(depth)
+  assert(idle ||| (valid === feeding), "systolic_tile_schedule")
+  when running:
+    phase <== wrap_increment(phase, latency)
+
+  reg done(~init: Bool(#false), ~next: running & (phase === Phase(latency - 1)))
+  result_valid <== done
+
+
+  /* Delay lane i by i clocks. Horizontal and vertical hops then bring
+     A[i, k] and B[k, j] to the same cell on clock k + i + j. */
+  fun skew(count :: PosInt, lanes :: Vec(count, SInt(width))):
+    def delayed = for List (i in 1..count):
+      inst lane(SkewLane(i, width))
+      lane.operand <== lanes[i]
+      lane.skewed
+
+    vec([lanes[0]] ++ delayed)
+
+  inst mesh(OutputStationaryMesh(rows, cols, width, acc_width))
+  mesh.west <== skew(rows, a)
+  mesh.north <== skew(cols, b)
+  mesh.valid <== valid
+  mesh.first <== idle & valid
+  result <== mesh.result
+
+def program = elaborate(OutputStationaryArray(16, 16, 16, 8))
+def large_program = elaborate(OutputStationaryArray(128, 128, 128, 8))
+def rectangular_program = elaborate(OutputStationaryArray(3, 4, 5, 8))
+def scalar_program = elaborate(OutputStationaryArray(1, 1, 1, 8))
+
+export:
+  SkewLane
+  OutputStationaryRow
+  OutputStationaryPE
+  OutputStationaryMesh
+  OutputStationaryArray
+  program
+  large_program
+  rectangular_program
+  scalar_program
