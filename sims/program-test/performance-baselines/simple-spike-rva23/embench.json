@@ -1,59 +1,59 @@
 {
   "aha-mont64": {
-    "cycles": 1061
+    "cycles": 1031
   },
   "crc32": {
-    "cycles": 2048
+    "cycles": 1969
   },
   "depthconv": {
-    "cycles": 1197
+    "cycles": 1157
   },
   "edn": {
-    "cycles": 4421
+    "cycles": 4202
   },
   "huffbench": {
-    "cycles": 15166
+    "cycles": 14620
   },
   "matmult-int": {
-    "cycles": 12868
+    "cycles": 12422
   },
   "md5sum": {
-    "cycles": 3592
+    "cycles": 3433
   },
   "nettle-aes": {
-    "cycles": 7290
+    "cycles": 6867
   },
   "nettle-sha256": {
-    "cycles": 2853
+    "cycles": 2712
   },
   "nsichneu": {
-    "cycles": 7174
+    "cycles": 6695
   },
   "picojpeg": {
-    "cycles": 11758
+    "cycles": 11387
   },
   "qrduino": {
-    "cycles": 18872
+    "cycles": 18271
   },
   "sglib-combined": {
-    "cycles": 7838
+    "cycles": 7506
   },
   "slre": {
-    "cycles": 2743
+    "cycles": 2619
   },
   "statemate": {
-    "cycles": 1893
+    "cycles": 1808
   },
   "tarfind": {
-    "cycles": 4800
+    "cycles": 4579
   },
   "ud": {
-    "cycles": 3033
+    "cycles": 2887
   },
   "wikisort": {
-    "cycles": 11177
+    "cycles": 10851
   },
   "xgboost": {
-    "cycles": 81272
+    "cycles": 79062
   }
 }

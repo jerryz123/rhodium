@@ -1074,6 +1074,9 @@ and all 28 Simple RV3Wide SKL workloads, which passed functionally.
 After the MLOP changes, all 28 Simple RV3Wide SKL workloads passed functionally
 in [CI run 50007717033](https://github.com/jerryz123/rhodium/actions/runs/50007717033),
 which supplies the updated baseline.
+The Simple Spike Bringup and Embench baselines use all 127 functionally passing
+measurements from [CI run 50249729107](https://github.com/jerryz123/rhodium/actions/runs/50249729107).
+The ELFs match the previous baseline run.
 Files map workload names directly to counter-name/value maps, matching the
 runtime measurement without additional wrappers. Sort workload and counter names
 deterministically. Missing expectations are collected and reported without a
