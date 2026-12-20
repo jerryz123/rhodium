@@ -114,8 +114,8 @@ retain each move's source route at its position. A non-move dependency cannot
 become ready by passing through a move; source overwrites after a move must not
 retarget its consumers. These selectors and their readiness share one route.
 The core evaluates deferred-return forwarding, interstage forwarding, and
-scoreboard readiness once for each selected physical address. Only the four
-readiness flags feed issue; data stays in the register-read datapath.
+scoreboard readiness once for each selected physical address. Issue receives
+readiness and EX-load eligibility per path; data stays in the register-read datapath.
 `superscalar_prepare_operands` applies issue's instruction bits and mux controls.
 Do not move bypass comparison ahead of address selection
 or construct six independent forwarding networks. Preserve oldest-to-youngest
@@ -700,6 +700,15 @@ to deferred/FP/system/control-transfer producers or a dependent JALR base.
 EX still calculates the PC-relative or JALR target independently. MEM resolves
 direction, target alignment, effective successor, RAS mismatch, and tournament
 outcome before its existing oldest-stop qualification and WB transfer.
+
+RV3Wide also permits a conditional comparison to follow an integer load by
+one cycle. Only a physical path whose youngest writer is that EX load and
+whose scoreboard is clear can use this route. Carry the per-source
+`rewrite.branch_load` selection to MEM; the preceding group has at most one
+scalar memory owner, so its WB result needs no late register-number match.
+An accepted slow load replays the branch, not the producer. Older WB recovery
+still wins. Never waive a same-group load dependency or a shared port's
+interlock for another consumer.
 
 Admission is conflict-based, not a list of permitted instruction combinations.
 Keep GPR/FPR dependencies, resource conflicts, scheduled return capacity, and

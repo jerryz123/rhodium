@@ -50,6 +50,7 @@ bundle SuperscalarIssueStatus():
 
 /* Registered resource views and flush/drain state; never feed current bookings back into these probes. */
 bundle SuperscalarIssueResources():
+  read_ex_load: Vec(4, Bool)
   stop: Bool
   retry_wait: Bool
   pause_blocked: Bool
@@ -258,6 +259,7 @@ fun superscalar_issue_instructions(xlen :: XLen, group_width :: matching(2) || m
   vec(
     for List (lane in 0..group_width):
       SuperscalarIssueInstruction():
+        branch_load: vec(Bool(#false), Bool(#false))
         instruction: candidates[lane].instruction
         control: candidates[lane].control
         pair: if lane == 1 | superscalar_pair_control(pairing, candidates[0].control) | literal(SuperscalarPairControl(), 0)

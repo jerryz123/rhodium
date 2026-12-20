@@ -75,6 +75,7 @@ bundle SuperscalarPairControl():
 /* Carries instruction bits and decoded mux controls, never computed operand values.
    The separate admission mask qualifies which candidate records enter execution. */
 bundle SuperscalarIssueInstruction():
+  branch_load: Vec(2, Bool)
   instruction: Bits(32)
   control: SuperscalarControl(VectorControl())
   pair: SuperscalarPairControl()

@@ -299,6 +299,12 @@ dependency permits sharing; this works even when the usual donor is occupied.
 Zero-offset scalar loads/stores in lane 3 may select lane 2's ALU result as their
 address without a register-read path or a second dependent addition. Other
 operands keep their normal interlocks.
+
+A conditional branch can issue one cycle after an integer load and compare
+its hit result from WB in MEM. If the load retires with a deferred result,
+the branch replays. This does not apply to a JALR target or allow a load and
+its dependent branch to issue together.
+
 Three distinct direct GPR writers can coissue. WB suppresses an older
 same-destination write only when the younger instruction actually writes;
 retirement records remain separate. A faulting, replayed, or delayed load

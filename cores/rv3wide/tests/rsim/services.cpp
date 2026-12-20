@@ -6,12 +6,13 @@
 using Request = std::remove_cvref_t<decltype(pipeline_out.prequest.pbits.pmemory)>;
 Request lookup{}, commit_owner{};
 bool lookup_valid = false, slow = false, accepting = true, proof = false;
+bool replay_lookup = false;
 bool split_active = false, split_fault = false;
 unsigned split_due = 0;
 std::remove_cvref_t<decltype(split_in.presponse.pbits)> split_reply{};
 std::map<std::uint64_t, std::uint64_t> words, values;
 std::map<std::uint64_t, std::uint32_t> original_instructions;
-std::map<std::uint64_t, unsigned> lanes, training, training_cycle;
+std::map<std::uint64_t, unsigned> lanes, training, training_cycle, mem_cycle;
 std::array<std::uint64_t, 32> gprs{};
 using MemoryContext = std::remove_cvref_t<decltype(memory_out.prequest.pbits.pmemory.pcontext)>;
 struct Response { std::uint64_t first; unsigned second; MemoryContext context; };
@@ -45,7 +46,7 @@ template <class T> void store(const T &r) {
 }
 void step() {
   pipeline_in.presponse.pvalid = lookup_valid;
-  pipeline_in.presponse.pbits.poutcome = slow ? 0 : lookup.paccess == 1 ? 1 : 2;
+  pipeline_in.presponse.pbits.poutcome = replay_lookup ? 3 : slow ? 0 : lookup.paccess == 1 ? 1 : 2;
   pipeline_in.presponse.pbits.pdata = words[lookup.paddress & ~UINT64_C(7)];
   pipeline_in.pcommit_uready = accepting;
   memory_in.prequest.pready = accepting;
@@ -70,6 +71,8 @@ void step() {
     }
   eval();
   if (!reset) {
+    for (unsigned lane = 0; lane < 3; ++lane)
+      if (memory_stage(lane).pvalid) mem_cycle[memory_stage(lane).pbits.ppc] = cycle;
     triples += issued == 3;
     unsigned count = 0;
     for (unsigned lane = 0; lane < 3; ++lane) if (retired(lane).pvalid) {
@@ -481,6 +484,56 @@ int main() {
       CHECK(gprs[26] == expected);
     }
     CHECK(triples >= 15);
+
+    // The branch reaches MEM in the load's WB cycle. Use a stale nonmatching
+    // register and a signed upper-word hit to check both comparator inputs.
+    send({addi(1, 0, 0x100), addi(2, 0, -2)}); drain();
+    words[0x100] = UINT64_C(0xfffffffe00000007);
+    constexpr unsigned lw = 0x0040a183; // lw x3,4(x1)
+    constexpr unsigned beq = (2u << 20) | (3u << 15) | 0x863;
+    constexpr unsigned bne = (3u << 20) | (2u << 15) | 0x1863;
+    for (auto compare : {beq, bne}) {
+      send({addi(3, 0, 99)}); drain();
+      const auto base = send({lw, compare, addi(4, 0, 1)}); drain();
+      CHECK(mem_cycle.at(base + 4) == mem_cycle.at(base) + 1);
+      CHECK(training.at(base + 4) == 1 && lanes.contains(base + 4));
+      CHECK(lanes.contains(base + 8) == (compare == bne));
+      if (compare == beq) CHECK(redirect_pc == base + 4 && redirect_target == base + 20);
+    }
+
+    // One comparison uses both bypasses: lane 3's load from the preceding
+    // group and lane 1's ADD in the branch's own group.
+    send({addi(2, 0, 0), addi(3, 0, 99), addi(5, 0, -1)}); drain();
+    const auto producer = third(lw);
+    const auto pair = send({0x00528133, bne, addi(4, 0, 1)}); drain(); // add x2,x5,x5
+    CHECK(lanes.at(producer) == 2 && lanes.at(pair + 4) == 1);
+    CHECK(mem_cycle.at(pair + 4) == mem_cycle.at(producer) + 1);
+    CHECK(training.at(pair + 4) == 1 && lanes.contains(pair + 8));
+
+    // A slow accepted load retires and replays only its consumer. A rejected
+    // lookup replays the load itself. Neither attempt may train the branch.
+    constexpr unsigned load_x3 = 0x0000b183; // ld x3,0(x1)
+    words[0x100] = UINT64_MAX - 1;
+    for (bool replay : {false, true}) {
+      send({addi(3, 0, 99)}); drain();
+      const auto before = requests;
+      slow = !replay; replay_lookup = replay;
+      const auto base = send({load_x3, bne, addi(4, 0, 1)});
+      for (unsigned wait = 0; redirect_pc < base && wait < 20; ++wait) step();
+      slow = replay_lookup = false;
+      CHECK(mem_cycle.at(base + 4) == mem_cycle.at(base) + 1);
+      CHECK(lanes.contains(base) == !replay && requests == before + !replay);
+      CHECK(!training.contains(base + 4) && !lanes.contains(base + 4) && !lanes.contains(base + 8));
+      CHECK(redirect_pc == base + (replay ? 0 : 4) && redirect_target == redirect_pc);
+      pc = redirect_target;
+      if (replay) send({load_x3, bne, addi(4, 0, 1)});
+      else {
+        CHECK(!responses.empty());
+        send({bne, addi(4, 0, 1)});
+      }
+      drain();
+      CHECK(training.at(base + 4) == 1 && lanes.contains(base + 8));
+    }
 
     // With an empty pipeline an interrupt must resume after the youngest retirement,
     // even when only the third instruction crossed into the next canonical page.

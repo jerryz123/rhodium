@@ -29,7 +29,7 @@ circuit RV3WideIssue(xlen :: XLen):
   def third_base_match = candidates[2].decodable & candidates[2].control.operand.uses_rs1 & (candidates[1].rd === candidates[2].rs1)
   def third_address = adjacent_producer & third_base_match & superscalar_zero_offset_memory(candidates[2].control, candidates[2].instruction)
   def prepared = superscalar_issue_instructions(xlen, 3, candidates, pairing)
-  instructions <== vec(prepared[0], prepared[1], prepared[2].updated(~pair: prepared[2].pair.updated(~memory_address: third_address)))
+  def routed = vec(prepared[0], prepared[1], prepared[2].updated(~pair: prepared[2].pair.updated(~memory_address: third_address)))
   // The adjacent writer is newer than either earlier source. Its address route
   // replaces the entire rs1 dependence, but never a store's independent rs2.
   def third_forwarded = vec(reads.forwarded[2][0] ||| third_address, reads.forwarded[2][1])
@@ -49,11 +49,17 @@ circuit RV3WideIssue(xlen :: XLen):
   def results :: List.of(Vec(3, Bool)) = for List (lane in 0..3):
     def replaced = if lane == 1 | pairing.replaced() | vec(Bool(lane == 2) & third_address, Bool(#false))
     def read_unallocated = any(for List (source in 0..2): reads.needed[lane][source] & !replaced[source] & !reads.granted[lane][source])
-    def blocked = any(
+    // Only a conditional comparison can wait for WB. Keep the waiver local
+    // to the operand, even when another lane shares this physical RF path.
+    def conditional = traits[lane].branch & !candidates[lane].control.branch.resolver.unconditional
+    def waiting = vec(
       for List (source in 0..2):
         def port = reads.ports[lane][source]
         reads.needed[lane][source] & reads.granted[lane][source] & !replaced[source] & read_blocked[port]
     )
+    def branch_load = vec(for List (source in 0..2): conditional & waiting[source] & resources.read_ex_load[reads.ports[lane][source]])
+    instructions[lane] <== routed[lane].updated(~branch_load: branch_load)
+    def blocked = any(for List (source in 0..2): waiting[source] & !branch_load[source])
     def hazards = superscalar_issue_lane_hazards(xlen, candidates[lane], traits[lane], status[lane], resources, blocked, branches)
     branches := branches + traits[lane].branch.as_bits().zext(4)
     def excluded = any(for List (older in 0..lane): superscalar_issue_pair_excluded(xlen, candidates[older], traits[older], traits[lane]))

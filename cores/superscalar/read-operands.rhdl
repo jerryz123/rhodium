@@ -116,6 +116,7 @@ fun superscalar_prepare_operands(xlen :: XLen, group_width :: matching(2) || mat
             memory_address: select.memory_address
             store_data: select.store_data
             branch_operands: select.branch_operands
+            branch_load: instructions[lane].branch_load
             vector_scalar: select.vector_scalar
   )
 

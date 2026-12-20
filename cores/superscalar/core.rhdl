@@ -483,7 +483,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def rr_mem_producers = for List (lane in 0..issue_width):
     mem_pipe[lane].egress |> map_valid(_token => mem_results[lane].bits)
 
-  def rr_ex_producers = for List (lane in 0..issue_width):
+  def rr_ex_producers :: List.of(Endpoint) = for List (lane in 0..issue_width):
     ex_pipe[lane].egress |> map_valid(_token => ex_results[lane].bits)
 
   def rr_producers :: List.of(Endpoint) = rr_wb_producers ++ rr_mem_producers ++ rr_ex_producers
@@ -584,11 +584,24 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def rr_read_routing :: SuperscalarReadRouting(issue_width) = rr_issue.reads
   rr_registers.read_addresses <== rr_read_routing.addresses
+  def rr_read_busy = vec(for List (port in 0..4): rr_source_busy(rr_read_routing.addresses[port]))
   def rr_read_paths = vec(
     for List (port in 0..4):
       def address = rr_read_routing.addresses[port]
       def forwarded = forwarded_operand(xlen, hypervisor, address, rr_stored(address, rr_registers.read_data[port]), rr_producers)
-      forwarded.updated(~blocked: forwarded.blocked ||| rr_source_busy(address))
+      forwarded.updated(~blocked: forwarded.blocked ||| rr_read_busy[port])
+  )
+  // Match the youngest EX writer on each physical path. A pending scoreboard
+  // owner must never be mistaken for a load arriving in the next WB group.
+  def rr_read_ex_load = vec(
+    for List (port in 0..4):
+      def mutable load = Bool(#false)
+      for (producer in rr_ex_producers):
+        def token :: SuperscalarResult(xlen, hypervisor) = producer.bits
+        def matched = producer.valid & token.write & (token.rd === rr_read_routing.addresses[port])
+        load := mux(matched, token.memory_active & (token.memory.access === CacheOperation.Load) & (token.resolution.disposition === SuperscalarDisposition.Continue), load)
+
+      load & !rr_read_busy[port]
   )
   rr_issue.read_blocked <== vec(for List (port in 0..4): rr_read_paths[port].blocked)
   def rr_instructions :: Vec(issue_width, SuperscalarIssueInstruction()) = rr_issue.instructions
@@ -728,6 +741,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
           csr_read_wait: rr_csr_read_wait[lane]
   )
   rr_issue.resources <== SuperscalarIssueResources():
+    read_ex_load: rr_read_ex_load
     stop: rr_squash ||| wb_csrs.interrupt_request ||| interrupt_busy
     retry_wait: rr_vector_retry_wait
     pause_blocked: rr_pause_blocked
@@ -1060,6 +1074,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
           mispredicted: Bool(#false)
           control: ex.control.branch.resolver
           operands_from_older: ex.operands.rewrite.branch_operands
+          operands_from_load: ex.operands.rewrite.branch_load
           update:
             SuperscalarBranchDecision():
               branch: ex_executable & ex.control.branch.resolver.enable
@@ -1238,6 +1253,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   mem_load.data <== scalar_pipeline.response.bits.data
   wire mem_resolved: Vec(issue_width, SuperscalarResult(xlen, hypervisor))
   wire mem_next_pcs: Vec(issue_width, Bits(xlen.width))
+  wire wb_load_value: Bits(xlen.width)
+  wire wb_load_hit: Bool
   for (lane in 0..issue_width):
     def Array(mem_input, mem_context, mem_branch_input) = mem_pipe[lane].egress |> fork_valid(3)
     def mem_output = mem_links[lane].left
@@ -1247,10 +1264,14 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def guest = retained.resolution.guest.updated(~guest_physical_address: mux(retained.fetched.fault, mem_fetch_gpa, Bits(64)(0)))
     def mem :: SuperscalarResult(xlen, hypervisor) = retained.updated(~resolution: retained.resolution.updated(~guest: guest))
     def mem_pc = mem_pipe[lane].pc
+    def from_load = mem.branch.operands_from_load
+    def mem_wait_load = from_load.any() & !wb_load_hit
+    def mem_left = mux(mem.branch.operands_from_older[0], mem_older.egress.bits.resolution.value, mem.resolution.value)
+    def mem_right = mux(mem.branch.operands_from_older[1], mem_older.egress.bits.resolution.value, mem.right)
     inst mem_resolver(BranchResolver(xlen.width))
     (mem_branch_input |> map_valid(_operation => BranchResolverRequest(xlen.width)):
-      left: mux(mem.branch.operands_from_older[0], mem_older.egress.bits.resolution.value, mem.resolution.value)
-      right: mux(mem.branch.operands_from_older[1], mem_older.egress.bits.resolution.value, mem.right)
+      left: mux(from_load[0], wb_load_value, mem_left)
+      right: mux(from_load[1], wb_load_value, mem_right)
       control: mem.branch.control
     ) |> mem_resolver.request
 
@@ -1274,7 +1295,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       cause: data_fault_cause(mem.memory.access.store_fault_class(), ~page_fault: mem_page_fault, ~guest_page_fault: mem_page_fault & scalar_pipeline.response.bits.guest.page_fault)
       value: mem.address_or_left
 
-    def mem_taken = mem.branch.update.branch & mem_resolver.result.bits.taken
+    def mem_taken = mem.branch.update.branch & !mem_wait_load & mem_resolver.result.bits.taken
     def mem_next_pc = mux(mem_taken, mem.address_or_left, mem.fetched.sequential_pc.apply(mem_pc))
     mem_next_pcs[lane] <== mem_next_pc
     def mem_predicted_pc = mux(mem.fetched.prediction.valid, mem.fetched.prediction.target.expanded(), mem.fetched.sequential_pc.apply(mem_pc))
@@ -1292,6 +1313,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def external :: SuperscalarResolution(xlen) = resolution[lane].bits
     def mem_final_resolution :: SuperscalarResolution(xlen) = priority_mux(~default: mem.resolution):
       mem.resolution.disposition =/= SuperscalarDisposition.Continue: mem.resolution
+      // A deferred load can retire successfully without its data. Replay the
+      // consumer in that case; an older replay or fault already owns recovery.
+      mem_wait_load: mem.resolution.updated(~disposition: SuperscalarDisposition.Replay)
       mem_bad_target: mem_target_resolution
       resolution[lane].valid: external
       mem_lookup: mem_lookup_resolution
@@ -1694,6 +1718,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def wb_memory_lane = superscalar_service_lane(for List (lane in 0..issue_width): wb_live_valid[lane] & wb_live_group[lane].memory_active)
   def wb_memory :: SuperscalarResult(xlen, hypervisor) = wb_live_group[service_index(wb_memory_lane)]
+  wb_load_value <== wb_memory.resolution.value
+  wb_load_hit <== wb_live_valid[service_index(wb_memory_lane)] & wb_memory.memory_active & (wb_memory.memory.access === CacheOperation.Load) & wb_memory.result_ready & (wb_memory.resolution.disposition === SuperscalarDisposition.Continue)
   def wb_memory_pc = wb_live_pcs[service_index(wb_memory_lane)]
   // A younger request consumes its older peer's hint on this same WB edge.
   // This selection must not depend on request readiness or retirement feedback.

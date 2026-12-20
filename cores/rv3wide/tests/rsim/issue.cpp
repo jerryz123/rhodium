@@ -4,6 +4,21 @@
 int main() {
   return run_test([] {
     check_issue_contract();
+    // A branch may wait for a load in WB, but a younger ALU instruction
+    // sharing its physical read port still needs the data before EX.
+    clear();
+    instructions[0] = (10u << 15) | 0x863; // beq x10,x0,+16
+    instructions[2] = add(3, 10, 0);
+    read_blocked[0] = 1; expect(0);
+    resources.pread_uex_uload[0] = 1; expect(2);
+    CHECK(operands[0].prewrite.pbranch_uload[0] && reads.pports[2][0] == 0);
+    instructions[0] = (10u << 15) | 0x67; expect(0); // JALR needs its base in EX.
+    // An older same-group writer replaces the stale physical match.
+    clear();
+    instructions[0] = add(10, 11, 12);
+    instructions[1] = (10u << 15) | 0x863;
+    read_blocked[2] = resources.pread_uex_uload[2] = 1; expect(3);
+    CHECK(operands[1].prewrite.pbranch_uoperands[0] && !operands[1].prewrite.pbranch_uload[0]);
     // CoreMark's sh1add.uw / zero-offset load / sh2add.uw group shares a5
     // through lane 1 rs1 and gives s3 the unused lane 2 rs2 path.
     clear();

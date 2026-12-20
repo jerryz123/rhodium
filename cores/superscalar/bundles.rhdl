@@ -473,6 +473,7 @@ bundle SuperscalarExecutionRewrite(xlen :: XLen):
   memory_address: Bool
   store_data: Bool
   branch_operands: Vec(2, Bool)
+  branch_load: Vec(2, Bool)
   vector_scalar: Bool
 
 /* Captures selected register-read datapath values, not issue-policy state. */
@@ -512,6 +513,7 @@ bundle SuperscalarBranchResult():
   update: SuperscalarBranchDecision()
   control: BranchResolverControl()
   operands_from_older: Vec(2, Bool)
+  operands_from_load: Vec(2, Bool)
   mispredicted: Bool
 
 /* Per-lane hazards and retirement policy survive even when a fault kills vector dispatch.
