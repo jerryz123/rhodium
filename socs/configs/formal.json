@@ -20,6 +20,7 @@
         "chi/subordinate/memory-controller.rspl:CHIRamResponseSubsystem",
         "chi/subordinate/subordinate-slots.rspl:CHISNTransactionSlots",
         "chi/subordinate/ram.rspl:CHIRam",
+        "chi/subordinate/ram.rspl:transaction_identity",
         "chi/subordinate/ram.rspl:masked_readback"
       ]
     },

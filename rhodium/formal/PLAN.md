@@ -235,6 +235,23 @@ example is work *within* a milestone, not a milestone of its own.
     every beat at every aligned region base. This proves per-word
     safety, not cache coherence or correctness of an entire SoC.
 
+13. **Preserve CHI transaction identity across multibeat transfers.** The
+    [CHIRam contract](../../chi/subordinate/ram.rspl) carries each read's
+    return route and DataID with its masked snapshot until transfer.
+    DBIDResp binds the oldest pending write to a free DBID. Comp must
+    match that owner after all required DataIDs have arrived and all its
+    stores have issued. Only Comp releases the DBID outside reset.
+    These are inductive safety guarantees under the requester premise.
+    The public `transaction_identity` theorem checks symbolic grant and
+    completion responses, interleaved writes when multiple slots exist,
+    and the route and DataID of every beat of a full-line read with
+    unconstrained earlier payloads. Separate traces read back each beat
+    by address after a reverse-order full-line write. Each case checks
+    feasibility and admits idle gaps; it does not prove progress.
+    The [CHI matrix](../../chi/subordinate/formal.json) covers limits 1–3
+    at 128, 256 and 512 bits. [MiniSoC](../../socs/configs/formal.json)
+    requires the same theorem for its 64 KiB RAM.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

@@ -1,14 +1,8 @@
 #lang rspecl
-/* Define the RAM read snapshot shape and check per-slot custody across queued CHI operations. */
+/* Check per-slot custody and read expansion order across queued CHI operations. */
 // SPDX-License-Identifier: Apache-2.0
 
 import "subordinate-slots.rspl" open
-
-/* A masked prediction for one future DAT transfer, independent of the CHI wire format. */
-fun expected_read(mask_t :: Bits, word_t :: Bits):
-  Record:
-    known: mask_t
-    data: word_t
 
 /* Enumerate only live FIFO records in public order. The caller guards each partial head. */
 fun visit(q :: SpecExpr, each :: Function):
@@ -39,6 +33,14 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
   result["dbid_tags"] := all(dbid_responses, fun (x): (x.opcode === 6) && in_range(x.dbid_or_group_id))
   def a_slot = allocation[(request_type.width + 1)..allocation.type.width]
   result["generator"] := !active || (in_range(a_slot) && (pending =/= 0))
+  // The expander emits the lowest remaining DataID. A queued beat of
+  // this allocation must precede every beat still waiting to be emitted.
+  def earlier = fun (op):
+    def mutable before = #true
+    for (j in 0..4):
+      before := before && (!flag(pending, j) || (op.data_id < j))
+    (op.slot =/= a_slot) || before
+  result["expansion-order"] := !active || all(read_queue, earlier)
   for (i in 0..slot_count):
     // Walk each lane from the response backwards to the generator. Once the
     // final token for this slot has been seen, no younger token may name it.
@@ -94,4 +96,4 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
     // queued DBID, open DAT window, or terminal write awaiting external Comp.
     result["custody-" ++ to_string(i)] := valid && (final_r === (live && !write)) && ((db || window || final_w) === (live && write)) && (!final_w || (!window && (mask === expected))) && (!window || (mask =/= expected))
   result
-export expected_read custody_checks
+export custody_checks

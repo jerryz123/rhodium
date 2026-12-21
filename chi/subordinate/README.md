@@ -67,9 +67,18 @@ Write data belongs to the request granted that DBID, even if another request
 is now on REQ. A read returns one whole-beat snapshot: it cannot mix bytes
 from opposite sides of a racing write. A later write can complete while a
 previously offered read is stalled. A parent uses only the CHI pins; its
-readback seal does not expose when storage issued. The end-to-end check
-targets `CHIRam` itself, with two outstanding slots: a 128-byte region at
-128-, 256-, or 512-bit DAT, and MiniSoC's 64 KiB region at 128-bit DAT.
+readback seal does not expose when storage issued.
+
+The public `CHIRam` contract counts handshakes, not offers. DBIDResp
+identifies the oldest ungranted write by SrcID and TxnID. Its DBID stays
+reserved through the Comp handshake, including after all its write data
+has arrived. Comp must match that write and cannot precede any of its stores.
+Read responses use ReturnNID and ReturnTxnID, which can differ from the
+requester's own IDs. They follow request order and then increasing DataID
+within the transfer. A 64-byte read uses DataIDs 0, 1, 2, 3 at 128 bits,
+0, 2 at 256 bits, and 0 at 512 bits. The [transaction_identity theorem](ram.rspl)
+checks these routes and payloads using only the public contract.
+
 The monitor tracks one arbitrary word through the transaction history,
 covering every word at any aligned base. It guarantees readback of
 initialized bytes for supported, aligned, in-range requests and legal write-DAT

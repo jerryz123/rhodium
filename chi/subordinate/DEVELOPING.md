@@ -22,7 +22,7 @@ hierarchy or per-directory facade.
 | [`memory-controller.rhdl`](memory-controller.rhdl) | Shared configuration, native multibeat scheduling, and request checks |
 | [`ram.rhdl`](ram.rhdl) | `SyncRam1RW` backend |
 | [`ram.rspl`](ram.rspl), [`memory-controller.rspl`](memory-controller.rspl), [`subordinate-slots.rspl`](subordinate-slots.rspl) | Optional contracts for the same-named RTL files; the controller spec includes the scheduler, return path, scheduled backend, and response subsystem |
-| [`ram-history.rspl`](ram-history.rspl) | Slot-custody checks and masked read prediction types for the controller |
+| [`ram-history.rspl`](ram-history.rspl) | Private slot-custody checks across the controller's queues and expander |
 | [`trace.rhdl`](trace.rhdl) | Shared memory REQ, RSP, and DAT capture schemas |
 | [`dpi-memory.rhdl`](dpi-memory.rhdl), [`dpi/chi_memory.cc`](dpi/chi_memory.cc) | DPI bridge and bounded sparse native byte store |
 | [`single-beat-subordinate.rhdl`](single-beat-subordinate.rhdl) | Common one-outstanding MMIO phases and responses |
@@ -139,10 +139,11 @@ behavioral benches in [`../tests/circt/`](../tests/circt/).
   Run `chi-ram-write-trace` for interleaved DAT, stalled
   DBID and Comp responses, and slot reuse.
   Run `moon run rhodium:check--formal-chi` for production contracts and
-  terminal readback. The slots case checks the CHIRam contract alone; the
-  two-line width cases also require the masked readback theorem.
-  Run `moon run rhodium:check--formal-mini-rv5stage-rva23` for that same
-  contract and theorem on the 64 KiB instance discovered inside MiniSoC.
+  public theorems. Across the slots and width cases, require `CHIRam` and
+  `transaction_identity` at limits 1–3 on 128-, 256- and 512-bit links.
+  The two-slot width cases also require `masked_readback`.
+  Run `moon run rhodium:check--formal-mini-rv5stage-rva23` for the contract
+  and both theorems on the 64 KiB instance discovered inside MiniSoC.
   Keep symbolic masks, adjacent-beat preservation and overlapping snapshots
   in [the theorem](ram.rspl). Run
   `python3 tools/testing/rsim/run.py --fixture chi-ram` for slot reuse timing

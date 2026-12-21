@@ -1,5 +1,5 @@
 {
-  "_purpose": "Check CHI credit, response, slot and terminal readback contracts on production specializations.",
+  "_purpose": "Check CHI credit, response, identity, multibeat and masked readback contracts on production specializations.",
   "_license": "SPDX-License-Identifier: Apache-2.0",
   "cases": [
     {
@@ -30,11 +30,43 @@
       ]
     },
     {
-      "id": "slots",
+      "id": "slots-128-1",
       "design": "chi/subordinate/formal.rhm",
       "entry": "ram",
-      "args": ["128", "64", ["1", "2", "3"]],
-      "goals": ["chi/subordinate/ram.rspl:CHIRam"],
+      "args": ["128", "64", "1"],
+      "goals": ["chi/subordinate/ram.rspl:CHIRam", "chi/subordinate/ram.rspl:transaction_identity"],
+      "required": []
+    },
+    {
+      "id": "slots-128-2",
+      "design": "chi/subordinate/formal.rhm",
+      "entry": "ram",
+      "args": ["128", "64", "2"],
+      "goals": ["chi/subordinate/ram.rspl:CHIRam", "chi/subordinate/ram.rspl:transaction_identity"],
+      "required": []
+    },
+    {
+      "id": "slots-128-3",
+      "design": "chi/subordinate/formal.rhm",
+      "entry": "ram",
+      "args": ["128", "64", "3"],
+      "goals": ["chi/subordinate/ram.rspl:CHIRam", "chi/subordinate/ram.rspl:transaction_identity"],
+      "required": []
+    },
+    {
+      "id": "slots-256",
+      "design": "chi/subordinate/formal.rhm",
+      "entry": "ram",
+      "args": ["256", "128", ["1", "3"]],
+      "goals": ["chi/subordinate/ram.rspl:CHIRam", "chi/subordinate/ram.rspl:transaction_identity"],
+      "required": []
+    },
+    {
+      "id": "slots-512",
+      "design": "chi/subordinate/formal.rhm",
+      "entry": "ram",
+      "args": ["512", "128", ["1", "3"]],
+      "goals": ["chi/subordinate/ram.rspl:CHIRam", "chi/subordinate/ram.rspl:transaction_identity"],
       "required": []
     },
     {
@@ -73,6 +105,7 @@
     "chi/subordinate/memory-controller.rspl:CHIRamResponseSubsystem",
     "chi/subordinate/subordinate-slots.rspl:CHISNTransactionSlots",
     "chi/subordinate/ram.rspl:CHIRam",
+    "chi/subordinate/ram.rspl:transaction_identity",
     "chi/subordinate/ram.rspl:masked_readback"
   ],
   "allow": {
