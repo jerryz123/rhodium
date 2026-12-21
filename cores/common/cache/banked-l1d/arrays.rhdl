@@ -43,7 +43,10 @@ sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: Ca
   def lend = pending & reading
   pending <== defer ||| lend
   borrowed <== mux(lend, borrowed + Bits(2)(1), Bits(2)(0))
-  when defer:
+
+  // Prewrite without waiting for the read grant or row comparison.
+  // Only a deferred write makes the incoming payload live.
+  when (incoming.valid):
     saved <== incoming.bits
 
   // Lending precludes replacement, so saved still names the forwarding

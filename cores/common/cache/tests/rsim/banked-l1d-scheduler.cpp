@@ -375,15 +375,18 @@ int main() {
     tick_model(); eval();
     CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[1].words[0] == 0x7ab);
 
-    // A different local row must not see the mask. An incoming write
-    // forces the old one out early and replaces it without losing either.
+    // A different local row must not see the mask. Borrow again at the
+    // matching row, then replace the pending write on the return edge.
     drain_in.pvalid = 1; drain_in.pbits.prow_unumber = 0;
-    drain_in.pbits.pway = 0; drain_in.pbits.pdata.words[0] = 0xcd;
+    drain_in.pbits.pway = 0; drain_in.pbits.pdata.words[0] = 0xffcd;
     eval(); CHECK(drain_out.pready && demand_out.pready); tick_model();
     drain_in.pvalid = 0;
     eval(); CHECK(writes_pending && demand_out.pready); tick_model();
-    fill(8, 0x808);
+    lookup(demand_in, 0);
     eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x700);
+    CHECK(writes_pending && demand_out.pready); tick_model();
+    fill(8, 0x808);
+    eval(); CHECK(spec_result_out.pvalid && spec_result_out.pbits.prows[0].words[0] == 0x56cd);
     CHECK(writes_pending && fill_out.pready && !demand_out.pready); tick_model();
     fill_in.pvalid = 0; gather_in.pvalid = 1; gather_in.pbits = 8;
     eval(); CHECK(writes_pending && !gather_out.pready && !demand_out.pready); tick_model();

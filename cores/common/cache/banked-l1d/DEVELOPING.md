@@ -46,9 +46,11 @@ reads the other ways immediately. Keep the filling mask with the lookup
 through physical tag resolution. Never use the writing SRAM's output,
 even if its MSHR has released. Authorized reads still need every way.
 
-For different indices in the same bank, the read uses the 1RW SRAM
-immediately. The bank saves the write's local index, way,
-bytes and mask. Drain on the first unused turn or after three additional
+Prewrite the local index, way, bytes and mask on every incoming bank write.
+Only `pending` makes the saved payload live. A direct write or exact-row
+split does not create a pending write. For different indices in the same
+bank, the read uses the 1RW SRAM immediately and the write remains pending.
+Drain on the first unused turn or after three additional
 speculative scalar reads, whichever comes first. An incoming write or
 waiting gather, victim or service data read in that bank forces a drain.
 Only an actual read grant can postpone it. Register the local row match
