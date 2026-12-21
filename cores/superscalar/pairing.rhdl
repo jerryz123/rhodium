@@ -63,19 +63,29 @@ fun superscalar_normalize_move(instruction :: Bits(32)) :~ Bits(32):
   def normalized = Bits(32)(rv32.ADDI.encoding.value) ||| (source.zext(32) << fields.rs1.low) ||| (instruction_field(fields.rd, instruction).zext(32) << fields.rd.low)
   mux((move =/= SuperscalarMoveSource.None) & instruction_field(fields.rd, instruction).any(), normalized, instruction)
 
+/* Names the registered sources visible to both MEM consumers. First and
+   Second are older EX results in this group; WB belongs to the preceding group. */
+hardware_enum SuperscalarMemSource:
+  Captured
+  First
+  Second
+  WbFirst
+  WbSecond
+  WbThird
+
 /* Controls RR source selection and the existing stage-local forwarding paths. */
 bundle SuperscalarPairControl():
   sources: Vec(2, SuperscalarReadSource)
   composed: Bool
   memory_address: Bool
+  late_address: Bool
   store_data: Bool
-  branch_operands: Vec(2, Bool)
+  mem_sources: Vec(2, SuperscalarMemSource)
   vector_scalar: Bool
 
 /* Carries instruction bits and decoded mux controls, never computed operand values.
    The separate admission mask qualifies which candidate records enter execution. */
 bundle SuperscalarIssueInstruction():
-  branch_load: Vec(2, Bool)
   instruction: Bits(32)
   control: SuperscalarControl(VectorControl())
   pair: SuperscalarPairControl()
@@ -161,8 +171,9 @@ fun superscalar_pair_control(pairing :: SuperscalarPairing(), older :: Superscal
     )
     composed: composed
     memory_address: pairing.routes[0] === SuperscalarPairRoute.MemoryAddress
+    late_address: Bool(#false)
     store_data: pairing.routes[1] === SuperscalarPairRoute.StoreData
-    branch_operands: vec(for List (source in 0..2): pairing.routes[source] === SuperscalarPairRoute.BranchOperand)
+    mem_sources: vec(for List (source in 0..2): mux(pairing.routes[source] === SuperscalarPairRoute.BranchOperand, SuperscalarMemSource.First, SuperscalarMemSource.Captured))
     vector_scalar: pairing.routes[0] === SuperscalarPairRoute.VectorScalar
 
 export:
@@ -177,5 +188,6 @@ export:
   superscalar_zero_offset_memory
   SuperscalarReadSource
   SuperscalarPairControl
+  SuperscalarMemSource
   SuperscalarIssueInstruction
   superscalar_pair_control

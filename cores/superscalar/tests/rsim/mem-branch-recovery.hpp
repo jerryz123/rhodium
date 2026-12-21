@@ -5,6 +5,7 @@
 #include <tuple>
 
 inline void check_recovery_dependencies() {
+  constexpr bool late_alu = std::tuple_size_v<decltype(instructions_in.pbits.pentries)> == 3;
   enum class Recovery { None, MemJump, WbReplay };
   for (auto recovery : {Recovery::None, Recovery::MemJump, Recovery::WbReplay}) {
     for (bool load : {false, true}) {
@@ -70,7 +71,7 @@ inline void check_recovery_dependencies() {
       CHECK(memory_stage_1_out.pvalid && memory_stage_1_out.pbits.ppc == 0x910);
       CHECK(bool(redirect_out.pvalid) == kill);
       CHECK(bool(fetch_flush_out.pvalid) == kill);
-      CHECK(issued == (!kill && !load));
+      CHECK(issued == (!kill && (!load || late_alu)));
       CHECK(bool(pipeline_out.prequest.pvalid) == (!kill && load));
       if (kill) CHECK(redirect_out.pbits.ptarget == restart);
       if (replay) CHECK(!retired_count);
@@ -80,7 +81,7 @@ inline void check_recovery_dependencies() {
       pipeline_in.presponse.pbits.poutcome = 1; // LoadHit
       pipeline_in.presponse.pbits.pdata = 22;
       eval();
-      CHECK(issued == (!kill && load));
+      CHECK(issued == (!kill && load && !late_alu));
       CHECK(retired_count == (replay ? 0 : kill ? 1 : 2));
       tick_model();
       pipeline_in.presponse = {};

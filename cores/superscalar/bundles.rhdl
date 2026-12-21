@@ -12,6 +12,7 @@ import:
   lib("cores/common/pc.rhdl") open
   lib("cores/common/fp/profile.rhm").fp_transport_profile
   "pairing.rhdl".superscalar_pair_immediate_width
+  "pairing.rhdl".SuperscalarMemSource
   "decode/core-ctrl.rhdl" open
   lib("cores/common/memory-control.rhdl").ScalarMemoryControl
   lib("cores/common/instruction-hint.rhdl").InstructionHint
@@ -471,9 +472,10 @@ bundle SuperscalarExecutionRewrite(xlen :: XLen):
   composed: Bool
   immediate: Bits(superscalar_pair_immediate_width(xlen))
   memory_address: Bool
+  late_address: Bool
   store_data: Bool
-  branch_operands: Vec(2, Bool)
-  branch_load: Vec(2, Bool)
+  mem_sources: Vec(2, SuperscalarMemSource)
+  late_alu: Bool
   vector_scalar: Bool
 
 /* Captures selected register-read datapath values, not issue-policy state. */
@@ -512,8 +514,6 @@ bundle SuperscalarBranchResult():
   taken: Bool
   update: SuperscalarBranchDecision()
   control: BranchResolverControl()
-  operands_from_older: Vec(2, Bool)
-  operands_from_load: Vec(2, Bool)
   mispredicted: Bool
 
 /* Per-lane hazards and retirement policy survive even when a fault kills vector dispatch.
@@ -538,6 +538,7 @@ bundle SuperscalarResult(xlen :: XLen, hypervisor :: Boolean):
   rd: Bits(5)
   write: Bool
   result_ready: Bool
+  mem_sources: Vec(2, SuperscalarMemSource)
   branch: SuperscalarBranchResult()
   memory_active: Bool
   memory: ScalarMemoryControl()

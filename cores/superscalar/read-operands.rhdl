@@ -114,9 +114,10 @@ fun superscalar_prepare_operands(xlen :: XLen, group_width :: matching(2) || mat
             composed: select.composed
             immediate: if lane == 1 | offset | Bits(width)(0)
             memory_address: select.memory_address
+            late_address: select.late_address
             store_data: select.store_data
-            branch_operands: select.branch_operands
-            branch_load: instructions[lane].branch_load
+            mem_sources: select.mem_sources
+            late_alu: !instructions[lane].control.branch.resolver.enable & any(for List (source in 0..2): select.mem_sources[source] =/= SuperscalarMemSource.Captured)
             vector_scalar: select.vector_scalar
   )
 

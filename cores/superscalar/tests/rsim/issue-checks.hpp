@@ -7,6 +7,7 @@
 constexpr unsigned lanes = std::tuple_size_v<std::remove_cvref_t<decltype(instructions)>>;
 using Pc = std::remove_cvref_t<decltype(pcs[0])>;
 enum ReadSource { Register, OlderConstant, OlderRegister, OlderPc };
+enum MemSource { Captured, First, Second, WbFirst, WbSecond, WbThird };
 std::uint64_t rng = 0xb0837ac0de123;
 std::uint64_t random_value() {
   rng ^= rng << 13;
@@ -147,8 +148,8 @@ void ordinary(const std::array<unsigned, lanes> &destinations,
     CHECK(!operands[lane].prewrite.pmemory_uaddress);
     CHECK(!operands[lane].prewrite.pstore_udata);
     CHECK(!operands[lane].prewrite.pvector_uscalar);
-    CHECK(!operands[lane].prewrite.pbranch_uoperands[0]);
-    CHECK(!operands[lane].prewrite.pbranch_uoperands[1]);
+    CHECK(operands[lane].prewrite.pmem_usources[0] == Captured);
+    CHECK(operands[lane].prewrite.pmem_usources[1] == Captured);
   }
 }
 
@@ -247,8 +248,8 @@ void check_prepared_operands() {
   instructions[1] = (1 << 20) | (1 << 15) | 0x63; // BEQ x1,x1
   read_blocked[2] = read_blocked[3] = 1;
   expect(lanes);
-  CHECK(operands[1].prewrite.pbranch_uoperands[0]);
-  CHECK(operands[1].prewrite.pbranch_uoperands[1]);
+  CHECK(operands[1].prewrite.pmem_usources[0] == First);
+  CHECK(operands[1].prewrite.pmem_usources[1] == First);
 
   clear();
   instructions[0] = add(1, 10, 11);
@@ -325,7 +326,7 @@ void check_move_sources() {
   }
   if constexpr (sizeof(Pc) == 8) {
     clear(); instructions[0] = addi(1, 10) | 8; // ADDIW is not a full-width copy.
-    instructions[1] = add(2, 1, 1); expect(1); CHECK(!reads.pforwarded[1][0]);
+    instructions[1] = add(2, 1, 1); expect(lanes == 3 ? 3 : 1); CHECK(!reads.pforwarded[1][0]);
     clear(); instructions[0] = add(1, 0, 10) | 8; expect(lanes); // ADDW must sign extend.
     CHECK(issued_instructions[0].pinstruction == instructions[0] && reads.pneeded[0][1]);
   }
@@ -399,8 +400,8 @@ void check_issue_contract() {
     read_blocked[2] = 1;
     expect(lanes);
     CHECK(operands[1].prs1 == 5);
-    // An ordinary unavailable producer cannot be bypassed by the younger instruction.
-    instructions[0] = add(1, 10, 11); expect(1);
+    // A late consumer waits for its producer in MEM, not the stale physical path.
+    instructions[0] = add(1, 10, 11); expect(lanes == 3 ? 3 : 1);
     clear(); instructions[0] = load(1); instructions[1] = addi(1); expect(1);
     clear(); instructions[0] = load(1); instructions[1] = load(2); expect(1);
     clear(); instructions[0] = multiply(1); instructions[1] = load(2); expect(1);

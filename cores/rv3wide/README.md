@@ -303,13 +303,23 @@ unmatched sources keep fixed routes. Issue selects
 an older move's captured read path when a same-group copy
 dependency permits sharing; this works even when the usual donor is occupied.
 Zero-offset scalar loads/stores in lane 3 may select lane 2's ALU result as their
-address without a register-read path or a second dependent addition. Other
-operands keep their normal interlocks.
+address without a register-read path or a second dependent addition.
 
-A conditional branch can issue one cycle after an integer load and compare
-its hit result from WB in MEM. If the load retires with a deferred result,
-the branch replays. This does not apply to a JALR target or allow a load and
-its dependent branch to issue together.
+One integer operation per group can execute on a shared ALU in MEM instead
+of EX. Its inputs can come from both older EX results in the same group,
+without another register-file port. A second operation that depends on the
+late result cannot issue in that group.
+
+The late ALU and conditional branch comparators can each take either operand
+from the preceding group's WB lanes. This lets a load, a dependent late ALU
+operation and a dependent branch issue in three consecutive cycles. A load
+and its own consumer cannot issue together. An accepted slow load replays
+the consumer; a rejected load replays from the load.
+
+A zero-offset scalar load or store can issue one cycle after the late ALU
+that computes its base. EX takes the address directly from MEM without
+another addition. This does not bypass store data, a nonzero displacement,
+or a JALR target.
 
 Three distinct direct GPR writers can coissue. WB suppresses an older
 same-destination write only when the younger instruction actually writes;

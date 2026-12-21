@@ -154,9 +154,15 @@ int main() {
     send(0x2200, {addi(10, 0, 1), addi(11, 0, 2), addi(12, 0, 3)}); drain();
     CHECK(issues3 == before + 1);
     send(0x2220, {addi(13, 10, 4), addi(14, 11, 5), addi(15, 12, 6)}); drain();
-    // A dependent third cannot bypass either older instruction in its group.
+    // The late ADD reads both registered results and is the youngest writer of x10.
+    const auto before_late = issues3;
     send(0x2240, {addi(10, 0, 5), addi(11, 0, 6), add(10, 10, 11)}); drain();
+    CHECK(issues3 == before_late + 1);
     send(0x2280, {addi(12, 10, 0)}); drain();
+    // A fixed WAW chooses the nearest result; the next group cannot see the placeholder.
+    send(0x2290, {add(1, 10, 11), add(1, 12, 12), addi(3, 1, -3)});
+    send(0x229c, {addi(4, 3, 7)}); drain();
+    CHECK(issues3 == before_late + 2);
     // Move forwarding preserves per-instruction values, RF writes, and three-wide issue.
     send(0x2300, {addi(10, 0, 37), addi(11, 0, 91)}); drain();
     // Read sharing adds no RF ports: two older 2R instructions leave no donors,
@@ -168,10 +174,10 @@ int main() {
     prior_shared = issues3;
     send(0x2320, {add(1, 10, 11), addi(2, 10, 1), add(3, 10, 12)}); drain();
     CHECK(issues3 == prior_shared + 1);
-    // A same-group overwrite must still interlock despite the matching read.
+    // A same-group overwrite replaces the stale shared read in MEM.
     prior_shared = issues3;
     send(0x2330, {add(1, 10, 11), addi(10, 11, 1), add(3, 10, 12)}); drain();
-    CHECK(issues3 == prior_shared);
+    CHECK(issues3 == prior_shared + 1);
     for (auto move : {addi(1, 10, 0), add(1, 0, 10), add(1, 10, 0)}) {
       auto prior = issues3;
       send(0x2340, {move, addi(0, 0, 0), add(2, 1, 1)}); drain();

@@ -643,7 +643,8 @@ source. LUI and ADDI/ADDIW from x0 need no EX result. Use the substituted captur
 values consistently for scalar operands, the FP integer request, and vector
 scalar/stride snapshots; no consumer may bypass its interlock yet capture stale RF
 data. Keep the ordinary producer eligibility, destination reservations, and
-unrelated source checks. Nonconstant ALU chains still interlock.
+unrelated source checks. Nonconstant ALU chains need a separate execution
+cycle, which RV3Wide can provide in MEM.
 
 For AUIPC+ADDI or a full-width immediate adder feeding a scalar load/store base,
 The RR datapath folds the producer and consumer immediates and selects the producer's
@@ -684,6 +685,13 @@ bypass through another dependent addition. Keep normal
 MEM checks, WB authorization, split-access ownership, and fault/replay priority.
 Every other source and destination hazard retains its ordinary interlock.
 
+On RV3Wide, `late_wb` identifies the only EX producer that can supply an
+address from MEM next cycle. Require the blocked base's `read_wb` selection
+to name that same lane. For a zero displacement, `rewrite.late_address`
+selects the shared late ALU result before pointer masking. If a missing WB
+operand forces that ALU to replay, suppress the dependent lookup; the older
+replay cancels the consumer. Do not feed the result through an EX adder.
+
 The same ordinary ALU producer may supply a younger integer store's rs2.
 Waive only that source's RAW/read interlock and carry `rewrite.store_data`
 through EX. Select the older ALU result before StoreGen and retain the raw value
@@ -696,7 +704,7 @@ remain unchanged; FP stores, atomics, and deferred producers do not use this pat
 
 For a younger conditional branch, RR may waive either comparison source's
 RAW/read interlock when the same eligible older ALU writer replaces it. Carry
-the selected `rewrite.branch_operands` mux enables through EX and into
+the selected `rewrite.mem_sources` routes through EX and into
 MEM, alongside the original operands and shared `BranchResolverControl`. MEM selects slot
 zero's registered ALU result before the younger slot's comparator. Do not add
 an EX ALU-to-comparator path, waive an unrelated source, or extend the selection
@@ -705,14 +713,27 @@ EX still calculates the PC-relative or JALR target independently. MEM resolves
 direction, target alignment, effective successor, RAS mismatch, and tournament
 outcome before its existing oldest-stop qualification and WB transfer.
 
-RV3Wide also permits a conditional comparison to follow an integer load by
-one cycle. Only a physical path whose youngest writer is that EX load and
-whose scoreboard is clear can use this route. Carry the per-source
-`rewrite.branch_load` selection to MEM; the preceding group has at most one
-scalar memory owner, so its WB result needs no late register-number match.
-An accepted slow load replays the branch, not the producer. Older WB recovery
+RV3Wide allows both conditional branches and the late ALU to follow an
+integer load or a late ALU producer by one cycle. At RR, `read_wb` names
+the youngest matching EX lane on each physical path only if the scoreboard
+is clear and the writer is eligible. Record each source's lane separately:
+a single WB group can supply both a load and a late result. MEM uses the
+registered value and readiness of that lane, not a fresh destination match.
+An accepted slow load replays the consumer, not the producer. Older recovery
 still wins. Never waive a same-group load dependency or a shared port's
 interlock for another consumer.
+
+RV3Wide allocates one MEM ALU in age order. Keep existing early routes first;
+an EX result used for address, branch, vector or store-data forwarding cannot
+itself be late. Resolve each source against the youngest matching writer before
+considering WB. An unavailable nearer writer must block stale values.
+Carry the selected ALU control and owner once per group;
+use the owner's existing EX/MEM value and right words for captured inputs.
+Keep that destination unavailable for EX forwarding, but do not treat its
+fixed WB slot as a deferred WAW hazard. A following late ALU can update the
+same register without a bubble. MEM selects only registered sources,
+shares the branch path's WB hit and replay rules, and forwards the result in
+its original lane. Do not reserve a deferred write port or add a WB queue.
 
 Admission is conflict-based, not a list of permitted instruction combinations.
 Keep GPR/FPR dependencies, resource conflicts, scheduled return capacity, and

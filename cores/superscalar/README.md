@@ -318,8 +318,9 @@ memory, serialization, PAUSE, and PC-region constraints. A third candidate can
 consume older move sources. Its zero-offset scalar load/store can also use lane
 2's ALU result directly as the address, just as lane 2 can use lane 1's result.
 This route needs no address read port and bypasses the consumer's address adder;
-unrelated operands still require their allocated paths. Other third-lane
-same-group result dependencies block it; there is no general ALU-to-ALU chain.
+unrelated operands still require their allocated paths. RV3Wide can also
+schedule [one dependent integer operation](../rv3wide/README.md) on a shared
+MEM ALU using registered EX results. Neither core chains two ALUs within EX.
 
 Every admitted lane can own the existing shared memory, FP, vector, or integer
 arithmetic service. Service bandwidth is unchanged; issue prevents conflicting

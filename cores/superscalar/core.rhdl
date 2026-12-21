@@ -215,7 +215,6 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_pipe :: List.of(InstancePorts) = for List (lane in 0..issue_width):
     inst stage(SuperscalarResultPipe(xlen, ~hypervisor: hypervisor, ~completion_slot: lane == return_port))
 
-  def mem_older = mem_pipe[0]
   def wb_older = wb_pipe[0]
 
   // Group payload has no separate validity: every live group has an older lane.
@@ -487,6 +486,12 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     ex_pipe[lane].egress |> map_valid(_token => ex_results[lane].bits)
 
   def rr_producers :: List.of(Endpoint) = rr_wb_producers ++ rr_mem_producers ++ rr_ex_producers
+  // A late ALU is unavailable for EX forwarding, but still writes in its
+  // fixed WB slot. Exclude only that writer from the deferred WAW check.
+  def rr_deferred_ex = for List (lane in 0..issue_width):
+    rr_ex_producers[lane] |> filter_valid(_result => !ex_pipe[lane].egress.bits.operands.rewrite.late_alu)
+
+  def rr_waw_producers :: List.of(Endpoint) = rr_wb_producers ++ rr_mem_producers ++ rr_deferred_ex
 
   /* Floating-point reads and destination interlocks.
      Read probes may repeat while RR waits; future fixed return capacity
@@ -591,17 +596,23 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       def forwarded = forwarded_operand(xlen, hypervisor, address, rr_stored(address, rr_registers.read_data[port]), rr_producers)
       forwarded.updated(~blocked: forwarded.blocked ||| rr_read_busy[port])
   )
-  // Match the youngest EX writer on each physical path. A pending scoreboard
-  // owner must never be mistaken for a load arriving in the next WB group.
-  def rr_read_ex_load = vec(
+  // A MEM consumer sees this EX group in WB. A newer non-bypassable
+  // writer cancels an older route, as does a pending scoreboard owner.
+  def wb_sources = [SuperscalarMemSource.WbFirst, SuperscalarMemSource.WbSecond, SuperscalarMemSource.WbThird]
+  def ex_late_claims = for List (stage in ex_pipe): stage.egress.valid & stage.egress.bits.operands.rewrite.late_alu
+  def rr_late_wb = priority_mux((for List (claim in ex_late_claims, lane in 0..issue_width): [claim, wb_sources[lane]]), ~default: SuperscalarMemSource.Captured)
+  def rr_read_wb = vec(
     for List (port in 0..4):
-      def mutable load = Bool(#false)
-      for (producer in rr_ex_producers):
+      def mutable route = SuperscalarMemSource.Captured
+      for (producer in rr_ex_producers, lane in 0..issue_width):
         def token :: SuperscalarResult(xlen, hypervisor) = producer.bits
         def matched = producer.valid & token.write & (token.rd === rr_read_routing.addresses[port])
-        load := mux(matched, token.memory_active & (token.memory.access === CacheOperation.Load) & (token.resolution.disposition === SuperscalarDisposition.Continue), load)
+        def load = token.memory_active & (token.memory.access === CacheOperation.Load)
+        def late = ex_pipe[lane].egress.bits.operands.rewrite.late_alu
+        def eligible = (load ||| late) & (token.resolution.disposition === SuperscalarDisposition.Continue)
+        route := mux(matched, mux(eligible, wb_sources[lane], SuperscalarMemSource.Captured), route)
 
-      load & !rr_read_busy[port]
+      mux(rr_read_busy[port], SuperscalarMemSource.Captured, route)
   )
   rr_issue.read_blocked <== vec(for List (port in 0..4): rr_read_paths[port].blocked)
   def rr_instructions :: Vec(issue_width, SuperscalarIssueInstruction()) = rr_issue.instructions
@@ -734,14 +745,15 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     for List (lane in 0..issue_width):
       SuperscalarIssueStatus():
           execution_blocked: Bool(#false)
-          destination_blocked: rr_busy(rr_rd[lane]) ||| pending_destination(xlen, hypervisor, rr_rd[lane], rr_producers)
+          destination_blocked: rr_busy(rr_rd[lane]) ||| pending_destination(xlen, hypervisor, rr_rd[lane], rr_waw_producers)
           fp_data_blocked: rr_fp_data_blocked[lane]
           fp_capacity_blocked: rr_fp_structural_blocked[lane]
           vector_blocked: rr_vector_blocked[lane]
           csr_read_wait: rr_csr_read_wait[lane]
   )
   rr_issue.resources <== SuperscalarIssueResources():
-    read_ex_load: rr_read_ex_load
+    read_wb: rr_read_wb
+    late_wb: rr_late_wb
     stop: rr_squash ||| wb_csrs.interrupt_request ||| interrupt_busy
     retry_wait: rr_vector_retry_wait
     pause_blocked: rr_pause_blocked
@@ -923,6 +935,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     inst alu(ALU(xlen))
 
   wire ex_lookup_addresses: Vec(issue_width, Bits(xlen.width))
+  wire mem_late_value: Bits(xlen.width)
+  wire mem_late_ready: Bool
   def ex_alu_older = ex_alus[0]
   for (lane in 0..issue_width):
     def ex :: SuperscalarExecute(xlen, hypervisor) = ex_tokens[lane]
@@ -960,19 +974,23 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def ex_executable = !ex.illegal & !ex_vector_illegal & !ex.virtual_instruction & !ex_fetch_fault.valid
     def ex_pair_immediate = ex.operands.rewrite.immediate.sext(xlen.width)
     def ex_immediate = mux(ex.operands.rewrite.composed, ex_pair_immediate, ex.control.operand.immediate.decode(ex.fetched.instruction, xlen.width))
-    ex_alu.left <== mux_lookup(ex.control.operand.left):
+    def ex_left = mux_lookup(ex.control.operand.left):
       OperandASelect.Register: ex.operands.rs1
       OperandASelect.Pc: ex_pc
       OperandASelect.Zero: Bits(xlen.width)(0)
 
-    ex_alu.right <== mux(ex.control.operand.right === OperandBSelect.Immediate, ex_immediate, ex.operands.rs2)
+    def ex_rhs = mux(ex.control.operand.right === OperandBSelect.Immediate, ex_immediate, ex.operands.rs2)
+    def ex_late = ex.operands.rewrite.late_alu
+    ex_alu.left <== ex_left
+    ex_alu.right <== ex_rhs
     ex_alu.control <== ex.control.alu
 
     /* Effective data address and guest context.
        Mask after the selected address bypass. Explicit guest execute-reads
        disable guest masking; ordinary MPRV/MPV applies only to data privilege. */
 
-    def ex_raw_address = if lane > 0 | mux(ex.operands.rewrite.memory_address, ex_alus[lane - 1].result, ex_alu.result) | ex_alu.result
+    def ex_local_address = if lane > 0 | mux(ex.operands.rewrite.memory_address, ex_alus[lane - 1].result, ex_alu.result) | ex_alu.result
+    def ex_raw_address = mux(ex.operands.rewrite.late_address, mem_late_value, ex_local_address)
     // Serialized CSR updates flush younger work before a new masking mode is observed.
     def ex_mask :: PointerMaskControl():
       if profile.hypervisor
@@ -1035,12 +1053,15 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
     def ex_value = priority_mux(~default: ex_alu.result):
       ex_fault: ex_fault_value
+      ex_late: ex_left
       ex.control.branch.resolver.enable & !ex.control.branch.resolver.unconditional: ex.operands.rs1
       ex_is_vector_config: ex_configuration.vl.zext(xlen.width)
       ex.control.writeback.link: ex_successor
 
     // Only a decodable store can request this rewrite. A fetch fault passes its GPA unchanged.
-    def ex_right = mux(ex.operands.rewrite.store_data, ex_alu_older.result, ex.operands.rs2)
+    def ex_right = priority_mux(~default: ex.operands.rs2):
+      ex_late: ex_rhs
+      ex.operands.rewrite.store_data: ex_alu_older.result
 
     def ex_unproven :: SuperscalarFastCertificate() = dont_care(SuperscalarFastCertificate())
     ex_vector_payloads[lane] <== SuperscalarVectorPayload(xlen):
@@ -1055,14 +1076,13 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       fetched: ex.fetched.with_fault(Bool, ex_fetch_fault.valid)
       rd: ex.rd
       write: ex_executable & ex.control.writeback.enable & ex.rd.any()
-      result_ready: !(ex_memory & ex.control.memory.access.returns_result()) & !(ex_system.uses_command() & !ex_is_vector_config) & ((ex.control.muldiv.service === SuperscalarLongOperation.None) ||| !ex.rd.any()) & !ex.control.fp.valid & !ex_is_vector
+      result_ready: !ex_late & !(ex_memory & ex.control.memory.access.returns_result()) & !(ex_system.uses_command() & !ex_is_vector_config) & ((ex.control.muldiv.service === SuperscalarLongOperation.None) ||| !ex.rd.any()) & !ex.control.fp.valid & !ex_is_vector
+      mem_sources: ex.operands.rewrite.mem_sources
       branch:
         SuperscalarBranchResult():
           taken: Bool(#false)
           mispredicted: Bool(#false)
           control: ex.control.branch.resolver
-          operands_from_older: ex.operands.rewrite.branch_operands
-          operands_from_load: ex.operands.rewrite.branch_load
           update:
             SuperscalarBranchDecision():
               branch: ex_executable & ex.control.branch.resolver.enable
@@ -1182,7 +1202,10 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   ex_store.address <== ex_lookup_address
   ex_store.value <== ex_lookup.right
   ex_store.width <== ex_lookup.memory.width
-  scalar_pipeline.request.valid <== ex_valid[service_index(ex_memory_lane)] & ex_lookup.memory_active & (ex_lookup.resolution.disposition === SuperscalarDisposition.Continue) & !rr_squash
+  // A missing WB operand replays the older late ALU. Do not probe its
+  // dependent address while that replay is still travelling to WB.
+  def ex_address_ready = !ex_tokens[service_index(ex_memory_lane)].operands.rewrite.late_address ||| mem_late_ready
+  scalar_pipeline.request.valid <== ex_valid[service_index(ex_memory_lane)] & ex_lookup.memory_active & ex_address_ready & (ex_lookup.resolution.disposition === SuperscalarDisposition.Continue) & !rr_squash
   scalar_pipeline.request.bits <== GuestMemoryReq(PhysicalMemoryReq(xlen, Bool)):
     translation: ex_lookup.guest_access
     memory:
@@ -1241,8 +1264,73 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   mem_load.data <== scalar_pipeline.response.bits.data
   wire mem_resolved: Vec(issue_width, SuperscalarResult(xlen, hypervisor))
   wire mem_next_pcs: Vec(issue_width, Bits(xlen.width))
-  wire wb_load_value: Bits(xlen.width)
-  wire wb_load_hit: Bool
+
+
+  /* MEM: Registered sources for conditional branches and the shared ALU.
+     RR already picked the writer. Only a slow load can miss its expected
+     result without older recovery squashing the consumer. */
+
+  def wb_operands = vec(
+    for List (stage in wb_pipe):
+      def token :: SuperscalarResult(xlen, hypervisor) = stage.egress.bits
+      SuperscalarOperand(xlen):
+        data: token.resolution.value
+        blocked: !stage.egress.valid ||| !token.write ||| !token.result_ready ||| (token.resolution.disposition =/= SuperscalarDisposition.Continue)
+  )
+  def mem_inputs :: Vec(issue_width, Vec(2, SuperscalarOperand(xlen))) = vec(
+    for List (lane in 0..issue_width):
+      def token :: SuperscalarResult(xlen, hypervisor) = mem_tokens[lane]
+      def captured = vec(token.resolution.value, token.right)
+      vec(
+        for List (source in 0..2):
+          def route = token.mem_sources[source]
+          def local = SuperscalarOperand(xlen):
+            data: captured[source]
+            blocked: Bool(#false)
+
+          if issue_width == 2
+          | local.updated(~data: mux(route === SuperscalarMemSource.First, mem_tokens[0].resolution.value, captured[source]))
+          | block:
+              mux_lookup(route):
+                SuperscalarMemSource.Captured: local
+                SuperscalarMemSource.First: local.updated(~data: mem_tokens[0].resolution.value)
+                SuperscalarMemSource.Second: local.updated(~data: mem_tokens[1].resolution.value)
+                SuperscalarMemSource.WbFirst: wb_operands[0]
+                SuperscalarMemSource.WbSecond: wb_operands[1]
+                SuperscalarMemSource.WbThird: wb_operands[2]
+      )
+  )
+
+  /* Only the ALU control and owner are shared across the three lanes.
+     The owner's value and right words hold its captured operands. */
+
+  wire mem_late: Vec(issue_width, Bool)
+  if issue_width == 3
+  | block:
+      def owner = superscalar_service_lane(ex_late_claims)
+      reg selected(Bits(2))
+      reg control(AluControl())
+      when (any(ex_late_claims)):
+        selected <== owner
+        control <== ex_tokens[owner].control.alu
+
+      for (lane in 0..issue_width):
+        assert(!(ex_late_claims[lane] & any(for List (other in lane + 1..issue_width): ex_late_claims[other])), "superscalar_one_late_alu_per_group")
+
+      reg active(Bool)
+      active <== any(ex_late_claims)
+      mem_late <== vec(for List (lane in 0..issue_width): mem_valid[lane] & active & (selected === Bits(2)(lane)))
+      mem_late_ready <== active & mem_valid[selected] & !mem_inputs[selected][0].blocked & !mem_inputs[selected][1].blocked
+      inst late_alu(ALU(xlen))
+      late_alu.control <== control
+      late_alu.left <== mem_inputs[selected][0].data
+      late_alu.right <== mem_inputs[selected][1].data
+      mem_late_value <== late_alu.result
+  | block:
+      mem_late <== vec(Bool(#false), Bool(#false))
+      mem_late_value <== Bits(xlen.width)(0)
+      mem_late_ready <== Bool(#false)
+
   for (lane in 0..issue_width):
     def Array(mem_input, mem_context, mem_branch_input) = mem_pipe[lane].egress |> fork_valid(3)
     def mem_output = mem_links[lane].left
@@ -1253,14 +1341,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def guest = retained.resolution.guest.updated(~guest_physical_address: fetch_gpa)
     def mem :: SuperscalarResult(xlen, hypervisor) = retained.updated(~resolution: retained.resolution.updated(~guest: guest))
     def mem_pc = mem_pipe[lane].pc
-    def from_load = mem.branch.operands_from_load
-    def mem_wait_load = from_load.any() & !wb_load_hit
-    def mem_left = mux(mem.branch.operands_from_older[0], mem_older.egress.bits.resolution.value, mem.resolution.value)
-    def mem_right = mux(mem.branch.operands_from_older[1], mem_older.egress.bits.resolution.value, mem.right)
+    def mem_wait_load = mem_inputs[lane][0].blocked ||| mem_inputs[lane][1].blocked
     inst mem_resolver(BranchResolver(xlen.width))
     (mem_branch_input |> map_valid(_operation => BranchResolverRequest(xlen.width)):
-      left: mux(from_load[0], wb_load_value, mem_left)
-      right: mux(from_load[1], wb_load_value, mem_right)
+      left: mem_inputs[lane][0].data
+      right: mem_inputs[lane][1].data
       control: mem.branch.control
     ) |> mem_resolver.request
 
@@ -1309,14 +1394,19 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       resolution[lane].valid: external
       mem_lookup: mem_lookup_resolution
 
+    def late_ready = mem_late[lane] & !mem_wait_load
+    def mem_value = priority_mux(~default: mem.resolution.value):
+      mem_hit: mem_load.value
+      late_ready: mem_late_value
+
     mem_resolved[lane] <== mem.updated(
       ~branch: mem.branch.updated(
         ~taken: mem_taken,
         ~mispredicted: (mem_next_pc =/= mem_predicted_pc) ||| (mem.fetched.direction.valid & (mem.fetched.direction.taken ^ mem_taken)) ||| (Bool(profile.ras_entries > 0) & (mem.branch.update.ras_action =/= mem.fetched.speculated_ras_action)),
         ~update: mem.branch.update.updated(~taken: mem_taken)
       ),
-      ~resolution: mem_final_resolution.with_result(mux(mem_hit, mem_load.value, mem.resolution.value)),
-      ~result_ready: mem.result_ready ||| mem_hit,
+      ~resolution: mem_final_resolution.with_result(mem_value),
+      ~result_ready: mem.result_ready ||| mem_hit ||| late_ready,
       ~cache_outcome: mem_outcome
     )
 
@@ -1707,8 +1797,6 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
 
   def wb_memory_lane = superscalar_service_lane(for List (lane in 0..issue_width): wb_live_valid[lane] & wb_live_group[lane].memory_active)
   def wb_memory :: SuperscalarResult(xlen, hypervisor) = wb_live_group[service_index(wb_memory_lane)]
-  wb_load_value <== wb_memory.resolution.value
-  wb_load_hit <== wb_live_valid[service_index(wb_memory_lane)] & wb_memory.memory_active & (wb_memory.memory.access === CacheOperation.Load) & wb_memory.result_ready & (wb_memory.resolution.disposition === SuperscalarDisposition.Continue)
   def wb_memory_pc = wb_live_pcs[service_index(wb_memory_lane)]
   // A younger request consumes its older peer's hint on this same WB edge.
   // This selection must not depend on request readiness or retirement feedback.

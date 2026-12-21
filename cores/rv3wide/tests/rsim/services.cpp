@@ -17,7 +17,7 @@ std::array<std::uint64_t, 32> gprs{};
 using MemoryContext = std::remove_cvref_t<decltype(memory_out.prequest.pbits.pmemory.pcontext)>;
 struct Response { std::uint64_t first; unsigned second; MemoryContext context; };
 std::deque<Response> responses;
-unsigned cycle = 0, stores = 0, requests = 0, triples = 0, paired_returns = 0;
+unsigned cycle = 0, stores = 0, requests = 0, lookups = 0, triples = 0, paired_returns = 0;
 std::uint64_t pc = 0x8000, fault_pc = 0, redirect_pc = 0, redirect_target = 0;
 unsigned fault_disposition = 1;
 auto &resolution(unsigned lane) {
@@ -74,6 +74,7 @@ void step() {
     for (unsigned lane = 0; lane < 3; ++lane)
       if (memory_stage(lane).pvalid) mem_cycle[memory_stage(lane).pbits.ppc] = cycle;
     triples += issued == 3;
+    lookups += pipeline_out.prequest.pvalid;
     unsigned count = 0;
     for (unsigned lane = 0; lane < 3; ++lane) if (retired(lane).pvalid) {
       const auto &r = retired(lane).pbits;
@@ -490,6 +491,56 @@ int main() {
     send({addi(1, 0, 0x100), addi(2, 0, -2)}); drain();
     words[0x100] = UINT64_C(0xfffffffe00000007);
     constexpr unsigned lw = 0x0040a183; // lw x3,4(x1)
+    // The late ALU uses the sign-extended WB value, including when its
+    // other input comes from the immediately preceding slot in MEM.
+    const auto hit = send({lw, addi(6, 3, 7), addi(7, 6, 1)}); drain();
+    CHECK(mem_cycle.at(hit + 4) == mem_cycle.at(hit) + 1);
+    CHECK(mem_cycle.at(hit + 8) == mem_cycle.at(hit) + 2);
+    CHECK(values.at(hit + 4) == 5 && values.at(hit + 8) == 6);
+    // A fixed WB slot is not a deferred WAW hazard. Three successive late
+    // operations can read and update the same destination without bubbles.
+    const auto inplace = send({addi(5, 2, 4), addi(5, 5, 5), addi(5, 5, -1)});
+    send({addi(5, 5, 3)}); drain();
+    CHECK(lanes.at(inplace + 4) == 1 && values.at(inplace + 4) == 7);
+    CHECK(mem_cycle.at(inplace + 8) == mem_cycle.at(inplace) + 1);
+    CHECK(mem_cycle.at(inplace + 12) == mem_cycle.at(inplace) + 2);
+    CHECK(values.at(inplace + 8) == 6 && values.at(inplace + 12) == 9);
+    // Back-to-back load, late ALU, branch. The branch sees x6 from WB
+    // before RR could have captured it, and must squash its younger peer.
+    const auto chain = send({lw, addi(6, 3, 2), 0x00030863}); // beq x6,x0,+16
+    send({addi(7, 0, 99)}); drain();
+    CHECK(mem_cycle.at(chain + 4) == mem_cycle.at(chain) + 1);
+    CHECK(mem_cycle.at(chain + 8) == mem_cycle.at(chain) + 2);
+    CHECK(redirect_pc == chain + 8 && redirect_target == chain + 24);
+    CHECK(training.at(chain + 8) == 1 && !lanes.contains(chain + 12));
+
+    // The preceding group produces x6 in the shared ALU and x3 in the
+    // load path. Both the ALU and comparator consume both WB lanes.
+    const auto writers = send({addi(5, 2, 4), addi(6, 5, 5), lw});
+    const auto readers = send({0x006183b3, 0x00619863, addi(8, 0, 1)}); drain();
+    CHECK(lanes.at(writers + 4) == 1 && lanes.at(writers + 8) == 2);
+    CHECK(mem_cycle.at(readers) == mem_cycle.at(writers) + 1);
+    CHECK(mem_cycle.at(readers + 4) == mem_cycle.at(readers));
+    CHECK(values.at(readers) == 5 && redirect_pc == readers + 4);
+    CHECK(!lanes.contains(readers + 8));
+
+    // A nearer ordinary EX writer shadows a late result to the same rd.
+    const auto overwrite = send({addi(5, 2, 4), addi(6, 5, 5), addi(6, 0, 20)});
+    const auto use = send({addi(7, 6, 1)}); drain();
+    CHECK(lanes.at(overwrite + 8) == 2 && values.at(use) == 21);
+    send({addi(3, 0, 99)}); drain();
+    const auto prior_load = third(lw);
+    const auto mixed_add = send({addi(5, 2, 11), 0x00328333, addi(7, 0, 1)}); drain(); // add x6,x5,x3
+    CHECK(mem_cycle.at(mixed_add + 4) == mem_cycle.at(prior_load) + 1);
+    CHECK(lanes.at(mixed_add + 4) == 1 && values.at(mixed_add + 4) == 7);
+    // Exercise late word shifts, signed comparisons and logic with two
+    // registered sources, including a younger overwrite of the first source.
+    const auto shift = send({addi(5, 2, -7), 0x4012d31b}); drain(); // sraiw x6,x5,1
+    CHECK(lanes.at(shift + 4) == 1 && values.at(shift + 4) == UINT64_MAX - 4);
+    const auto less = send({addi(5, 2, -1), 0x0022a333}); drain(); // slt x6,x5,x2
+    CHECK(lanes.at(less + 4) == 1 && values.at(less + 4) == 1);
+    const auto logic = send({addi(5, 2, 6), addi(6, 2, 3), 0x0062e2b3}); drain(); // or x5,x5,x6
+    CHECK(lanes.at(logic + 8) == 2 && values.at(logic + 8) == 5);
     constexpr unsigned beq = (2u << 20) | (3u << 15) | 0x863;
     constexpr unsigned bne = (3u << 20) | (2u << 15) | 0x1863;
     for (auto compare : {beq, bne}) {
@@ -510,10 +561,28 @@ int main() {
     CHECK(mem_cycle.at(pair + 4) == mem_cycle.at(producer) + 1);
     CHECK(training.at(pair + 4) == 1 && lanes.contains(pair + 8));
 
-    // A slow accepted load retires and replays only its consumer. A rejected
-    // lookup replays the load itself. Neither attempt may train the branch.
+    // A slow accepted load retires and replays its first consumer. A rejected
+    // lookup replays the load itself. Neither attempt may commit the next
+    // dependent ALU operation or train a dependent branch.
     constexpr unsigned load_x3 = 0x0000b183; // ld x3,0(x1)
     words[0x100] = UINT64_MAX - 1;
+    for (bool replay : {false, true}) {
+      send({addi(3, 0, 99), addi(6, 0, 12)}); drain();
+      const auto before = requests;
+      slow = !replay; replay_lookup = replay;
+      const auto base = send({load_x3, addi(6, 3, 5), addi(7, 6, 1)});
+      for (unsigned wait = 0; redirect_pc < base && wait < 20; ++wait) step();
+      slow = replay_lookup = false;
+      CHECK(mem_cycle.at(base + 4) == mem_cycle.at(base) + 1);
+      CHECK(lanes.contains(base) == !replay && requests == before + !replay);
+      CHECK(!lanes.contains(base + 4) && !lanes.contains(base + 8) && gprs[6] == 12);
+      CHECK(redirect_pc == base + (replay ? 0 : 4) && redirect_target == redirect_pc);
+      pc = redirect_target;
+      if (replay) send({load_x3, addi(6, 3, 5), addi(7, 6, 1)});
+      else send({addi(6, 3, 5), addi(7, 6, 1)});
+      drain();
+      CHECK(values.at(base + 4) == 3 && values.at(base + 8) == 4);
+    }
     for (bool replay : {false, true}) {
       send({addi(3, 0, 99)}); drain();
       const auto before = requests;
@@ -534,6 +603,37 @@ int main() {
       drain();
       CHECK(training.at(base + 4) == 1 && lanes.contains(base + 8));
     }
+
+    // x1=0x100 and x2=-2. The in-place add executes late and supplies
+    // 0x103 directly to the following EX lookup, including for a store.
+    constexpr unsigned add_base = 0x002282b3; // add x5,x5,x2
+    constexpr unsigned read_byte = 0x0002c283; // lbu x5,0(x5)
+    constexpr unsigned store_byte = 0x00228023; // sb x2,0(x5)
+    for (auto access : {read_byte, store_byte}) {
+      words[0x100] = UINT64_C(0x1234567889abcdef);
+      const auto before = stores;
+      const auto base = send({addi(5, 1, 5), add_base, access}); drain();
+      CHECK(lanes.at(base + 4) == 1 && values.at(base + 4) == 0x103);
+      CHECK(mem_cycle.at(base + 8) == mem_cycle.at(base + 4) + 1);
+      if (access == read_byte) CHECK(values.at(base + 8) == 0x89);
+      else CHECK(stores == before + 1 && words[0x100] == UINT64_C(0x12345678feabcdef));
+    }
+
+    // A speculative address cannot escape if the late ALU's load operand
+    // misses. Only the original load probes; retry commits the store once.
+    words[0x100] = 0x110;
+    words[0x110] = 0;
+    const auto before_lookups = lookups;
+    const auto before_stores = stores;
+    slow = true;
+    const auto indirect_store = send({load_x3, addi(5, 3, 3), store_byte});
+    for (unsigned wait = 0; redirect_pc < indirect_store && wait < 20; ++wait) step();
+    slow = false;
+    CHECK(redirect_target == indirect_store + 4 && lookups == before_lookups + 1);
+    CHECK(stores == before_stores && !lanes.contains(indirect_store + 8));
+    pc = redirect_target;
+    send({addi(5, 3, 3), store_byte}); drain();
+    CHECK(stores == before_stores + 1 && words[0x110] == UINT64_C(0xfe000000));
 
     // With an empty pipeline an interrupt must resume after the youngest retirement,
     // even when only the third instruction crossed into the next canonical page.
