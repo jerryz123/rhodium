@@ -20,7 +20,7 @@ spec for rtl.CHIRam:
   def depth = region div (width div 8)
   def word = port.req.bits.type
   def sid = Bits(if limit == 1 | 1 | bits.length(limit - 1))
-  def mt = Vec(limit, Bits(4))
+  def mt = Vec(limit, Mask(4))
   child transaction_slots: CHISNTransactionSlots
   child memory_operations: CHIRamResponseSubsystem
   child storage: SyncRam1RW
@@ -49,6 +49,7 @@ spec for rtl.CHIRam:
     def legal_packet = fun (r, d):
       def size = r.size_or_num_req[0..3]
       def mutable ok = size <= max_size
+      def enabled_bytes = Mask(bytes)(d.byte_enable)
       for (i in 0..bytes):
         def mutable enabled = size > lo
         def offset = r.address[0..lo]
@@ -56,7 +57,7 @@ spec for rtl.CHIRam:
           def first = i + 1 - (2 ** n)
           def overlaps = (offset <= i) && (if first <= 0 | #true | offset >= first)
           enabled := enabled || ((size === n) && overlaps)
-        def lane = d.byte_enable.test(i)
+        def lane = enabled_bytes[i]
         ok := ok && mux(r.opcode === Req.WriteNoSnpPtl, !lane || enabled, lane === enabled)
       if d.type.fields.has_key("poison") | ok && (d.poison === 0) | ok
     def ids_for = fun (r): expected_ids(r.address, r.size_or_num_req[0..3], width)
@@ -90,12 +91,13 @@ spec for rtl.CHIRam:
         def target = d.txn_id === i
         def r = permitted[i]
         def left = remaining[i]
-        def member = left.test(d.data_id)
-        def mask = mux(ev.write_dat.present && ordinary && target, left.clear(d.data_id), left)
+        def member = left[d.data_id]
+        def consumed = Mask(4).from_index(d.data_id, ~valid: ev.write_dat.present && ordinary && target)
+        def mask = left & !consumed
         valid_dat := valid_dat || (target && member && (d.src_id === r.src_id) && legal_packet(r, d))
         def saved = grants_waiting.front()
         remains_next := above(mux(grant, ids_for(saved), mask), remains_next)
-        owners_next := above(mux(grant, saved, mux(mask === 0, 0, r)), owners_next)
+        owners_next := above(mux(grant, saved, mux(mask.any(), r, 0)), owners_next)
       guarantee requester_owns_beat = valid_dat when ordinary && !ev.reset.present
       // Hold the original packed histories on stutters. Rebuilding symbolic
       // masks one bit at a time can make identical idle states look distinct.
@@ -108,7 +110,7 @@ spec for rtl.CHIRam:
       def packet = if lo == 6 | a[6..a.type.width] | concat(a[6..a.type.width], id[(lo - 4)..2])
       packet[0..aw]
     def data_t = Bits(width)
-    def mask_t = Bits(bytes)
+    def mask_t = Mask(bytes)
     def PendingWrite = Record:
       slot: sid
       dest: Bits(aw)
@@ -156,7 +158,7 @@ spec for rtl.CHIRam:
       state grant_sources: Seq(ev.source.data.type, limit) initially [] as no_sources
       // Expand a request in increasing DataID order, pausing between beats.
       state expanding: word initially 0 as inactive
-      state to_issue: Bits(4) initially 0 as exhausted
+      state to_issue: Mask(4) initially 0 as exhausted
       state scheduled: scheduled_t initially [] as no_read
       state waiting: waiting_t initially [] as no_write
       state known: mask_t initially 0 as no_mask
@@ -169,7 +171,7 @@ spec for rtl.CHIRam:
       let arrival = ev.write_dat.present && (received.opcode =/= Dat.DataLCrdReturn)
       // Define the observer on every external encoding; slot legality belongs to the exchange contract.
       let from_req = granted.lookup(received.txn_id[0..sid.width], ~default: 0)
-      let received_write = PendingWrite(~slot: received.txn_id[0..sid.width], ~dest: beat_index(from_req.address, received.data_id), ~data: received.data, ~byte_enable: received.byte_enable)
+      let received_write = PendingWrite(~slot: received.txn_id[0..sid.width], ~dest: beat_index(from_req.address, received.data_id), ~data: received.data, ~byte_enable: mask_t(received.byte_enable))
       let w = waiting.front()
       let first_id = to_issue.first_set()
       let rest_ids = to_issue.clear(first_id)
@@ -283,11 +285,11 @@ spec for rtl.CHIRam:
       check write_owner_matches = reset || !comp || (write_owner.live && write_owner.write && (write_done.bits === memory_operations.finals.front().slot) && ev.rsp.data.matches(~txn_id: write_owner.request.txn_id, ~tgt_id: write_owner.request.src_id))
       for (i in 0..limit):
         def o = slot_owners[i]
-        def open = grant_windows.test(i)
+        def open = grant_windows[i]
         invariant write-kind(i) = !o.live || !o.write || o.request.opcode.is_one_of(Req.WriteNoSnpPtl, Req.WriteNoSnpFull)
         def want = expected_ids(o.request.address, o.request.size_or_num_req[0..3], width)
         def mask = mux(open, want & !received_ids[i], 0)
-        def subset = (received_ids[i] & !want) === 0
+        def subset = !(received_ids[i] & !want).any()
         invariant receipt-mask(i) = !open || subset
         invariant permit(i) = requirement.permitted[i] === mux(open, o.request, 0)
         invariant remaining(i) = requirement.remaining[i] === mask
@@ -298,7 +300,7 @@ spec for rtl.CHIRam:
       let read_queue = read_operations.q
       let write_queue = write_operations.q
       local (read_allocation): Bits(sid.width + 1 + word.width)
-      local (pending_read_data_ids): Bits(4)
+      local (pending_read_data_ids): Mask(4)
       def checks = custody_checks(~owners: slot_owners, ~windows: grant_windows, ~received_ids: received_ids,
                                   ~dbid_responses: grants,
                                   ~read_queue: read_queue, ~write_queue: write_queue,
@@ -329,7 +331,7 @@ spec for rtl.CHIRam:
         actual := mux(actual.empty(), actual, actual.tail())
       def granted_owner = fun (i):
         def o = slot_owners[i]
-        def owned = o.live && o.write && (grant_windows.test(i) || received_ids[i].any())
+        def owned = o.live && o.write && (grant_windows[i] || received_ids[i].any())
         mux(owned, o.request, 0)
       relate granted = build_word(limit, granted_owner)
       // The custody invariant separately proves that every live grant tag is legal.
@@ -346,7 +348,7 @@ spec for rtl.CHIRam:
       relate scheduled = read_queue.map(issued_beat)
       // Project actual queued operations only in the proof relation, never in the observer.
       def projected = fun (h):
-        PendingWrite(~slot: h.slot, ~dest: beat_index(h.request.address, h.data_id), ~data: h.data, ~byte_enable: h.mask)
+        PendingWrite(~slot: h.slot, ~dest: beat_index(h.request.address, h.data_id), ~data: h.data, ~byte_enable: mask_t(h.mask))
       relate waiting = write_queue.map(projected)
 
 /* Describe only handshakes. Idle edges leave both independent return channels stalled. */
@@ -369,6 +371,7 @@ theorem masked_readback from CHIRam:
           returned: Bits(config.flit.data_width), updated_snapshot: Bool,
           region: Bits(port.req.bits.address.type.width - bits.length(config.size_bytes - 1))):
     def lanes = enables.type.width
+    def enabled = Mask(lanes)(enables)
     def base = concat(region, Bits(bits.length(config.size_bytes - 1))(0))
     def watch = watched_address(config.size_bytes div lanes)
     def beat_size = bits.length(lanes - 1)
@@ -400,7 +403,7 @@ theorem masked_readback from CHIRam:
     // Independent byte muxes, not the RAM spec's masked-store helper.
     def byte = fun (i):
       def lo = 8 * i
-      mux(enables.test(i), patch[lo..(lo + 8)], original[lo..(lo + 8)])
+      mux(enabled[i], patch[lo..(lo + 8)], original[lo..(lo + 8)])
     def mutable expected = byte(0)
     for (i in 1..lanes):
       expected := concat(byte(i), expected)

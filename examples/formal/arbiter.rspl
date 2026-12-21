@@ -2,7 +2,6 @@
 /* Models fixed-priority arbitration over all elaborated Decoupled inputs. */
 // SPDX-License-Identifier: Apache-2.0
 
-import lib("rhodium/frontend/layers/memory.rhm").index_width
 import lib("flow/arbiter.rhdl") as rtl
 import lib("flow/arbitration.rspl").arbitration_events
 import lib("flow/arbitration.rspl").arbitration_monitor
@@ -49,23 +48,18 @@ fun fixed_policy(only_transfers :: Boolean):
     def count = ingress.length()
 
     cycle:
-      def mutable valid = #false
-      def mutable data = ingress[0].bits
-      def index = Bits(index_width(count))
-      def mutable winner = index(0)
+      def requests = Mask(count)(for List (lane in ingress): lane.valid)
+      def winner = priority_encoder_oh(requests)
+      def data = winner.mux(for List (lane in ingress): lane.bits, ~default: ingress[0].bits)
       for (i in 0..count):
-        def lane = ingress[i]
-        def first = !valid && lane.valid
-        def take = egress.ready && first
-        observe ingress[i].ready = egress.ready && !valid && (if eager_ready | #true | lane.valid)
-        event accepted[i] = lane.bits when take
-        data := mux(first, lane.bits, data)
-        winner := mux(first, i, winner)
-        valid := valid || lane.valid
-      observe egress.valid = valid
-      observe egress.bits = data when valid
-      observe chosen = winner when valid
-      event out = data when egress.ready && valid
+        // Eager ready also covers idle lanes before the first live request.
+        def eligible = if eager_ready | !winner.valid || (i <= winner.index) | winner[i]
+        observe ingress[i].ready = egress.ready && eligible
+        event accepted[i] = ingress[i].bits when egress.ready && winner[i]
+      observe egress.valid = winner.valid
+      observe egress.bits = data when winner.valid
+      observe chosen = winner.index when winner.valid
+      event out = data when egress.ready && winner.valid
 
       refinement:
         pin offered from egress.valid

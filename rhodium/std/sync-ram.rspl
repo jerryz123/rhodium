@@ -10,14 +10,17 @@ fun build_word(count :: PosInt, f :: Function):
   for (i in 1..count): v := concat(f(i), v)
   v
 
-/* Masked lanes come from new; all other lanes retain old. */
+/* Masked lanes come from new. Keep the accumulator's mask layout when
+   folding outstanding writes into the set of known bytes. */
 fun replace_lanes(old :: SpecExpr, new :: SpecExpr, mask :: SpecExpr):
   def g = old.type.width div mask.type.width
-  build_word(mask.type.width, fun (i): mux(mask.test(i), new[(i*g)..((i+1)*g)], old[(i*g)..((i+1)*g)]))
+  def enabled = Mask(mask.type.width)(mask)
+  def word = build_word(mask.type.width, fun (i): mux(enabled[i], new[(i*g)..((i+1)*g)], old[(i*g)..((i+1)*g)]))
+  if old.type is_a Mask | old.type(word) | word
 
 spec for rtl.SyncRam1RW:
   def word = port.request.bits.data.type
-  def mt = Bits(n)
+  def mt = Mask(n)
   def watch = watched_address(depth)
   def ones = mt(2 ** n - 1)
   def zero = word(0)

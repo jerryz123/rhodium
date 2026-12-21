@@ -10,10 +10,9 @@ export fanout_ready next_copy last_delivery
 /* A direct fanout can replace a draining word. A bank of non-pipelined queues
    must start the edge empty, even when all remaining copies will transfer. */
 fun fanout_ready(slots :: List, sinks :: List.of(Endpoint), queued :: Boolean):
-  def mutable room = #true
-  for (slot in slots, sink in sinks):
-    room := room && (if queued | slot.empty() | slot.empty() || sink.ready)
-  room
+  def available = for List (slot in slots, sink in sinks):
+    if queued | slot.empty() | slot.empty() || sink.ready
+  Mask(slots.length())(available).all()
 
 /* Delivery consumes the old copy before any simultaneous replacement. */
 fun next_copy(reset :: SpecExpr, slot :: SpecExpr, ready :: SpecExpr, accept :: SpecExpr, data :: SpecExpr):
@@ -23,15 +22,13 @@ fun next_copy(reset :: SpecExpr, slot :: SpecExpr, ready :: SpecExpr, accept :: 
 /* Read only predicted child offers. The last live lane supplies the receipt word
    when every outstanding copy transfers, even if a new word arrives. */
 fun last_delivery(outputs :: Map, sinks :: List.of(Endpoint)):
-  def mutable live = #false
-  def mutable complete = #true
+  def n = sinks.length()
+  def offered = Mask(n)(for List (i in 0..n): outputs[port_path(egress[i].valid)].value)
+  def ready = Mask(n)(for List (sink in sinks): sink.ready)
   def mutable word = 0
-  for (sink in sinks, i in 0..sinks.length()):
-    def offered = outputs[port_path(egress[i].valid)].value
-    live := live || offered
-    complete := complete && (!offered || sink.ready)
-    word := mux(offered, outputs[port_path(egress[i].bits)].value, word)
-  values(live && complete, word)
+  for (i in 0..n):
+    word := mux(offered[i], outputs[port_path(egress[i].bits)].value, word)
+  values(offered.any() && ((!offered) ||| ready).all(), word)
 
 spec for rtl.Broadcast:
   def word = ingress.bits.type
@@ -49,14 +46,14 @@ spec for rtl.Broadcast:
       next slot[i] = next_copy(reset, slot[i], egress[i].ready, accept, ingress.bits)
 
     refinement:
-      register pending: Bits(n)
+      register pending: Mask(n)
       register payload: word
       // A pending bit owns a copy of the shared payload; a cleared bit owes nothing, regardless of stale data.
       def copy = vacant.append(payload)
       pin rst from reset
       care ingress.ready = !rst
       for (i in 0..n):
-        relate slot[i] = mux(pending.test(i), copy, vacant)
+        relate slot[i] = mux(pending[i], copy, vacant)
         pin offered from egress[i].valid
         care egress[i].valid = !rst
         care egress[i].bits = !rst && offered

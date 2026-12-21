@@ -5,18 +5,14 @@
 import "contracts/broadcast.rspl".delivery_events
 import lib("flow/atomic-fork.rhdl") as rtl
 
-/* An empty set of peers is ready: a one-output fork simply forwards valid. */
-fun all_ready_except(lanes :: List.of(Endpoint), excluded :: maybe(Nat)):
-  def mutable ready = #true
-  for (lane in lanes, i in 0..lanes.length()):
-    unless i == excluded | ready := ready && lane.ready
-  ready
-
 spec for rtl.AtomicFork:
   cycle:
-    observe ingress.ready = all_ready_except(egress, #false)
+    def ready = Mask(n)(for List (lane in egress): lane.ready)
+    observe ingress.ready = ready.all()
     for (i in 0..n):
-      def offered = ingress.valid && all_ready_except(egress, i)
+      // A lane never waits for its own ready signal, including a one-lane fork.
+      def peers_ready = (ready ||| MaybeOneHot(n)(i).mask).all()
+      def offered = ingress.valid && peers_ready
       observe egress[i].valid = offered
       observe egress[i].bits = ingress.bits when offered
 

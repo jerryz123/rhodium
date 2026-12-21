@@ -7,40 +7,25 @@ import lib("rhodium/frontend/layers/memory.rhm").index_width
 import lib("flow/arbitration.rspl").arbitration_monitor
 import lib("flow/arbitration.rspl").arbitration_events
 
-/* Enumerate legal priority positions rather than copying the RTL's mask and encoder. */
-fun legal_position(p :: SpecExpr, n :: PosInt):
-  p.is_one_of(for List (i in 0..n): i)
-
 spec for rtl.RRArbiter:
   cycle:
     def index = Bits(index_width(n))
     state priority: index initially 0 as first
-    def mutable valid = #false
-    def mutable winner = first
-    for (start in 0..n):
-      def mutable seen = #false
-      for (offset in 0..n):
-        def i = (start + offset) mod n
-        def request = ingress[i].valid
-        winner := mux((priority === start) && !seen && request, i, winner)
-        seen := seen || request
-      valid := seen
-    def mutable data = ingress[0].bits
-    def mutable successor = first
+    def requests = Mask(n)(for List (lane in ingress): lane.valid)
+    def winner = select_circular(requests, priority)
+    def transfer = winner.valid && egress.ready
+    def data = winner.mux(for List (lane in ingress): lane.bits, ~default: ingress[0].bits)
     for (i in 0..n):
-      def selected = winner === i
-      observe ingress[i].ready = valid && egress.ready && selected when !reset
-      data := mux(selected, ingress[i].bits, data)
-      successor := mux(selected, (i + 1) mod n, successor)
-    observe egress.valid = valid when !reset
-    observe chosen = winner when !reset && valid
-    observe egress.bits = data when !reset && valid
-    next priority = mux(reset, first, mux(valid && egress.ready, successor, priority))
+      observe ingress[i].ready = egress.ready && winner[i] when !reset
+    observe egress.valid = winner.valid when !reset
+    observe chosen = winner.index when !reset && winner.valid
+    observe egress.bits = data when !reset && winner.valid
+    next priority = mux(reset, first, mux(transfer, wrap_increment(winner.index, n), priority))
 
     refinement:
       register next_priority: index
       relate priority = next_priority
-      invariant legal_priority = legal_position(next_priority, n)
+      invariant legal_priority = next_priority <= (n - 1)
       pin rst from reset
       pin offered from egress.valid
       for (i in 0..n):
@@ -54,7 +39,7 @@ spec for rtl.RRArbiter:
       include arbitration_events(ingress, egress) when !reset
     monitor = arbitration_monitor(n, ingress[0].bits.type.width, transfers)
     refinement:
-      invariant legal_priority = legal_position(priority, n)
+      invariant legal_priority = priority <= (n - 1)
 
 /* A stalled Decoupled selection can change. Each displayed word must still
    come from a currently valid input, even before a transfer is possible. */

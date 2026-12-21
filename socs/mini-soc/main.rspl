@@ -75,8 +75,8 @@ spec for rtl.MiniMemory:
       let control = requester.requester_responses
       state owner: word initially 0 as none
       state granted: Bool initially #false
-      state seen: Bits(4) initially 0 as blank
-      state dirty_seen: Bits(4) initially 0 as clean
+      state seen: Mask(4) initially 0 as blank
+      state dirty_seen: Mask(4) initially 0 as clean
       state snooping: Bool initially #false
       state known: mask_t initially 0 as unknown
       state contents: data_t initially 0 as clear
@@ -137,18 +137,18 @@ spec for rtl.MiniMemory:
       local phase from home.phase: Enum(Phase)
       local req from home.request: word
       local dbid from home.subordinate_dbid: Bits(12)
-      local receipt from home.received_data_ids: Bits(4)
+      local receipt from home.received_data_ids: Mask(4)
       local target from home.snoop_targets.accepted_node: node
       let idle = phase === Phase.Idle
       let wr = writing(req)
       local dirty from home.snoop_data: packet
-      local sn_ids from home.received_snoop_data_ids: Bits(4)
+      local sn_ids from home.received_snoop_data_ids: Mask(4)
       let writing_back = phase >= Phase.SendSnoopWriteRequest
       let awaiting = (phase === Phase.AwaitSnoop) || (writing_back && (sn_ids =/= line_ids))
       let dirty_addr = concat(req.address[6..req.address.type.width], concat(dirty.data_id, Bits(4)(0)))
       let destination = mux(writing_back, dirty_addr, req.address)
       let size = mux(writing_back, low, req.size_or_num_req)
-      let work = mux(writing_back, Bits(4)(0).set(dirty.data_id), receipt)
+      let work = mux(writing_back, Mask(4).from_index(dirty.data_id), receipt)
       let requested = phase.is_one_of(Phase.AwaitSubordinateDBID, Phase.AwaitSnoopWriteDBID)
       let sending = phase.is_one_of(Phase.SendSubordinateData, Phase.SendSnoopWriteData)
       let finishing = phase.is_one_of(Phase.AwaitSubordinateCompletion, Phase.AwaitSnoopWriteCompletion)

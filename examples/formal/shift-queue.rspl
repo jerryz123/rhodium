@@ -15,7 +15,7 @@ fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: P
   def mutable compact = #true
   def mutable previous = #true
   def slots = for List (i in 0..depth):
-    def live = flags.test(i)
+    def live = flags[i]
     // A live slot after a vacant one would be a hole. Remember that failure even if later slots look valid.
     compact := compact && (!live || previous)
     previous := live
@@ -47,7 +47,7 @@ spec for rtl.ShiftQueue:
     next q = mux(reset, cleared, q.updated(~pop: pop, ~push: push, ~item: ingress.bits))
 
     refinement:
-      register occupied: Bits(depth)
+      register occupied: Mask(depth)
       register payload: Bits(depth * ingress.bits.type.width)
       def values(contents, compact) = live_slots(occupied, payload, depth, ingress.bits.type.width)
       // The proof must show the RTL never leaves a hole; then reading the live slots in order gives the model's queue.

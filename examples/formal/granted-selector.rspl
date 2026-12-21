@@ -24,8 +24,8 @@ spec for rtl.GrantedSelector:
   child lanes: LaneSelector
 
   cycle:
-    observe selected = mux(accept && request_a, word_a,
-                           mux(accept && request_b, word_b, 0))
+    def winner = priority_encoder_oh(Mask(2)([request_a, request_b]))
+    observe selected = mux(accept, winner.mux([word_a, word_b], ~default: 0), 0)
 
     refinement:
       care selected = #true

@@ -14,27 +14,20 @@ import lib("flow/arbitration.rspl").arbitration_contract
 
 export admission
 
-/* Search from each possible starting lane. Eager ready can advertise idle lanes
-   before the winner, but only a real transfer advances rotating priority. */
+/* Only fixed priority advertises idle lanes before the winner. A stalled
+   winner never advances the rotating cursor. */
 fun admission(inputs :: List.of(Endpoint), room :: SpecExpr, priority :: SpecExpr,
               rotating :: Boolean, eager :: Boolean):
   def count = inputs.length()
-  def ready = MutableMap{}
-  def mutable push = #false
-  def mutable winner = inputs[0].bits
-  def mutable successor = priority
-  for (start in 0..(if rotating | count | 1)):
-    def mutable open = if rotating | room && (priority === start) | room
-    for (offset in 0..count):
-      def i = (start + offset) mod count
-      def lane = inputs[i]
-      def grant = open && lane.valid
-      ready[i] := ready.get(i, #false) || (if eager | open | grant)
-      push := push || grant
-      winner := mux(grant, lane.bits, winner)
-      when rotating | successor := mux(grant, (i + 1) mod count, successor)
-      open := open && !lane.valid
-  values(ready.snapshot(), push, winner, successor)
+  def requests = Mask(count)(for List (lane in inputs): lane.valid)
+  def winner = if rotating | select_circular(requests, priority) | priority_encoder_oh(requests)
+  def data = winner.mux(for List (lane in inputs): lane.bits, ~default: inputs[0].bits)
+  def ready = for Map (i in 0..count):
+    def eligible = if eager | !winner.valid || (i <= winner.index) | winner[i]
+    values(i, room && eligible)
+  def push = room && winner.valid
+  def successor = if rotating | mux(push, wrap_increment(winner.index, count), priority) | priority
+  values(ready, push, data, successor)
 
 /* Record accepted external words, oldest first. A full queue cannot accept on its retirement edge. */
 spec for rtl.ArbiterQueue:

@@ -38,8 +38,9 @@ spec for rtl.ArbitratedCapture:
   cycle:
     state saved: Bits(w) initially 0 as cleared
     observe selected = saved when !reset
-    let take = capture && (request_a || request_b)
-    next saved = mux(reset, cleared, mux(take, mux(request_a, word_a, word_b), saved))
+    def winner = priority_encoder_oh(Mask(2)([request_a, request_b]))
+    let captured = winner.mux([word_a, word_b], ~default: saved)
+    next saved = mux(reset, cleared, mux(capture, captured, saved))
 
     refinement:
       relate saved = gate.held

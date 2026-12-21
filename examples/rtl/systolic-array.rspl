@@ -4,7 +4,6 @@
 
 import "systolic-array.rhdl" as rtl
 import rhombus.bits as bits
-import lib("rhodium/formal/spec.rhm").vector_from_cells
 
 // The transition must hold even before the first valid product.
 spec for rtl.OutputStationaryPE:
@@ -55,11 +54,13 @@ spec for rtl.OutputStationaryRow:
     state totals[cols]: Bits(acc_width) initially arbitrary
     observe south = vector_from_cells(Vec(cols, Bits(width)), vertical)
     observe result = vector_from_cells(Vec(cols, Bits(acc_width)), totals)
+    def enables = Mask(cols)(active)
+    def heads = Mask(cols)(start)
     for (j in 0..cols):
       def left = if j == 0 | west | horizontal[j - 1]
       next horizontal[j] = left
       next vertical[j] = north[j]
-      next totals[j] = accumulate(totals[j], left, north[j], active.test(j), start.test(j))
+      next totals[j] = accumulate(totals[j], left, north[j], enables[j], heads[j])
     refinement:
       for (j in 0..cols):
         def prefix = site("pe", j) ++ "."
@@ -79,8 +80,8 @@ spec for rtl.OutputStationaryMesh:
   cycle:
     def hops = rows + cols - 2
     def size = if hops == 0 | 1 | hops
-    state enables[if hops == 0 | 0 | 1]: Bits(size) initially 0
-    state heads[if hops == 0 | 0 | 1]: Bits(size) initially 0
+    state enables[if hops == 0 | 0 | 1]: Mask(size) initially 0
+    state heads[if hops == 0 | 0 | 1]: Mask(size) initially 0
     state x[rows * cols]: Bits(width) initially arbitrary
     state y[rows * cols]: Bits(width) initially arbitrary
     state sums[rows * cols]: Bits(acc_width) initially arbitrary
@@ -94,8 +95,8 @@ spec for rtl.OutputStationaryMesh:
         def d = i + j
         def left = if j == 0 | west[i] | x[n - 1]
         def above = if i == 0 | north[j] | y[n - cols]
-        def enable = if d == 0 | valid | enables[0].test(d - 1)
-        def head = if d == 0 | first | heads[0].test(d - 1)
+        def enable = if d == 0 | valid | enables[0][d - 1]
+        def head = if d == 0 | first | heads[0][d - 1]
         next x[n] = left
         next y[n] = above
         next sums[n] = accumulate(sums[n], left, above, enable, head)

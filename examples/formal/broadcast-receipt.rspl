@@ -37,14 +37,12 @@ spec for rtl.BroadcastReceipt:
       let take = ev.accepted.present
       let pulse = ev.pulse.present
       state owed[n]: Bool initially #false
-      def mutable live = #false
-      def mutable finished = #true
+      def pending = Mask(n)(owed)
+      def delivered = Mask(n)(for List (i in 0..n): ev.delivery[i].present)
+      def remaining = pending & (!delivered)
       for (i in 0..n):
-        let pop = ev.delivery[i].present
-        live := live || owed[i]
-        finished := finished && (!owed[i] || pop)
-        next owed[i] = !rst && (take || (owed[i] && !pop))
-      guarantee last-delivery = pulse === (!rst && live && finished)
+        next owed[i] = !rst && (take || remaining[i])
+      guarantee last-delivery = pulse === (!rst && pending.any() && !remaining.any())
     refinement:
       // Each physical bookkeeping bit describes one public child history.
       for (i in 0..n):
