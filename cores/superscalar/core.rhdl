@@ -820,29 +820,13 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   when (rr_head.count.any() & (rr_vector_control.dispatch_kind =/= VectorDispatchKind.None)):
     ex_vector_control <== rr_vector_control
 
-  // A fetch fault ends the admitted prefix. Sample the oldest candidate before
-  // issue qualification; a blocked fault is sampled again when it reaches EX.
-  def mem_fetch_gpa :: Bits(64):
-    if hypervisor
-    | block:
-        reg ex_gpa(Bits(64))
-        reg mem_gpa(Bits(64))
-        def candidates = for List (lane in 0..issue_width): (rr_head.count > Bits(2)(lane)) & rr_fetch_faults[lane]
-        when (any(candidates)):
-          ex_gpa <== priority_mux((for List (lane in 0..issue_width): [candidates[lane], rr_faults[lane].guest.guest_physical_address]), ~default: Bits(64)(0))
-
-        when (any(for List (stage in ex_pipe): stage.egress.valid & stage.egress.bits.fetched.fault.valid)):
-          mem_gpa <== ex_gpa
-
-        mem_gpa
-    | Bits(64)(0)
-
   for (lane in 0..issue_width):
     def ex_ingress = ex_pipe[lane].ingress
     def fault = rr_faults[lane]
     def lane_fault = if hypervisor | fault.updated(~guest: fault.guest.updated(~guest_physical_address: Bits(64)(0))) | fault
     when (rr_decision.admitted[lane] & rr_fetch_faults[lane]):
       assert(rr_decision.count === Bits(2)(lane + 1), "superscalar_fetch_fault_ends_prefix_" ++ to_string(lane))
+      assert(!rr_instructions[lane].pair.store_data, "superscalar_fetch_fault_preserves_rs2_" ++ to_string(lane))
 
     def control :: SuperscalarControl(VectorControl()) = rr_instructions[lane].control
     // Select each word independently: FP stores keep the integer base, and
@@ -850,9 +834,12 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def operands :: SuperscalarOperands(xlen) = rr_operands[lane]
     def read_frs1 = control.fp.valid & control.fp.bits.registers.uses_frs1
     def read_frs2 = control.fp.valid & control.fp.bits.registers.uses_frs2
-    def right = priority_mux(~default: operands.rs2):
+    def source_right = priority_mux(~default: operands.rs2):
       rr_vector_frs1[lane]: fp.read_values[0]
       read_frs2: fp.read_values[1]
+
+    // A fetch fault owns rs2 even if the stale instruction bits select an FPR.
+    def right = if hypervisor | mux(fault.valid, fault.guest.guest_physical_address, source_right) | source_right
 
     def rr_access :: CacheOperation = control.memory.access
     def rr_vector_lane = SuperscalarVectorLane():
@@ -1052,6 +1039,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       ex_is_vector_config: ex_configuration.vl.zext(xlen.width)
       ex.control.writeback.link: ex_successor
 
+    // Only a decodable store can request this rewrite. A fetch fault passes its GPA unchanged.
     def ex_right = mux(ex.operands.rewrite.store_data, ex_alu_older.result, ex.operands.rs2)
 
     def ex_unproven :: SuperscalarFastCertificate() = dont_care(SuperscalarFastCertificate())
@@ -1261,7 +1249,8 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     // Restore only the fetch owner's GPA before observation and resolution.
     // A different lane may acquire its own data-fault GPA on this edge.
     def retained :: SuperscalarResult(xlen, hypervisor) = mem_tokens[lane]
-    def guest = retained.resolution.guest.updated(~guest_physical_address: mux(retained.fetched.fault, mem_fetch_gpa, Bits(64)(0)))
+    def fetch_gpa = if hypervisor | mux(retained.fetched.fault, retained.right, Bits(64)(0)) | Bits(64)(0)
+    def guest = retained.resolution.guest.updated(~guest_physical_address: fetch_gpa)
     def mem :: SuperscalarResult(xlen, hypervisor) = retained.updated(~resolution: retained.resolution.updated(~guest: guest))
     def mem_pc = mem_pipe[lane].pc
     def from_load = mem.branch.operands_from_load

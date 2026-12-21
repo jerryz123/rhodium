@@ -53,6 +53,11 @@ void check_fetch_fault_group(std::initializer_list<const Stage *> stages) {
         entry.pinstruction = entry.praw_uinstruction = 0x13;
         if (!i && load) entry.pinstruction = entry.praw_uinstruction = 0x10003583; // ld x11,256(x0)
         if (!i && older == Older::Jump) entry.pinstruction = entry.praw_uinstruction = 0x0400006f;
+        // Stale store bits must not select the older ALU's store-data bypass over the GPA.
+        if (delay && older == Older::Nop && owner == 1) {
+          if (!i) entry.pinstruction = entry.praw_uinstruction = 0x00004633; // xor x12,x0,x0
+          if (i == owner) entry.pinstruction = entry.praw_uinstruction = 0x00c03023; // sd x12,0(x0)
+        }
         if (i >= owner) {
           // A younger fault can become RR's next candidate while the first is in EX.
           entry.pfault.pvalid = 1;
@@ -71,6 +76,7 @@ void check_fetch_fault_group(std::initializer_list<const Stage *> stages) {
         if (stalling) ++blocked;
         eval();
         if (stalling) CHECK(!redirect_out.pvalid);
+        CHECK(!pipeline_out.pcommit && !memory_out.prequest.pvalid);
         const bool accepted = instructions_in.pvalid && instructions_out.pready;
         const bool lookup = pipeline_out.prequest.pvalid;
         if (!saw_group && memory_stage_0_out.pvalid) {
@@ -131,6 +137,92 @@ void check_fetch_fault_group(std::initializer_list<const Stage *> stages) {
   }
   check_group(Older::Jump, false);
   check_group(Older::LoadReplay, false);
+
+  // Stall an entire packet on a slow load. Its return frees the dependent
+  // prefix but reserves the final lane, moving the fault to lane zero.
+  dut.inputs = {};
+  reset = 1;
+  memory_in.pdrained = memory_in.prequest.pready = 1;
+  eval(); tick_model(); tick_model();
+  reset = 0;
+  instructions_in.pvalid = instructions_in.pbits.pcount = 1;
+  auto &load = instructions_in.pbits.pentries[0];
+  load.ppc = 0x600;
+  load.psequential_upc = 0x604;
+  load.pinstruction = load.praw_uinstruction = 0x10003583; // ld x11,256(x0)
+  for (unsigned wait = 0;; ++wait) {
+    eval();
+    CHECK(wait < 20 && !redirect_out.pvalid);
+    const bool accepted = instructions_in.pvalid && instructions_out.pready;
+    const bool lookup = pipeline_out.prequest.pvalid;
+    const bool sent = memory_out.prequest.pvalid;
+    if (sent) memory_in.presponse.pbits.pcontext = memory_out.prequest.pbits.pmemory.pcontext;
+    tick_model();
+    if (accepted) instructions_in = {};
+    pipeline_in.presponse.pvalid = lookup; // Slow
+    if (sent) break;
+  }
+  memory_in.pdrained = 0;
+  instructions_in.pvalid = 1;
+  instructions_in.pbits.pcount = width;
+  for (unsigned i = 0; i < width; ++i) {
+    auto &entry = instructions_in.pbits.pentries[i];
+    entry.ppc = fetch_pc - 4 * (width - 1 - i);
+    entry.psequential_upc = entry.ppc + 4;
+    entry.pinstruction = entry.praw_uinstruction = i ? 0x13 : 0x40b00633; // sub x12,x0,x11
+    if (i == width - 1) {
+      entry.pinstruction = entry.praw_uinstruction = 0x00c03023; // stale sd x12,0(x0)
+      entry.pfault.pvalid = entry.pfault.pcontinuation = 1;
+      entry.pfault.pcause = 20;
+      set_fetch_guest(entry.pfault, true, fetch_gpa, 1);
+    }
+  }
+  eval();
+  CHECK(instructions_out.pready);
+  tick_model();
+  instructions_in = {};
+  for (unsigned i = 0; i < 4; ++i) {
+    eval();
+    CHECK(!issued && !redirect_out.pvalid);
+    tick_model();
+  }
+  constexpr std::uint64_t returned = 0x123456789abcdef0;
+  memory_in.presponse.pvalid = 1;
+  memory_in.presponse.pbits.pdata = returned;
+  eval();
+  CHECK(memory_out.presponse.pready && issued == width - 1);
+  tick_model();
+  memory_in.presponse = {};
+  memory_in.pdrained = 1;
+  bool saw_fault = false, saw_return = false, saw_sub = false;
+  for (unsigned wait = 0;; ++wait) {
+    eval();
+    CHECK(wait < 20 && !pipeline_out.prequest.pvalid && !memory_out.prequest.pvalid);
+    if (!wait) CHECK(issued == 1);
+    if (memory_stage_0_out.pvalid && memory_stage_0_out.pbits.pfault.pvalid) {
+      CHECK(!saw_fault && memory_stage_0_out.pbits.ppc == fetch_pc);
+      CHECK(fetch_guest_is(memory_stage_0_out.pbits.pfault, true, fetch_gpa, 1));
+      saw_fault = true;
+    }
+    if (completed_out.pvalid) {
+      CHECK(!saw_return && completed_out.pbits.prd == 11 && completed_out.pbits.pdata == returned);
+      saw_return = true;
+    }
+    if (retired_0_out.pvalid) {
+      CHECK(!saw_sub && retired_0_out.pbits.prd == 12 && retired_0_out.pbits.pdata == -returned);
+      saw_sub = true;
+    }
+    if (redirect_out.pvalid) {
+      CHECK(saw_fault && saw_return && saw_sub);
+      CHECK(redirect_out.pbits.ppc == fetch_pc && redirect_out.pbits.ptrap_ucause == 20);
+      CHECK(redirect_out.pbits.presolution.pvalue == fetch_pc + 2);
+      tick_model();
+      break;
+    }
+    tick_model();
+  }
+  CHECK(read_csr(0x34b) == (fetch_gpa >> 2));
+  CHECK(read_csr(0x34a) == 0x3000);
 
   // The youngest lane carries a VA through WB, then acquires a different
   // faulting VA and GPA from the retained split service, not the MEM lookup.

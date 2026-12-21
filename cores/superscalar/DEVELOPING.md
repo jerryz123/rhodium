@@ -187,6 +187,7 @@ Each EX→MEM lane captures three XLEN words, selected for its own instruction:
 | Integer or FP divide/sqrt | First arithmetic operand | No early GPR result | Second arithmetic operand |
 | Vector configuration | AVL source | Forwardable VL | Register-supplied vtype |
 | Vector execution or memory | Forwarded scalar or base | No early GPR result | Scalar FPR or stride |
+| Guest fetch fault | Unused | Trap VA instead of a result | Faulting GPA |
 
 An EX fault takes precedence over every use of `resolution.value`. MEM compares
 branch operands only for a live branch; same-group rewrites still select the
@@ -364,10 +365,10 @@ continuation, and (with H) guest provenance. Retained assembler and instruction
 union payloads omit validity because their `Fault` tag already establishes it.
 No fetch-specific cause encoding or cause conversion belongs on this path.
 EX reconstructs the VA from the instruction's exact PC when forming the
-trap value. A fetch fault ends the admitted prefix. On H builds, RR samples
-the oldest visible fault's GPA into one group register, independently of
-admission. Only a valid faulting EX lane advances it to the shared MEM register.
-Cause, continuation and guest access flags remain lane-local. MEM restores the
+trap value. A fetch fault ends the admitted prefix. On H builds, the admitted
+lane carries its GPA in EX `rs2` and MEM `right`. It takes priority over FPR
+selection and cannot request a store-data rewrite. A stalled fault stays
+with its window entry even when an older prefix issues. MEM restores the
 GPA only for the fetch-fault owner before observation and resolution. An older
 data fault can coexist with a younger fetch fault, so each H lane uses its
 own MEM→WB address/left word for the GPA on a final MEM fault. The disposition

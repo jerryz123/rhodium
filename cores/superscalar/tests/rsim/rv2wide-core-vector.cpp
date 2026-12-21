@@ -2249,8 +2249,9 @@ void fetch_fault_roundtrip(unsigned cause, bool valid = true,
   instructions_in.pvalid = instructions_in.pbits.pcount = 1;
   auto &entry = instructions_in.pbits.pentries[0];
   entry.ppc = pc;
-  entry.pinstruction = 0x13;
-  entry.praw_uinstruction = valid ? 0x13 : 0x1; // Faulting raw word looks four bytes long.
+  // Stale fadd.d f2,f1,f1 bits select frs2, but a guest fetch fault owns that word.
+  entry.pinstruction = valid && cause == 20 && bytes == 8 ? 0x02108153 : 0x13;
+  entry.praw_uinstruction = valid ? entry.pinstruction : 0x1;
   entry.psequential_upc = successor;
   entry.pprediction.ppc = ~pc_t(pc); // Invalid prediction inputs canonicalize to the instruction PC and zero target.
   entry.pprediction.ptarget = ~successor;
