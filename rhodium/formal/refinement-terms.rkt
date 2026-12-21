@@ -2,10 +2,12 @@
 #| Simplifies refinement obligations while preserving a witness for every concrete violation. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/match (only-in racket/base [equal? host-equal?] [eq? host-eq?])
+(require racket/match (only-in racket/sequence in-slice)
+         (only-in rosette/base/core/term term<?)
+         (only-in racket/base [equal? host-equal?] [eq? host-eq?])
          (only-in racket/set seteq set-union set-intersect in-set)
          (only-in rosette/base/core/polymorphic ite))
-(provide make-step-reducer opaque-query)
+(provide make-step-reducer opaque-query packed-output-claims)
 
 #| Recognize a packed record made entirely of slices of one selected word.
    Identity matters here. Distinct selections may use different guards. |#
@@ -419,3 +421,69 @@
                  [else (bv 0 (hash-ref m w))])]
           [_ v]))))
   (if offsets (rewrite claim) claim))
+
+#| Rebuild a formula once, respecting any substitutions already proved for
+   this phase. Memoized entries stay valid if later substitutions are added. |#
+(define (make-rewriter memo)
+  #| Preserve DAG sharing even when a replacement occurs under several parents. |#
+  (define (rewrite v)
+    (hash-ref! memo v
+      (lambda ()
+        (match v
+          [(expression op args ...)
+           (define next (map rewrite args))
+           (if (andmap host-eq? args next) v (apply expression op next))]
+          [_ v]))))
+  rewrite)
+
+#| Recognize an unconditional, wide output equality made entirely of
+   Boolean predictions and corresponding physical packed selections. |#
+(define (output-pairs goal)
+  (match goal
+    [(expression (== bveq host-eq?) a b)
+     (define width (bitvector-size (type-of a)))
+     (and (>= width 32)
+          (let/ec skip
+            (for/list ([i (in-range width)])
+              (match (list (extract i i a) (extract i i b))
+                [(or (list (expression (== ite host-eq?) p (== (bv 1 1) host-equal?) (== (bv 0 1) host-equal?))
+                           (and bit (expression (== extract host-eq?) _ _ _)))
+                     (list (and bit (expression (== extract host-eq?) _ _ _))
+                           (expression (== ite host-eq?) p (== (bv 1 1) host-equal?) (== (bv 0 1) host-equal?))))
+                 (cons p bit)]
+                [_ (skip #f)]))))]
+    [_ #f]))
+
+#| Check cascaded decisions in dependency order. Each comparison uses only
+   earlier cuts. If it holds for arbitrary common bits, it holds when those
+   bits are the actual earlier results. After all comparisons, check the rest
+   of the phase with each physical selection's definition still intact and
+   its predecessors abstracted. A concrete failure witnesses either the
+   first differing bit or a remaining obligation. |#
+(define (packed-output-claims goals)
+  (define physical (assq 'physical-pins goals))
+  (define pairs (and physical (output-pairs (cdr physical))))
+  (and pairs
+       (let ()
+         (define cuts (make-hasheq))
+         (define abstract (make-rewriter cuts))
+         (define selections (make-hasheq))
+         (define claims
+           (for/list ([pair (sort pairs term<? #:key car)])
+             (define pred (car pair))
+             (define bit (cdr pair))
+             (match-define (expression _ _ _ source) bit)
+             (define actual (bveq (abstract bit) (bv 1 1)))
+             (define claim (equal? (abstract pred) actual))
+             (define-symbolic* common boolean?)
+             (hash-set! selections source (abstract source))
+             (hash-set! selections pred actual)
+             (hash-set! cuts pred common)
+             (hash-set! cuts bit (if common (bv 1 1) (bv 0 1)))
+             claim))
+         ;; Every bit of this equality is checked above, including any
+         ;; duplicate observation of the same physical pins.
+         (hash-set! selections (cdr physical) #t)
+         (define rewrite (make-rewriter selections))
+         (append (for/list ([batch (in-slice 16 claims)]) (andmap values batch))
+                 (list (andmap (lambda (g) (rewrite (cdr g))) goals))))))

@@ -346,6 +346,14 @@ Otherwise check each goal in order for a named failure and witness. Keep
 admission of conditional siblings separate so a sibling cannot supply its
 own premise.
 
+For a wide physical output assembled from Boolean decisions, the checker
+can prove individual predictions against their physical bits in dependency
+order. Each comparison permits arbitrary shared values for earlier pairs.
+Check the remaining obligations with those earlier dependencies abstracted
+inside each selection, retaining the selection itself. All comparisons and
+the remaining obligations must hold under the original premise. On any
+counterexample or unknown result, retry the original batch.
+
 For a self-contained Z3 violation query, [the term rewriter](refinement-terms.rkt)
 can shorten opaque payloads before solving. Analyze the premise and violation
 together. Align field boundaries through concatenations and slices in both

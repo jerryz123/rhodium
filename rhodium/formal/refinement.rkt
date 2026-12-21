@@ -138,11 +138,14 @@
     (raise (exn:fail:infeasible (format "refinement: ~a: infeasible domain" name)
                                 (current-continuation-marks) (format "~a" name))))
   (unless (sat? domain) (error 'refinement "~a: unknown domain" name))
-  ;; Only an unsatisfiable joint query discharges the batch. For a witness or
-  ;; unknown, retry in declaration order to retain the first failing label and sample.
+  ;; Every abstract violation must be UNSAT. Otherwise retry the exact
+  ;; batch and preserve declaration order for failure labels and witnesses.
   (define proved-together?
-    (and batch? (pair? pending) (pair? (cdr pending))
-         (unsat? (violation (andmap cdr pending) #f))))
+    (and batch? (pair? pending)
+         (or (and (continuation-mark-set-first #f refinement-query)
+                  (let ([claims (packed-output-claims pending)])
+                    (and claims (andmap (lambda (claim) (unsat? (violation claim #f))) claims))))
+             (and (pair? (cdr pending)) (unsat? (violation (andmap cdr pending) #f))))))
   (for ([goal (if proved-together? '() pending)])
     (define answer (violation (cdr goal) (car goal)))
     (unless (unsat? answer)
@@ -181,6 +184,28 @@
   (define-symbolic first-ok second-ok boolean?)
   (define goals (list (cons 'second second-ok) (cons 'first first-ok)))
   (define verdicts (hash 'first second-ok 'second first-ok))
+  (test-case "packed decisions cannot assume a grant or hide a successor failure"
+    (define-symbolic* word (bitvector 32))
+    (define bits (for/list ([i (in-range 32)]) (bveq (extract i i word) (bv 1 1))))
+    #| Vary the last prediction while exposing the earlier bits as reusable decisions. |#
+    (define (pins last-bit)
+      (define predictions (append (take bits 31) (list last-bit)))
+      (cons 'physical-pins
+            (bveq word (apply concat (for/list ([b (reverse predictions)]) (if b (bv 1 1) (bv 0 1)))))))
+    (define good (pins (last bits)))
+    (define bad (pins (! (last bits))))
+    (define conditional (pins (&& (first bits) (last bits))))
+    (define step (cons 'successor (first bits)))
+    (check-not-false (packed-output-claims (list good step)))
+    (call-with-refinement-solver
+     (lambda ()
+       (check-not-exn (lambda () (check-phase 'packed (first bits) (list good step))))
+       ;; The free first bit loses the premise. The exact retry must still pass.
+       (check-not-exn (lambda () (check-phase 'packed (first bits) (list conditional step))))
+       (check-exn #rx"packed/physical-pins not proved"
+                  (lambda () (check-phase 'packed (first bits) (list bad step))))
+       (check-exn #rx"packed/successor not proved"
+                  (lambda () (check-phase 'packed #t (list good step)))))))
   (test-case "large steps retain only their premise and report the failing successor part"
     (define-symbolic* flags boolean? #:length 32)
     (define premise (andmap values flags))
