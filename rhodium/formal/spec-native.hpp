@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <optional>
 #include <type_traits>
 
@@ -74,6 +75,65 @@ Result packed_lane(const Word& word, std::size_t lane) {
       result |= std::uint64_t((word[bit / 8] >> (bit % 8)) & 1u) << i;
     }
     return result;
+  }
+}
+
+// Operate on canonical words. Even complement uses XOR with a width-limited literal.
+template<class Op, class Word>
+Word word_logic(Word left, const Word& right) {
+  if constexpr (std::is_integral_v<Word>) return Op{}(left, right);
+  else {
+    for (std::size_t i = 0; i < left.size(); ++i) left[i] = Op{}(left[i], right[i]);
+    return left;
+  }
+}
+
+// Check all selector bits before shifting, including those above the host word.
+template<class Result, std::size_t Width, class Index>
+Result mask_from_index(const Index& index) {
+  std::uint64_t lane = 0;
+  if constexpr (std::is_integral_v<Index>) lane = index;
+  else {
+    for (std::size_t i = 8; i < index.size(); ++i) if (index[i]) return {};
+    for (std::size_t i = 0; i < 8; ++i) lane |= std::uint64_t(index[i]) << (8 * i);
+  }
+  if (lane >= Width) return {};
+  if constexpr (std::is_integral_v<Result>) return Result(UINT64_C(1) << lane);
+  else {
+    Result result{};
+    result[lane / 8] = Byte(1u << (lane % 8));
+    return result;
+  }
+}
+
+// Only called with a nonempty set. Lane zero is the least significant bit.
+inline unsigned first_lane(std::uint64_t live) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_ctzll(live);
+#else
+  unsigned lane = 0;
+  while (!(live & 1u)) { ++lane; live >>= 1; }
+  return lane;
+#endif
+}
+
+// Prefer the suffix, then wrap. Keep the encoded index canonical on an empty set.
+template<std::size_t Width, class Index, class Word>
+Index circular_index(const Word& live, Index start) {
+  if constexpr (Width == 1) return Index(0);
+  else if constexpr (std::is_integral_v<Word>) {
+    // The checked cursor has at most six bits, including unused encodings.
+    const auto suffix = live & (UINT64_MAX << start);
+    const auto selected = suffix ? suffix : live;
+    return selected ? Index(first_lane(selected)) : Index(0);
+  } else {
+    for (std::size_t i = start / 8; i < live.size(); ++i) {
+      const unsigned suffix = live[i] & (i == start / 8 ? 0xffu << (start % 8) : 0xffu);
+      if (suffix) return Index(i * 8 + first_lane(suffix));
+    }
+    for (std::size_t i = 0; i < live.size(); ++i)
+      if (live[i]) return Index(i * 8 + first_lane(live[i]));
+    return Index(0);
   }
 }
 

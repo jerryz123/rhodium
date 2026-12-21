@@ -433,12 +433,44 @@ Use `&`, `|||`, `^` and `!` for packed AND, OR, XOR and complement.
 Both operands of a binary packed operator must be defined. Use a guarded
 `mux` to avoid demanding a partial read, not a bit mask.
 Use `spread` for Rhombus argument splicing, e.g. `List.append(spread groups)`.
-Unlike `mask[i]`, `mask.test(i)` returns a predicate. It and the immutable
+On a plain word, `mask[i]` returns one packed bit and `mask.test(i)`
+returns a predicate. The latter and the immutable
 `mask.set(i)` and `mask.clear(i)` also accept sampled indices, with the same
 bounds rules as vector indexing. Use `mask.any()`, `mask.all()`, `mask.onehot()`
 or `mask.popcount()` to reduce a word. `mask.first_set()` gives the lowest
 set index, or zero for an empty mask; check `mask.any()` to distinguish them.
 `word.zext(width)` widens with zeros and rejects narrowing.
+
+Use `Mask(n)` for a set of lanes. Construct it from an unsigned literal, an
+equal-width packed sample, or a list of `n` predicates in increasing lane
+order. Lane zero is the low bit. A single subscript returns a `Bool`.
+Constant indices must be in range. A sampled `Bits` index outside the mask
+reads false. `Mask(n).from_index(i, ~valid: enable)` selects one lane, or
+none when disabled or out of range. A disabled decode never demands `i`.
+Neither operation truncates a wide index.
+The packed operators preserve the mask layout. Use equal-width masks for
+both sampled operands of `&`, `|||` and `^`. Integer literals take their
+width from the mask.
+
+```rhombus
+def requests = Mask(n)(for List (lane in ingress): lane.valid)
+def winner = select_circular(requests, priority)
+def data = winner.mux(for List (lane in ingress): lane.bits, ~default: 0)
+def advance = winner.valid && egress.ready
+next priority = mux(reset, 0, mux(advance, wrap_increment(winner.index, n), priority))
+```
+
+`select_circular(requests, start)` takes a `Bits(max(1, ceil(log2(n))))`
+cursor. Search starts at that lane, inclusively, then wraps to zero.
+Unused encodings start at zero. `priority_encoder_oh(requests)` always
+starts at zero. Both return an optional one-hot selection, also constructible
+as `MaybeOneHot(n)(i)` for a constant lane or `MaybeOneHot(n)()` for none.
+Read `.valid`, `.index`, `.mask`, or a single Boolean grant with `winner[i]`.
+An absent selection has index zero, an empty mask and no asserted grant.
+`.mux(items, ~default: value)` demands only the selected payload or the
+fallback. `wrap_increment(index, capacity)` advances a legal index modulo
+the capacity, which must fit in the index domain. See the
+[round-robin contract](../flow/rr-arbiter.rspl).
 
 Use the RHDL spelling `Vec(n, T)` for fixed-length vectors, including sampled
 RTL ports and vectors nested in record fields. For example,

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "Arbitration.hpp"
 #include "Latch.hpp"
 #include "Broadcast.hpp"
 #include "Composed.hpp"
@@ -235,7 +236,43 @@ void check_join() {
   assert(join.tick_outputs().pout == expected);
 }
 
+static void check_arbitration() {
+  rspecsim_pArbitration::Model model;
+  for (unsigned cursor = 0; cursor < 128; ++cursor) {
+    for (unsigned subset = 0; subset < 32; ++subset) {
+      auto& live = model.inputs.prequests;
+      live = {};
+      model.inputs.pcursor = cursor;
+      const unsigned positions[] = {0, 7, 8, 63, 64};
+      for (unsigned i = 0; i < 5; ++i) {
+        auto lane = positions[i];
+        if (subset & (1u << i)) live[lane / 8] |= 1u << (lane % 8);
+      }
+      auto winner = [&](unsigned width, unsigned start) {
+        for (unsigned i = 0; i < width; ++i) {
+          auto lane = ((start < width ? start : 0) + i) % width;
+          if (live[lane / 8] & (1u << (lane % 8))) return int(lane);
+        }
+        return -1;
+      };
+      auto edge = model.tick_outputs();
+      int chosen = winner(65, cursor), low = winner(64, cursor % 64);
+      assert(edge.pvalid == (chosen >= 0));
+      assert(edge.pindex == std::max(chosen, 0));
+      assert(edge.plow == (low < 0 ? 0 : UINT64_C(1) << low));
+      auto grant = live, remaining = live;
+      grant.fill(0);
+      if (chosen >= 0) {
+        grant[chosen / 8] = 1u << (chosen % 8);
+        remaining[chosen / 8] ^= grant[chosen / 8];
+      }
+      assert(edge.pgrant == grant && edge.premaining == remaining);
+    }
+  }
+}
+
 int main() {
+  check_arbitration();
   check_dense();
   check_join();
   check_composed_edits();

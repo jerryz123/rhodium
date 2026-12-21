@@ -213,6 +213,14 @@ fun packed_join(e :: PairList):
   visit(e, 0)
   fmt("([&]{ ~a packed{}; ~a return packed; }())", cpp_type(e[1]), String.join(List[& writes], "\n"))
 
+/* Keep computed lanes lazy, including partial reads and nested selections. */
+fun select_lane(e :: PairList):
+  def index = expr(e[3])
+  def lanes = e.drop(4)
+  def cases = for List (lane in lanes, i in 0..):
+    fmt("case ~a: return ~a;", i, expr(lane))
+  fmt("([&]() -> ~a { switch (~a) { ~a default: undefined(\"invalid selection index\"); } }())",
+      cpp_type(e[1]), index, String.join(cases, " "))
 /* Preserve left-to-right failures for binary operations with partial operands. */
 fun emit_expr(e :: PairList):
   let PairList[op, t, data, & args] = e
@@ -228,6 +236,7 @@ fun emit_expr(e :: PairList):
       unless index < data | error("watched address out of range")
       constant(t, index)
   | "if": selection(e[3], e[4], e[5])
+  | "select-lane": select_lane(e)
   | "and":
       def bound = threshold(e[4])
       def simpler = bound && bound[1] == "<" && bound[2] == bound[0][1][1]
@@ -240,10 +249,15 @@ fun emit_expr(e :: PairList):
   | "sign-extend": fmt("extend_signed<~a,~a,~a>(~a)", cpp_type(t), e[3][1][1], t[1], expr(e[3]))
   | "bits-concat" when t[1] > 64 && (e[3][0] == "bits-concat" || e[4][0] == "bits-concat"):
       packed_join(e)
-  | "signed-product" || "bits-add" || "bits-sub" || "bits-ule" || "bits-concat" || "sequence-concat":
+  | "mask-from-index": fmt("mask_from_index<~a,~a>(~a)", cpp_type(t), t[1], expr(e[3]))
+  | "bits-and" || "bits-or" || "bits-xor" || "select-circular" || "signed-product" || "bits-add" || "bits-sub" || "bits-ule" || "bits-concat" || "sequence-concat":
       def callee:
         match op
         | "signed-product": fmt("product_signed<~a,~a,~a>", cpp_type(t), e[3][1][1], e[4][1][1])
+        | "bits-and": "word_logic<std::bit_and<>>"
+        | "bits-or": "word_logic<std::bit_or<>>"
+        | "bits-xor": "word_logic<std::bit_xor<>>"
+        | "select-circular": fmt("circular_index<~a>", e[3][1][1])
         | "bits-ule": "word_ule"
         | "sequence-concat": "concat"
         | "bits-concat": fmt("word_concat<~a,~a,~a>", cpp_type(t), e[3][1][1], e[4][1][1])

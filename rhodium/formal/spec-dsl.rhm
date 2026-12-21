@@ -10,10 +10,12 @@ import:
   "spec.rhm" open
 
 export:
+  MaybeOneHot select_circular priority_encoder_oh wrap_increment
   SpecExpr Bool Count mux concat ! && || & ||| ^ operand
   === =/= < <= > >= + - watched_address current_watched_address
   rename:
     SpecEnum as Enum
+    SpecMask as Mask
     SpecBits as Bits
     SpecVec as Vec
     SpecSeq as Seq
@@ -34,7 +36,7 @@ fun peer_operand(value :: Boolean || Int || EnumValue || SpecExpr, peer :: Boole
       unless peer is_a SpecExpr && peer.type is_a SpecBits
       | error("integer needs a packed peer or an explicit width, e.g. Bits(8)(3)")
       unless value is_a Nat | error("value does not fit spec bits")
-      literal((if peer.type is_a SpecEnum | peer.type | SpecBits(peer.type.width)), value)
+      literal((if peer.type is_a SpecEnum || peer.type is_a SpecMask | peer.type | SpecBits(peer.type.width)), value)
   | ~else: operand(value)
 
 /* Resolve literals in either position before invoking the unchanged typed IR constructor. */
@@ -138,6 +140,16 @@ fun combine(left :: Boolean || SpecExpr, right :: Function.of_arity(0), disjoin 
       | (left is_a Boolean) rhombus.(&&) (rhs is_a Boolean): rhs
       | disjoin: mux(left, #true, rhs)
       | ~else: bool_and(operand(left), operand(rhs))
+
+/* Increment a legal cursor, wrapping at the capacity even for non-power-of-two banks. */
+fun wrap_increment(index :: SpecExpr, capacity :: PosInt):
+  check_index(index)
+  unless capacity <= 2 ** index.type.width
+  | error("capacity must fit the index width")
+  cond
+  | capacity == 1: SpecBits(index.type.width)(0)
+  | capacity == 2 ** index.type.width: index + 1
+  | ~else: mux(index === (capacity - 1), 0, index + 1)
 
 expr.macro '! $v':
   ~order: logical_negation

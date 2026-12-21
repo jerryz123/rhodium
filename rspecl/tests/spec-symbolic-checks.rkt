@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "../../rhodium/formal/spec-engine.rkt")
-(provide check_guard check_short_circuit check_sharing check_concat check_membership check_any check_subtraction check_vec)
+(provide check_selection check_guard check_short_circuit check_sharing check_concat check_membership check_any check_subtraction check_vec)
 
 ;; The spare selector must be reachable, not removed from the solver's input domain.
 (define (check_vec snapshot total?)
@@ -23,6 +23,25 @@
   (define ok (&& (edge-legal e) (equal? (observation-care out) care)
                  (equal? (edge-defined e) (|| total? (! care) (! invalid)))
                  (=> (&& care (edge-defined e)) (bveq (observation-value out) expected))))
+  (check-true (unsat? (solve (assert (! ok))))))
+
+;; Check the lane-by-lane interpreter against a packed, lowest-set-bit oracle.
+(define (check_selection snapshot width)
+  (define e (symbolic-spec-edge snapshot))
+  (define requests (hash-ref (edge-inputs e) "requests"))
+  (define start (hash-ref (edge-inputs e) "start"))
+  (define address (hash-ref (edge-inputs e) "address"))
+  (define (out k) (observation-value (hash-ref (edge-outputs e) k)))
+  (define suffix (bvand requests (bvshl (bv -1 width) (zero-extend start (bitvector width)))))
+  (define eligible (if (bvzero? suffix) requests suffix))
+  (define grant (bvand eligible (bvneg eligible)))
+  (define decoded (bvshl (bv 1 width) (zero-extend (out "index") (bitvector width))))
+  (define addressed (bvlshr (zero-extend requests (bitvector 66)) address))
+  (define ok (&& (edge-defined e)
+                 (bveq (out "grant") grant)
+                 (equal? (out "valid") (! (bvzero? requests)))
+                 (if (bvzero? requests) (bvzero? (out "index")) (bveq decoded grant))
+                 (equal? (out "member") (bveq (extract 0 0 addressed) (bv 1 1)))))
   (check-true (unsat? (solve (assert (! ok))))))
 
 ;; Invert subtraction with addition (independent of the opcode under test), and check

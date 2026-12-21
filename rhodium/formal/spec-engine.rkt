@@ -71,6 +71,20 @@
   (match expr
     [(list "state" _ name) (result (hash-ref state name) #t)]
     [(list "input" _ name) (result (hash-ref inputs name) #t)]
+    [(list* "select-lane" _ _ index lanes)
+     ;; The selection constructor bounds the index. A partial operand only
+     ;; contributes to definedness when its lane wins.
+     (define sel (run index))
+     (define i (result-value sel))
+     (define chosen
+       (if (concrete? i)
+           (run (list-ref lanes (bitvector->natural i)))
+           (for/fold ([acc (run (car lanes))]) ([lane (cdr lanes)] [k (in-naturals 1)])
+             (define hit (bveq i (bv k (type-of i))))
+             (define v (run lane))
+             (result (if hit (result-value v) (result-value acc))
+                     (if hit (result-defined v) (result-defined acc))))))
+     (result (result-value chosen) (&& (result-defined sel) (result-defined chosen)))]
     [(list "and" _ _ left right)
      (define lhs (run left))
      (define p (result-value lhs))
@@ -94,6 +108,24 @@
     [(list* op type data children)
      (interpret-strict op type data (for/list ([child children]) (run child)))]))
 
+#| Search both suffix and full mask in lane order. Later iterations overwrite
+   higher lanes, so the first live suffix lane wins even when lane zero is live. |#
+(define (circular-index requests start)
+  (define zero (bv 0 (type-of start)))
+  (define-values (first suffix found)
+    (for/fold ([first zero] [suffix zero] [found #f])
+              ([i (in-range (sub1 (bitvector-size (type-of requests))) -1 -1)])
+      (define lane (bv i (type-of start)))
+      (define live (bveq (extract i i requests) (bv 1 1)))
+      (define eligible (&& live (bvule start lane)))
+      (values (if live lane first) (if eligible lane suffix) (|| eligible found))))
+  (if found suffix first))
+
+#| Shift at the larger width so an oversized selector can never alias a live lane. |#
+(define (singleton width index)
+  (define w (max width (bitvector-size (type-of index))))
+  (extract (sub1 width) 0 (bvshl (bv 1 w) (zero-extend index (bitvector w)))))
+
 #| Combine already evaluated operands and their domain obligations for a strict operation. |#
 (define (interpret-strict op type data args)
   (define vals (map result-value args))
@@ -103,6 +135,11 @@
     [(list "watched-address") (result (watched-address data) #t)]
     [(list "guarded" predicate value) (result value (&& predicate all-defined))]
     [(list "bits-equal" p q) (result (bveq p q) all-defined)]
+    [(list "bits-and" p q) (result (bvand p q) all-defined)]
+    [(list "bits-or" p q) (result (bvor p q) all-defined)]
+    [(list "bits-xor" p q) (result (bvxor p q) all-defined)]
+    [(list "mask-from-index" index) (result (singleton (second type) index) all-defined)]
+    [(list "select-circular" requests start) (result (circular-index requests start) all-defined)]
     [(list "bits-add" p q) (result (bvadd p q) all-defined)]
     [(list "signed-product" p q)
      (define wide (bitvector (second type)))

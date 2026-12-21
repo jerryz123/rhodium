@@ -21,6 +21,7 @@ export:
     rename: Model as LeafModel
     Composition
   rename: same_type as spec_type_equal
+  SpecMask check_index mask_binary mask_not select_circular priority_encoder_oh MaybeOneHot
   SpecBool SpecBits SpecEnum EnumValue SpecRecord SpecVec SpecSeq record_layout record_view record_field vector_from_cells
   packed_op enum_literal scalar_operand literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
   signed_product sign_extend
@@ -98,6 +99,28 @@ class SpecVec(length :: PosInt, element_type :: SpecBool || SpecBits):
   constructor (length :: PosInt, element_type :: SpecBool || SpecBits):
     super(length * (if element_type is_a SpecBool | 1 | element_type.width))(length, element_type)
 
+/* A lane set is physically a word. Only explicit conversions give it Boolean indexing. */
+class SpecMask():
+  extends SpecBits
+  /* Accept a word of the same width or pack predicates in increasing lane order. */
+  override method call(value :: Nat || List || Expr):
+    cond
+    | value is_a Nat: literal(this, value)
+    | value is_a List:
+        def lanes = for List (item in value): if item is_a Expr | item | literal(SpecBool(), item)
+        this(vector_from_cells(SpecVec(width, SpecBool()), lanes))
+    | ~else:
+        unless same_type(this, value.type) | error("mask width mismatch")
+        Expr(value.op, this, value.args, value.datum)
+  /* Guard the whole decode, including a potentially partial index expression. */
+  method from_index(index :: Expr, ~valid: valid :: Boolean || Expr = #true):
+    check_index(index)
+    def lane = Expr("mask-from-index", this, [index])
+    cond
+    | valid is_a Expr: choose_if(valid, lane, this(0))
+    | valid: lane
+    | ~else: this(0)
+
 /* An oldest-first bounded sequence contains only its live elements. */
 class SpecSeq(element :: SpecBool || SpecBits, capacity :: PosInt):
   implements SpecType
@@ -110,9 +133,15 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
   override method get(index :: Nat || Range || Expr):
     unless type is_a SpecBits | error("only packed words can be indexed")
     cond
+    | type is_a SpecMask && !(index is_a Range):
+        cond
+        | index is_a Nat:
+            unless index < type.width | error("constant index outside mask")
+            packed_member(this, SpecBool(), index)
+        | ~else: mask_binary("bits-and", this, type.from_index(index)).any()
     | type is_a SpecVec && !(index is_a Range): vector_read(this, type, index, #false)
     | index is_a Nat: bits_slice(this, index, 1)
-    | index is_a Expr: error("a sampled index requires a Vec")
+    | index is_a Expr: error("a sampled index requires a Vec or Mask")
     | ~else:
         def (low, high) = packed_slice_bounds(index, "packed slice")
         bits_slice(this, low, high - low + 1)
@@ -174,10 +203,7 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
   /* Lowest asserted position, with zero on empty as in the RTL priority encoder. */
   method first_set():
     def n = word_width(this)
-    def sort = SpecBits(if n == 1 | 1 | bits.length(n - 1))
-    def mutable result = sort(0)
-    for (i in 0..n): result := choose_if(this.test(n - 1 - i), sort(n - 1 - i), result)
-    result
+    priority_encoder_oh(SpecMask(n)(this)).index
   /* Fold only live entries, oldest first. A dead slot never demands the combining expression. */
   method fold(initial :: Expr || Boolean, combine :: Function.of_arity(2)):
     def mutable acc = scalar_operand(initial)
@@ -343,8 +369,16 @@ fun build_bits(width :: PosInt, lane :: Function.of_arity(1)):
     result := if result | bits_concat(b, result) | b
   result
 
-/* Lower a bitwise operator to checked scalar expressions shared by both interpreters. */
+/* Keep lane sets packed across operations. Ordinary words retain their
+   Boolean decomposition so predicate-level simplification still applies. */
 fun packed_op(op :: String, left :: Expr, right :: Expr = left):
+  cond
+  | left.type is_a SpecMask || right.type is_a SpecMask:
+      if op == "not" | mask_not(left) | mask_binary("bits-" ++ op, left, right)
+  | ~else: packed_word_op(op, left, right)
+
+/* Expand a word operator into strict, checked bit operations. */
+fun packed_word_op(op :: String, left :: Expr, right :: Expr):
   def n = word_width(left)
   unless word_width(right) == n | error("expected equal-width packed words")
   build_bits(n, fun (i):
@@ -367,7 +401,8 @@ fun change_bit(mask :: Expr, index :: Nat || Expr, on :: Boolean):
   def n = word_width(mask)
   def vec = Expr(mask.op, SpecVec(n, SpecBool()), mask.args, mask.datum)
   def updated = vector_update(vec, index, on)
-  Expr(updated.op, SpecBits(n), updated.args, updated.datum)
+  def result = if mask.type is_a SpecMask | mask.type | SpecBits(n)
+  Expr(updated.op, result, updated.args, updated.datum)
 
 /* Compare specialized types by structure, not by descriptor identity. */
 fun same_type(a :: SpecType, b :: SpecType):
@@ -382,6 +417,7 @@ fun same_layout(a :: SpecType, b :: SpecType):
   | a === b: #true
   | a is_a SpecEnum && b is_a SpecEnum: a.domain.type_equal(b.domain)
   | a is_a SpecEnum || b is_a SpecEnum: #false
+  | a is_a SpecMask || b is_a SpecMask: a is_a SpecMask && b is_a SpecMask && a.width == b.width
   | a is_a SpecVec || b is_a SpecVec:
       a is_a SpecVec && b is_a SpecVec && a.length == b.length && same_layout(a.element_type, b.element_type)
   | a is_a SpecRecord && b is_a SpecRecord:
@@ -395,7 +431,7 @@ fun same_layout(a :: SpecType, b :: SpecType):
 fun common_layout(a :: SpecType, b :: SpecType):
   cond
   | a === b: a
-  | a is_a SpecVec || b is_a SpecVec || a is_a SpecEnum || b is_a SpecEnum:
+  | a is_a SpecVec || b is_a SpecVec || a is_a SpecEnum || b is_a SpecEnum || a is_a SpecMask || b is_a SpecMask:
       if same_layout(a, b) | a | SpecBits(a.width)
   | a is_a SpecRecord && !same_layout(a, b): SpecBits(a.width)
   | a is_a SpecSeq: SpecSeq(common_layout(a.element, b.element), a.capacity)
@@ -472,6 +508,73 @@ fun bool_and(left :: Expr, right :: Expr):
   check_bool(left)
   check_bool(right)
   Expr("and", SpecBool(), [left, right])
+
+/* Prevent accidental selection by a record, a lane set, or a Boolean pin. */
+fun check_index(index :: Expr):
+  def t = index.type
+  unless t is_a SpecBits && !(t is_a SpecMask || t is_a SpecRecord || t is_a SpecVec || t is_a SpecEnum)
+  | error("index must be Bits")
+
+/* Set operations are strict in both operands, unlike logical conjunction and disjunction. */
+fun mask_binary(op :: String, left :: Expr, right :: Expr):
+  unless op in ["bits-and", "bits-or", "bits-xor"] && left.type is_a SpecMask && same_layout(left.type, right.type)
+  | error("expected equal-width masks")
+  Expr(op, left.type, [left, right])
+
+/* Complement exactly the declared lanes. */
+fun mask_not(value :: Expr):
+  mask_binary("bits-xor", value, value.type((1 << value.type.width) - 1))
+
+/* Keep an optional grant as a shared encoded index and presence bit until a consumer needs lanes. */
+class Selection(width :: PosInt, valid :: Expr, index :: Expr):
+  implements Indexable
+  /* Project a constant grant without materializing the full mask. */
+  override method get(i :: Nat || Expr):
+    cond
+    | i is_a Nat:
+        unless i < width | error("constant index outside selection")
+        bool_and(valid, bits_equal(index, index.type(i)))
+    | ~else: mask[i]
+  /* Demand only the chosen payload, or the explicit fallback when no request is live. */
+  method mux(items :: List.of(Expr), ~default: fallback :: Expr || Nat || Boolean):
+    unless items.length() == width | error("selection payload count mismatch")
+    // Retain the bounded index so a native consumer can borrow individual
+    // payloads. A singleton never needs to evaluate its cursor.
+    def mutable layout = items[0].type
+    for (item in items.drop(1)):
+      unless same_type(item.type, layout) | error("conditional branch type mismatch")
+      layout := common_layout(item.type, layout)
+    def result = if width == 1 | items[0] | Expr("select-lane", layout, [index, & items], width)
+    // The empty selection encodes lane zero. Keep the guard if evaluating
+    // the cursor itself could fail on an empty request mask.
+    if fallback === items[0] && index.op == "select-circular"
+         && index.args[1].op in ["literal", "input", "state"] && width > 1
+    | result
+    | choose_if(valid, result, if fallback is_a Expr | fallback | literal(result.type, fallback))
+  /* Expand the grant only for consumers that need the whole set. */
+  property mask: SpecMask(width).from_index(index, ~valid: valid)
+
+/* A literal optional selection is absent or names exactly one lane. */
+class MaybeOneHot(width :: PosInt):
+  implements Callable
+  /* Absence has a canonical zero index. */
+  override method call(i :: maybe(Nat) = #false):
+    when i && i >= width | error("selection index outside width")
+    Selection(width, SpecBool()(i != #false), SpecBits(math.max(1, bits.length(width - 1)))(i || 0))
+
+/* Select the first live lane at or above start, wrapping to the lowest live lane.
+   An unused start encoding also wraps. Empty requests have index zero. */
+fun select_circular(requests :: Expr, start :: Expr):
+  unless requests.type is_a SpecMask | error("selection requires a Mask")
+  check_index(start)
+  def n = requests.type.width
+  unless start.type.width == math.max(1, bits.length(n - 1)) | error("start must have request index width")
+  Selection(n, requests.any(), Expr("select-circular", start.type, [requests, start]))
+
+/* Fixed priority is the same search with a constant lower bound. */
+fun priority_encoder_oh(requests :: Expr):
+  unless requests.type is_a SpecMask | error("selection requires a Mask")
+  select_circular(requests, SpecBits(math.max(1, bits.length(requests.type.width - 1)))(0))
 
 /* Compare packed words of the same width without equating Bits(1) with a logical Bool. */
 fun bits_equal(left :: Expr, right :: Expr):

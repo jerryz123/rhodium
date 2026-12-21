@@ -96,6 +96,12 @@ value cycle. Check partial operations separately even when no output uses them.
 
 #### Lowering invariants
 
+Keep the bounded index in `Selection.mux` as a `select-lane` node. The
+symbolic interpreter guards each operand's definedness by its selection.
+The native emitter evaluates only the selected switch arm. An empty circular selection
+encodes lane zero. Reuse that index for a lane-zero default only when
+evaluating the starting cursor on an empty mask cannot fail.
+
 Flatten nested wide concatenations into writes to a single packed result.
 Evaluate leaves high operand first to preserve failure order. Place the low
 operand at bit zero and keep unused bits of the last byte clear.

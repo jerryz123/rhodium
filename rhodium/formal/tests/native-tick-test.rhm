@@ -137,10 +137,21 @@ def high = guard_sample(ok, input_ref("wide", SpecBits(65)), "high")
 def low = guard_sample(enable, data, "low")
 def joined = make_spec({"wide": high.type, "ok": flag, "enable": flag, "data": word, "show": flag},
                        {}, {}, {"out": Observed(bits_concat(high, bits_concat(word(7), low)), show)}, {}, {})
+// Exercise both scalar and multi-byte grants, including unused cursor encodings.
+def requests = input_ref("requests", SpecMask(65))
+def cursor = input_ref("cursor", SpecBits(7))
+def selected = select_circular(requests, cursor)
+def lower = select_circular(SpecMask(64)(requests[0..64]), bits_slice(cursor, 0, 6))
+def arbitration = make_spec({"requests": requests.type, "cursor": cursor.type}, {}, {},
+                            {"grant": Observed(selected.mask), "index": Observed(selected.index),
+                             "valid": Observed(selected.valid), "low": Observed(lower.mask),
+                             "remaining": Observed(mask_binary("bits-and", requests, mask_not(selected.mask)))},
+                            {}, {})
+
 runtime_path.def driver: "native-tick.cpp"
 def dir = f.#{make-temporary-file}("rspecsim-test~a", #'directory)
 try:
-  for ([name, model] in [["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded],
+  for ([name, model] in [["Arbitration", arbitration], ["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded],
                          ["Rotating", rotating], ["Mixed", mixed], ["Pipeline", pipeline],
                          ["Products", products], ["Dense", dense], ["Composed", composed],
                          ["Broadcast", broadcast], ["Join", joined]]):

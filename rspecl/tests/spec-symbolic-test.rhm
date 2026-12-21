@@ -35,6 +35,17 @@ for (total in [#false, #true]):
                         {"read": Observed(value, cares)}, {}, {})
   solver.check_vec(spec_snapshot(model), total)
 
+// Include unused start encodings and a selector too wide for any host-word cast.
+for ([n, width] in [[1, 1], [3, 2], [4, 2], [5, 3], [65, 7]]):
+  def mask = input_ref("requests", SpecMask(n))
+  def start = input_ref("start", SpecBits(width))
+  def address = input_ref("address", SpecBits(66))
+  def winner = select_circular(mask, start)
+  def model = make_spec({"requests": mask.type, "start": start.type, "address": address.type}, {}, {},
+                        {"grant": Observed(winner.mask), "index": Observed(winner.index),
+                         "valid": Observed(winner.valid), "member": Observed(mask[address])}, {}, {})
+  solver.check_selection(spec_snapshot(model), n)
+
 // Compare decrement with the old all-ones addition on *every* possible input word.
 for (width in [1, 2, 3, 8, 32]):
   def t = SpecBits(width)
@@ -77,6 +88,9 @@ fun guarded(output, event, update):
                           {"out": output}, {"ev": event}, {"q": update}))
 
 def off = Observed(bad, literal(flag, #false))
+// The first operand is undefined, and wins exactly when the gate is set.
+def select_gate = priority_encoder_oh(SpecMask(2)([gate, flag(#true)]))
+solver.check_guard(guarded(Observed(select_gate.mux([bad, flag(#true)], ~default: bad)), off, empty))
 solver.check_guard(guarded(Observed(bad, gate), off, empty))
 solver.check_guard(guarded(off, Observed(bool_and(gate, bad)), empty))
 solver.check_guard(guarded(off, off, choose_if(gate, seq_tail(empty), full)))

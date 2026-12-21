@@ -268,6 +268,56 @@ for (i in 0..4):
   | check read_result(rom[addr], inputs, pins) ~throws "vector index out of range"
   | check read_result(rom[addr], inputs, pins) ~is [0xaa, 0xbb, 0xcc][i]
   check read_result(lookup_through_helper(rom, addr), inputs, pins) ~is [0xaa, 0xbb, 0xcc, 0x55][i]
+// Lane order, wraparound, absence and unused encodings are observable on the sampled edge.
+def offers = Mask(3)([#true, #false, #true])
+def choice = select_circular(offers, addr)
+def unsafe_index = Vec(1, Bits(2))(0)[Bits(1)(1)]
+def first_word = Bits(2)(2)
+def choices = [first_word, Bits(2)(1), Bits(2)(3)]
+check:
+  read_result(select_circular(Mask(3)(0), unsafe_index).mux(choices, ~default: first_word)) ~is 2
+  read_result(select_circular(offers, unsafe_index).mux(choices, ~default: first_word)) ~throws "vector index out of range"
+  read_result(offers) ~is 5
+  read_result(offers[1]) ~is #false
+  read_result(offers[Bits(4)(8)]) ~is #false
+  read_result(Mask(3)(Bits(3)(5))[Bits(1)(0)]) ~is #true
+  read_result((offers ||| Mask(3)(2)).all()) ~is #true
+  read_result((offers & (!offers)).any()) ~is #false
+  read_result(offers ^ Mask(3)(1)) ~is 4
+  read_result(mux(#false, 0, offers).any()) ~is #true
+  read_result(Mask(3).from_index(unsafe_index, ~valid: Bool(#false))) ~is 0
+  read_result(Mask(3).from_index(unsafe_index)) ~throws "vector index out of range"
+  read_result(Mask(3).from_index(Bits(65)(2 ** 64 + 1))) ~is 0
+  read_result(MaybeOneHot(3)().mask) ~is 0
+  read_result(MaybeOneHot(3)(0).mask) ~is 1
+  read_result(priority_encoder_oh(offers).index) ~is 0
+  read_result(priority_encoder_oh(Mask(3)(0)).valid) ~is #false
+  read_result(priority_encoder_oh(Mask(3)(0)).index) ~is 0
+  read_result(MaybeOneHot(2)(1).mux([unsafe_index, Bits(2)(3)], ~default: unsafe_index)) ~is 3
+  read_result(MaybeOneHot(1)().mux([unsafe_index], ~default: Bits(2)(2))) ~is 2
+  read_result(wrap_increment(Bits(2)(2), 3)) ~is 0
+  read_result(wrap_increment(Bits(2)(3), 4)) ~is 0
+  read_result(wrap_increment(Bits(1)(0), 1)) ~is 0
+  Mask(3)(Bits(2)(1)) ~throws "mask width mismatch"
+  Mask(3)([#false]) ~throws "vector cells"
+  offers[3] ~throws "outside mask"
+  offers[Bool(#true)] ~throws "index must be Bits"
+  offers & Bits(3)(1) ~throws "equal-width masks"
+  offers ||| Mask(4)(2) ~throws "equal-width masks"
+  MaybeOneHot(3)(3) ~throws "outside width"
+  choice[3] ~throws "outside selection"
+  choice.mux([addr], ~default: addr) ~throws "payload count"
+  select_circular(Bits(3)(2), addr) ~throws "requires a Mask"
+  select_circular(offers, Bits(1)(1)) ~throws "request index width"
+  wrap_increment(addr, 5) ~throws "capacity must fit"
+for (i in 0..4):
+  def winner = [0, 2, 2, 0][i]
+  def pins = {"addr": i}
+  def inputs = {"addr": Bits(2)}
+  check:
+    read_result(choice.index, inputs, pins) ~is winner
+    read_result(choice.mask, inputs, pins) ~is (2 ** winner)
+    read_result(choice[addr], inputs, pins) ~is (i == winner)
 
 // Read both sides of an actual RHDL vector boundary. Nothing here redeclares the lane types.
 def sampled_vectors:
