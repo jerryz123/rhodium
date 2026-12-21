@@ -27,8 +27,8 @@ fun describe_definition(top :: Module):
 def declarations = WeakMutableMap.by(===){}
 
 /* Record lexical bindings independently of elaboration, without retaining local declarations. */
-fun register_declaration(value :: Function, family :: CircuitIdentity, kind :: String):
-  declarations[value] := PairList[family, kind]
+fun register_declaration(value :: Function, family :: CircuitIdentity, kind :: String, cycle :: Boolean):
+  declarations[value] := PairList[family, kind, cycle]
 
 /* Only explicitly declared constructors are discoverable; never invoke an unknown export. */
 fun declaration_info(value :~ matching(_)):

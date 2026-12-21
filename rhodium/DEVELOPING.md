@@ -47,6 +47,13 @@ flowchart LR
   Backend["backend/*"] --> Core
   Backend --> Compile
   Formal["formal/*"] --> Core
+  SpecTarget["../rspecl/rspecsim-target.rhm"] --> Backend
+  SpecTarget --> Compile
+  SpecTarget --> Formal
+  SpecTarget --> Core
+  SpecTarget --> Catalog["../rspecl/catalog.rkt"]
+  Catalog --> Boundary["../rspecl/rtl-boundary.rhm"]
+  SpecTarget --> Boundary
   Diagram["diagram/*"] --> Core
   Diagram --> InterfaceMeta["interface metadata"]
   EventGraph["event/*"] --> Diagram
@@ -135,7 +142,9 @@ neither language imports the other's operator implementations.
 | [Trace theorem checker](../rspecl/trace-proof.rkt) | Check terminal predicates, feasibility and symbolic event batches on sealed contracts | RSPECL proof and boundary, formal cut snapshots, pin layouts, refinement, transaction induction, transition engine, spec IR and engine |
 | [Cycle proof checker](../rspecl/cycle-proof.rkt) | Check exact transitions and repeatable intervals | RTL boundary, formal cut snapshots, transition and spec engines, spec IR and refinement obligations |
 | [`../rspecl/runner.rkt`](../rspecl/runner.rkt) | Prove designs and inductive observers over sealed contracts and certified child cycles | RSPECL proof issuer, trace and cycle checkers and RTL boundary, formal refinement, transaction induction, spec IR and engine, frontend Bool for cycle wiring |
-| [`../rspecl/discovery.rkt`](../rspecl/discovery.rkt) | Select live occurrences and find declared contracts and theorems | RTL boundary, frontend kernel parameter snapshots, formal engine diagnostics, proof runner and seal condition summary; no example registry |
+| [RSPECL catalog](../rspecl/catalog.rkt) | Index reachable definitions, occurrence paths and nominally bound companion declarations | RSPECL RTL boundary and Racket module inspection, shared by proof discovery and simulation without a solver |
+| [RTL-input rspecsim target](../rspecl/rspecsim-target.rhm) | Report contract coverage and delegate native execution to rsim | RSPECL catalog and RTL boundary, core module type, formal spec IR, compile contracts, prepared RTL and backend rsim target |
+| [`../rspecl/discovery.rkt`](../rspecl/discovery.rkt) | Select proof requests and report their results | Catalog, RTL boundary, frontend kernel parameter snapshots, formal engine diagnostics, proof runner and seal condition summary |
 | [Regression scenarios](../rspecl/regression.rhm) | Describe evidence requests, rejection kinds and symbolic event traces | RTL boundary, core module type, formal spec IR and DSL operands |
 | [Suite checker](../rspecl/check.rkt) | Expand proof configurations and enforce coverage floors, or check fixture counterexamples and replays | Discovery, runner, trace checker, proof conditions and binding errors, formal refinement failures, RTL boundary, replay, native replay cache scope and Racket JSON/collection utilities |
 | [Replay](../rspecl/replay.rkt) and [concrete sampling](../rspecl/replay.rhm) | Drive independent RTL and model steps from identical pre-edge inputs | RTL boundary, core module type, formal snapshots, wiring, port types, transition and spec engines, refinement pin layout and phase checks, concrete spec execution and native replay batch preparation |

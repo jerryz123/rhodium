@@ -1,0 +1,74 @@
+#lang rhombus
+/* Plans specification-aware simulation on an elaborated design with native rsim execution. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/compile/contracts.rhm") open
+  lib("rhodium/compile/rtl.rhm") open
+  lib("rhodium/backend/rsim-target.rhm").rsim_target
+  lib("rhodium/formal/spec.rhm").LeafModel
+  lib("rhodium/core/ir.rhm").Module
+  "rtl-boundary.rhm".clocked_pin_schema
+  "catalog.rkt" as catalog
+
+export rspecsim_target RspecsimReport RspecsimDefinition
+
+/* One specialization may have many occurrences. Keep only detached facts,
+   never a live definition, a spec constructor, or a claim of proof. */
+class RspecsimDefinition(definition :: String, family :: String, instances :: List.of(String),
+                         contract :: maybe(String), status :: String,
+                         assumptions :: List.of(String) = [], conditional_outputs :: List.of(String) = [],
+                         missing_outputs :: List.of(String) = [], ~message: message :: maybe(String) = #false):
+  property execution: "rtl"
+
+/* The inventory covers the entire reachable hierarchy, including descendants
+   of a possible future cut. Discovery alone cannot remove any RTL work. */
+class RspecsimReport(definitions :: List.of(RspecsimDefinition)):
+  implements CompilationReport
+
+/* Use the actual specialized pins to identify omitted outputs. A nonliteral
+   care condition is conservatively conditional, even if logically tautological. */
+fun inspect(top :: Module, name :: String, family :: String, paths :: PairList, decl :~ matching(_)):
+  def instances = List[& paths]
+  cond
+  | !decl: RspecsimDefinition(name, family, instances, #false, "unspecified")
+  | !catalog.#{declaration-cycle?}(decl):
+      RspecsimDefinition(name, family, instances, catalog.#{declaration-name}(decl), "transaction-only")
+  | ~else:
+      def model :: LeafModel = catalog.#{declaration-value}(decl)(top)
+      def outputs = clocked_pin_schema(top)[2]
+      def missing = outputs.keys().filter(~keep: fun (k): !model.outputs.has_key(k))
+      def conditional = for List ((k, observation) in model.outputs):
+        keep_when observation.care.op != "literal" || observation.care.datum != #true
+        k
+      RspecsimDefinition(name, family, instances, catalog.#{declaration-name}(decl), "cycle",
+                         model.assumptions.keys().sort(), conditional.sort(), missing.sort())
+
+/* Preserve discovery failures in the report and surface a diagnostic even
+   when a driver consumes only the emitted C++ artifacts. */
+fun failed(name :: String, family :: String, paths :: PairList, message :: String):
+  RspecsimDefinition(name, family, List[& paths], #false, "failed", ~message: message)
+
+/* Delegate all execution to a single rsim plan over the same verified graph.
+   The coverage report is independent of artifact emission. */
+class RspecsimPlan(rtl :: TargetPlan, coverage :: RspecsimReport):
+  implements TargetPlan
+  /* Preserve the physical RTL boundary of the fallback model. */
+  override method manifest(): rtl.manifest()
+  /* No spec is executed without certified cycle evidence and an eligible cut. */
+  override method emit(): rtl.emit()
+  /* Repeated projections do not reload companion files or specialize again. */
+  override method report(): coverage
+  /* Report a broken companion once per affected definition. */
+  override method diagnostics():
+    def warnings = for List (row in coverage.definitions):
+      keep_when row.status == "failed"
+      Diagnostic("rspecsim.discovery", "warning", row.definition ++ ": " ++ row.message)
+    rtl.diagnostics() ++ warnings
+
+/* Match adjacent declarations by nominal identity before rsim flattens the hierarchy. */
+fun plan(prepared :: PreparedRTL):
+  def rows = catalog.#{map-contracts}(prepared.rtl.top, inspect, failed)
+  RspecsimPlan(rsim_target.plan(prepared), RspecsimReport(List[& rows]))
+
+def rspecsim_target = RTLTarget("rspecsim", plan)

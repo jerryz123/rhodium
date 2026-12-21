@@ -56,6 +56,37 @@ With [Rosette installed](../rhodium/formal/README.md#install-and-quick-start),
 run its leaf proof with
 `tools/rspecl-prove examples/formal/granted-selector.rhdl RegisteredLaneSelector`.
 
+### Compile RTL and inspect spec coverage
+
+Pass an ordinary elaborated design to [`rspecsim_target`](rspecsim-target.rhm).
+The top can have any number of children with or without specs.
+
+```rhombus
+#lang rhombus
+import:
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rspecl/rspecsim-target.rhm").rspecsim_target
+  lib("examples/formal/granted-selector.rhdl").RoutedSelector
+
+def result = compile_program(elaborate(RoutedSelector()), rspecsim_target)
+for (row in result.report.definitions):
+  println([row.instances, row.contract, row.status, row.execution])
+```
+
+The target emits the same native C++ and port manifest as rsim. Every row
+has `execution == "rtl"`. Discovery neither proves nor substitutes a spec.
+The same RTL support limits as rsim apply.
+
+Each row groups the `instances` of one specialized `definition`. Paths start
+at `.` for the top and use `/` between child names. The target loads trusted
+adjacent `.rspl` modules and matches contracts by circuit identity. A row's
+`status` is `unspecified`, `transaction-only`, `cycle` or `failed`. For a cycle
+model, inspect `assumptions`, `conditional_outputs` and `missing_outputs` before
+interpreting coverage. Any care expression other than literal true counts
+as conditional. A discovery failure supplies a `message` and a warning.
+In every case the target continues inspecting descendants.
+
 ### Check an elaborated design
 
 With Rosette installed, use `list` to find contracts and named theorems, and

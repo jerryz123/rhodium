@@ -146,15 +146,21 @@ meta:
   import lib("racket/base.rkt").#{syntax-local-context} as expansion_context
 
 /* Index only published declarations, using the exact same nominal token as specialization. */
-defn.macro 'index_declaration $name($family, $sync) $groups ...: $kind':
-  'boundary.register_declaration($name, $family, $kind)'
+defn.macro 'index_declaration $name($family, $sync) $groups ...: $kind $cycle':
+  'boundary.register_declaration($name, $family, $kind, $cycle)'
 
 /* A module declaration publishes its constructor. An interactive declaration has no module exports. */
 decl.macro 'spec for $prefix ... . $(name :: Identifier): $line; ...':
   def build = 'define_spec $prefix ... . $name: $line; ...'
   if expansion_context() == #'module
   | block:
-      def record = '$prefix ... . $(name) . describe_boundary index_declaration $name: "contract"'
+      // A transaction-only constructor can require proof-time witnesses.
+      // Discovery must know whether the default call builds a cycle model.
+      def cycle = for any (entry in [line, ...]):
+        match entry
+        | 'cycle: $body; ...': #true
+        | ~else: #false
+      def record = '$prefix ... . $(name) . describe_boundary index_declaration $name: "contract" $(if cycle | '#true' | '#false')'
       '«$build; $record; export $name»'
   | build
 
@@ -169,8 +175,8 @@ decl.macro 'theorem $(name :: Identifier) $binding ...: $line; ...':
   | block:
       def record:
         match '$binding ...'
-        | 'from $source ...': '$source ... . contract_boundary index_declaration $name: "theorem"'
-        | 'for $subject ...': '$subject ... . describe_boundary index_declaration $name: "theorem"'
+        | 'from $source ...': '$source ... . contract_boundary index_declaration $name: "theorem" #false'
+        | 'for $subject ...': '$subject ... . describe_boundary index_declaration $name: "theorem" #false'
         | ~else: syntax_meta.error("expected from a contract or for an RTL declaration", name)
       '«$build; $record; export $name»'
   | build

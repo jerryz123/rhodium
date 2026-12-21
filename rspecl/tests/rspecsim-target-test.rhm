@@ -1,0 +1,88 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  "../rspecsim-target.rhm" open
+  lib("rhodium/core/main.rhm") as ir
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rhodium/compile/rtl.rhm").prepare_rtl
+  lib("rhodium/backend/rsim-target.rhm").rsim_target
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("examples/formal/granted-selector.rhdl").RoutedSelector
+  lib("examples/formal/queue-pair-series.rhdl").QueuePairSeries
+  "parallel-monitors.rhdl" as marks
+
+fun inspect(program):
+  def result = compile_program(program, rspecsim_target)
+  def plain = compile_program(program, rsim_target)
+  check:
+    result.target ~is "rspecsim"
+    result.artifacts ~is plain.artifacts
+    result.manifest ~is plain.manifest
+    result.diagnostics ~is []
+    result.report is_a RspecsimReport ~is #true
+  for (row in result.report.definitions):
+    check:
+      row.execution ~is "rtl"
+  result.report.definitions
+
+def plain = inspect(elaborate(marks.ProbePair(1, 1)))
+check:
+  plain.length() ~is 2
+  plain[0].instances ~is ["."]
+  plain[1].instances ~is ["first", "second"]
+  plain[1].status ~is "unspecified"
+
+def marks_report = inspect(elaborate(marks.ParallelMarks()))
+check:
+  marks_report.map(fun (row): row.status) ~is ["transaction-only", "transaction-only", "transaction-only"]
+
+def routed = inspect(elaborate(RoutedSelector()))
+def selector = routed.find(fun (row): row.family == "LaneSelector")
+check:
+  routed[0].contract ~is "RoutedSelector"
+  routed[0].status ~is "cycle"
+  routed[0].assumptions ~is []
+  routed[0].conditional_outputs ~is []
+  selector.assumptions ~is ["exclusive"]
+
+// Each depth has its own definition. A discovered parent must not suppress
+// inspection of its children, even when several paths share one definition.
+def series = elaborate(QueuePairSeries())
+def rows = inspect(series)
+def pairs = rows.filter(~keep: fun (row): row.family == "QueuePair")
+check:
+  pairs.length() ~is 2
+  pairs[0].instances ~is ["front"]
+  pairs[1].instances ~is ["back"]
+  pairs[0].conditional_outputs ~is ["egress.bits", "egress.valid", "ingress.ready"]
+  pairs[0].missing_outputs ~is []
+def prepared = prepare_rtl(series)
+def plan = rspecsim_target.plan(prepared)
+check:
+  plan.manifest() === prepared.manifest ~is #true
+  plan.report() === plan.report() ~is #true
+  plan.report().definitions ~is rows
+  plan.emit() ~is rsim_target.plan(prepared).emit()
+
+// The same allocated name gives no evidence. Even the right nominal family
+// cannot supply a cycle model when the actual pins disagree.
+fun lookalike(source):
+  def design = ir.Design()
+  def builder = ir.Builder(design)
+  def top = builder.module("RoutedSelector")
+  def word = builder.input(top, "word", ir.Bits(8))
+  builder.drive(builder.output(top, "out", ir.Bits(8)), word)
+  when source
+  | top.add_metadata("rhodium.circuit.family", source.metadata_for("rhodium.circuit.family")[0])
+  builder.finish(top)
+  ir.DesignElaboration(design, top)
+
+def mismatched = lookalike(elaborate(RoutedSelector()).top)
+def fallback = compile_program(mismatched, rspecsim_target)
+check:
+  inspect(lookalike(#false))[0].status ~is "unspecified"
+  fallback.report.definitions[0].status ~is "failed"
+  fallback.artifacts ~is compile_program(mismatched, rsim_target).artifacts
+  fallback.diagnostics.length() ~is 1
+  fallback.diagnostics[0].code ~is "rspecsim.discovery"
+  fallback.diagnostics[0].severity ~is "warning"

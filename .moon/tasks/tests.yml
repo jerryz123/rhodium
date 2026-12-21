@@ -37,6 +37,7 @@ fileGroups:
     - "examples/formal/tests/arbiter-queue-test.rspl"
     - "examples/formal/tests/two-tag-rob-test.rhm"
     - "rspecl/tests/spec-test.rhm"
+    - "rspecl/tests/rspecsim-target-test.rhm"
     - "rspecl/tests/spec-dsl-test.rspl"
   test-lop-frontend:
     - "rhodium/frontend/tests/*equivalence-test.rhm"

@@ -76,6 +76,20 @@ independent of the RTL graph and Rosette.
   assumption carries its index in the sorted predicate names across the FFI.
   Keep it distinct from both undefined operations and malformed bindings.
 
+#### Discovering specs from RTL
+
+The [catalog](../../rspecl/catalog.rkt) walks reachable occurrences and matches
+adjacent declarations by circuit identity. Keep proof selection and certification
+in [discovery](../../rspecl/discovery.rkt). The [RTL-input target](../../rspecl/rspecsim-target.rhm)
+uses the same catalog on prepared RTL before rsim flattens it. Inspect each
+cycle constructor once per specialized definition and retain only detached
+facts in the report. Transaction contracts may require proof witnesses, so
+use their declaration metadata without calling them.
+
+The [target tests](../../rspecl/tests/rspecsim-target-test.rhm) compare artifacts
+and manifests to plain rsim and check specialization, shared occurrences and
+fallback diagnostics. Run them with `moon run rhodium:formal-spec-test`.
+
 #### Lowering invariants
 
 Flatten nested wide concatenations into writes to a single packed result.
