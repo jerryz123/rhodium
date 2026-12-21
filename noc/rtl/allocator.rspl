@@ -1,0 +1,67 @@
+#lang rspecl
+/* Predicts fallback-aware router grants and per-target rotation on each clock edge. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "allocator.rhdl" as rtl
+import lib("flow/crossbar.rspl").matching
+import rhombus.bits as bits
+
+/* Each input prefers any available non-fallback route. If none exists, its
+   fallback requests persist even when those targets cannot accept yet. */
+fun route_choices(requests :: SpecExpr, fallback :: SpecExpr, available :: SpecExpr):
+  def targets = Mask(available.type.length)
+  def spare = targets(fallback)
+  def adaptive = targets(requests) & (!spare) & targets(available)
+  mux(adaptive.any(), adaptive, spare)
+
+/* A circular starting point must select an input, including at non-power-of-two sizes. */
+fun legal_positions(positions :: SpecExpr, count :: PosInt):
+  def mutable legal = #true
+  for (j in 0..positions.type.length): legal := legal && (positions[j] <= (count - 1))
+  legal
+
+/* Each target consumes its winning input for this edge, even on a stall.
+   Acceptance changes only the next edge's starting position. */
+spec for rtl.RouterAllocator:
+  cycle:
+    def cursor = Bits(math.max(1, bits.length(input_count - 1)))
+    def cursors = Vec(target_count, cursor)
+    state priority: cursors initially 0 as cleared
+    def choices = for List (i in 0..input_count):
+      route_choices(requests[i], fallback_requests[i], target_available)
+    def targets = Mask(target_count)
+    def inputs = Mask(input_count)
+    def requests_by_target = transpose(vector_from_cells(Vec(input_count, targets), choices))
+    def mutable active = targets(0)
+    for (row in choices): active := active ||| row
+
+    def Allocation = Record:
+      taken: inputs
+      columns: Vec(target_count, inputs)
+    def initial = Allocation(~taken: 0, ~columns: 0)
+    def allocate = fun (prior, j):
+      def winner = select_circular(requests_by_target[j] & (!prior.taken), priority[j])
+      Allocation(~taken: prior.taken ||| winner.mask,
+                 ~columns: prior.columns.updated(j, winner.mask))
+    def result = fold_active(active, initial, allocate)
+    observe grants = transpose(result.columns)
+
+    // Only the published grants of accepting targets can move their cursor.
+    def advance = fun (next_cursors, j):
+      def grant = priority_encoder_oh(result.columns[j])
+      def following = mux(grant.valid, wrap_increment(grant.index, input_count), priority[j])
+      next_cursors.updated(j, following)
+    next priority = mux(reset, cleared, fold_active(active & targets(accepts), priority, advance))
+
+    refinement:
+      register positions("matcher.next_priorities"): cursors
+      relate priority = positions
+      invariant legal = legal_positions(positions, input_count)
+      care grants = #true
+
+  transactions:
+    monitor:
+      // Prove the crossbar's entire input condition, including stalled offers.
+      guarantee "one-to-one-grants" = matching(grants)
+    refinement:
+      invariant legal = legal_positions(priority, input_count)

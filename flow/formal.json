@@ -1,5 +1,5 @@
 {
-  "_purpose": "Exercise stored queues, completion reservations and round-robin arbitration.",
+  "_purpose": "Exercise stored queues, completion reservations, arbitration and grant traversal.",
   "_license": "SPDX-License-Identifier: Apache-2.0",
   "cases": [
     {
@@ -50,6 +50,25 @@
       "required": [
         "flow/rr-arbiter.rspl:RRArbiter"
       ]
+    },
+    {
+      "id": "grant-crossbar",
+      "design": "flow/crossbar.rhdl",
+      "entry": "GrantCrossbar",
+      "rows": [
+        ["Bits:1", "1", "1"],
+        ["Bits:8", "1", "2"],
+        ["Bits:8", "3", "1"],
+        ["Bits:8", "2", "3"],
+        ["Bits:64", "5", "7"],
+        ["Bits:64", "11", "7"],
+        ["Bits:64", "12", "12"],
+        ["Bits:512", "12", "12"]
+      ],
+      "required": ["flow/crossbar.rspl:GrantCrossbar"],
+      "allow": {
+        "flow/crossbar.rspl:GrantCrossbar": ["one_to_one"]
+      }
     },
     {
       "id": "completions",

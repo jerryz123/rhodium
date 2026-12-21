@@ -89,6 +89,7 @@ fileGroups:
   library-contracts:
     - "chi/**/*.rspl"
     - "flow/**/*.rspl"
+    - "noc/rtl/**/*.rspl"
     - "rhodium/std/**/*.rspl"
   examples-rv5stage:
     - "examples/rv5stage/**/*.{rhm,rhdl}"

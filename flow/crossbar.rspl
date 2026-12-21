@@ -1,0 +1,53 @@
+#lang rspecl
+/* Specifies grant-controlled traversal and the one-to-one matching required of its caller. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/crossbar.rhdl") as rtl
+
+export matching
+
+/* Each row may select at most one destination. No later row may reuse a
+   destination. Clearing the lowest set bit also accepts an empty row. */
+fun matching(grants :: SpecExpr):
+  def targets = Mask(grants.type.element_type.length)
+  def mutable used = targets(0)
+  def mutable legal = #true
+  for (i in 0..grants.type.length):
+    def row = targets(grants[i])
+    legal := legal && !(row & targets(row - 1)).any() && !(used & row).any()
+    used := used ||| row
+  legal
+
+spec for rtl.GrantCrossbar:
+  cycle:
+    assume one_to_one = matching(grants)
+    def targets = Mask(output_count)
+    def ready = targets(for List (port in egress): port.ready)
+    def valid = Mask(input_count)(for List (port in ingress): port.valid)
+    def data = for List (port in ingress): port.bits
+    def rows = for List (i in 0..input_count): targets(grants[i])
+    def columns = transpose(vector_from_cells(Vec(input_count, targets), rows))
+    for (i in 0..input_count):
+      observe ingress[i].ready = (rows[i] & ready).any()
+    for (j in 0..output_count):
+      def selected = priority_encoder_oh(columns[j])
+      observe egress[j].valid = (columns[j] & valid).any()
+      // Payload-dependent readiness can inspect even an invalid operand.
+      observe egress[j].bits = selected.mux(data, ~default: data[0])
+
+    refinement:
+      for (i in 0..input_count):
+        care ingress[i].ready = #true
+      for (j in 0..output_count):
+        care egress[j].valid = #true
+        care egress[j].bits = #true
+
+  transactions:
+    monitor:
+      def targets = Mask(output_count)
+      def delivered = targets(for List (port in egress): port.fire())
+      def mutable conserved = #true
+      for (i in 0..input_count):
+        def sent = (targets(grants[i]) & delivered).any()
+        conserved := conserved && (ingress[i].fire() === sent)
+      guarantee "matched-transfers" = conserved

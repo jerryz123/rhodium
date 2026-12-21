@@ -26,7 +26,7 @@ wiring. NoC RTL owns only reusable realization of the supplied plan.
 | Public facade | [`main.rhdl`](main.rhdl) |
 | Validated route decoding | [`route-computer.rhdl`](route-computer.rhdl) |
 | Protocol-neutral metadata boundaries | [`route-adapter.rhdl`](route-adapter.rhdl) |
-| Fallback-aware allocation | [`allocator.rhdl`](allocator.rhdl) |
+| Fallback-aware allocation and cycle contract | [`allocator.rhdl`](allocator.rhdl) and [`allocator.rspl`](allocator.rspl) |
 | Single-beat and uniform-family routers, physical-slot binding, and unused-local closure | [`router.rhdl`](router.rhdl) |
 | Wormhole reservation and switching | [`wormhole-router.rhdl`](wormhole-router.rhdl) |
 | Behavioral fixture designs | [`tests/`](tests/) |
@@ -51,6 +51,17 @@ wiring. NoC RTL owns only reusable realization of the supplied plan.
    arbitration, packet retention, or hierarchy contracts change.
 
 ## Focused validation
+
+When changing allocation, prove an instance with non-power-of-two input
+count and check the stall rule. A grant reserves an input on the current
+edge. Only acceptance advances that target's cursor. The allocator monitor
+must prove the [crossbar's matching condition](../../flow/crossbar.rspl)
+on the full offered matrix, including stalled targets. The Simple SoCs use
+1×2, 5×7, 11×7 and 12×12 input-by-target matrices.
+
+```bash
+tools/rspecl-prove prove --design noc/rtl/allocator.rhdl --entry RouterAllocator 5 7
+```
 
 Run the pure-model, proof, and hardware-plan NoC suite from the repository root:
 

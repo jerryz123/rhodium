@@ -671,7 +671,14 @@ input with one `GrantMerge` per output around an externally generated
 one-to-one grant matrix. It does not perform routing, arbitration, or
 buffering. Because grants may change while an output is stalled, all three
 primitives expose `Decoupled` outputs; add a queue or pipe when the consumer
-requires an irrevocable pending offer. The configured
+requires an irrevocable pending offer.
+
+The [cycle spec](crossbar.rspl) requires at most one grant per row and column,
+including during stalls. A granted output carries the selected input's payload
+even when that input is invalid. An ungranted output is invalid and carries
+input zero's payload. Only a granted input sees its destination's readiness.
+
+The configured
 `grant_crossbar(output_count, ~grants)` stage infers the payload and input
 count from its input array and returns an output endpoint array:
 

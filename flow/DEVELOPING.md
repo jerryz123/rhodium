@@ -145,9 +145,12 @@ checks that the first stalled offer remains unlocked and that acquired ownership
 survives packet bubbles. CHI Home and `event-home` cover its stronger stall policy
 and unchanged transaction lineage.
 
-`GrantDemux` and `GrantMerge` own routing and selection contracts sampled from
-their functional grants. `GrantCrossbar` and its configured adapter delegate
-through these children; do not add a competing whole-crossbar model.
+`GrantDemux` and `GrantMerge` own event tracing for their functional grants.
+`GrantCrossbar` and its configured adapter delegate tracing to these children.
+The [crossbar cycle spec](crossbar.rspl) independently predicts all pin values
+and checks transfer conservation. Reuse its `matching` predicate when proving
+a grant producer. Run `tools/rspecl-prove check --suite flow/formal.json --case grant-crossbar`
+to check traversal under that condition.
 Keep `GrantMerge` payload selection independent of input validity: registered
 execution grants must permit payload-dependent readiness without coupling WB
 replay to the younger EX valid it cancels. RV5Stage FP elaboration exercises
