@@ -23,6 +23,7 @@ export:
     except operand
   spread
   spec theorem observer use_cycle
+  past past_valid stable rose fell next_cycle within
   rename: traces.fields as fields
   rename: traces.trace_row as trace_row
   rename: traces.trace_case as trace_case
@@ -39,6 +40,7 @@ export:
   project_transactions
   history_projection
   rename: monitor_view as monitor
+  rename: monitor_view as properties
   rename: boundary.combine_transactions as combine_transactions
   rename: boundary.shared_contract as shared_contract
   only_space annot:
@@ -513,21 +515,144 @@ meta:
       | ~else: body := body ++ [clause]
     values(states, initial, updates, record, model_clause, fun (): body)
 
+/* Elaboration-local delay cells. Only ordinary state, constants and guarded
+   next expressions survive in the executable monitor. */
+class SampleHistory(mutable disabled :: maybe(SpecExpr) = #false, mutable depth :: PosInt = 1):
+  field sorts = MutableMap{}
+  field seeds = MutableMap{}
+  field updates = MutableMap{}
+  field ages = MutableMap{}
+  field spans = MutableMap.by(===){}
+  /* Count serial samples, not independent siblings. Memoize shared subexpressions. */
+  method span(expr :: SpecExpr):
+    unless spans.has_key(expr)
+    | block:
+        def mutable length = if expr.op == "state" | ages.get(expr.datum, 0) | 0
+        for (child in expr.args):
+          def child_span = span(child)
+          when child_span > length | length := child_span
+        spans[expr] := length
+    spans[expr]
+  /* Shift a live sample, or hold the entire chain on an unselected edge. */
+  method delay(value :: SpecExpr, n :: PosInt, name :: maybe(String), seed :: Boolean || Nat || List,
+               enable :: Boolean || SpecExpr, reset :: Boolean || SpecExpr = #false):
+    def init = ir.literal(value.type, seed)
+    def cancel = if reset is_a Boolean && !reset | disabled | (if disabled | disabled || reset | operand(reset))
+    def mutable v = value
+    for (i in 0..n):
+      def key = if name != #false && i == n - 1 | name | "@sample/" ++ to_string(sorts.length())
+      def old = ir.state_ref(key, value.type)
+      add_field(sorts, key, value.type)
+      seeds[key] := seed
+      def capture = if enable is_a Boolean && enable | v | mux(enable, v, old)
+      updates[key] := if cancel | mux(cancel, init, capture) | capture
+      ages[key] := 1 + span(updates[key])
+      when ages[key] > depth | depth := ages[key]
+      v := old
+    v
+
+Parameter.def current_samples = #false
+
+/* A reset condition applies to the entire property group, not a suffix of its history. */
+fun install_disable(history :: SampleHistory, condition :: SpecExpr || Boolean):
+  when history.sorts.length() != 0 | error("disable must precede sampled history")
+  def test = operand(condition)
+  unless test.type is_a ir.SpecBool | error("expected Boolean disable condition")
+  history.disabled := test
+
+/* Temporal operators can only allocate history inside the owning monitor. */
+fun samples():
+  match current_samples()
+  | #false: error("sampled history requires a monitor or properties block")
+  | active: active
+
+/* Preserve the sampled value's type, including record layout and bounded sequences. */
+fun sample_delay(name :: maybe(String), value :: SpecExpr || Boolean, n :: PosInt = 1,
+                 ~enable: enable :: SpecExpr || Boolean = #true, ~reset: reset :: SpecExpr || Boolean = #false,
+                 ~default: seed :: Boolean || Nat || List || matching(#void) = #void):
+  def v = operand(value)
+  def initial:
+    cond
+    | !(seed === #void): seed
+    | v.type is_a ir.SpecBool: #false
+    | v.type is_a ir.SpecSeq: []
+    | ~else: 0
+  samples().delay(v, n, name, initial, enable, reset)
+
+/* Previous selected sample, with an explicit optional reset seed. */
+fun past(value :: SpecExpr || Boolean, n :: PosInt = 1,
+         ~enable: enable :: SpecExpr || Boolean = #true, ~reset: reset :: SpecExpr || Boolean = #false,
+         ~default: seed :: Boolean || Nat || List || matching(#void) = #void):
+  sample_delay(#false, value, n, ~enable: enable, ~reset: reset, ~default: seed)
+
+/* True after n matching samples since initialization or the most recent disable. */
+fun past_valid(n :: PosInt = 1, ~enable: enable :: SpecExpr || Boolean = #true,
+               ~reset: reset :: SpecExpr || Boolean = #false):
+  past(#true, n, ~enable: enable, ~reset: reset)
+
+/* Edge predicates require two actual samples, not a comparison to a synthetic zero. */
+fun stable(value :: SpecExpr || Boolean):
+  ir.bool_and(past_valid(), ir.scalar_equal(past(value), operand(value)))
+
+/* Detect a false-to-true Boolean transition in this epoch. */
+fun rose(value :: SpecExpr || Boolean):
+  ir.bool_and(past_valid(), ir.bool_and(!past(value), operand(value)))
+
+/* Detect a true-to-false Boolean transition in this epoch. */
+fun fell(value :: SpecExpr || Boolean):
+  ir.bool_and(past_valid(), ir.bool_and(past(value), !operand(value)))
+
+/* A bounded consequent is not a prediction of a future pin. It becomes a
+   deadline over past triggers when the enclosing verdict is built. */
+class ResponseWindow(response :: SpecExpr, earliest :: Nat, latest :: Nat)
+
+/* Inclusive window, in active clock samples after each independent trigger. */
+fun within(value :: SpecExpr || Boolean, earliest :: Nat, latest :: Nat):
+  unless earliest <= latest | error("empty temporal response window")
+  def response = operand(value)
+  unless response.type is_a ir.SpecBool | error("expected Boolean response")
+  ResponseWindow(response, earliest, latest)
+
+/* A fixed delay is a singleton response window. */
+fun next_cycle(value :: SpecExpr || Boolean, n :: PosInt = 1):
+  within(value, n, n)
+
+/* Each age carries its own unanswered trigger. A response may satisfy all
+   eligible ages, never a younger trigger outside its window. */
+fun property_verdict(trigger :: SpecExpr || Boolean, rhs :: SpecExpr || Boolean || ResponseWindow):
+  def mutable due = operand(trigger)
+  if rhs is_a ResponseWindow
+  | block:
+      def history = samples()
+      for (age in 0..rhs.latest):
+        def unpaid = if age < rhs.earliest | due | ir.bool_and(due, !rhs.response)
+        due := history.delay(unpaid, 1, #false, #false, #true)
+      mux(due, rhs.response, #true)
+  | mux(due, rhs, #true)
+
+/* Preserve the original predicate tree when no delay or guard is requested. */
+fun plain_verdict(rhs :: SpecExpr || Boolean || ResponseWindow):
+  if rhs is_a ResponseWindow | property_verdict(#true, rhs) | operand(rhs)
+
 /* A monitor verdict is observable, not an assumption. Reject the entire batch before any update is evaluated. */
 fun monitor_model(inputs :: Map, states :: Map, initial :: Map, guarantees :: Map, updates :: Map,
-                  ~domain: domain :: SpecExpr = operand(#true)):
+                  ~domain: domain :: SpecExpr = operand(#true),
+                  ~disable: disable :: maybe(SpecExpr) = #false, ~covers: covers :: Map = {}):
   when guarantees.length() == 0 || guarantees.has_key("allowed")
   | error("expected nonempty guarantees; allowed is reserved for the combined verdict")
   for (key in inputs.keys()):
     when states.has_key(key) | error("batch and state share a name: " ++ key)
+  def outputs = for Map ((name, predicate) in guarantees):
+    values(name, ir.Observed(if disable | mux(disable, #true, predicate) | predicate))
   def mutable allowed = domain
   for (name in guarantees.keys().sort()):
-    allowed := ir.bool_and(allowed, guarantees[name])
-  def outputs = for Map ((name, predicate) in guarantees):
-    values(name, ir.Observed(predicate))
+    allowed := ir.bool_and(allowed, outputs[name].value)
+  def hits = for Map ((name, predicate) in covers):
+    when guarantees.has_key(name) || name == "allowed" | error("duplicate spec declaration: " ++ name)
+    values(name, observer_predicate(if disable | mux(disable, #false, predicate) | predicate))
   def guarded = for Map ((name, rhs) in updates):
     values(name, ir.choose_if(allowed, rhs, ir.state_ref(name, states[name])))
-  ir.make_spec(inputs, states, initial, outputs ++ {"allowed": ir.Observed(allowed)}, {}, guarded)
+  ir.make_spec(inputs, states, initial, outputs ++ {"allowed": ir.Observed(allowed)}, hits, guarded)
 
 /* A partial event decoder has two products: a total candidate batch, and a stateless
    guarantee for each domain predicate on the same pins. Never admit a child by assuming it. */
@@ -587,6 +712,8 @@ expr.macro 'observer ($(history :: Identifier), $(events :: Identifier)): $line;
     | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
         model_clause(declare_family(id, '($names ...)', '($t ...)', '($v ...)'))
     | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, observer_line, ~updates: #true))
+    | 'history $(id :: Identifier) = past($(args :: Group), ...)':
+        model_clause('def $id = sample_delay($(field_name(id)), $args, ...)')
     | 'choice $(id :: Identifier): Bool':
         def key = "choice:" ++ field_name(id)
         record(choices, key, 'Bool', clause)
@@ -609,19 +736,28 @@ expr.macro 'observer ($(history :: Identifier), $(events :: Identifier)): $line;
      def scope = boundary.RefinementEventScope(view)
      def $history :: boundary.MonitorHistory = boundary.monitor_history(view, reads)
      def $events :: boundary.EventNamespace = scope
-     $decl
-     ...
-     def fields = $(all_states(states))
-     def init = $(all_initial(initial))
-     PairList[ir.make_spec(reads.snapshot(), fields, init, $(map_expr(invariants)), {}, {}),
-              ir.make_spec(scope.sorts.snapshot() ++ $(map_expr(choices)), fields, init,
-                           $(map_expr(goals)), $(map_expr(covers)), $(all_updates(updates)))]'
+     def history_cells = SampleHistory()
+     parameterize {current_samples: history_cells}:
+       $decl
+       ...
+       def inv = $(map_expr(invariants))
+       def checks = $(map_expr(goals))
+       def hits = $(map_expr(covers))
+       def updates = $(all_updates(updates))
+       def fields = merge_fields($(all_states(states)), history_cells.sorts)
+       def init = merge_fields($(all_initial(initial)), history_cells.seeds)
+       PairList[ir.make_spec(reads.snapshot(), fields, init, inv, {}, {}),
+                ir.make_spec(scope.sorts.snapshot() ++ $(map_expr(choices)), fields, init,
+                             checks, hits, merge_fields(updates, history_cells.updates))]'
 
 /* Compile monitor history over a typed, detached sampler; only referenced event properties need fields. */
 expr.macro 'monitor_view: $line; ...':
   def values(states, initial, updates, record, model_clause, declarations) = model_body()
   def guarantees = MutableMap{}
   def premises = MutableMap{}
+  def covers = MutableMap{}
+  def history = Syntax.make_temp_id("samples")
+  def mutable disable = #false
   def mutable shared = #false
   def attachment = MutableMap{}
   def scope = Syntax.make_temp_id("monitor_events")
@@ -634,8 +770,10 @@ expr.macro 'monitor_view: $line; ...':
   /* A disabled predicate passes without forcing its body on this sample. */
   fun predicate(rhs :: Syntax):
     match rhs
-    | '($v ... when $c ...)': 'mux(($c ...), ($v ...), #true)'
-    | '($v ...)': 'operand($v ...)'
+    | '($a ... implies $b ... when $c ...)': 'property_verdict(($c ...) && ($a ...), ($b ...))'
+    | '($a ... implies $b ...)': 'property_verdict(($a ...), ($b ...))'
+    | '($v ... when $c ...)': 'property_verdict(($c ...), ($v ...))'
+    | '($v ...)': 'plain_verdict($v ...)'
   def values(declare_family, update, all_states, all_initial, all_updates) = state_families(model_clause)
   def mutable loop_goals = #false
   /* Lower iterated guarantees and indexed history updates. */
@@ -651,6 +789,14 @@ expr.macro 'monitor_view: $line; ...':
   for (clause in guarded_updates(guarded_guarantees([line, ...]))):
     match clause
     | 'shared_exchange': shared := #true
+    | 'disable when $rhs ...':
+        when disable | syntax_meta.error("duplicate disable condition", clause)
+        disable := #true
+        model_clause('install_disable($history, ($rhs ...))')
+    | 'history $(id :: Identifier) = past($(args :: Group), ...)':
+        model_clause('def $id = sample_delay($(field_name(id)), $args, ...)')
+    | 'cover $(id :: Identifier) = $rhs ...':
+        record(covers, field_name(id), 'operand($rhs ...)', clause)
     | 'monitor_ports $bound ($scalar, ...) ($ep, ...) ($arr, ...)':
         bind_ports := fun (body :: Syntax):
           def getter = 'fun (key): $(scope) . read_pin($(bound) . ports, key)'
@@ -695,19 +841,25 @@ expr.macro 'monitor_view: $line; ...':
   def reader = attachment.get("sample", #false)
   def finish:
     if shared
-    | 'values(attach($(all_premises(premises)), []), attach($(all_goals(guarantees)), $(attachment.get("publish", '[]'))))'
-    | 'attach($(all_goals(guarantees)), $(attachment.get("publish", '[]')))'
+    | 'values(attach(conditions, []), attach(checks, $(attachment.get("publish", '[]')), hits))'
+    | 'attach(checks, $(attachment.get("publish", '[]')), hits)'
   def build = 'block:
-                 $decl
-                 ...
-                 def fields = $(all_states(states))
-                 def init = $(all_initial(initial))
-                 def changes = $(all_updates(updates))
-                 def attach = fun (goals, names):
-                   def model = monitor_model($(scope) . sorts . snapshot(), fields, init, goals, changes,
-                                             ~domain: $(scope) . pin_domain())
-                   boundary.attach_monitor(model, names, $scope)
-                 $finish'
+                 def $history = SampleHistory()
+                 parameterize {current_samples: $history}:
+                   $decl
+                   ...
+                   def conditions = $(if shared | all_premises(premises) | '{}')
+                   def checks = $(all_goals(guarantees))
+                   def hits = $(map_expr(covers))
+                   def rhs = $(all_updates(updates))
+                   def fields = merge_fields($(all_states(states)), $(history) . sorts)
+                   def init = merge_fields($(all_initial(initial)), $(history) . seeds)
+                   def changes = merge_fields(rhs, $(history) . updates)
+                   def attach = fun (goals, names, hits = {}):
+                     def model = monitor_model($(scope) . sorts . snapshot(), fields, init, goals, changes,
+                                               ~domain: $(scope) . pin_domain(), ~disable: $(history) . disabled, ~covers: hits)
+                     boundary.attach_monitor(model, names, $scope, $(history) . depth)
+                   $finish'
   def body:
     cond
     | !reader: build
@@ -865,8 +1017,8 @@ expr.macro 'refined_view($view, $parent, $defer, $history_ns, $requirement_ns, (
                  def $requirement_ns :: boundary.MonitorHistory = boundary.requirement_history(public_view, $reads)
                  $decl
                  ...
-                 def state_inputs = $(reads) . snapshot() ++ $(all_sources(sources))
                  def projections = boundary.history_relations(own_history, $(all_relations(relations)))
+                 def state_inputs = $(reads) . snapshot() ++ $(all_sources(sources))
                  def rel = ir.make_spec(state_inputs, {}, {}, projections, $(all_invariants(invariants)), {})
                  def goals = $(map_expr(checks))
                  def reachable = $(map_expr(covers))
@@ -1400,6 +1552,9 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
     | 'cycle: $entry; ...':
         when cycle_body_lines | syntax_meta.error("duplicate cycle block", clause)
         cycle_body_lines := [entry, ...]
+    | 'properties from $source ...: $entry; ...':
+        when transaction_body_lines | syntax_meta.error("duplicate transactions block", clause)
+        transaction_body_lines := ['monitor: $entry; ...', 'refinement: adjacent_samples from $source ...']
     | 'transactions: $entry; ...':
         when transaction_body_lines | syntax_meta.error("duplicate transactions block", clause)
         transaction_body_lines := [entry, ...]
@@ -1474,6 +1629,8 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   for (original in (transaction_body_lines || [])):
     def clause:
       match original
+      | 'properties: $entry; ...': 'monitor: $entry; ...'
+      | 'properties exchange: $entry; ...': 'monitor exchange: $entry; ...'
       | 'refinement as $(ns :: Identifier): $entry; ...':
           refinement_namespace := [ns]
           'refinement: $entry; ...'

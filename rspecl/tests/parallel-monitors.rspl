@@ -36,7 +36,38 @@ fun clocked_mark(wrong_state, wrong_care):
         relate seen = remembered
   StickyMark
 
-export clocked_mark
+export clocked_mark timed_mark spaced_mark
+
+def spaced_mark:
+  spec for rtl.StickyMark:
+    transactions:
+      properties exchange:
+        disable when reset
+        assume spacing = mark implies next_cycle(!mark)
+        state seen: Bool initially #false
+        guarantee reads = marked === seen
+        next seen = !reset && (seen || mark)
+      refinement:
+        local saved from seen: Bool
+        relate seen = saved
+  StickyMark
+
+fun timed_mark(mode):
+  def cycle_source = clocked_mark(#false, #false)
+  spec for rtl.StickyMark:
+    properties from cycle_source:
+      disable when reset
+      guarantee retained = marked implies next_cycle(marked)
+      guarantee immediate = mark implies next_cycle(marked)
+      guarantee bounded = mark implies within(marked, 1, 3)
+      guarantee delayed = mark implies next_cycle(marked, 3)
+      guarantee earlier = past(past(mark), 2) implies marked
+      guarantee sticky = !fell(marked)
+      guarantee unchanged = past(marked) implies stable(marked)
+      guarantee first = past_valid() || !marked
+      guarantee fault = (if mode == 1 | mark | #false) implies within(!marked, 1, 2)
+      cover changed = (if mode == 2 | fell(marked) | rose(marked))
+  StickyMark
 
 fun implicit_mark(toggle, renamed = #false):
   fun contract(reset, mark, marked):
@@ -74,7 +105,7 @@ def shared_mark:
         pin rst from reset
         care marked = !rst
     transactions:
-      monitor exchange:
+      properties exchange:
         state seen: Bool initially #false
         when (!reset):
           assume once = !seen || !mark

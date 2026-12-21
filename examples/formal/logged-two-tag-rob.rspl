@@ -15,7 +15,7 @@ fun recorder_events(rst :: SpecExpr, retire :: Endpoint, result :: SpecExpr,
     event record_data = payload when has_commit
 
 /* Add last-record readback to the same retirement handshake as the ordering behavior. */
-fun last_record(samples :: Function, w :: PosInt):
+fun last_record(samples :: Function):
   monitor:
     sample samples as ev
     publish []
@@ -30,17 +30,14 @@ fun last_record(samples :: Function, w :: PosInt):
     guarantee record-data-pair = ev.record_data.present === valid
 
     state occupied: Bool initially #false
-    state tag: Bool initially #false
-    state data: Bits(w) initially 0
+    history tag = past(retire_tag, ~enable: retire)
+    history data = past(retire_data, ~enable: retire)
     guarantee reset-quiets-retirement = !retire when reset
     when (!reset):
       guarantee record-valid = valid === occupied
       guarantee record-value = (last_tag === tag) && (last_payload === data) when valid
     // Reset invalidates the record. An offered retirement with ready low leaves the last captured tag and data alone.
     next occupied = !reset && (occupied || retire)
-    when (retire):
-      next tag = retire_tag
-      next data = retire_data
 
 spec for rtl.LoggedTwoTagROB:
   def w = result_a.type.width
@@ -109,7 +106,7 @@ spec for rtl.LoggedTwoTagROB:
                              complete_a, complete_gen_a, result_a, complete_b, complete_gen_b, result_b)
     sampler recorder:
       include recorder_events(reset, retire, retire_result, has_commit, last_tag, last_payload)
-    monitor = combine_transactions(ordered_retirement(samples, w), last_record(recorder, w))
+    monitor = combine_transactions(ordered_retirement(samples), last_record(recorder))
 
     refinement as ev:
       // Check that the public retirement events match the child's. The separate record check still has to prove what was saved.
@@ -140,4 +137,4 @@ spec for rtl.LoggedTwoTagROB:
       cover holding_stall = offered && !ready && has_record
 
 theorem ordered_commit from LoggedTwoTagROB:
-  induction: retirement_order(width, ~logged: #true)
+  induction: retirement_order(~logged: #true)

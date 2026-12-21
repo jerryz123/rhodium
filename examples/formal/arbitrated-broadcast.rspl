@@ -59,4 +59,4 @@ spec for rtl.ArbitratedBroadcast:
         relate owed[i] = fanout.owed[i].concat(queue.q)
 
 theorem ordered_delivery from ArbitratedBroadcast:
-  induction: distribution_order(lanes, recipients, width, depth + 1)
+  induction: distribution_order(lanes, recipients, depth + 1)

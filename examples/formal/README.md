@@ -304,14 +304,17 @@ runner proves that RTL-to-cycle refinement, then checks adjacent samples.
 FIFO transaction ordering alone
 cannot supply it: two traces can retire the same words but differ while stalled.
 
-The recorder declares `requires stable_offer(offers, w)` on its input pins.
+The recorder declares `requires stable_offer(offers)` on its input pins.
+The supplier and recorder both use `history pending = past(stalled)`
+(or the equivalent inline stall predicate). The type of the previous
+word comes from the offer event.
 Its public receipt remembers only `pending`. Inside the recorder's
 `refinement:`, `requirement.last` reads the input monitor's own
 history. The checker proves that the RTL's saved word equals `requirement.last` while
 tracking a stall; that word is not part of the receipt history available to a
 parent. A thin wrapper can forward the same receipt, but must retain the
 stable-offer requirement on its **own** input pins. Its spec declares
-`child recorder: StallConsumer`, repeats `requires stable_offer(offers, w)` on
+`child recorder: StallConsumer`, repeats `requires stable_offer(offers)` on
 its local sampler and uses `forward recorder` in the transaction refinement.
 The outer spec connects that requirement to a supplier.
 

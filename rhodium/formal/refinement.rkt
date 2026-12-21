@@ -603,7 +603,9 @@
 
 #| Prove a public monitor using only certified cycle state and public pre-edge pins. Both
    issuers keep the checked sampler with the evidence; this low-level check issues none. |#
-(define (check-cycle-monitor! cycle definition layout monitor-model relation ins outs sample #:retain-premises? [retain? #f])
+(define (check-cycle-monitor! cycle definition layout monitor-model relation ins outs sample #:retain-premises? [retain? #f]
+                              #:sample-depth [depth 1])
+  (unless (exact-positive-integer? depth) (error 'cycle-view "invalid sample depth"))
   (define protocol (if retain? (leaf_protocol definition) "single-clock-reset"))
   (define model (certified-cycle-model cycle definition layout retain? protocol))
   (define monitor (spec_snapshot monitor-model))
@@ -661,22 +663,47 @@
                      (cons 'initial (for/fold ([ok #t]) ([(k v) initial])
                                       (&& ok (equivalent-value? v (hash-ref (edge-next first) k))))))
                (verdicts first)))
-     (define later (spec-edge-at model (edge-next e) (fresh-fields (hash-ref model "inputs"))))
-     (define-values (b ok p) (read-edge later))
-     (define second (spec-edge-at monitor (edge-next first) b))
-     (define-values (aggregate named)
-       (partition (lambda (v) (equal? (car v) "allowed")) (verdicts second)))
-     (check-phase 'adjacent-pair (&& legal (monitor-allowed? first))
-       ;; Report the violated guarantee before its aggregate acceptance bit.
-       (append (list (cons 'defined (&& ok p (edge-legal later) (edge-defined later) (edge-defined second))))
-               named aggregate
-               (list (cons 'accepted (monitor-allowed? second)))))]
+     #| Advance both machines with fresh inputs and fresh values for uncared pins.
+        Never use a later verdict to restrict an earlier obligation. |#
+     (define (advance state history)
+       (define later (spec-edge-at model state (fresh-fields (hash-ref model "inputs"))))
+       (define-values (b ok p) (read-edge later))
+       (define step (spec-edge-at monitor history b))
+       (define-values (aggregate named)
+         (partition (lambda (v) (equal? (car v) "allowed")) (verdicts step)))
+       (values later step
+               (append (list (cons 'defined (&& ok p (edge-legal later) (edge-defined later)
+                                                (spec-state-legal? (edge-next later)) (edge-defined step))))
+                       named aggregate (list (cons 'accepted (monitor-allowed? step))))))
+     ;; A reset is a proved predecessor. Cover every shorter prefix before
+     ;; using a window of depth accepted edges as the induction hypothesis.
+     (define covers (hash-ref monitor "events"))
+     (define hits
+       (for/fold ([hits (hash)] [prior e] [history initial] [prefix (&& legal (hash-ref inputs "reset"))]
+                  #:result hits)
+                 ([i (in-range 1 (if (hash-empty? covers) depth (+ depth 2)))])
+         (define-values (later step goals) (advance (edge-next prior) history))
+         (when (< i depth) (check-phase (format "adjacent-base-~a" i) prefix goals))
+         (define valid (&& prefix (andmap cdr goals)))
+         (values (for/fold ([found hits]) ([(k obs) (edge-events step)])
+                   (hash-set found k (|| (hash-ref found k #f)
+                                         (&& valid (! (hash-ref (edge-inputs later) "reset"))
+                                             (observation-care obs) (observation-value obs)))))
+                 later (edge-next step) valid)))
+     (for/fold ([previous e] [prior first] [prefix (&& legal (monitor-allowed? first))] #:result (void))
+               ([i (in-range 1 (add1 depth))])
+       (define-values (later step goals) (advance (edge-next previous) (edge-next prior)))
+       (when (= i depth)
+         (check-phase (if (= depth 1) 'adjacent-pair (format "adjacent-window-~a" depth)) prefix goals))
+       (values later step (&& prefix (andmap cdr goals))))
+     (for ([(name hit) hits]) (check-phase (format "cover/~a" name) hit '()))]
     [(host-equal? protocol "combinational")
      (unless (and (zero? (hash-count (hash-ref monitor "state"))) (zero? (hash-count (hash-ref projection "events"))))
        (error 'cycle-view "a clockless monitor must be stateless with no projection invariants"))
      (define step (spec-edge-at monitor (hash) batch))
      (check-phase 'cycle-view-combinational domain
-       (append obligations (monitor-goals step)))]
+       (append obligations (monitor-goals step)))
+     (check-monitor-covers! check-phase domain step)]
     [else
      (check-monitor-edge! (lambda (phase premise goals) (check-phase (format "cycle-view-~a" phase) premise goals))
                           monitor batch (hash-ref inputs "reset") domain

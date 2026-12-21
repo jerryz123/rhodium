@@ -26,7 +26,7 @@ spec for rtl.GatedCapture:
   transactions:
     events samples:
       include capture_sample(reset, capture, grant_a, grant_b, word_a, word_b, selected)
-    monitor = capture_monitor(samples, w)
+    monitor = capture_monitor(samples)
     refinement:
       forward lanes
 
@@ -49,7 +49,7 @@ spec for rtl.ArbitratedCapture:
   transactions:
     events samples:
       include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
-    monitor = capture_monitor(samples, w)
+    monitor = capture_monitor(samples)
 
     refinement:
       // Both external requests are allowed. It is the arbiter's grants at the gate pins that must be exclusive.
@@ -65,11 +65,10 @@ fun zero_monitor(sampler :: Function.of_arity(2)):
     let winner = ev.captured.data
     let readback = ev.readback.data
     guarantee readback-pair = ev.readback.present === fire
-    state previous_was_zero: Bool initially #true
+    history previous_was_zero = past(winner === 0, ~enable: fire, ~reset: reset, ~default: #true)
     let read_zero = readback === 0
     // If the previous winner was 3, this promise rules out reading 0, but cannot distinguish a read of 1 from 3.
     guarantee previous-was-zero = read_zero === previous_was_zero when fire
-    next previous_was_zero = reset || mux(fire, winner === 0, previous_was_zero)
 
 /* Forget the exact nonzero value using only the gate's sealed history, never its selector. */
 def bit_view:

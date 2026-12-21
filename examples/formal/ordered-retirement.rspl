@@ -32,7 +32,7 @@ fun ordered_events(rst :: SpecExpr, retire :: Endpoint, result :: SpecExpr,
 
 /* False denotes A; true denotes B. Membership comes from the live issue history,
    not a copy of the implementation's busy bits. */
-fun ordered_retirement(samples :: Function, w :: PosInt):
+fun ordered_retirement(samples :: Function):
   monitor:
     sample samples as ev
     publish [issued, issued_gen, retired, retired_value]
@@ -56,17 +56,27 @@ fun ordered_retirement(samples :: Function, w :: PosInt):
 
     // Think of this list as a scoreboard: append each newly issued tag and remove only the oldest on retirement.
     state order: Seq(Bool, 2) initially [] as cleared
-    state gen_a: Bool initially #false
     state done_a: Bool initially #false
-    state saved_a: Bits(w) initially 0
-    state gen_b: Bool initially #false
     state done_b: Bool initially #false
-    state saved_b: Bits(w) initially 0
 
     let live = !order.empty()
     let two = order.full()
     let head = mux(live, order.front(), #false)
     let second = mux(two, order.tail().front(), #false)
+
+    let allocate_a = grant && !grant_tag
+    let allocate_b = grant && grant_tag
+    history gen_a = past(grant_gen, ~enable: allocate_a)
+    history gen_b = past(grant_gen, ~enable: allocate_b)
+
+    /* Only the first matching response for an already live allocation writes its result. */
+    fun captures(tag :: Boolean, done :: SpecExpr, pulse :: SpecExpr, echo :: SpecExpr, gen :: SpecExpr):
+      order.contains(tag) && !done && pulse && (echo === gen)
+    // The generation bit distinguishes successive uses of a tag. Once a result is saved, duplicate completions cannot replace it.
+    let capture_a = captures(#false, done_a, complete_a, echo_a, gen_a)
+    let capture_b = captures(#true, done_b, complete_b, echo_b, gen_b)
+    history saved_a = past(data_a, ~enable: capture_a)
+    history saved_b = past(data_b, ~enable: capture_b)
 
     guarantee epoch = !(grant || retire || complete_a || complete_b) when reset
     guarantee history = head =/= second when !reset && two
@@ -78,39 +88,34 @@ fun ordered_retirement(samples :: Function, w :: PosInt):
       guarantee retired-payload = retire_data === mux(head, saved_b, saved_a)
 
     next order = mux(reset, cleared, order.updated(~pop: retire, ~push: grant, ~item: grant_tag))
-
-    /* Only the first matching response for an already live allocation writes its result. */
-    fun captures(tag :: Boolean, done :: SpecExpr, pulse :: SpecExpr, echo :: SpecExpr, gen :: SpecExpr):
-      order.contains(tag) && !done && pulse && (echo === gen)
-    // The generation bit distinguishes successive uses of a tag. Once a result is saved, duplicate completions cannot replace it.
-    let capture_a = captures(#false, done_a, complete_a, echo_a, gen_a)
-    let capture_b = captures(#true, done_b, complete_b, echo_b, gen_b)
-    let allocate_a = grant && !grant_tag
-    let allocate_b = grant && grant_tag
-    next gen_a = mux(allocate_a, grant_gen, gen_a)
-    next gen_b = mux(allocate_b, grant_gen, gen_b)
     next done_a = !allocate_a && (done_a || capture_a)
     next done_b = !allocate_b && (done_b || capture_b)
-    next saved_a = mux(capture_a, data_a, saved_a)
-    next saved_b = mux(capture_b, data_b, saved_b)
 
 /* Mark any grant and remember its first matching completion. Marks move by
    grant/retirement count only; neither the observer nor the logger sees RTL banks. */
-fun retirement_order(width :: PosInt, ~logged: logged :: Boolean = #false):
+fun retirement_order(~logged: logged :: Boolean = #false):
   observer (history, ev):
     state marks: Seq(Bool, 2) initially [] as cleared
-    state tag: Bool initially #false
-    state generation: Bool initially #false
     state matched: Bool initially #false
-    state payload: Bits(width) initially 0
     state check_record: Bool initially #false
-    state last_tag: Bool initially #false
-    state last_word: Bits(width) initially 0
     choice watch: Bool
 
     let live = marks.contains(#true)
     let head = !marks.empty() && marks.front()
     let second = marks.full() && marks.tail().front()
+    let grant = ev.issued.present
+    let retire = ev.retired.present
+    let tracked = retire && head
+    let take = grant && watch && (!live || tracked)
+    history tag = past(ev.issued.data, ~enable: take)
+    history generation = past(ev.issued_gen.data, ~enable: take)
+    let echo = mux(tag, ev.echo_b.present, ev.echo_a.present)
+    let gen = mux(tag, ev.echo_b.data, ev.echo_a.data)
+    let capture = live && !matched && echo && (gen === generation)
+    history payload = past(mux(tag, ev.data_b.data, ev.data_a.data), ~enable: capture)
+    history last_tag = past(ev.retired.data, ~enable: retire)
+    history last_word = past(ev.retired_value.data, ~enable: retire)
+
     invariant count = marks.count() === history.order.count()
     invariant one_mark = !(head && second)
     invariant oldest = !head || (tag === history.order.front())
@@ -119,14 +124,6 @@ fun retirement_order(width :: PosInt, ~logged: logged :: Boolean = #false):
     invariant completed = !live || (matched === mux(tag, history.done_b, history.done_a))
     invariant first = !(live && matched) || (payload === mux(tag, history.saved_b, history.saved_a))
     invariant recorded = (if logged | !check_record || (history.occupied && (history.tag === last_tag) && (history.data === last_word)) | #true)
-
-    let grant = ev.issued.present
-    let retire = ev.retired.present
-    let tracked = retire && head
-    let take = grant && watch && (!live || tracked)
-    let echo = mux(tag, ev.echo_b.present, ev.echo_a.present)
-    let gen = mux(tag, ev.echo_b.data, ev.echo_a.data)
-    let capture = live && !matched && echo && (gen === generation)
     guarantee ordered-retirement = matched && (ev.retired.data === tag) && (ev.retired_value.data === payload) when tracked
     guarantee commit-readback = (if logged | ev.record.present && ev.record_data.present && (ev.record.data === last_tag) && (ev.record_data.data === last_word) | #true) when check_record && !ev.reset.present
     cover matching_completion = capture
@@ -135,10 +132,5 @@ fun retirement_order(width :: PosInt, ~logged: logged :: Boolean = #false):
     cover retire_a = retire && !ev.retired.data
     cover retire_b = retire && ev.retired.data
     next marks = mux(ev.reset.present, cleared, marks.updated(~pop: retire, ~push: grant, ~item: take))
-    next tag = mux(take, ev.issued.data, tag)
-    next generation = mux(take, ev.issued_gen.data, generation)
     next matched = !take && (matched || capture)
-    next payload = mux(capture, mux(tag, ev.data_b.data, ev.data_a.data), payload)
     next check_record = !ev.reset.present && (retire || check_record)
-    next last_tag = mux(retire, ev.retired.data, last_tag)
-    next last_word = mux(retire, ev.retired_value.data, last_word)

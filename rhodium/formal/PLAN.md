@@ -263,6 +263,15 @@ example is work *within* a milestone, not a milestone of its own.
     arbitrary address. Require both symbolic trace theorems on that seal in
     the existing Mini inventory. Do not claim progress or cache coherence.
 
+15. **Lower temporal safety into executable monitor history.** Use
+    [sampled values and bounded responses](../../rspecl/README.md#temporal-safety)
+    for pin guarantees, conditional premises and coverage. Preserve the
+    ordinary monitor IR, named checks and checked history projections.
+    Prove reset cancellation, overlapping deadlines and independent input
+    samples with the existing runner. Use the same history primitives in
+    stall, capture, retirement, memory and Home contracts and event-order
+    observers. No liveness, unbounded temporal search or new solver path.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

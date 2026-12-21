@@ -7,6 +7,10 @@
          (only-in "parallel-monitors.rhdl" mark_leaf toggle_leaf mark_pair crossed_marks))
 
 (module+ test
+  (test-case "bounded safety uses the certified cycle, discharge at deadline, independent feasibility"
+    (check-not-exn (lambda () (prove-design mark_leaf (timed_mark 0))))
+    (check-exn #rx"adjacent-window-3.*fault" (lambda () (prove-design mark_leaf (timed_mark 1))))
+    (check-exn #rx"cover/changed.*infeasible" (lambda () (prove-design mark_leaf (timed_mark 2)))))
   (define leaf (prove-transaction mark_leaf (StickyMark mark_leaf #:transaction_view #t) (hash)))
   (define toggle (prove-transaction toggle_leaf (ToggleMark toggle_leaf #:transaction_view #t) (hash)))
   (define children (hash "a" leaf "b" toggle))
@@ -57,6 +61,22 @@
     (define-values (b second?) (replay a #t))
     (define-values (c third?) (replay b #f))
     (check-true (&& first? second? (! third?))))
+  (test-case "a temporal premise restricts the next input, not the current output"
+    (define view (spaced_mark mark_leaf #:transaction_view #t))
+    (define seal (prove-design mark_leaf spaced_mark))
+    (define-values (init step) (transaction-pin-machine seal mark_leaf view))
+    (define (sample old rst mark marked)
+      (step old (hash "reset" rst "mark" mark) (hash "marked" marked)))
+    (define-values (ok a) (sample init #f #t #f))
+    (check-true (&& ok (caar a)))
+    (define-values (early b) (sample (cdar a) #f #t #t))
+    (check-false early)
+    (check-true (caar b))
+    (define-values (reset c) (sample (cdar a) #t #t #t))
+    (check-true (&& reset (caar c)))
+    (define-values (restart d) (sample (cdar c) #f #t #t))
+    (check-true restart)
+    (check-false (caar d)))
   (test-case "one history, independent exchange verdicts"
     (define contract (shared_mark mark_leaf #:transaction_view #t))
     (define seal (prove-design mark_leaf shared_mark))

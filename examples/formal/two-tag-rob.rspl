@@ -124,7 +124,7 @@ spec for rtl.TwoTagROB:
     events samples:
       include ordered_events(reset, retire, retire_result, grant_a, grant_b, issue_gen,
                              complete_a, complete_gen_a, result_a, complete_b, complete_gen_b, result_b)
-    monitor = ordered_retirement(samples, w)
+    monitor = ordered_retirement(samples)
 
     // Private induction hints, not statements that a consumer may assume about this RTL.
     refinement as ev:
@@ -165,7 +165,7 @@ spec for rtl.TwoTagROB:
       cover younger_only = two && !tags.front() && !done_a && done_b && ready && !ev.retired.present
 
 theorem ordered_retirement_payload from TwoTagROB:
-  induction: retirement_order(width)
+  induction: retirement_order()
 
 // A stalled head keeps the same tag and result through the accepting edge.
 // Use the certified parent cycle so consecutive samples see independent inputs.
@@ -180,16 +180,13 @@ def stable_retirement:
         event result = retire_result when !reset && retire.valid
       monitor as ev:
         publish []
-        state pending: Bool initially #false
-        state saved_tag: Bool initially #false
-        state saved_word: Bits(width) initially 0
+        history pending = past(ev.waiting.present)
+        history saved_tag = past(mux(ev.waiting.present, ev.tag.data, #false))
+        history saved_word = past(mux(ev.waiting.present, ev.result.data, 0))
         when (pending && !ev.clear.present):
           guarantee head-present = ev.tag.present && ev.result.present
           guarantee head-tag = saved_tag === ev.tag.data
           guarantee head-result = saved_word === ev.result.data
-        next pending = ev.waiting.present
-        next saved_tag = mux(ev.waiting.present, ev.tag.data, #false)
-        next saved_word = mux(ev.waiting.present, ev.result.data, 0)
       refinement:
         adjacent_samples from retirement_cycle
   TwoTagROB

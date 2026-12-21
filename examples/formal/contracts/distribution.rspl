@@ -71,25 +71,14 @@ fun aligned_marks(a :: SpecExpr, b :: SpecExpr, capacity :: PosInt):
 
 /* Count transfers separately for each receiver. A word leaves the system when
    every slowest recipient advances, even if faster ones are stalled. */
-fun distribution_order(lanes :: PosInt, recipients :: PosInt, width :: PosInt, capacity :: PosInt, ~receipt: receipt :: Boolean = #false):
+fun distribution_order(lanes :: PosInt, recipients :: PosInt, capacity :: PosInt, ~receipt: receipt :: Boolean = #false):
   observer (history, ev):
     def queue = Seq(Bool, capacity)
     state marks[recipients]: queue initially []
-    state saved: Bits(width) initially 0
     choice watch: Bool
     def mutable idle = #true
-    def mutable aligned = #true
-    def mutable longest = marks[0].count()
     for (i in 0..recipients):
-      def q = if receipt | history.pending[i] | history.owed[i]
-      aligned := aligned && marked_word(marks[i], q, saved)
-      for (j in 0..i):
-        aligned := aligned && aligned_marks(marks[i], marks[j], capacity)
       idle := idle && !marks[i].contains(#true)
-      def n = marks[i].count()
-      longest := mux(longest <= n, n, longest)
-    invariant positions = aligned
-
     def mutable push = #false
     def mutable unique = #true
     def mutable word = 0
@@ -100,7 +89,18 @@ fun distribution_order(lanes :: PosInt, recipients :: PosInt, width :: PosInt, c
       push := push || fire
     guarantee single-winner = unique
     let take = push && idle && watch
-    next saved = mux(take, word, saved)
+    history saved = past(word, ~enable: take)
+    def mutable aligned = #true
+    def mutable longest = marks[0].count()
+    for (i in 0..recipients):
+      def q = if receipt | history.pending[i] | history.owed[i]
+      aligned := aligned && marked_word(marks[i], q, saved)
+      for (j in 0..i):
+        aligned := aligned && aligned_marks(marks[i], marks[j], capacity)
+      def n = marks[i].count()
+      longest := mux(longest <= n, n, longest)
+    invariant positions = aligned
+
     def mutable complete = longest =/= 0
     def mutable tracked = #false
     def mutable correct = #true

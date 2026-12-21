@@ -267,8 +267,8 @@ events that the physical circuit cannot produce. Each `event_step` gives
 the expected acceptance condition and optionally the history after acceptance.
 The solver checks all inputs reaching that step and rejects infeasible prefixes.
 
-For a property over arbitrary consecutive inputs, use
-`adjacent_samples from` with an unconditional clocked cycle specification.
+For a property over consecutive samples, use [temporal safety](#temporal-safety)
+or attach a reusable monitor with `adjacent_samples from` an unconditional clocked cycle specification.
 The [retirement monitor](../examples/formal/two-tag-rob.rspl) uses this
 to check that the tag and payload stay stable during a stall.
 
@@ -689,6 +689,60 @@ every branch queue to have space. Both use the same monitor.
 An observer can reuse `broadcast_events(reset, ingress, outputs)` to sample the same
 reset-qualified transfers alongside its own pins, as in
 [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).
+
+## Temporal safety
+
+For a pin-level safety claim, name the cycle specification that predicts the
+pins. For example, given a queue cycle spec imported as `cycle`:
+
+```rhombus
+spec for queues.ShiftQueue:
+  properties from cycle.ShiftQueue:
+    disable when reset
+    let stalled = egress.valid && !egress.ready
+    guarantee holds-valid = stalled implies next_cycle(egress.valid)
+    guarantee holds-word = past(stalled) implies stable(egress.bits)
+    cover released = past(stalled) && egress.fire()
+```
+
+The runner first certifies the unconditional clocked cycle model on the
+same occurrence. It then checks the properties for arbitrary sampled inputs,
+including the handshake ending a stall. The cover asks for **one possible**
+release, not a guarantee of eventual release. For a reusable contract with
+its own sampler, use the same expressions in a `monitor:` or `properties:`
+block. The [stalled-offer supplier](../examples/formal/stalled-offer.rspl)
+names the sampled word so the consumer can relate it to a register.
+
+| Expression | Meaning on the current edge |
+|---|---|
+| `past(x, n)` | Value from `n` samples ago (default 1). Before then, false, zero or the empty sequence, or an explicit `~default:`. |
+| `past_valid(n)` | At least `n` prior samples exist in this epoch. |
+| `stable(x)`, `rose(p)`, `fell(p)` | Unchanged scalar, rising Boolean, falling Boolean. All are false without a previous sample. |
+| `p implies q` | In a verdict, require `q` on a trigger `p` on this edge. |
+| `p implies next_cycle(q, n)` | Require `q` exactly `n` edges later (default 1). |
+| `p implies within(q, lo, hi)` | Require at least one `q` in the inclusive window; `lo = 0` permits the trigger edge. |
+
+Delays are positive elaboration-time integers; window bounds satisfy
+`0 <= lo <= hi`. A new trigger never replaces an older obligation. One
+response can satisfy several open windows but no window that has not yet
+opened. A `when` guard qualifies the trigger, not the deadline. Use
+`monitor exchange:` for temporal `assume` clauses sharing history with
+guarantees, or an input monitor under `requires` for a separate premise.
+A rejected batch advances neither explicit nor generated history.
+
+Put `disable when reset` before sampling to cancel pending obligations,
+clear generated history and skip verdicts and covers on reset. Explicit
+`state` still follows its own `next` logic. Use
+`history previous = past(word, ~enable: fire, ~reset: reset)` to name a
+sample in a monitor or observer. Reset wins over enable; an unselected
+edge holds the entire delay line. `past_valid` accepts the same selection
+and reset options. See [capture history](../examples/formal/capture-history.rspl).
+
+These expressions build ordinary finite monitor state. There is no future
+pin read, liveness proof, or implicit fairness assumption. Safety by induction
+is not limited to the cover search: a cycle-derived cover needs a witness
+within the sample depth plus one edge after reset. A refinement cover
+instead checks feasibility in its inductive domain.
 
 ## Prove an invariant over arbitrary event sequences
 

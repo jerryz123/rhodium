@@ -76,12 +76,8 @@ spec for rtl.MiniMemory:
       state owner: word initially 0 as none
       state granted: Bool initially #false
       state seen: Bits(4) initially 0 as blank
-      // A cache may supply the older line after write data has already arrived.
-      // Remember which bytes the younger requester write supersedes.
-      state overwrite: mask_t initially 0 as untouched
       state dirty_seen: Bits(4) initially 0 as clean
       state snooping: Bool initially #false
-      state responder: node initially 0 as nobody
       state known: mask_t initially 0 as unknown
       state contents: data_t initially 0 as clear
       let live = owner.opcode =/= Req.ReqLCrdReturn
@@ -103,6 +99,9 @@ spec for rtl.MiniMemory:
       let ack = live && !wr && owner.exp_comp_ack && (seen === ids)
       let done = complete || (get && (after === ids) && !owner.exp_comp_ack) || (control.valid && ack)
       let store = put && (address(owner, w.data_id) === watch)
+      // A snoop response identifies the last target; later write data masks older intervention bytes.
+      history responder = past(snoop.bits.target_id, ~enable: snoop.fire(), ~reset: reset)
+      history overwrite = past(w.byte_enable, ~enable: store, ~reset: reset || done)
       let replace = intervention && (address(owner, w.data_id) === watch)
       when (!reset):
         assume coherent-request = legal(request.bits) when take
@@ -127,10 +126,8 @@ spec for rtl.MiniMemory:
       next owner = mux(reset || done, none, mux(take, request.bits, owner))
       next granted = !reset && !done && (grant || granted)
       next seen = mux(reset || done, blank, mux(put || get, after, seen))
-      next overwrite = mux(reset || done, untouched, mux(store, w.byte_enable, overwrite))
       next dirty_seen = mux(reset || dirty_done, clean, mux(intervention, dirty_after, dirty_seen))
       next snooping = !reset && !dirty_done && !control.valid && (snooping || snoop.fire())
-      next responder = mux(reset, nobody, mux(snoop.fire(), snoop.bits.target_id, responder))
       next known = mux(reset, unknown, mux(replace, full_mask, mux(store, replace_lanes(known, full_mask, w.byte_enable), known)))
       next contents = mux(reset, clear, mux(replace, replace_lanes(w.data, contents, overwrite), mux(store, replace_lanes(contents, w.data, w.byte_enable), contents)))
 

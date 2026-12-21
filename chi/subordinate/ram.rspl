@@ -161,7 +161,7 @@ spec for rtl.CHIRam:
       state waiting: waiting_t initially [] as no_write
       state known: mask_t initially 0 as no_mask
       state contents: data_t initially 0 as no_word
-      state due: due_t initially [] as idle
+      def idle = due_t([])
       state ready: ready_t initially [] as none
       let received = ev.write_dat.data
       let response = mux(ev.rsp.present, ev.rsp.data, ev.rsp_offer.data)
@@ -235,7 +235,7 @@ spec for rtl.CHIRam:
       next waiting = mux(ev.reset.present, no_write, waiting.updated(~pop: commit_write, ~push: arrival, ~item: received_write))
       next known = mux(ev.reset.present, no_mask, mux(store, replace_lanes(known, mask_t(2 ** bytes - 1), w.byte_enable), known))
       next contents = mux(ev.reset.present, no_word, mux(store, replace_lanes(contents, w.data, w.byte_enable), contents))
-      next due = mux(!ev.reset.present && sample_read, idle.append(want), idle)
+      history due = past(mux(!ev.reset.present && sample_read, idle.append(want), idle))
       // Pop before pushing. An overflowing append is undefined and rejects
       // the edge; never discard a due beat or stall it behind a full queue.
       next ready = mux(ev.reset.present, none, ready.updated(~pop: ev.dat.present, ~push: !due.empty(), ~item: due.front()))

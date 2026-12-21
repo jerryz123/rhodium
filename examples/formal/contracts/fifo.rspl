@@ -15,18 +15,17 @@ fun marked_word(markers :: SpecExpr, words :: SpecExpr, saved :: SpecExpr):
 fun fifo_order(capacity :: PosInt):
   observer (history, ev):
     state marks: Seq(Bool, capacity) initially [] as cleared
-    state saved: ev.accepted.data.type initially 0
     choice watch: Bool
     let push = ev.accepted.present
     let pop = ev.retired.present
     let take = push && watch && !marks.contains(#true)
+    history saved = past(ev.accepted.data, ~enable: take)
     let deliver = pop && marks.front()
     invariant position = marked_word(marks, history.q, saved)
     guarantee bounded = !marks.full() || pop when push
     guarantee ordered = ev.retired.data === saved when deliver
     cover marked_retirement = deliver
     next marks = mux(ev.reset.present, cleared, marks.updated(~pop: pop, ~push: push, ~item: take))
-    next saved = mux(take, ev.accepted.data, saved)
 
 /* All ingress lanes carry the retired word type. Check the external directions
    and reject repeated lanes. */

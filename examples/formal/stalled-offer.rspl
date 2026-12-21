@@ -14,7 +14,7 @@ fun offer_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: 
     event ready when !rst && ready
 
 /* A stalled offer remains visible and unchanged on the very next non-reset edge, even if accepted. */
-fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
+fun stable_offer(sampler :: Function.of_arity(2)):
   monitor:
     sample sampler as ev
     publish []
@@ -22,24 +22,19 @@ fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
     let offered = ev.offer.present
     let ready = ev.ready.present
     let word = ev.offer.data
-    state pending: Bool initially #false
-    // After a stall, compare the next sample with this remembered word. Reset cancels the comparison.
-    state last: Bits(w) initially 0
-    when (!rst && pending):
-      guarantee stable-valid = offered
-      guarantee stable-payload = last === word
-    next pending = offered && !ready
-    next last = mux(offered && !ready, word, 0)
+    let stalled = offered && !ready
+    history pending = past(stalled)
+    history last = past(mux(stalled, word, 0))
+    guarantee stable-valid = !rst && pending implies offered
+    guarantee stable-payload = !rst && pending implies last === word
 
 export stable_offer receipt offer_events
 
 spec for queues.ShiftQueue:
-  def w = ingress.bits.type.width
-
   transactions:
     events offers:
       include offer_events(reset, egress.valid, egress.ready, egress.bits)
-    monitor = stable_offer(offers, w)
+    monitor = stable_offer(offers)
     refinement:
       // Transfers alone skip stalled cycles; use consecutive samples of the queue's cycle spec to prove stability.
       adjacent_samples from cycle.ShiftQueue
@@ -51,7 +46,7 @@ fun receipt_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :
     event receipt = saved when !rst && valid && ready
 
 /* Check pre-edge readback on a handshake following a stall; do not require a handshake to occur. */
-fun receipt(sampler :: Function.of_arity(2), w :: PosInt = 2):
+fun receipt(sampler :: Function.of_arity(2)):
   monitor:
     sample sampler as ev
     publish []
@@ -60,9 +55,8 @@ fun receipt(sampler :: Function.of_arity(2), w :: PosInt = 2):
     let word = ev.offer.data
     let fire = ev.receipt.present
     let saved = ev.receipt.data
-    state pending: Bool initially #false
-    guarantee first-stalled-word = saved === word when pending && fire
-    next pending = offered && !ready
+    history pending = past(offered && !ready)
+    guarantee first-stalled-word = pending && fire implies saved === word
 
 spec for rtl.StallConsumer:
   def w = word.type.width
@@ -87,8 +81,8 @@ spec for rtl.StallConsumer:
       include receipt_events(reset, valid, ready, word, remembered)
     sampler offers:
       include offer_events(reset, valid, ready, word)
-    requires stable_offer(offers, w)
-    monitor = receipt(transfers, w)
+    requires stable_offer(offers)
+    monitor = receipt(transfers)
     refinement:
       local (tracking): Bool
       local (saved): Bits(w)
@@ -119,8 +113,8 @@ spec for rtl.StallConsumerWrapper:
       include receipt_events(reset, valid, ready, payload, remembered)
     sampler offers:
       include offer_events(reset, valid, ready, payload)
-    requires stable_offer(offers, w)
-    monitor = receipt(transfers, w)
+    requires stable_offer(offers)
+    monitor = receipt(transfers)
     refinement:
       forward recorder
 
@@ -154,7 +148,7 @@ spec for rtl.BufferedStallConsumer:
   transactions:
     events transfers:
       include receipt_events(reset, valid, consume, word, remembered)
-    monitor = receipt(transfers, w)
+    monitor = receipt(transfers)
     refinement:
       // The wrapper must prove the queue supplies stable valid and data at the sink's pins; its caller need not assume it.
       supply sink from fifo

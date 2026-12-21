@@ -15,7 +15,7 @@ fun capture_sample(rst :: SpecExpr, enabled :: Boolean || SpecExpr, a :: SpecExp
     event readback = selected when fire
 
 /* Reset forgets the old word; a capture reports it before committing the new winner. */
-fun capture_monitor(sampler :: Function.of_arity(2), w :: PosInt = 2):
+fun capture_monitor(sampler :: Function.of_arity(2)):
   monitor:
     sample sampler as ev
     publish []
@@ -25,7 +25,5 @@ fun capture_monitor(sampler :: Function.of_arity(2), w :: PosInt = 2):
     let readback = ev.readback.data
     guarantee readback-pair = ev.readback.present === fire
     // For example, if the old word is 1 and this capture selects 3, readback must still be 1 on this edge.
-    state previous: Bits(w) initially 0
+    history previous = past(winner, ~enable: fire, ~reset: reset)
     guarantee previous-on-capture = readback === previous when fire
-    // The 3 becomes the expected readback for the next capture, unless reset clears the history first.
-    next previous = mux(reset, 0, mux(fire, winner, previous))

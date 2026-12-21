@@ -463,11 +463,16 @@ combinational sites to the same pin check before using the dependent monitor.
 For an adjacent-sample monitor, reuse the unconditional cycle evidence from
 the source declaration, including a composition with child proofs. Reject
 any unresolved input or temporal requirement before deriving a monitor.
-Check reset from arbitrary legal cycle and
-monitor state, then step the certified cycle twice with independent inputs.
-An admitted first edge is the induction hypothesis; every second edge must
-pass, including reset and the handshake that ends a stall. Keep off-care
-output values arbitrary. Allocate independent old states for the required
+Compute the longest chain of generated sample dependencies during
+elaboration, with a minimum depth of one. Check reset from arbitrary legal
+cycle and monitor state. For depth k, check each shorter prefix starting
+after reset, then prove the next step from any k consecutive admitted
+samples. At depth one this is the adjacent-pair rule. Keep inputs and
+off-care outputs fresh on each edge. Check cover feasibility separately
+from safety, over the first k+1 post-reset steps. Neither coverage nor a
+future verdict may constrain an earlier obligation.
+
+Allocate independent old states for the required
 input monitor and the public receipt, and step both on the same physical
 sample. Bind `requirement.field` reads to the input monitor's old, successor, or
 declared initial state for the corresponding relation check. Reset must be

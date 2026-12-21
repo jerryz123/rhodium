@@ -220,8 +220,10 @@ circular same-edge justifications are rejected. A projection from an
 existing seal retains its premises and cannot recover information
 that the source contract discards. See [conditional capture](../../examples/formal/README.md#selectors-and-conditional-capture).
 
-For properties that link consecutive samples, derive an adjacent-sample
-monitor from unconditional cycle evidence. A consumer's private requirement
+For [temporal safety](../../rspecl/README.md#temporal-safety), derive a
+monitor from unconditional cycle evidence. Sampled values, edge predicates
+and bounded response deadlines use the same state and guarded updates as
+a handwritten monitor. A consumer's private requirement
 history need not be part of its public contract. A parent using `supply`
 must prove the producer and consumer sample the same events before using
 the guarantee. See [stalls and replacement](../../examples/formal/README.md#stalls-and-replacement).

@@ -94,7 +94,7 @@ spec for rtl.RegisteredLaneSelector:
   transactions:
     events samples:
       include capture_sample(reset, #true, enable_a, enable_b, word_a, word_b, selected)
-    monitor = capture_monitor(samples, w)
+    monitor = capture_monitor(samples)
     refinement:
       // Connect the transaction history to the cycle model; below, connect that model to the actual captured register.
       relate previous = last_word
@@ -117,9 +117,8 @@ def continuous_readback:
 
     transactions:
       monitor:
-        state previous: Bits(width) initially 0
+        history previous = past(mux(enable_a, word_a, word_b), ~enable: enable_a || enable_b, ~reset: reset)
         guarantee readback = selected === previous when !reset
-        next previous = mux(reset, 0, mux(enable_a, word_a, mux(enable_b, word_b, previous)))
   RegisteredLaneSelector
 
 spec for rtl.RegisteredRoutedSelector:
@@ -145,10 +144,9 @@ spec for rtl.RegisteredRoutedSelector:
 
   transactions:
     monitor:
-      state previous: Bits(width) initially 0
       let enabled = accept && (request_a || request_b)
       let choose_a = mux(swap, !request_a, request_a)
+      history previous = past(mux(choose_a, word_a, word_b), ~enable: enabled, ~reset: reset)
       guarantee retained-word = selected === previous when !reset
-      next previous = mux(reset, 0, mux(enabled, mux(choose_a, word_a, word_b), previous))
     refinement:
       relate previous = lanes.previous

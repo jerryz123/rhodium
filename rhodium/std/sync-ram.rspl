@@ -32,20 +32,17 @@ spec for rtl.SyncRam1RW:
       publish []
       // Each write makes its selected lanes known. A read saves that mask for the response edge.
       state known: mt initially 0 as blank
-      state care: mt initially 0
       state contents: word initially 0
-      state returned_word: word initially 0
-      state pending: Bool initially #false
       let rd = port.request.valid && !port.request.bits.write
       let hit = port.request.bits.address === watch
       let wr = port.request.valid && port.request.bits.write && hit
+      history pending = past(!reset && rd)
+      history care = past(mux(!reset && rd && hit, known, 0))
+      history returned_word = past(mux(!reset && rd && hit, contents, zero))
       guarantee read-valid = port.response.valid === pending when !reset
       guarantee read-data = replace_lanes(zero, port.response.bits, care) === returned_word when !reset && port.response.valid
       next known = mux(reset, blank, mux(wr, replace_lanes(known, ones, port.request.bits.mask), known))
-      next care = mux(!reset && rd && hit, known, 0)
       next contents = mux(reset, zero, mux(wr, replace_lanes(contents, port.request.bits.data, port.request.bits.mask), contents))
-      next pending = !reset && rd
-      next returned_word = mux(!reset && rd && hit, contents, zero)
     refinement:
       local (response_valid): Bool
       local memory storage

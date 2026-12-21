@@ -15,8 +15,8 @@ spec for rtl.StallConsumer:
     events transfers = (fun (top): public.StallConsumer(top, ~event_view: #true))
     sampler offers:
       include public.offer_events(reset, valid, ready, word)
-    requires public.stable_offer(offers, 2)
-    monitor = public.receipt(transfers, 2)
+    requires public.stable_offer(offers)
+    monitor = public.receipt(transfers)
     refinement:
       local (tracking): Bool
       local (saved): Bits(2)
@@ -42,7 +42,7 @@ spec for offers.OfferRegister:
   transactions:
     events samples:
       include public.offer_events(reset, egress.valid, egress.ready, egress.bits)
-    monitor = public.stable_offer(samples, payload_type(egress).width)
+    monitor = public.stable_offer(samples)
     refinement:
       adjacent_samples from correct.OfferRegister
 

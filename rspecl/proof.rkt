@@ -227,7 +227,7 @@
     [(cycle top view projection)
      (certify-view top view
        (lambda (model _monitor layout ins outs sample)
-         (check-cycle-monitor! cycle top layout model projection ins outs sample #:retain-premises? #t)))]))
+         (check-cycle-monitor! cycle top layout model projection ins outs sample #:retain-premises? #t #:sample-depth (sample_depth view))))]))
 
 #| Prove monitor implication on fresh public pins of this exact specialization. No cycle model,
    RTL transition, child, or target guarantee restricts the source traces. Keep all source premises. |#
@@ -272,7 +272,8 @@
            (error 'project-transaction "a clockless projection must be stateless"))
          (define step (spec-edge-at monitor (hash) batch))
          (check-refinement-phase! 'project-combinational allowed
-           (cons (cons 'sampler ok) (monitor-goals step)))])
+           (cons (cons 'sampler ok) (monitor-goals step)))
+         (check-monitor-covers! check-refinement-phase! allowed step)])
       (seal-premises source))
     #:requirement (seal-requirement source)))
 
@@ -308,6 +309,8 @@
         (batch-goals (sample-required req external) (sample-required child-req (first (hash-ref pins site)))))))
   (certify-view top view
     (lambda (_model monitor layout _ins _outs sample-parent)
+      (unless (hash-empty? (hash-ref monitor "events"))
+        (error 'transaction "forwarding safety does not establish parent cover feasibility"))
       (unless (same-schema? monitor (seal-monitor child)) (error 'transaction "expected identical public monitor"))
       (define-values (inputs outputs _edges pins allowed)
         (open-monitor-sites top layout Bool (hash site binding) check-refinement-phase!
@@ -331,6 +334,8 @@
   (when (and exchange? (null? outs)) (error 'transaction "expected an exchange with an output pin"))
   (define sampler (spec_snapshot (event_projection_model view)))
   (define monitor (spec_snapshot model))
+  (unless (hash-empty? (hash-ref monitor "events"))
+    (error 'transaction "a requirement cannot impose coverage"))
   (unless (hash-empty? (choice-sorts monitor))
     (error 'transaction "environment requirements cannot choose a history"))
   (unless (zero? (hash-count (hash-ref monitor "assumptions"))) (error 'transaction "conditional input monitor"))

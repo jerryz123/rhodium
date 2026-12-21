@@ -171,12 +171,12 @@ spec for rtl.CHIRamReturnPath:
 
   transactions:
     monitor:
-      state flight: Seq(op, 1) initially [] as vacant
+      def vacant = Seq(op, 1)([])
+      history flight = past(mux(!reset && issued.valid, vacant.append(issued.bits), vacant))
       when (!reset):
         guarantee return-valid = completed.valid === (!flight.empty())
         guarantee retained-operation = completed.bits.memory_operation === flight.front() when completed.valid
         guarantee return-data = completed.bits.data === mux(flight.front().write, 0, read_data) when completed.valid
-      next flight = mux(!reset && issued.valid, vacant.append(issued.bits), vacant)
 
 /* The closed loop needs only a caller's direction tags, never an assumption about a return. */
 fun request_tags(reset :: SpecExpr, reads :: Endpoint, writes :: Endpoint):
@@ -256,7 +256,10 @@ spec for rtl.CHIRamScheduledBackend:
     requires monitor request_tags(reset, read_request, write_request)
     monitor:
       publish []
-      state flight: Seq(op, 1) initially [] as vacant
+      def vacant = Seq(op, 1)([])
+      let issued = read_request.fire() || write_request.fire()
+      let winner = mux(read_request.fire(), read_request.bits, write_request.bits)
+      history flight = past(mux(!reset && issued, vacant.append(winner), vacant))
       // Accepted operations enter flight, then move to the lane history on the next edge.
       // No observed backend metadata is ever copied into the expected retirement stream.
       state reads: Seq(Completion, read_depth) initially [] as re
@@ -272,7 +275,6 @@ spec for rtl.CHIRamScheduledBackend:
         guarantee write-bound = !writes.full() when write_return
         guarantee read-order = oldest(reads, read_response.bits, read_response.valid)
         guarantee write-order = oldest(writes, write_response.bits, write_response.valid)
-      next flight = mux(!reset && (read_request.fire() || write_request.fire()), vacant.append(mux(read_request.fire(), read_request.bits, write_request.bits)), vacant)
       next reads = mux(reset, re, reads.updated(~pop: read_response.fire(), ~push: read_return, ~item: Completion(~memory_operation: flight.front(), ~data: read_data)))
       next writes = mux(reset, we, writes.updated(~pop: write_response.fire(), ~push: write_return, ~item: Completion(~memory_operation: flight.front(), ~data: 0)))
     refinement:
@@ -306,7 +308,10 @@ spec for rtl.CHIRamResponseSubsystem:
   transactions:
     requires monitor request_tags(reset, read_request, write_request)
     monitor:
-      state flight: Seq(op, 1) initially [] as idle
+      def idle = Seq(op, 1)([])
+      let issued = read_request.fire() || write_request.fire()
+      let winner = mux(read_request.fire(), read_request.bits, write_request.bits)
+      history flight = past(mux(!reset && issued, idle.append(winner), idle))
       state reads: Seq(Completion, read_depth) initially [] as no_reads
       state finals: Seq(op, write_depth) initially [] as no_writes
       let prior = flight.front()
@@ -346,7 +351,6 @@ spec for rtl.CHIRamResponseSubsystem:
         guarantee write-dbid = rsp.bits.dbid_or_group_id === write_op.slot.zext(12) when completion_offer
         guarantee write-release = write_completed.valid === comp
         guarantee write-slot = write_completed.bits === write_op.slot when write_completed.valid
-      next flight = mux(!reset && (read_request.fire() || write_request.fire()), idle.append(mux(read_request.fire(), read_request.bits, write_request.bits)), idle)
       next reads = mux(reset, no_reads, reads.updated(~pop: dat.fire(), ~push: read_arrives, ~item: Completion(~memory_operation: prior, ~data: read_data)))
       next finals = mux(reset, no_writes, finals.updated(~pop: comp, ~push: final_arrives, ~item: prior))
     refinement:

@@ -45,7 +45,7 @@ export:
 export step_events event_successors transaction_view check_transaction_ports transaction_parts event_projection_model
 export attach_refinement refinement_parts child_transaction child_definition checked_cycle_hints
 export deferred_refinement monitor_history cycle_history history_relations group_member local_memory
-export bind_requirement requirement_history shared_history
+export bind_requirement requirement_history shared_history sample_depth
 export:
   only_space annot: MonitorHistory RefinementChild SignatureEndpoint SampledReadyValid
 export combine_transactions shared_contract shared_expectation matches_shared_contract
@@ -462,7 +462,7 @@ class PendingRefinement(lower :: Function.of_arity(3))
 /* An unproved view retains the canonical projection alongside its sampler and independent history monitor. */
 class TransactionView(sampler :: LeafModel, monitor :: LeafModel, cycle_names :: List.of(String), inputs :: Map,
                       outputs :: Map, hints :: maybe(PairList || PendingRefinement) = #false,
-                      requirement_state :: Map = {}, shared :: Boolean = #false):
+                      requirement_state :: Map = {}, shared :: Boolean = #false, ~depth: depth :: PosInt = 1):
   field bindings = event_bindings(sampler, monitor.inputs)
   field projection = project_batch(sampler, monitor.inputs, bindings)
 
@@ -597,14 +597,14 @@ fun monitor_history(view :: TransactionView, reads :: MutableMap):
 fun cycle_history(site :: String, model :: LeafModel, reads :: MutableMap):
   HistoryScope("cycle." ++ site ++ ".", model.state, reads)
 
-/* Only an accessed cell of the enclosing history supplies a default projection.
-   Preserve explicit projections (including their care) and leave unread cells for the coverage check. */
+/* Generated delay cells are private monitor history. Named cells still need an explicit
+   projection or a history read; preserve explicit care and reject missing mappings. */
 fun history_relations(scope :: HistoryScope, explicit :: Map):
   def inferred = MutableMap{}
   for (field in scope.state.keys()):
     def path = scope.prefix ++ field
-    when scope.reads.has_key(path) && !explicit.has_key(field)
-    | inferred[field] := Observed(input_ref(path, scope.state[field]))
+    when !explicit.has_key(field) && (scope.reads.has_key(path) || field.starts_with("@sample/"))
+    | inferred[field] := Observed(scope.read(field))
   explicit ++ inferred.snapshot()
 
 /* Scalar histories keep their expression sort; an indexed history resolves its sort at the chosen lane. */
@@ -708,7 +708,7 @@ fun refinement_parts(view :: TransactionView, top :: Module, site_override :: ma
    hints. Shared pin and event definitions must agree; histories and named guarantees have one owner. */
 fun combine_transactions(left :: TransactionView, right :: TransactionView):
   for (v in [left, right]):
-    unless v.monitor.assumptions.length() == 0 && v.monitor.events.length() == 0
+    unless v.monitor.assumptions.length() == 0
     | error("expected an unconditional, bound public monitor")
   /* Never silently choose between conflicting event definitions or variable owners. */
   fun compatible(a :: Map, b :: Map, agrees :: Function.of_arity(2)):
@@ -727,6 +727,9 @@ fun combine_transactions(left :: TransactionView, right :: TransactionView):
   def ao = a.outputs.remove("allowed")
   def bo = b.outputs.remove("allowed")
   disjoint(ao, bo)
+  disjoint(a.events, b.events)
+  disjoint(a.events, bo)
+  disjoint(b.events, ao)
   def equal = fun (x, y): x == y
   compatible(spec_snapshot(left.sampler)["events"], spec_snapshot(right.sampler)["events"], equal)
   compatible(spec_snapshot(left.projection)["outputs"], spec_snapshot(right.projection)["outputs"], equal)
@@ -739,12 +742,12 @@ fun combine_transactions(left :: TransactionView, right :: TransactionView):
   def updates = for Map ((name, rhs) in a.updates ++ b.updates):
     values(name, choose_if(allowed, rhs, state_ref(name, state[name])))
   def model = make_spec(a.inputs ++ b.inputs, state, a.initial ++ b.initial,
-                        ao ++ bo ++ {"allowed": Observed(allowed)}, {}, updates)
+                        ao ++ bo ++ {"allowed": Observed(allowed)}, a.events ++ b.events, updates)
   def inputs = left.inputs ++ right.inputs
   def outputs = left.outputs ++ right.outputs
   def sampler = make_spec(inputs ++ outputs, {}, {}, {}, left.sampler.events ++ right.sampler.events, {})
   def names = left.cycle_names ++ right.cycle_names.filter(~keep: fun (n): !(n in left.cycle_names))
-  TransactionView(sampler, model, names, inputs, outputs)
+  TransactionView(sampler, model, names, inputs, outputs, ~depth: (if left.depth > right.depth | left.depth | right.depth))
 
 /* Run the concrete monitor directly on a sparse rspecsim trace. Membership, not the
    truth of a payload, tells whether its event occurred on this edge. */
@@ -883,7 +886,7 @@ fun capture_events(build :: Function.of_arity(2)):
   EventScope(sampler, ins.snapshot(), outs.snapshot(), build is_a SharedObservations)
 
 /* Check publication against the same sampler used to infer the payload sorts. */
-fun attach_monitor(monitor :: LeafModel, cycle_names :: List.of(String), scope :: EventScope):
+fun attach_monitor(monitor :: LeafModel, cycle_names :: List.of(String), scope :: EventScope, depth :: PosInt = 1):
   def published = for Set (name in cycle_names):
     unless scope.sampler.events.has_key(name) | error("unknown published transaction event: " ++ name)
     name
@@ -897,7 +900,7 @@ fun attach_monitor(monitor :: LeafModel, cycle_names :: List.of(String), scope :
           values(name, field)
         def ports = SampledPorts(scope.inputs ++ scope.pin_inputs.snapshot(), scope.outputs ++ scope.pin_outputs.snapshot())
         capture_events(fields_reader(fields ++ scope.pin_events.snapshot(), ports))
-  TransactionView(selected.sampler, monitor, cycle_names, selected.inputs, selected.outputs)
+  TransactionView(selected.sampler, monitor, cycle_names, selected.inputs, selected.outputs, ~depth: depth)
 
 /* Attach a handwritten monitor to its checked event sampler without naming private fields twice. */
 fun transaction_view(monitor :: LeafModel, cycle_names :: List.of(String), build :: Function.of_arity(2)):
@@ -910,6 +913,9 @@ fun check_transaction_ports(view :: TransactionView, ports :: SampledPorts):
       unless actual.has_key(name) && spec_type_equal(actual[name], sort)
       | error("transaction pin direction or type mismatch: " ++ name)
   view
+
+/* The prover checks the full induction window, including every shorter reset prefix. */
+fun sample_depth(view :: TransactionView): view.depth
 
 /* Expose the two executable models and directional pin lists, not evidence of implementation correctness. */
 fun transaction_parts(view :: TransactionView):

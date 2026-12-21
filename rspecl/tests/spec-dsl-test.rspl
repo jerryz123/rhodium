@@ -416,6 +416,48 @@ fun one_event(_read, write):
   events:
     event item = sample_pin(write, bad, Bool)
 
+// Compare an ordinary lowered monitor with a direct trace-window oracle.
+// Exhaust short traces so overlapping requests and early responses occur independently.
+fun timing_inputs(read, _write):
+  events:
+    event fire when sample_pin(read, fire, Bool)
+    event done when sample_pin(read, done, Bool)
+    event rst when sample_pin(read, reset, Bool)
+
+fun deadline(lo, hi):
+  properties:
+    sample timing_inputs as ev
+    publish []
+    disable when ev.rst.present
+    guarantee due = ev.fire.present implies within(ev.done.present, lo, hi)
+    cover rising = rose(ev.done.present)
+    cover falling = fell(ev.done.present)
+    cover unchanged = stable(ev.done.present)
+
+for (lo in 0..4):
+  def model = deadline(lo, 3).monitor
+  fun walk(old, fires, replies):
+    for (fire in [#false, #true]):
+      for (done in [#false, #true]):
+        def pins = {"fire.present": fire, "done.present": done, "rst.present": #false}
+        def step = step_spec(model, old, pins)
+        def all_replies = replies ++ [done]
+        def expected = fires.length() < 3 || !fires[fires.length() - 3] || (#true in all_replies.drop(all_replies.length() - 4 + lo))
+        check:
+          step.outputs["due"] ~is expected
+          step.events["rising"] ~is (done && replies.length() > 0 && !replies[replies.length() - 1])
+          step.events["falling"] ~is (!done && replies.length() > 0 && replies[replies.length() - 1])
+          step.events["unchanged"] ~is (replies.length() > 0 && replies[replies.length() - 1] == done)
+          step.outputs["allowed"] ~is expected
+          step_spec(model, old, pins ++ {"rst.present": #true}).next_state ~is model.initial
+        when !expected | check step.next_state ~is old
+        when expected && fires.length() < 4
+        | walk(step.next_state, fires ++ [fire], all_replies)
+  walk(model.initial, [], [])
+check:
+  deadline(3, 2) ~throws "empty temporal response window"
+  past(Bool(#false)) ~throws "sampled history requires"
+
 // Read the same event through a helper and its lexical name, including an indexed family.
 fun occurred(event_value): event_value.present
 

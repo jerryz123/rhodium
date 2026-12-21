@@ -90,4 +90,4 @@ spec for rtl.DistributionReceipt:
           invariant (rtl.backlog_site(i, level)) = bit === distribution.owed[i].at_least(level + 1)
 
 theorem ordered_receipt from DistributionReceipt:
-  induction: distribution_order(lanes, recipients, width, depth + 1, ~receipt: #true)
+  induction: distribution_order(lanes, recipients, depth + 1, ~receipt: #true)

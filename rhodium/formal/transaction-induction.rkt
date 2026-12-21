@@ -5,7 +5,7 @@
 (require racket/match (only-in racket/base [equal? same-schema?] [eq? same?])
          "spec-engine.rkt" (only-in "wiring.rhm" wrapper_wiring leaf_protocol))
 (provide (struct-out monitor-site) (struct-out guarded-site) (struct-out successor-part)
-         open-monitor-sites check-monitor-refinement! check-monitor-edge! monitor-allowed? monitor-goals equivalent-value?
+         open-monitor-sites check-monitor-refinement! check-monitor-edge! check-monitor-covers! monitor-allowed? monitor-goals equivalent-value?
          hint-edge (rename-out [related? projection-related?]))
 
 ;; A private proof strategy supplies these adapters from already checked evidence.
@@ -194,6 +194,10 @@
                        (hint-edge relation child-initial local-next)
                        (list (cons 'sampler sampler-ok)) #:pre-ok ok #:post-ok next-ok #:side side))
 
+#| Ask for a feasible active sample separately; no cover can restrict a safety check. |#
+(define (check-monitor-covers! check! domain step)
+  (for ([(k v) (edge-events step)]) (check! (format "cover/~a" k) (&& domain (holds v)) '())))
+
 #| Start reset from arbitrary legal, independent histories. Only active edges may assume the
    old relation and input verdict; the post-edge relation is a conclusion in both phases. |#
 (define (check-monitor-edge! check! monitor batch reset domain pre post initial-projection obligations
@@ -224,5 +228,6 @@
                   (cons 'declared-initial (related? initial-projection #t initial)))
             goals (list (cons 'successor (andmap cdr successor)))))
   (check! 'step active (append goals successor))
+  (check-monitor-covers! check! active step)
   (when side (for ([(k v) (edge-events side)]) (check! k (&& active (holds v)) '())))
   (void))
