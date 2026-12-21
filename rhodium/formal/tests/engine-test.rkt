@@ -650,3 +650,45 @@
      (operation-design (string-append "rtl." reduction) input-types (flat-type 1))
      (operation-design (string-append "rtl." op) input-types (flat-type 1))))
    "equivalent"))
+
+;; Two identical stages pass data forward and readiness backward. Neither
+;; output needs the opposite pin. Both unused remainders still have a domain.
+(define (duplex-snapshot #:loop? [loop? #f])
+  (define t (flat-type 4))
+  (define inputs
+    (list (port-snapshot "data" "input" t #:value 1)
+          (port-snapshot "ready" "input" t #:value 2)))
+  (define pins (list (value-snapshot 1 "data" t 10) (value-snapshot 2 "ready" t 11)))
+  (define ops (list (operation-snapshot 10 "rtl.input_port" '() '(1) '())
+                    (operation-snapshot 11 "rtl.input_port" '() '(2) '())))
+  (define (outputs forward backward)
+    (list (port-snapshot "out" "output" t #:driver forward)
+          (port-snapshot "back" "output" t #:driver backward)))
+  (define stage
+    (module-snapshot
+     1 "Stage" inputs (outputs 1 2)
+     (append pins (list (value-snapshot 3 "unused" t 12))) '()
+     (append ops (list (operation-snapshot 12 "rtl.urem" '(1 2) '(3) '())))))
+  (define top
+    (module-snapshot
+     2 "Duplex" inputs (outputs 5 4)
+     (append pins (list (value-snapshot 3 "a.out" t 12) (value-snapshot 4 "a.back" t 12)
+                        (value-snapshot 5 "b.out" t 13) (value-snapshot 6 "b.back" t 13)))
+     (list (place-snapshot 21 "a.data" t 12 1) (place-snapshot 22 "a.ready" t 12 6)
+           (place-snapshot 23 "b.data" t 13 3) (place-snapshot 24 "b.ready" t 13 (if loop? 4 2)))
+     (append ops
+             (list (operation-snapshot 12 "rtl.instance" '() '(3 4) '(21 22)
+                                       (hash "child_module" 1 "name" "a"))
+                   (operation-snapshot 13 "rtl.instance" '() '(5 6) '(23 24)
+                                       (hash "child_module" 1 "name" "b"))))))
+  (hash "top" 2 "modules" (list stage top)))
+
+(define duplex-pins (hash "data" 9 "ready" 2))
+(check-equal? (interpret_snapshot (duplex-snapshot) duplex-pins) (hash "out" 9 "back" 2))
+(define duplex-step (combinational_sample (duplex-snapshot) duplex-pins))
+(check-true (transition_step_validity duplex-step))
+(check-equal? (length (transition_step_obligations duplex-step)) 2)
+(check-exn #rx"divisor is zero"
+           (lambda () (combinational_sample (duplex-snapshot) (hash "data" 9 "ready" 0))))
+(check-exn #rx"recursive value dependency"
+           (lambda () (combinational_sample (duplex-snapshot #:loop? #t) duplex-pins)))

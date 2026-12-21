@@ -90,6 +90,10 @@ The [target tests](../../rspecl/tests/rspecsim-target-test.rhm) compare artifact
 and manifests to plain rsim and check specialization, shared occurrences and
 fallback diagnostics. Run them with `moon run rhodium:formal-spec-test`.
 
+Resolve each formal module output through its input drivers on demand. Forward
+data and backward readiness can cross the same boundary without forming a
+value cycle. Check partial operations separately even when no output uses them.
+
 #### Lowering invariants
 
 Flatten nested wide concatenations into writes to a single packed result.

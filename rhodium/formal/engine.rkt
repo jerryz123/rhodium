@@ -137,8 +137,15 @@
   (&& (! (bveq value zero))
       (bveq (bvand value (bvsub value (bv 1 width))) zero)))
 
-#| Evaluate one occurrence with local value caching and optional domain collection. |#
-(define (interpret-module modules module input-values path obligations)
+;; A child can return data before the consumer has supplied its ready pin.
+;; Bind its drivers first, then follow individual outputs through those bindings.
+(struct occurrence (outputs check-domains))
+
+#| Bind one occurrence without evaluating its inputs, outputs or partial operations. |#
+(define (bind-module modules module input-values path obligations ancestors)
+  (define module-id (required module "id" "module"))
+  (when (set-member? ancestors module-id)
+    (error 'rhodium-formal "recursive module hierarchy at ~a" path))
   (define operations (required module "operations" "module"))
   (define environment (make-hash))
   (define memo (make-hash))
@@ -155,7 +162,7 @@
   #| Resolve a value via its defining operation or memoized input. |#
   (define (eval-value id)
     (cond
-      [(hash-has-key? environment id) (hash-ref environment id)]
+      [(hash-has-key? environment id) ((hash-ref environment id))]
       [(hash-has-key? memo id) (hash-ref memo id)]
       [(set-member? active id)
        (error 'rhodium-formal "malformed snapshot contains recursive value dependency ~a" id)]
@@ -174,7 +181,7 @@
   (define (operand-values operation)
     (map eval-value (required operation "operands" "operation")))
 
-  #| Evaluate a child occurrence once and cache all its outputs. |#
+  #| Cache the entire occurrence before any output can demand a sibling input. |#
   (define (ensure-instance operation)
     (define operation-id (required operation "id" "instance"))
     (unless (hash-has-key? instance-cache operation-id)
@@ -189,12 +196,11 @@
                    [place-id (in-list instance-places)])
           (define place (module-place module place-id))
           (values (required port "name" "child input")
-                  (eval-value (required place "driver" "instance input place")))))
+                  (lambda () (eval-value (required place "driver" "instance input place"))))))
       (define instance-name (operation-attribute operation "name"))
-      (define child-outputs
-        (interpret-module modules child child-values
-                          (string-append path "." instance-name)
-                          obligations))
+      (define bound
+        (bind-module modules child child-values (string-append path "." instance-name)
+                     obligations (set-add ancestors module-id)))
       (define result-ids (required operation "results" "instance"))
       (define output-ports (required child "outputs" "child module"))
       (unless (= (length result-ids) (length output-ports))
@@ -202,15 +208,17 @@
       (hash-set!
        instance-cache
        operation-id
-       (for/hash ([id (in-list result-ids)]
-                  [port (in-list output-ports)])
-         (values id (hash-ref child-outputs (required port "name" "child output"))))))
+       (occurrence
+        (for/hash ([id (in-list result-ids)]
+                   [port (in-list output-ports)])
+          (values id (hash-ref (occurrence-outputs bound) (required port "name" "child output"))))
+        (occurrence-check-domains bound))))
     (hash-ref instance-cache operation-id))
 
   #| Select the child output associated with this instance result. |#
   (define (eval-instance operation result-id)
-    (define outputs (ensure-instance operation))
-    (hash-ref outputs result-id))
+    (define child (ensure-instance operation))
+    ((hash-ref (occurrence-outputs child) result-id)))
 
   #| Interpret a supported opcode with packed Rosette bitvectors. |#
   (define (eval-operation operation result-id)
@@ -301,12 +309,11 @@
          (unless validity
            (error 'rhodium-formal
                   "concrete one-hot mux selector is not exactly one-hot")))
-       (for/fold ([selected (bv 0 result-width)])
-                 ([choice (in-list choices)] [index (in-naturals)])
-         (bvor selected
-               (if (bveq (extract index index selector) (bv 1 1))
-                   choice
-                   (bv 0 result-width))))]
+       ;; Exactly one lane is live on the separately checked domain. A choice
+       ;; keeps payloads opaque to the solver, unlike an OR of masked words.
+       (for/fold ([selected (first choices)])
+                 ([choice (in-list (rest choices))] [index (in-naturals 1)])
+         (if (bveq (extract index index selector) (bv 1 1)) choice selected))]
       ["rtl.cast" (first operands)]
       ["rtl.concat" (pack-concat operands)]
       ["rtl.extract"
@@ -333,23 +340,41 @@
        (extract (+ low element-width -1) low (first operands))]
       [_ (error 'rhodium-formal "preflight missed unsupported opcode ~a" opcode)]))
 
-  (when obligations
+  #| Visit every partial operation even when none of its outputs reach the top.
+     Running this walk outside binding keeps it out of the dependency graph. |#
+  (define (check-domains)
     (for ([operation (in-list operations)])
       (match (required operation "opcode" "operation")
         [(or "rtl.onehot_mux" "rtl.urem")
          (eval-value (first (required operation "results" "partial operation")))]
-        ["rtl.instance" (ensure-instance operation)]
+        ["rtl.instance"
+         (define child (ensure-instance operation))
+         ;; Check even unused pins for feedback, but only after binding the
+         ;; occurrence so opposite-direction paths can resolve independently.
+         (for ([id (in-list (required operation "places" "instance"))])
+           (eval-value (required (module-place module id) "driver" "instance input place")))
+         ((occurrence-check-domains child))
+         (for ([id (in-list (required operation "results" "instance"))])
+           (eval-value id))]
         [_ (void)])))
 
-  (for/hash ([port (in-list (required module "outputs" "module"))])
-    (values (required port "name" "output port")
-            (eval-value (required port "driver" "output port")))))
+  (occurrence
+   (for/hash ([port (in-list (required module "outputs" "module"))])
+     (define driver (required port "driver" "output port"))
+     (values (required port "name" "output port") (lambda () (eval-value driver))))
+   check-domains))
 
 #| Evaluate the top occurrence on the supplied bitvector inputs. |#
 (define (interpret-top-bv index inputs [obligations #f])
   (define modules (hash-ref index "modules"))
   (define top (hash-ref modules (hash-ref index "top")))
-  (interpret-module modules top inputs (required top "name" "top module") obligations))
+  (define drivers
+    (for/hash ([(name value) (in-hash inputs)])
+      (values name (lambda () value))))
+  (define root (bind-module modules top drivers (required top "name" "top module") obligations (set)))
+  (when obligations ((occurrence-check-domains root)))
+  (for/hash ([(name read-output) (in-hash (occurrence-outputs root))])
+    (values name (read-output))))
 
 #| Route mismatched concrete interfaces through the public diagnostic boundary. |#
 (define (check-interface left right) (check_interface left right reject-diagnostic))
