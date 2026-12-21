@@ -17,7 +17,7 @@ spec for rtl.OutputStationaryPE:
     observe result = total
     next horizontal = west
     next vertical = north
-    let term = sign_extend(signed_product(west, north), acc_width)
+    let term = west.smul(north).sext(acc_width)
     when (valid):
       next total = mux(first, term, total + term)
     refinement:
@@ -44,7 +44,7 @@ fun member(child :: String, field :: String, i :: Nat):
 
 /* Replace the sum for a new dot product; otherwise extend its signed prefix. */
 fun accumulate(acc :: SpecExpr, a :: SpecExpr, b :: SpecExpr, enable :: SpecExpr, head :: SpecExpr):
-  def term = sign_extend(signed_product(a, b), acc.type.width)
+  def term = a.smul(b).sext(acc.type.width)
   mux(enable, mux(head, term, acc + term), acc)
 
 spec for rtl.OutputStationaryRow:
@@ -137,7 +137,7 @@ spec for rtl.OutputStationaryArray:
     for (i in 0..rows):
       for (j in 0..cols):
         def n = i * cols + j
-        def term = sign_extend(signed_product(a[i], b[j]), word.width)
+        def term = a[i].smul(b[j]).sext(word.width)
         next sums[n] = mux(reset, 0, mux(valid, mux(idle, 0, sums[n]) + term, sums[n]))
     refinement:
       interval valid(latency) under legal

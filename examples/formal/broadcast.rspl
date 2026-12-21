@@ -12,13 +12,13 @@ export fanout_ready next_copy last_delivery
 fun fanout_ready(slots :: List, sinks :: List.of(Endpoint), queued :: Boolean):
   def mutable room = #true
   for (slot in slots, sink in sinks):
-    room := room && (if queued | empty(slot) | empty(slot) || sink.ready)
+    room := room && (if queued | slot.empty() | slot.empty() || sink.ready)
   room
 
 /* Delivery consumes the old copy before any simultaneous replacement. */
 fun next_copy(reset :: SpecExpr, slot :: SpecExpr, ready :: SpecExpr, accept :: SpecExpr, data :: SpecExpr):
   def vacant = slot.type([])
-  mux(reset, vacant, mux(accept, append(vacant, data), mux(ready, vacant, slot)))
+  mux(reset, vacant, mux(accept, vacant.append(data), mux(ready, vacant, slot)))
 
 /* Read only predicted child offers. The last live lane supplies the receipt word
    when every outstanding copy transfers, even if a new word arrives. */
@@ -43,16 +43,16 @@ spec for rtl.Broadcast:
     let accept = room && ingress.valid
     observe ingress.ready = room when !reset
     for (i in 0..n):
-      let live = !empty(slot[i])
+      let live = !slot[i].empty()
       observe egress[i].valid = live when !reset
-      observe egress[i].bits = front(slot[i]) when !reset && live
+      observe egress[i].bits = slot[i].front() when !reset && live
       next slot[i] = next_copy(reset, slot[i], egress[i].ready, accept, ingress.bits)
 
     refinement:
       register pending: Bits(n)
       register payload: word
       // A pending bit owns a copy of the shared payload; a cleared bit owes nothing, regardless of stale data.
-      def copy = append(vacant, payload)
+      def copy = vacant.append(payload)
       pin rst from reset
       care ingress.ready = !rst
       for (i in 0..n):

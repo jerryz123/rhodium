@@ -45,17 +45,17 @@ spec for rtl.ArbiterQueue:
     state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
     state priority: Bits(index_width(lanes)) initially 0
 
-    def values(ready, push, winner, successor) = admission(ingress, !full(pending), priority, round_robin, eager_ready)
+    def values(ready, push, winner, successor) = admission(ingress, !pending.full(), priority, round_robin, eager_ready)
     for (i in 0..lanes):
       observe ingress[i].ready = ready[i] when !reset
-    let valid = !empty(pending)
+    let valid = !pending.empty()
     let pop = valid && egress.ready
 
     observe egress.valid = valid when !reset
-    observe egress.bits = front(pending) when !reset && valid
+    observe egress.bits = pending.front() when !reset && valid
 
     next priority = mux(reset, 0, successor)
-    next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+    next pending = mux(reset, cleared, pending.updated(~pop: pop, ~push: push, ~item: winner))
 
     refinement:
       // Fixed priority always starts at zero. Only a rotating child stores the next starting lane.

@@ -13,13 +13,13 @@ fun circular_sequence(cells :: SpecExpr, head :: SpecExpr, count :: SpecExpr):
   // Read only live slots; build each address from head so the IR never duplicates a growing cursor.
   /* Start an empty or singleton segment without reading past the live prefix. */
   fun slot(offset :: Nat, address :: SpecExpr):
-    mux(offset < count, append(vacant, cells.lookup(address, ~default: cells[0])), vacant)
+    mux(offset < count, vacant.append(cells.lookup(address, ~default: cells[0])), vacant)
   def mutable live = slot(0, head)
   def mutable end = head  // Both an empty and a full lap end at head.
   for (offset in 1..bank.length):
     def until_wrap = bank.length - offset
     def address = mux(head < until_wrap, head + offset, head - until_wrap)
-    live := seq_concat(live, slot(offset, address))
+    live := live.concat(slot(offset, address))
     end := mux(count === offset, address, end)
   values(live, end)
 
@@ -28,23 +28,23 @@ spec for rtl.Queue:
 
   cycle:
     state q: Seq(word, depth) initially [] as vacant
-    let bypass = empty(q) && flow
-    let ready = !full(q) || (pipe && egress.ready)
-    let valid = !empty(q) || (bypass && ingress.valid)
+    let bypass = q.empty() && flow
+    let ready = !q.full() || (pipe && egress.ready)
+    let valid = !q.empty() || (bypass && ingress.valid)
     observe ingress.ready = ready when !reset
     observe egress.valid = valid when !reset
-    observe egress.bits = mux(bypass, ingress.bits, front(q)) when !reset && valid
-    observe count = seq_count(q) when !reset
-    let pop = !empty(q) && egress.ready
+    observe egress.bits = mux(bypass, ingress.bits, q.front()) when !reset && valid
+    observe count = q.count() when !reset
+    let pop = !q.empty() && egress.ready
     let push = ready && ingress.valid && !(bypass && egress.ready)
-    next q = mux(reset, vacant, seq_update(q, ~pop: pop, ~push: push, ~item: ingress.bits))
+    next q = mux(reset, vacant, q.updated(~pop: pop, ~push: push, ~item: ingress.bits))
 
     refinement:
       if depth == 1
       | register occupied: Bool
         register payload: word
         def vacant = Seq(word, 1)([])
-        relate q = mux(occupied, append(vacant, payload), vacant)
+        relate q = mux(occupied, vacant.append(payload), vacant)
       | register memory storage
         register occupancy: Count(depth)
         def pointer = Bits(bits.length(depth - 1))
@@ -64,11 +64,11 @@ spec for rtl.Queue:
     monitor:
       state q: Seq(word, depth) initially [] as cleared
       // A live empty-queue bypass consumes no capacity. A stalled offer must still be saved.
-      let bypass = empty(q) && flow
+      let bypass = q.empty() && flow
       when (!reset):
-        guarantee "admission" = ingress.ready === (!full(q) || (pipe && egress.ready))
-        guarantee "offer" = egress.valid === (!empty(q) || (bypass && ingress.valid))
-        guarantee "oldest" = egress.bits === mux(bypass, ingress.bits, front(q)) when egress.valid
-        guarantee "occupancy" = count === seq_count(q)
-      let rest = mux(egress.fire() && !bypass, tail(q), q)
-      next q = mux(reset, cleared, mux(ingress.fire() && !(bypass && egress.fire()), append(rest, ingress.bits), rest))
+        guarantee "admission" = ingress.ready === (!q.full() || (pipe && egress.ready))
+        guarantee "offer" = egress.valid === (!q.empty() || (bypass && ingress.valid))
+        guarantee "oldest" = egress.bits === mux(bypass, ingress.bits, q.front()) when egress.valid
+        guarantee "occupancy" = count === q.count()
+      let rest = mux(egress.fire() && !bypass, q.tail(), q)
+      next q = mux(reset, cleared, mux(ingress.fire() && !(bypass && egress.fire()), rest.append(ingress.bits), rest))

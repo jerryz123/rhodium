@@ -232,8 +232,8 @@ spec for rtl.MiniMemory:
       def matches = fun (r):
         (r.opcode === mux(writing_back, Bits(7)(29), 28)) && (r.src_id === home_id) && (r.txn_id === 0) && (r.address === destination) && (r.size_or_num_req === size)
       for (q in [ram.ungranted, ram.requirement.grants_waiting], label in ["ungranted", "request"]):
-        invariant (label) = mux(requested, !empty(q) && (seq_count(q) === 1) && matches(front(q)), empty(q))
-      invariant origin = mux(requested, !empty(ram.grant_sources) && (seq_count(ram.grant_sources) === 1) && (front(ram.grant_sources) === ram_id), empty(ram.grant_sources))
+        invariant (label) = mux(requested, !q.empty() && (q.count() === 1) && matches(q.front()), q.empty())
+      invariant origin = mux(requested, !ram.grant_sources.empty() && (ram.grant_sources.count() === 1) && (ram.grant_sources.front() === ram_id), ram.grant_sources.empty())
       invariant slot = !backing || (dbid <= (slots - 1))
       for (i in 0..slots):
         def here = dbid === i
@@ -243,17 +243,17 @@ spec for rtl.MiniMemory:
         invariant ("window-" ++ to_string(i)) = mux(sending && here, matches(permitted), permitted === 0)
         invariant ("mask-" ++ to_string(i)) = ram.requirement.remaining[i] === mux(sending && here, work, 0)
         invariant ("debt-" ++ to_string(i)) = ram.owed[i] === mux(sending && here, population(work), 0)
-      invariant waiting = all(ram.waiting, fun (w): backing && (w.slot === dbid[0..w.slot.type.width]))
+      invariant waiting = ram.waiting.all(fun (w): backing && (w.slot === dbid[0..w.slot.type.width]))
       // Fold unapplied stores over RAM, then apply the Home's buffered data.
       def mutable known = ram.known
       def mutable contents = ram.contents
       def mutable queue = ram.waiting
       for (i in 0..slots):
-        def h = front(queue)
-        def apply = !empty(queue) && (h.dest === watch)
+        def h = queue.front()
+        def apply = !queue.empty() && (h.dest === watch)
         known := mux(apply, replace_lanes(known, full_mask, h.byte_enable), known)
         contents := mux(apply, replace_lanes(contents, h.data, h.byte_enable), contents)
-        queue := mux(empty(queue), queue, tail(queue))
+        queue := mux(queue.empty(), queue, queue.tail())
       def intervening = writing_back && (phase =/= 15) && (address(req, dirty.data_id) === watch)
       known := mux(intervening, full_mask, known)
       contents := mux(intervening, dirty.data, contents)
@@ -283,16 +283,16 @@ spec for rtl.MiniMemory:
       for (q in [ram.ready, ram.due], label in ["ready", "due"]):
         def mutable rest = q
         for (i in 0..q.type.capacity):
-          def h = front(rest)
-          def present = !empty(rest)
+          def h = rest.front()
+          def present = !rest.empty()
           def matches = consume(h.beat, present)
           invariant (label ++ to_string(i)) = matches && (!present || (h.beat.dest =/= watch) || ((h.known === ram.known) && (h.data === ram.contents)))
-          rest := mux(present, tail(rest), rest)
+          rest := mux(present, rest.tail(), rest)
       def mutable scheduled = ram.scheduled
       for (i in 0..ram.scheduled.type.capacity):
-        def present = !empty(scheduled)
-        invariant ("scheduled" ++ to_string(i)) = consume(front(scheduled), present)
-        scheduled := mux(present, tail(scheduled), scheduled)
+        def present = !scheduled.empty()
+        invariant ("scheduled" ++ to_string(i)) = consume(scheduled.front(), present)
+        scheduled := mux(present, scheduled.tail(), scheduled)
       invariant pending_read = ram.to_issue === left
       invariant expand = (left === 0) || ((ram.expanding.address === req.address) && (ram.expanding.return_nid_or_stash_nid_or_data_target === home_id) && (ram.expanding.return_txn_id_or_stash_lpid === 0))
 

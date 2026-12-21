@@ -22,19 +22,19 @@ spec for rtl.ArbitratedBroadcast:
     state priority: Bits(index_width(lanes)) initially 0
     state slot[recipients]: Seq(Bits(width), 1) initially []
 
-    def values(ready, push, winner, successor) = admission(ingress, !full(pending), priority, rotating, eager)
+    def values(ready, push, winner, successor) = admission(ingress, !pending.full(), priority, rotating, eager)
     for (i in 0..lanes):
       observe ingress[i].ready = ready[i] when !reset
 
     // The fanout takes the old FIFO head, never a new word accepted on this edge.
-    let move = !empty(pending) && fanout_ready(slot, egress, queued)
+    let move = !pending.empty() && fanout_ready(slot, egress, queued)
     next priority = mux(reset, 0, successor)
-    next pending = mux(reset, cleared, seq_update(pending, ~pop: move, ~push: push, ~item: winner))
+    next pending = mux(reset, cleared, pending.updated(~pop: move, ~push: push, ~item: winner))
     for (i in 0..recipients):
-      let live = !empty(slot[i])
+      let live = !slot[i].empty()
       observe egress[i].valid = live when !reset
-      observe egress[i].bits = front(slot[i]) when !reset && live
-      next slot[i] = next_copy(reset, slot[i], egress[i].ready, move, front(pending))
+      observe egress[i].bits = slot[i].front() when !reset && live
+      next slot[i] = next_copy(reset, slot[i], egress[i].ready, move, pending.front())
 
     refinement:
       relate pending = queue.pending
@@ -56,7 +56,7 @@ spec for rtl.ArbitratedBroadcast:
     refinement:
       // An older copy may still be in the fanout after another recipient has already taken it.
       for (i in 0..recipients):
-        relate owed[i] = seq_concat(fanout.owed[i], queue.q)
+        relate owed[i] = fanout.owed[i].concat(queue.q)
 
 theorem ordered_delivery from ArbitratedBroadcast:
   induction: distribution_order(lanes, recipients, width, depth + 1)

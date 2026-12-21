@@ -16,24 +16,24 @@ spec for rtl.OfferQueue:
     state queued: Seq(Bits(w), 1) initially []
 
     // A full FIFO cannot accept a replacement on its retirement edge.
-    let room = empty(queued)
-    let move = room && !empty(latest)
+    let room = queued.empty()
+    let move = room && !latest.empty()
     let pop = !room && egress.ready
     observe handoff_ready = room when !reset
     observe egress.valid = !room when !reset
-    observe egress.bits = front(queued) when !reset && !room
+    observe egress.bits = queued.front() when !reset && !room
 
     // Handoff samples the old offer. A simultaneous update owns the slot after the edge.
-    next queued = mux(reset, empty_slot, seq_update(queued, ~pop: pop, ~push: move, ~item: front(latest)))
+    next queued = mux(reset, empty_slot, queued.updated(~pop: pop, ~push: move, ~item: latest.front()))
     when (reset):
       next latest = empty_slot
     elsewhen (update.valid):
-      next latest = append(empty_slot, update.bits)
+      next latest = empty_slot.append(update.bits)
     elsewhen (move):
       next latest = empty_slot
 
     refinement:
-      relate latest = mux(offer.live, append(empty_slot, offer.stored), empty_slot)
+      relate latest = mux(offer.live, empty_slot.append(offer.stored), empty_slot)
       relate queued = fifo.q
       pin rst from reset
       pin offered from egress.valid
@@ -59,21 +59,21 @@ spec for rtl.OfferQueue:
       state pending: Seq(Bits(w), 1) initially [] as vacant
       state committed: Seq(Bits(w), 1) initially []
 
-      let handoff = ready && !empty(pending)
+      let handoff = ready && !pending.empty()
       guarantee "reset-quiets-events" = !(install || ready || retire) when rst
-      guarantee "retire-committed-head" = !empty(committed) && (outgoing === front(committed)) when retire
-      guarantee "space-for-handoff" = !full(committed) || retire when handoff
+      guarantee "retire-committed-head" = !committed.empty() && (outgoing === committed.front()) when retire
+      guarantee "space-for-handoff" = !committed.full() || retire when handoff
       // On a handoff plus a new update, the old pending word enters the FIFO and the new word stays pending.
-      let rest = mux(retire, tail(committed), committed)
-      next committed = mux(rst, vacant, mux(handoff, append(rest, front(pending)), rest))
-      next pending = mux(rst, vacant, mux(install, append(vacant, incoming), mux(handoff, vacant, pending)))
+      let rest = mux(retire, committed.tail(), committed)
+      next committed = mux(rst, vacant, mux(handoff, rest.append(pending.front()), rest))
+      next pending = mux(rst, vacant, mux(install, vacant.append(incoming), mux(handoff, vacant, pending)))
 
     refinement:
       let latest = offer.slot
       relate pending = latest
       relate committed = fifo.q
       // Ask for a reachable edge with different old and new words, so a mix-up between them would be observable.
-      cover distinct_replacement = install.present && ready.present && !empty(latest) && (install.data =/= front(latest))
+      cover distinct_replacement = install.present && ready.present && !latest.empty() && (install.data =/= latest.front())
 
 // Handoff commits A while installing B. Check both retirements from the public seal,
 // including feasibility for arbitrary data, without assuming a fixed readiness schedule.

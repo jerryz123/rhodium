@@ -26,8 +26,6 @@ export:
   rename: traces.trace_case as trace_case
   Record
   sample_pin
-  rename: ir.record_view as record_view
-  rename: ir.record_field as record_field
   only_space expr:
     rename: record_dot as .
   rename: boundary.payload_type as payload_type
@@ -1170,19 +1168,31 @@ defn.macro 'bind_sampled_scalar $id($read, $key)':
 expr.macro 'sample_pin($reader, $path ..., $sort ...)':
   '$reader($(iterated_path('$path ...')), ($sort ...))'
 
+meta:
+  def expression_infos = statinfo_meta.unpack(annot_meta.parse_to_packed_statinfo('ir.SpecExpr'))
+  def expression_provider = statinfo_meta.find(expression_infos, statinfo_meta.dot_provider_key)
+
 /* Preserve ordinary Rhombus dot providers and project detached configs, endpoints, and records by name. */
 expr.macro '$left record_dot $(field :: Identifier) $tail ...':
   ~order: member_access
   ~op_stx: self
   def access = '. $field $tail ...'
   def static = syntax_meta.is_static(self)
+  def called:
+    match '$tail ...'
+    | '($arg ..., ...) $more ...': #true
+    | ~else: #false
+  def field_access = !called && !(field.unwrap() in [#'type, #'op, #'args, #'datum, #'get])
+  // A typed record can have a member named count even though sequences support count().
+  def provider = field_access && statinfo_meta.lookup(left, statinfo_meta.dot_provider_key)
   def (e, rest) = expr_meta.parse_dot(left, access, ~as_static: static, ~disable_generic: #true)
   cond
+  | provider is_a Identifier && syntax_meta.equal_binding(provider, expression_provider):
+      values('ir.record_field($left, $(field.to_source_string()))', '$tail ...')
   | e: values(e, rest)
   | ~else:
       def (ordinary, after) = expr_meta.parse_dot(left, access, ~as_static: static, ~disable_generic: #false)
       let '$remaining ...' = after
-      def field_access = !(field.unwrap() in [#'type, #'op, #'args, #'datum, #'get])
       // A consumed tail is a Rhombus assignment, not a record field read.
       if static || [remaining, ...].length() != [tail, ...].length()
       | values(ordinary, after)
@@ -1193,7 +1203,7 @@ expr.macro '$left record_dot $(field :: Identifier) $tail ...':
                       boundary.config_field(receiver, $(field.to_source_string()))
                   | receiver is_a boundary.SignatureEndpoint && $(field.unwrap() != #'fire):
                       boundary.group_member(receiver, $(field.to_source_string()))
-                  | $field_access && receiver is_a ir.SpecExpr && !($(field.unwrap() == #'lookup) && receiver.type is_a ir.SpecVec):
+                  | $field_access && receiver is_a ir.SpecExpr:
                       ir.record_field(receiver, $(field.to_source_string()))
                   | ~else: receiver . $field', '$tail ...')
 

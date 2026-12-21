@@ -4,6 +4,7 @@
 import lib("examples/formal/contracts/broadcast.rspl").delivery_events
 import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import:
+  "../../rhodium/formal/spec.rhm" as ir
   "../../rhodium/formal/spec.rhm".bits_equal as ir_bits_equal
   "../../examples/formal/two-tag-rob.rhdl" as rob_rtl
   "../../rhodium/formal/spec.rhm".step_spec
@@ -121,16 +122,16 @@ fun field_snapshot(x): spec_snapshot(make_spec({"packet": record_sort}, {}, {}, 
 check:
   field_snapshot(item_tag(packet)) ~is field_snapshot(packet[5])
   field_snapshot(packet.item.valid) ~is field_snapshot(packet[6] === Bits(1)(1))
-  field_snapshot(record_field(packet.item, "type")) ~is field_snapshot(packet[2..5])
-  item_tag(front(Seq(record_sort, 1)([0]))).type.width ~is 1
-  record_view(packet[0..9], record_sort).item.tag.type.width ~is 1
+  field_snapshot(packet.item.field("type")) ~is field_snapshot(packet[2..5])
+  item_tag(Seq(record_sort, 1)([0]).front()).type.width ~is 1
+  packet[0..9].into(record_sort).item.tag.type.width ~is 1
   packet.item.missing ~throws "unknown record field"
   packet[0..9].item ~throws "without a record layout"
   (packet + Bits(9)(1)).item ~throws "without a record layout"
   mux(#false, packet, packet[0..9]).item ~throws "without a record layout"
   mux(#true, packet, reversed_sort(0)).item ~throws "without a record layout"
   mux(#false, packet, record_sort(0)).item.tag.type.width ~is 1
-  record_view(packet[0..8], record_sort) ~throws "width mismatch"
+  packet[0..8].into(record_sort) ~throws "width mismatch"
 
 // An author's field order sets the encoding; the order of the keyword arguments does not.
 def PendingWrite = Record:
@@ -142,6 +143,15 @@ def Nested = Record:
   write: PendingWrite
 def pending = PendingWrite(~byte_enable: 1, ~dest: 2, ~data: 0xa5)
 def nested = Nested(~write: pending, ~valid: #true)
+// Calling a method and projecting a record member with the same name are distinct.
+def Counts = Record:
+  count: Bits(3)
+fun read_count(word :: SpecExpr): word.count
+fun live_count(q :: SpecExpr): q.count()
+check:
+  field_snapshot(read_count(Counts(3))) ~is field_snapshot(Counts(3)[0..3])
+  field_snapshot(live_count(Seq(Bool, 4)([]))) ~is field_snapshot(ir.seq_count(Seq(Bool, 4)([])))
+  Bits(4)(0).front() ~throws "sequence expression"
 check:
   PendingWrite(0).data.type.width ~is 8
   PendingWrite(0, ~dest: 1) ~throws "packed literal or exactly"
@@ -724,14 +734,14 @@ def guarded_head:
       publish []
       let check_head = ev.item.present
       state q: Seq(Bool, 1) initially []
-      guarantee "head" = front(q) when check_head
+      guarantee "head" = q.front() when check_head
   def values(_, model, _, _) = transaction_parts(view)
   model
 check:
   step_spec(guarded_head, {"q": []}, {"item.present": #false}).outputs ~is {"head": #true, "allowed": #true}
   step_spec(guarded_head, {"q": [#false]}, {"item.present": #true}).outputs ~is {"head": #false, "allowed": #false}
 
-// Each grouped check keeps its label; a disabled group does not demand front(empty).
+// Each grouped check keeps its label; a disabled group does not demand empty.front().
 def grouped:
   monitor:
     sample one_event as ev
@@ -739,10 +749,10 @@ def grouped:
     state q: Seq(Bool, 1) initially []
     state seen: Bool initially #false
     when (ev.item.present):
-      guarantee "head" = front(q) when seen
-      when (!empty(q)):
+      guarantee "head" = q.front() when seen
+      when (!q.empty()):
         for (i in 0..2):
-          guarantee ("copy-" ++ to_string(i)) = front(q)
+          guarantee ("copy-" ++ to_string(i)) = q.front()
     guarantee "outside" = !seen || ev.item.present
     next seen = #true
 def values(_, grouped_model, _, _) = transaction_parts(grouped)
@@ -832,7 +842,7 @@ check:
           state q: Seq(ingress.bits.type, depth) initially []
           guarantee "ok" = #true
         refinement:
-          invariant child_empty = empty(a.q)
+          invariant child_empty = a.q.empty()
     refinement_parts(QueuePair(pair_top, ~transaction_view: #true), pair_top, #false)
   ~throws "relate every monitor state field"
 
@@ -956,8 +966,8 @@ check:
     ParamProbe(~transaction_view: #true)
   ~throws "unknown sampled event: absent"
 
-// The monitor has its own lexical scope. A refused batch must not evaluate tail(empty)
-// or append(full), and must hold even scalar state that could otherwise advance.
+// The monitor has its own lexical scope. A refused batch must not evaluate empty.tail()
+// or full.append(), and must hold even scalar state that could otherwise advance.
 def probe_monitor:
   spec for rtl.ParamProbe:
     cycle:
@@ -972,10 +982,10 @@ def probe_monitor:
         state q: Seq(Bool, 1) initially []
         state previous: Bool initially #true
         state older: Bool initially #false
-        guarantee "can-take" = !take || !empty(q)
-        guarantee "can-put" = take || !full(q)
+        guarantee "can-take" = !take || !q.empty()
+        guarantee "can-put" = take || !q.full()
         let accepted_value = handshake(!take, value)
-        next q = mux(take, tail(q), append(q, accepted_value))
+        next q = mux(take, q.tail(), q.append(accepted_value))
         next previous = value
         next older = previous
   def values(_, model, _, _) = transaction_parts(ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true))
@@ -1258,7 +1268,7 @@ def no_items = Seq(Bool, 1)([])
 def partial_set:
   events:
     for (i in 0..2):
-      event item[i] = front(no_items) when front(no_items)
+      event item[i] = no_items.front() when no_items.front()
 fun guarded_set(gate):
   events:
     include partial_set when gate
@@ -1276,7 +1286,7 @@ check:
 // The real broadcast helper guards every recipient, including a presence test undefined on reset.
 for (n in [1, 2, 3]):
   fun transfers(read, _output):
-    def valid = front(read("flags", Seq(Bool, 1)))
+    def valid = read("flags", Seq(Bool, 1)).front()
     events:
       for (i in 0..n):
         event delivery[i] = #false when valid
@@ -1315,7 +1325,7 @@ check:
   step_spec(probe_model, {"prior_data": 16}, probe_inputs) ~throws "does not fit"
 // Treat the top bit of each operand as its own sign, including one-bit words.
 fun product_bits(a, b, w):
-  def value = sign_extend(signed_product(a, b), w)
+  def value = a.smul(b).sext(w)
   def model = make_spec({}, {}, {}, {"p": Observed(value)}, {}, {})
   step_spec(model, {}, {}).outputs["p"]
 check:
@@ -1323,14 +1333,14 @@ check:
   product_bits(Bits(8)(128), Bits(8)(127), 20) ~is (2 ** 20 - 16256)
   product_bits(Bits(1)(1), Bits(3)(3), 4) ~is 13
   product_bits(Bits(8)(0), Bits(8)(255), 23) ~is 0
-  signed_product(unit, logical) ~throws "two packed words"
+  unit.smul(logical) ~throws "two packed words"
   product_bits(Bits(65)(2 ** 65 - 2), Bits(3)(3), 73) ~is (2 ** 73 - 6)
   product_bits(Bits(33)(2 ** 32), Bits(33)(2 ** 32), 66) ~is 2 ** 64
-  sign_extend(three, 1) ~throws "non-narrowing"
-  sign_extend(logical, 2) ~throws "packed word"
+  three.sext(1) ~throws "non-narrowing"
+  logical.sext(2) ~throws "packed word"
 check:
-  (three + unit) ~is bits_add(three, unit)
-  (unit <= three) ~is bits_ule(unit, three)
+  (three + unit) ~is ir.bits_add(three, unit)
+  (unit <= three) ~is ir.bits_ule(unit, three)
   (three === unit) ~is ir_bits_equal(three, unit)
   (three =/= unit) ~is !ir_bits_equal(three, unit)
   (logical === #false) ~is mux(logical, #false, !Bool(#false))
@@ -1342,7 +1352,7 @@ check:
   (1 + unit) ~is (unit + unit)
   (three === 1) ~is ir_bits_equal(three, unit)
   (1 =/= three) ~is !ir_bits_equal(unit, three)
-  (3 <= unit) ~is bits_ule(three, unit)
+  (3 <= unit) ~is ir.bits_ule(three, unit)
   (unit < 3) ~is (unit < three)
   (3 > unit) ~is (three > unit)
   (3 - unit) ~is (three - unit)
@@ -1364,10 +1374,9 @@ check:
 for (capacity in [1, 2, 3, 4, 17], width in [1, 2, 2, 3, 5]):
   check:
     Count(capacity).width ~is width
-    Count(capacity).width ~is seq_count(Seq(Bool, capacity)([])).type.width
+    Count(capacity).width ~is Seq(Bool, capacity)([]).count().type.width
 def transfers = {"count": Count(4), "push": Bool, "pop": Bool}
-def updated = count_update(input_ref("count", transfers["count"]),
-                           ~push: input_ref("push", Bool), ~pop: input_ref("pop", Bool))
+def updated = input_ref("count", transfers["count"]).count_updated(~push: input_ref("push", Bool), ~pop: input_ref("pop", Bool))
 fun after_transfer(n, push, pop):
   read_result(updated, transfers, {"count": n, "push": push, "pop": pop})
 check:
@@ -1376,16 +1385,16 @@ check:
   after_transfer(4, #true, #true) ~is 4
   after_transfer(0, #false, #false) ~is 0
   Count(0) ~throws "PosInt"
-  count_update(logical, ~push: #true, ~pop: #false) ~throws "packed count"
-  count_update(unit, ~push: unit, ~pop: #false) ~throws "boolean expression"
+  logical.count_updated(~push: #true, ~pop: #false) ~throws "packed count"
+  unit.count_updated(~push: unit, ~pop: #false) ~throws "boolean expression"
 
 // Host ranges lower to exactly the old slice node, including its one-bit packed type.
 def sample_word = input_ref("x", Bits(4))
 check:
-  sample_word[3] ~is bits_slice(sample_word, 3, 1)
-  sample_word[1..3] ~is bits_slice(sample_word, 1, 2)
-  sample_word[1..=3] ~is bits_slice(sample_word, 1, 3)
-  sample_word[0 <.. 3] ~is bits_slice(sample_word, 1, 2)
+  sample_word[3] ~is ir.bits_slice(sample_word, 3, 1)
+  sample_word[1..3] ~is ir.bits_slice(sample_word, 1, 2)
+  sample_word[1..=3] ~is ir.bits_slice(sample_word, 1, 3)
+  sample_word[0 <.. 3] ~is ir.bits_slice(sample_word, 1, 2)
   sample_word[2..2] ~throws "at least one bit"
   sample_word[1..] ~throws "bounded host natural"
   sample_word[1..=4] ~throws "outside packed word"
@@ -1397,7 +1406,7 @@ check:
   (-logical) ~throws "packed word"
   (unit < logical) ~throws "equal-width"
   (unit > Bits(1)(1)) ~throws "equal-width"
-  (unit >= 1) ~is bits_ule(unit, unit)
+  (unit >= 1) ~is ir.bits_ule(unit, unit)
   (9 - 2 - 3) ~is 4
   (-3 < -2) ~is #true
   (0 >= -1) ~is #true
@@ -1449,9 +1458,9 @@ check:
 spec for rtl.LazyView:
   cycle:
     state q: Seq(Bool, 1) initially []
-    output present_false = !empty(q) && front(q)
-    output present_true = empty(q) || front(q)
-    event payload = front(q) when !empty(q)
+    output present_false = !q.empty() && q.front()
+    output present_true = q.empty() || q.front()
+    event payload = q.front() when !q.empty()
 def lazy_view = LazyView(elaborate(rtl.LazyView()).top)
 check:
   step_spec(lazy_view, lazy_view.initial, Map{}).outputs ~is {"present_false": #false, "present_true": #true}
@@ -1716,7 +1725,7 @@ fun indexed_hints(~sites: sites = ["a", "b"], ~field: field = "q", ~sort: sort =
           history copy from (sites[i], field): sort
           relate slot[i] = copy
           register bit(keys[i]): Bool
-          invariant matches[indices[i]] = bit === !empty(copy)
+          invariant matches[indices[i]] = bit === !copy.empty()
     transactions:
       events:
         event clear when reset

@@ -13,10 +13,10 @@ fun produce(issued :: SpecExpr, data :: SpecExpr, defer :: SpecExpr, saved :: Sp
     | data.type.width > width: data[0..width]
     | data.type.width < width: concat(Bits(width - data.type.width)(0), data)
     | ~else: data
-  def live = !empty(saved)
+  def live = !saved.empty()
   def vacant = saved.type([])
-  def later = mux(issued && (live || defer), append(vacant, converted), vacant)
-  values(live || (issued && !defer), mux(live, front(saved), converted), later)
+  def later = mux(issued && (live || defer), vacant.append(converted), vacant)
+  values(live || (issued && !defer), mux(live, saved.front(), converted), later)
 
 spec for rtl.CompletionProducer:
   cycle:
@@ -28,7 +28,7 @@ spec for rtl.CompletionProducer:
     refinement:
       register pending: Bool
       register word: Bits(response_width)
-      relate saved = mux(pending, append(vacant, word), vacant)
+      relate saved = mux(pending, vacant.append(word), vacant)
       pin rst from reset
       pin offered from completed.valid
       care completed.valid = !rst
@@ -41,7 +41,7 @@ spec for rtl.CompletionProducer:
       event completion = completed.bits when completed.valid
     monitor = reservation(exchange, depth)
     refinement:
-      relate unpaid = mux(!empty(saved), Count(depth)(1), 0)
+      relate unpaid = mux(!saved.empty(), Count(depth)(1), 0)
 
 spec for rtl.CompletionSystem:
   child bridge: CompletionQueue
@@ -50,10 +50,10 @@ spec for rtl.CompletionSystem:
   cycle:
     state saved: Seq(Bits(response_width), 1) initially [] as vacant
     state responses: Seq(Bits(response_width), depth) initially [] as cleared
-    let offered = !empty(responses)
+    let offered = !responses.empty()
     let retire = offered && response.ready
     // A delayed word owns a reservation before it reaches the response FIFO.
-    let room = !at_least(seq_concat(responses, saved), depth)
+    let room = !responses.concat(saved).at_least(depth)
     let ready = room || (pipe && retire)
     let accept = ready && request.valid
     def values(valid, result, later) = produce(accept, request.bits, defer, saved)
@@ -63,15 +63,15 @@ spec for rtl.CompletionSystem:
     observe completion.valid = valid when !reset
     observe completion.bits = result when !reset && valid
     observe response.valid = offered when !reset
-    observe response.bits = front(responses) when !reset && offered
+    observe response.bits = responses.front() when !reset && offered
     next saved = mux(reset, vacant, later)
-    next responses = mux(reset, cleared, seq_update(responses, ~pop: retire, ~push: valid, ~item: result))
+    next responses = mux(reset, cleared, responses.updated(~pop: retire, ~push: valid, ~item: result))
     refinement:
       relate saved = producer.saved
       relate responses = bridge.responses
-      let queued = seq_count(bridge.responses)
-      invariant space = empty(producer.saved) || !full(bridge.responses)
-      invariant balance_ok = bridge.reserved === mux(empty(producer.saved), queued, queued + 1)
+      let queued = bridge.responses.count()
+      invariant space = producer.saved.empty() || !bridge.responses.full()
+      invariant balance_ok = bridge.reserved === mux(producer.saved.empty(), queued, queued + 1)
       pin rst from reset
       pin started from issue.valid
       pin finished from completion.valid

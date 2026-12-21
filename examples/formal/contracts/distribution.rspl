@@ -38,10 +38,10 @@ fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt,
       let pop = ev.delivery[i].present
       let out = ev.delivery[i].data
       // A delivery must consume this recipient's old head, even on a new acceptance.
-      guarantee ("ordered-" ++ to_string(i)) = !empty(owed[i]) && (out === front(owed[i])) when pop
-      guarantee ("space-" ++ to_string(i)) = pop || !full(owed[i]) when push
-      let rest = mux(pop, tail(owed[i]), owed[i])
-      next owed[i] = mux(rst, suffix([]), mux(push, append(rest, incoming), rest))
+      guarantee ("ordered-" ++ to_string(i)) = !owed[i].empty() && (out === owed[i].front()) when pop
+      guarantee ("space-" ++ to_string(i)) = pop || !owed[i].full() when push
+      let rest = mux(pop, owed[i].tail(), owed[i])
+      next owed[i] = mux(rst, suffix([]), mux(push, rest.append(incoming), rest))
       active := active || pop
     guarantee "quiet-reset" = !active when rst
 
@@ -63,11 +63,11 @@ fun aligned_marks(a :: SpecExpr, b :: SpecExpr, capacity :: PosInt):
   for (i in 0..capacity):
     def mutable right = b
     for (j in 0..capacity):
-      def live = at_least(a, i + 1) && at_least(b, j + 1)
-      def same = live && (seq_count(left) === seq_count(right))
-      result := result && (!same || (front(left) === front(right)))
-      right := tail(right)
-    left := tail(left)
+      def live = a.at_least(i + 1) && b.at_least(j + 1)
+      def same = live && (left.count() === right.count())
+      result := result && (!same || (left.front() === right.front()))
+      right := right.tail()
+    left := left.tail()
   result
 
 /* Count transfers separately for each receiver. A word leaves the system when
@@ -80,14 +80,14 @@ fun distribution_order(lanes :: PosInt, recipients :: PosInt, width :: PosInt, c
     choice watch: Bool
     def mutable idle = #true
     def mutable aligned = #true
-    def mutable longest = seq_count(marks[0])
+    def mutable longest = marks[0].count()
     for (i in 0..recipients):
       def q = if receipt | history.pending[i] | history.owed[i]
       aligned := aligned && marked_word(marks[i], q, saved, capacity)
       for (j in 0..i):
         aligned := aligned && aligned_marks(marks[i], marks[j], capacity)
-      idle := idle && !contains(marks[i], #true)
-      def n = seq_count(marks[i])
+      idle := idle && !marks[i].contains(#true)
+      def n = marks[i].count()
       longest := mux(longest <= n, n, longest)
     invariant positions = aligned
 
@@ -106,14 +106,14 @@ fun distribution_order(lanes :: PosInt, recipients :: PosInt, width :: PosInt, c
     def mutable tracked = #false
     def mutable correct = #true
     for (i in 0..recipients):
-      def slow = seq_count(marks[i]) === longest
+      def slow = marks[i].count() === longest
       def pop = ev.delivery[i].present
-      def selected = pop && front(marks[i])
+      def selected = pop && marks[i].front()
       complete := complete && (!slow || pop)
       tracked := tracked || (slow && selected)
       // The recorder publishes delivery presence only. Its payload claim concerns the receipt.
       unless receipt | correct := correct && (!selected || (ev.delivery[i].data === saved))
-      next marks[i] = mux(ev.reset.present, queue([]), seq_update(marks[i], ~pop: pop, ~push: push, ~item: take))
+      next marks[i] = mux(ev.reset.present, queue([]), marks[i].updated(~pop: pop, ~push: push, ~item: take))
     guarantee "recipient-order" = correct
     guarantee "last-delivery" = (if receipt | ev.receipt.present === complete | #true)
     guarantee "receipt-order" = (if receipt | ev.receipt.data === saved | #true) when complete && tracked

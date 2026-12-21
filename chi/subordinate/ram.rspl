@@ -78,7 +78,7 @@ spec for rtl.CHIRam:
         guarantee ("aligned-" ++ to_string(i)) = r.address[0..i] === 0 when active && (size === i)
       // An unsolicited DBID must fail the guarantee, not make the requester's
       // premise undefined when a client considers a symbolic response opcode.
-      let db = ev.rsp.present && (ev.rsp.data.opcode === 6) && !empty(grants_waiting)
+      let db = ev.rsp.present && (ev.rsp.data.opcode === 6) && !grants_waiting.empty()
       let wr = ev.req.present && ((ev.req.data.opcode === 28) || (ev.req.data.opcode === 29))
       let ordinary = port.dat.request.valid && (port.dat.request.bits.opcode =/= 0)
       let d = port.dat.request.bits
@@ -98,7 +98,7 @@ spec for rtl.CHIRam:
           mask := above(bit(flag(left, j) && keep), mask)
           member := member || (selected && flag(left, j))
         valid_dat := valid_dat || (target && member && (d.src_id === r.src_id) && legal_packet(r, d))
-        def saved = front(grants_waiting)
+        def saved = grants_waiting.front()
         remains_next := above(mux(grant, ids_for(saved), mask), remains_next)
         owners_next := above(mux(grant, saved, mux(mask === 0, 0, r)), owners_next)
       guarantee "requester_owns_beat" = valid_dat when ordinary && !ev.reset.present
@@ -107,7 +107,7 @@ spec for rtl.CHIRam:
       let changed = db || (ev.write_dat.present && ordinary)
       next remaining = mux(ev.reset.present, cleared, mux(changed, remains_next, remaining))
       next permitted = mux(ev.reset.present, vacant, mux(changed, owners_next, permitted))
-      next grants_waiting = mux(ev.reset.present, none, seq_update(grants_waiting, ~pop: db, ~push: wr, ~item: ev.req.data))
+      next grants_waiting = mux(ev.reset.present, none, grants_waiting.updated(~pop: db, ~push: wr, ~item: ev.req.data))
     requires exchange request_domain()
     def beat_index = fun (a, id):
       def packet = if lo == 6 | a[6..a.type.width] | concat(a[6..a.type.width], id[(lo - 4)..2])
@@ -175,7 +175,7 @@ spec for rtl.CHIRam:
       // Define the observer on every external encoding; slot legality belongs to the exchange contract.
       let from_req = granted.lookup(received.txn_id[0..sid.width], ~default: 0)
       let received_write = PendingWrite(~slot: received.txn_id[0..sid.width], ~dest: beat_index(from_req.address, received.data_id), ~data: received.data, ~byte_enable: received.byte_enable)
-      let w = front(waiting)
+      let w = waiting.front()
       def mutable first_id = Bits(2)(0)
       def mutable rest_ids = #false
       def mutable seen = #false
@@ -185,7 +185,7 @@ spec for rtl.CHIRam:
         rest_ids := above(bit(present && seen), rest_ids)
         seen := seen || present
       let left = mux(dispatch, rest_ids, to_issue)
-      let idx = front(scheduled).dest
+      let idx = scheduled.front().dest
       let dbid = response.dbid_or_group_id
       let slot = dbid[0..sid.width]
       let owner = granted.lookup(slot, ~default: 0)
@@ -193,59 +193,59 @@ spec for rtl.CHIRam:
       let comp = ev.rsp.present && (response.opcode === 4)
       let read_req = ev.req.present && (request.opcode === 4)
       let write_req = ev.req.present && ((request.opcode === 28) || (request.opcode === 29))
-      let want = ExpectedRead(~beat: front(scheduled), ~known: mux(idx === watch, known, 0), ~data: mux(idx === watch, contents, 0))
-      let h = front(ready)
+      let want = ExpectedRead(~beat: scheduled.front(), ~known: mux(idx === watch, known, 0), ~data: mux(idx === watch, contents, 0))
+      let h = ready.front()
       let d = mux(ev.dat.present, ev.dat.data, ev.dat_offer.data)
       when (!ev.reset.present):
-        guarantee "external-write-origin" = !empty(waiting) when commit_write
+        guarantee "external-write-origin" = !waiting.empty() when commit_write
         when (ev.rsp_offer.present):
           guarantee "response-kind" = (response.opcode === 6) || (response.opcode === 4)
           guarantee "dbid-range" = dbid <= (limit - 1)
           guarantee "response-success" = response.resp_err === 0
         when (ev.rsp_offer.present && (response.opcode === 6)):
-          guarantee "external-grant-origin" = !empty(ungranted)
-          guarantee "grant-source" = !empty(grant_sources) && (response.src_id === front(grant_sources))
+          guarantee "external-grant-origin" = !ungranted.empty()
+          guarantee "grant-source" = !grant_sources.empty() && (response.src_id === grant_sources.front())
           guarantee "dbid-free" = owner.opcode === 0
-          guarantee "grant-identity" = (response.txn_id === front(ungranted).txn_id) && (response.tgt_id === front(ungranted).src_id)
+          guarantee "grant-identity" = (response.txn_id === ungranted.front().txn_id) && (response.tgt_id === ungranted.front().src_id)
         when (ev.rsp_offer.present && (response.opcode === 4)):
           guarantee "completion-source" = response.src_id === ev.source.data
           guarantee "completion-owner" = owner.opcode =/= 0
           guarantee "completion-identity" = (response.txn_id === owner.txn_id) && (response.tgt_id === owner.src_id)
           guarantee "all-beats-received" = owed.lookup(slot, ~default: 0) === 0
-          guarantee "completed-write" = all(waiting, fun (p): p.slot =/= slot)
+          guarantee "completed-write" = waiting.all(fun (p): p.slot =/= slot)
         guarantee "beat-origin" = to_issue =/= 0 when dispatch
         guarantee "request-expanded" = left === 0 when read_req
-        guarantee "external-read-issue" = !empty(scheduled) when sample_read
+        guarantee "external-read-issue" = !scheduled.empty() when sample_read
         guarantee "single-storage-order" = !(commit_write && sample_read)
         when (ev.dat_offer.present):
-          guarantee "external-read-origin" = !empty(ready)
+          guarantee "external-read-origin" = !ready.empty()
           guarantee "return-source" = d.src_id === ev.source.data
           guarantee "return-identity" = (d.opcode === 4) && (d.txn_id === h.beat.txn) && (d.tgt_id === h.beat.target)
           guarantee "return-beat" = d.data_id === h.beat.id
           guarantee "external-readback" = replace_lanes(data_t(0), d.data, h.known) === h.data
       def update_owner = fun (i):
         def here = dbid === i
-        mux(here && comp, 0, mux(here && grant, front(ungranted), granted[i]))
+        mux(here && comp, 0, mux(here && grant, ungranted.front(), granted[i]))
       def update_owed = fun (i):
-        mux(grant && (dbid === i), beats_for(front(ungranted)),
+        mux(grant && (dbid === i), beats_for(ungranted.front()),
             mux(arrival && (received.txn_id === i), owed[i] - 1, owed[i]))
       let store = commit_write && (w.dest === watch)
       next granted = mux(ev.reset.present, free, mux(grant || comp, build_word(limit, update_owner), granted))
       next owed = mux(ev.reset.present, no_beats, mux(grant || arrival, build_word(limit, update_owed), owed))
-      next ungranted = mux(ev.reset.present, no_grant, seq_update(ungranted, ~pop: grant, ~push: write_req, ~item: request))
-      next grant_sources = mux(ev.reset.present, no_sources, seq_update(grant_sources, ~pop: grant, ~push: write_req, ~item: ev.source.data))
+      next ungranted = mux(ev.reset.present, no_grant, ungranted.updated(~pop: grant, ~push: write_req, ~item: request))
+      next grant_sources = mux(ev.reset.present, no_sources, grant_sources.updated(~pop: grant, ~push: write_req, ~item: ev.source.data))
       // A stalled expansion must preserve the original request, even on
       // symbolic prefixes where the remaining mask is not yet concrete.
       next expanding = mux(ev.reset.present, inactive, mux(read_req, request, mux(dispatch && (rest_ids === 0), inactive, expanding)))
       next to_issue = mux(ev.reset.present, exhausted, mux(read_req, ids_for(request), left))
-      next scheduled = mux(ev.reset.present, no_read, seq_update(scheduled, ~pop: sample_read, ~push: dispatch, ~item: read_beat(expanding, first_id)))
-      next waiting = mux(ev.reset.present, no_write, seq_update(waiting, ~pop: commit_write, ~push: arrival, ~item: received_write))
+      next scheduled = mux(ev.reset.present, no_read, scheduled.updated(~pop: sample_read, ~push: dispatch, ~item: read_beat(expanding, first_id)))
+      next waiting = mux(ev.reset.present, no_write, waiting.updated(~pop: commit_write, ~push: arrival, ~item: received_write))
       next known = mux(ev.reset.present, no_mask, mux(store, replace_lanes(known, mask_t(2 ** bytes - 1), w.byte_enable), known))
       next contents = mux(ev.reset.present, no_word, mux(store, replace_lanes(contents, w.data, w.byte_enable), contents))
-      next due = mux(!ev.reset.present && sample_read, append(idle, want), idle)
+      next due = mux(!ev.reset.present && sample_read, idle.append(want), idle)
       // Pop before pushing. An overflowing append is undefined and rejects
       // the edge; never discard a due beat or stall it behind a full queue.
-      next ready = mux(ev.reset.present, none, seq_update(ready, ~pop: ev.dat.present, ~push: !empty(due), ~item: front(due)))
+      next ready = mux(ev.reset.present, none, ready.updated(~pop: ev.dat.present, ~push: !due.empty(), ~item: due.front()))
     monitor = observer
     refinement as ev:
       local (read_active): Bool
@@ -279,7 +279,7 @@ spec for rtl.CHIRam:
       check dbid_slot = reset || !grant || (ev.rsp.data.dbid_or_group_id === concat(Bits(12 - sid.width)(0), dbid.bits))
       let grant_owner = slot_owners.lookup(dbid.bits, ~default: 0)
       check dbid_owner = reset || !grant || (grant_owner.live && grant_owner.write && (ev.rsp.data.txn_id === grant_owner.request.txn_id) && (ev.rsp.data.tgt_id === grant_owner.request.src_id))
-      let read_op = front(memory_operations.reads).memory_operation
+      let read_op = memory_operations.reads.front().memory_operation
       let read_owner = slot_owners.lookup(read_op.slot, ~default: 0)
       check read_owner_matches = reset || !ev.dat.present || (read_owner.live && !read_owner.write && (ev.dat.data.txn_id === read_owner.request.return_txn_id_or_stash_lpid) && (ev.dat.data.tgt_id === read_owner.request.return_nid_or_stash_nid_or_data_target) && (ev.dat.data.data_id === read_op.data_id))
       check read_final_transfer = reset || (read_done.valid === (ev.dat.present && read_op.last))
@@ -287,7 +287,7 @@ spec for rtl.CHIRam:
       let write_owner = slot_owners.lookup(write_done.bits, ~default: 0)
       check write_final_transfer = reset || (write_done.valid === comp)
       check write_dbid = reset || !comp || (ev.rsp.data.dbid_or_group_id === concat(Bits(12 - sid.width)(0), write_done.bits))
-      check write_owner_matches = reset || !comp || (write_owner.live && write_owner.write && (write_done.bits === front(memory_operations.finals).slot) && (ev.rsp.data.txn_id === write_owner.request.txn_id) && (ev.rsp.data.tgt_id === write_owner.request.src_id))
+      check write_owner_matches = reset || !comp || (write_owner.live && write_owner.write && (write_done.bits === memory_operations.finals.front().slot) && (ev.rsp.data.txn_id === write_owner.request.txn_id) && (ev.rsp.data.tgt_id === write_owner.request.src_id))
       for (i in 0..limit):
         def o = slot_owners[i]
         def open = flag(grant_windows, i)
@@ -308,8 +308,8 @@ spec for rtl.CHIRam:
         n
       relate owed = build_word(limit, remaining_count)
       let grants = dbid_responses.q
-      relate grant_sources = map(grants, fun (r): r.src_id)
-      invariant grant_success = all(grants, fun (r): r.resp_err === 0)
+      relate grant_sources = grants.map(fun (r): r.src_id)
+      invariant grant_success = grants.all(fun (r): r.resp_err === 0)
       let read_queue = read_operations.q
       let write_queue = write_operations.q
       local (read_allocation): Bits(sid.width + 1 + word.width)
@@ -318,7 +318,7 @@ spec for rtl.CHIRam:
                                   ~dbid_responses: grants,
                                   ~read_queue: read_queue, ~write_queue: write_queue,
                                   ~flight: memory_operations.flight,
-                                  ~read_returns: map(memory_operations.reads, fun (v): v.memory_operation),
+                                  ~read_returns: memory_operations.reads.map(fun (v): v.memory_operation),
                                   ~write_finals: memory_operations.finals, ~read_active: read_active,
                                   ~read_allocation: read_allocation, ~pending_ids: pending_read_data_ids,
                                   ~slot_count: limit, ~data_width: width, ~request_type: word)
@@ -328,20 +328,20 @@ spec for rtl.CHIRam:
       relate contents = storage.contents
       let pipe = memory_operations.flight
       // Tie the monitor's predictions to the sampled and queued reads.
-      invariant sampled = storage.pending === (!empty(pipe) && !front(pipe).write)
-      invariant issued_read = storage.pending === !empty(history.due)
-      check return_capacity = reset || empty(history.due) || !at_least(history.ready, limit) || ev.dat.present
+      invariant sampled = storage.pending === (!pipe.empty() && !pipe.front().write)
+      invariant issued_read = storage.pending === !history.due.empty()
+      check return_capacity = reset || history.due.empty() || !history.ready.at_least(limit) || ev.dat.present
       def issued_beat = fun (op): read_beat(op.request, op.data_id)
-      invariant issued_identity = !storage.pending || (front(history.due).beat === issued_beat(front(pipe)))
-      invariant issued_bytes = !storage.pending || ((storage.care === front(history.due).known) && (storage.returned_word === front(history.due).data))
+      invariant issued_identity = !storage.pending || (history.due.front().beat === issued_beat(pipe.front()))
+      invariant issued_bytes = !storage.pending || ((storage.care === history.due.front().known) && (storage.returned_word === history.due.front().data))
       def mutable expected = history.ready
       def mutable actual = memory_operations.reads
       for (i in 0..limit):
-        def h = front(expected)
-        invariant ("return-" ++ to_string(i)) = empty(actual) || (h.beat === issued_beat(front(actual).memory_operation))
-        invariant ("queued-" ++ to_string(i)) = (empty(expected) === empty(actual)) && (empty(expected) || (replace_lanes(data_t(0), front(actual).data, h.known) === h.data))
-        expected := mux(empty(expected), expected, tail(expected))
-        actual := mux(empty(actual), actual, tail(actual))
+        def h = expected.front()
+        invariant ("return-" ++ to_string(i)) = actual.empty() || (h.beat === issued_beat(actual.front().memory_operation))
+        invariant ("queued-" ++ to_string(i)) = (expected.empty() === actual.empty()) && (expected.empty() || (replace_lanes(data_t(0), actual.front().data, h.known) === h.data))
+        expected := mux(expected.empty(), expected, expected.tail())
+        actual := mux(actual.empty(), actual, actual.tail())
       def granted_owner = fun (i):
         def o = slot_owners[i]
         def owned = o.live && o.write && (flag(grant_windows, i) || (received_ids[i] =/= 0))
@@ -350,28 +350,28 @@ spec for rtl.CHIRam:
       def mutable records = grants_t([])
       def mutable gs_rest = grants
       for (i in 0..limit):
-        def tag = front(gs_rest).dbid_or_group_id[0..sid.width]
+        def tag = gs_rest.front().dbid_or_group_id[0..sid.width]
         // This projection is total; the separate custody invariant proves that every live grant tag is legal.
         def saved = slot_owners.lookup(tag, ~default: 0).request
-        records := mux(at_least(grants, i + 1), append(records, saved), records)
-        gs_rest := tail(gs_rest)
+        records := mux(grants.at_least(i + 1), records.append(saved), records)
+        gs_rest := gs_rest.tail()
       relate ungranted = records
       def mutable queued = requirement.grants_waiting
       for (i in 0..limit):
-        invariant ("grant-" ++ to_string(i)) = (empty(queued) === empty(records)) && (empty(queued) || (front(queued) === front(records)))
-        queued := mux(empty(queued), queued, tail(queued))
-        records := mux(empty(records), records, tail(records))
-      relate expanding = mux(read_active, record_view(read_allocation[0..word.width], word), 0)
+        invariant ("grant-" ++ to_string(i)) = (queued.empty() === records.empty()) && (queued.empty() || (queued.front() === records.front()))
+        queued := mux(queued.empty(), queued, queued.tail())
+        records := mux(records.empty(), records, records.tail())
+      relate expanding = mux(read_active, read_allocation[0..word.width].into(word), 0)
       relate to_issue = mux(read_active, pending_read_data_ids, 0)
-      relate scheduled = map(read_queue, issued_beat)
+      relate scheduled = read_queue.map(issued_beat)
       // Project actual queued operations only in the proof relation, never in the observer.
       def mutable pending = waiting_t([])
       def mutable rest = write_queue
       for (i in 0..limit):
-        def h = front(rest)
+        def h = rest.front()
         def projected = PendingWrite(~slot: h.slot, ~dest: beat_index(h.request.address, h.data_id), ~data: h.data, ~byte_enable: h.mask)
-        pending := mux(at_least(write_queue, i + 1), append(pending, projected), pending)
-        rest := tail(rest)
+        pending := mux(write_queue.at_least(i + 1), pending.append(projected), pending)
+        rest := rest.tail()
       relate waiting = pending
 
 /* Take the wire encoding of a protocol member without constructing a hardware expression. */

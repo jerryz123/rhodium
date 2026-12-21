@@ -122,8 +122,8 @@ spec for rtl.LoggedTwoTagROB:
       relate data = payload when has_record
 
       // Use the child's abstract pre-edge history, never its RTL register banks.
-      let has_a = contains(rob.order, #false)
-      let has_b = contains(rob.order, #true)
+      let has_a = rob.order.contains(#false)
+      let has_b = rob.order.contains(#true)
       relate order = rob.order
       relate gen_a = rob.gen_a when has_a
       relate gen_b = rob.gen_b when has_b

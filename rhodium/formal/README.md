@@ -151,7 +151,7 @@ Inside `transactions:`, a `refinement:` alongside the monitor describes a
 candidate relation to the implementation. At the spec boundary, declare one
 `child` per RTL occurrence on the parent's clock and reset. In the refinement,
 read an occurrence's public monitor history as `child_name.field`.
-For example, `relate q = seq_concat(b.q, a.q)` specifies a downstream-first
+For example, `relate q = b.q.concat(a.q)` specifies a downstream-first
 history without reading either child's registers.
 Pass `prove-transaction` a map from
 occurrence names to seals (empty for a register-only leaf). Each child samples
@@ -268,26 +268,26 @@ annotation for their nodes, not an unchecked constructor.
 Packed comparisons, arithmetic, and `mux` infer an integer’s width from the other
 packed operand or branch. Use a type descriptor such as `Bits(8)(3)` when the width is ambiguous.
 Build sequence expressions with
-`empty`, `full`, `front`, `tail`, `append`, or `seq_concat`. Concatenation preserves
-live elements in operand order and adds the two capacities. The predicate `at_least(q, n)`
+`q.empty()`, `q.full()`, `q.front()`, `q.tail()`, `q.append(item)`, or `q.concat(other)`. Concatenation preserves
+live elements in operand order and adds the two capacities. The predicate `q.at_least(n)`
 compares the live count with a static integer from zero through the declared capacity.
-`any(q, fun (x): predicate)` searches live elements oldest first. An empty sequence
+`q.any(fun (x): predicate)` searches live elements oldest first. An empty sequence
 returns false. A match returns true immediately, so a later undefined predicate
 cannot fail that edge. The function builds a Boolean spec expression once and may
 capture inputs, state, or an enclosing search's element. For example,
-`any(words, fun (w): w[0] === 1)` tests
-whether any live word is odd. `contains(q, item)` uses `any` with equality on the
+`words.any(fun (w): w[0] === 1)` tests
+whether any live word is odd. `q.contains(item)` uses `any` with equality on the
 sequence's element type. An empty sequence leaves the item unevaluated.
-`all(q, predicate)` returns true for an empty sequence and stops at the first
+`q.all(predicate)` returns true for an empty sequence and stops at the first
 live element for which the predicate is false.
 
-`map(q, transform)` returns the transformed live elements in oldest-first order,
-with the same length and capacity as `q`. For example, `map(words, fun (w): w === one)`
+`q.map(transform)` returns the transformed live elements in oldest-first order,
+with the same length and capacity as `q`. For example, `words.map(fun (w): w === one)`
 turns a sequence of packed words into a sequence of Boolean tags. The helper
 calls the expression builder once per capacity slot. Each edge evaluates the
 resulting expressions only for live slots.
 
-`seq_update(q, ~pop: pop, ~push: push, ~item: item)` applies the caller’s
+`q.updated(~pop: pop, ~push: push, ~item: item)` applies the caller’s
 accepted transfers. It tests the push guard, removes the head if pop is set,
 and appends the item if push is set. A pop from empty fails. A push requires
 room after the pop, and only then evaluates the item. To name a typed initial
@@ -320,7 +320,7 @@ circuit boundary if the spec needs to reference it by name.
 
 For a synchronous spec, `step_spec` samples one clock edge; clock is not a data
 input. For a combinational spec it evaluates one input sample. An observation such
-as `observe egress.bits = front(pending) when !reset && valid` supplies the expected
+as `observe egress.bits = pending.front() when !reset && valid` supplies the expected
 value and its care condition, not a port declaration. Every signature output
 must have exactly one correctly typed observation or be explicitly excluded
 with `ignore`. A parent cannot rely on an ignored output. Scalar `Bool` and `Bits(n)`

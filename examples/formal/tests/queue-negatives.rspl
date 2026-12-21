@@ -27,7 +27,7 @@ fun candidate_series(~swap: swap :: Boolean = #false, ~reverse: reverse :: Boole
       events transfers = fifo_events(reset, ingress, egress)
       monitor = fifo_monitor(front_capacity + back_capacity, width, transfers)
       refinement:
-        relate q = if reverse | seq_concat(front.q, back.q) | seq_concat(back.q, front.q)
+        relate q = if reverse | front.q.concat(back.q) | back.q.concat(front.q)
   QueuePairSeries
 def reversed_series = candidate_series(~reverse: #true)
 def wrong_capacity_series = candidate_series(~swap: #true)
@@ -56,7 +56,7 @@ fun checked_handoff(claim_mask):
       events transfers = fifo_events(reset, ingress, egress)
       monitor = fifo_monitor(2 * depth, width, transfers)
       refinement:
-        relate q = seq_concat(b.q, a.q)
+        relate q = b.q.concat(a.q)
         let source = a.egress
         let sink = b.ingress
         check direct_ready = source.ready === sink.ready
@@ -73,10 +73,10 @@ fun faulty_observer(fault):
       observer (history, ev):
         state marks: Seq(Bool, 2 * depth) initially (if fault == "initial" | [#true] | [])
         choice pick: Bool
-        invariant matches = seq_count(marks) === seq_count(history.q)
+        invariant matches = marks.count() === history.q.count()
         guarantee "token" = (if fault == "claim" | !pick | #true)
         cover can_choose = (if fault == "cover" | pick && !pick | pick)
-        let advance = seq_update(marks, ~pop: ev.retired.present, ~push: ev.accepted.present, ~item: pick)
+        let advance = marks.updated(~pop: ev.retired.present, ~push: ev.accepted.present, ~item: pick)
         next marks = mux(ev.reset.present || (fault == "step"), Seq(Bool, 2 * depth)([]), advance)
   candidate
 export faulty_observer

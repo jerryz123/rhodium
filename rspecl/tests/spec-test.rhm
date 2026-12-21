@@ -3,7 +3,6 @@
 
 import:
   rhombus.bits.(<<) as <<
-  "../../rhodium/formal/spec-dsl.rhm".seq_update
   "../../rhodium/formal/spec.rhm" open
   lib("flow/shift-queue.rhdl") as rtl
   lib("rhodium/frontend/foundation.rhm").Bits
@@ -251,7 +250,7 @@ check:
 
 // The helper uses the same demand order as the conditional append above.
 def helper_edit = make_spec(edits.inputs, edits.state, edits.initial, edits.outputs, {},
-                            {"q": seq_update(q, ~pop: pop, ~push: push, ~item: item)})
+                            {"q": q.updated(~pop: pop, ~push: push, ~item: item)})
 check:
   step_spec(helper_edit, {"q": []}, edit_pins).next_state ~is {"q": []}
   step_spec(helper_edit, {"q": []}, edit_pins ++ {"pop_ok": #false, "push_ok": #false}) ~throws "sample: push"

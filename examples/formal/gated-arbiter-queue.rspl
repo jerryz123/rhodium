@@ -17,19 +17,19 @@ spec for rtl.GatedArbiterQueue:
     state admitting: Bool initially #false
     state pending: Seq(ingress[0].bits.type, depth) initially [] as cleared
 
-    let room = admitting && !full(pending)
+    let room = admitting && !pending.full()
     def values(ready, push, winner, _) = admission(ingress, room, Bits(1)(0), #false, #false)
     for (i in 0..ingress.length()):
       observe ingress[i].ready = ready[i] when !reset
-    let valid = !empty(pending)
+    let valid = !pending.empty()
     let pop = valid && egress.ready
 
     observe egress.valid = valid when !reset
-    observe egress.bits = front(pending) when !reset && valid
+    observe egress.bits = pending.front() when !reset && valid
 
     // This edge samples enable for the next cycle.
     next admitting = !reset && enable
-    next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+    next pending = mux(reset, cleared, pending.updated(~pop: pop, ~push: push, ~item: winner))
 
     refinement:
       // The wrapper owns admission. The certified queue owns every outstanding word.

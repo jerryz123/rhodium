@@ -17,23 +17,23 @@ spec for rtl.BufferedArbiterQueue:
     state output_valid: Bool initially #false
 
     // Only an offered head occupies the output slot. Every other word occupies front capacity.
-    let room = mux(output_valid, !full(pending), !at_least(pending, depth))
+    let room = mux(output_valid, !pending.full(), !pending.at_least(depth))
     def values(ready, push, winner, _) = admission(ingress, room, Bits(1)(0), #false, #false)
     for (i in 0..ingress.length()):
       observe ingress[i].ready = ready[i] when !reset
     let pop = output_valid && egress.ready
 
     observe egress.valid = output_valid when !reset
-    observe egress.bits = front(pending) when !reset && output_valid
+    observe egress.bits = pending.front() when !reset && output_valid
 
-    next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: winner))
+    next pending = mux(reset, cleared, pending.updated(~pop: pop, ~push: push, ~item: winner))
     // An empty output slot can acquire an old word. A retiring head leaves a one-edge refill bubble.
-    next output_valid = !reset && mux(output_valid, !egress.ready, !empty(pending))
+    next output_valid = !reset && mux(output_valid, !egress.ready, !pending.empty())
 
     refinement:
       // The output slot holds the oldest word whenever it is occupied.
-      relate output_valid = !empty(tail_fifo.q)
-      relate pending = seq_concat(tail_fifo.q, front.pending)
+      relate output_valid = !tail_fifo.q.empty()
+      relate pending = tail_fifo.q.concat(front.pending)
 
       pin rst from reset
       pin offered from egress.valid
@@ -48,7 +48,7 @@ spec for rtl.BufferedArbiterQueue:
 
     refinement:
       // A word in the tail crossed the internal handoff earlier, so it comes before every word still in front.
-      relate q = seq_concat(tail_fifo.q, front.q)
+      relate q = tail_fifo.q.concat(front.q)
 
 theorem ordered_buffer from BufferedArbiterQueue:
   induction: fifo_order(depth + 1)

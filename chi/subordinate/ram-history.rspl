@@ -8,8 +8,8 @@ import "subordinate-slots.rspl" open
 fun visit(q :: SpecExpr, each :: Function):
   def mutable rest = q
   for (i in 0..q.type.capacity):
-    each(at_least(q, i + 1), front(rest))
-    rest := tail(rest)
+    each(q.at_least(i + 1), rest.front())
+    rest := rest.tail()
 
 /* Check that every packet from the read expander through final retirement belongs to
    its live external request. Both backend representations supply oldest-first metadata. */
@@ -25,12 +25,12 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
     last === id
   def result = MutableMap{}
   def in_range = fun (x): x <= (slot_count - 1)
-  result["read_tags"] := all(read_queue, fun (x): !x.write && in_range(x.slot))
-  result["write_tags"] := all(write_queue, fun (x): x.write && in_range(x.slot))
-  result["flight_tag"] := all(flight, fun (x): in_range(x.slot))
-  result["return_tags"] := all(read_returns, fun (x): in_range(x.slot))
-  result["completed_tags"] := all(write_finals, fun (x): x.write && x.last && in_range(x.slot))
-  result["dbid_tags"] := all(dbid_responses, fun (x): (x.opcode === 6) && in_range(x.dbid_or_group_id))
+  result["read_tags"] := read_queue.all(fun (x): !x.write && in_range(x.slot))
+  result["write_tags"] := write_queue.all(fun (x): x.write && in_range(x.slot))
+  result["flight_tag"] := flight.all(fun (x): in_range(x.slot))
+  result["return_tags"] := read_returns.all(fun (x): in_range(x.slot))
+  result["completed_tags"] := write_finals.all(fun (x): x.write && x.last && in_range(x.slot))
+  result["dbid_tags"] := dbid_responses.all(fun (x): (x.opcode === 6) && in_range(x.dbid_or_group_id))
   def a_slot = allocation[(request_type.width + 1)..allocation.type.width]
   result["generator"] := !active || (in_range(a_slot) && (pending =/= 0))
   // The expander emits the lowest remaining DataID. A queued beat of
@@ -40,7 +40,7 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
     for (j in 0..4):
       before := before && (!flag(pending, j) || (op.data_id < j))
     (op.slot =/= a_slot) || before
-  result["expansion-order"] := !active || all(read_queue, earlier)
+  result["expansion-order"] := !active || read_queue.all(earlier)
   for (i in 0..slot_count):
     // Walk each lane from the response backwards to the generator. Once the
     // final token for this slot has been seen, no younger token may name it.

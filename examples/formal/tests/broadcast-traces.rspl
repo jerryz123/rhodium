@@ -100,7 +100,7 @@ fun broadcast_checks(n, width):
   fun cases(last):
     fun trace(x, fault):
       def saved = for Map (i in 0..n):
-        values("owed[" ++ to_string(i) ++ "]", if i == last | append(one, x["a"]) | one)
+        values("owed[" ++ to_string(i) ++ "]", if i == last | one.append(x["a"]) | one)
       def enter = events:
         event accepted = x["a"] when #true
       def split = events:

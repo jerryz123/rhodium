@@ -8,7 +8,7 @@ import lib("flow/rr-arbiter.rspl").arbitrated_offers
 
 /* Check the whole offered head even when stalled; an empty history must not offer a response. */
 fun oldest(words :: SpecExpr, word :: SpecExpr, valid :: SpecExpr):
-  (valid === (!empty(words))) && (!valid || (word === front(words)))
+  (valid === (!words.empty())) && (!valid || (word === words.front()))
 
 /* Alternate after each accepted operation. A lane at capacity cannot win,
    even when an older completion retires on this same edge. */
@@ -24,10 +24,10 @@ fun arbitrate(read :: Endpoint, write :: Endpoint, reads :: SpecExpr, writes :: 
    The exchange proof separately rejects an unreserved return. */
 fun advance_lane(reset :: SpecExpr, reserved :: SpecExpr, queue :: SpecExpr, issue :: SpecExpr,
                  ready :: SpecExpr, returning :: SpecExpr, result :: SpecExpr):
-  def pop = !empty(queue) && ready
-  def store = returning && !full(queue)
-  values(mux(reset, 0, count_update(reserved, ~push: issue, ~pop: pop)),
-         mux(reset, queue.type([]), seq_update(queue, ~pop: pop, ~push: store, ~item: result)))
+  def pop = !queue.empty() && ready
+  def store = returning && !queue.full()
+  values(mux(reset, 0, reserved.count_updated(~push: issue, ~pop: pop)),
+         mux(reset, queue.type([]), queue.updated(~pop: pop, ~push: store, ~item: result)))
 
 spec for rtl.CHIRamOperationScheduler:
   def result = completion.bits.type
@@ -47,10 +47,10 @@ spec for rtl.CHIRamOperationScheduler:
     observe write_request.ready = take_w when !reset
     observe issue.valid = take_r || take_w when !reset
     observe issue.bits = winner when !reset && (take_r || take_w)
-    observe read_response.valid = !empty(pending_r) when !reset
-    observe write_response.valid = !empty(pending_w) when !reset
-    observe read_response.bits = front(pending_r) when !reset && !empty(pending_r)
-    observe write_response.bits = front(pending_w) when !reset && !empty(pending_w)
+    observe read_response.valid = !pending_r.empty() when !reset
+    observe write_response.valid = !pending_w.empty() when !reset
+    observe read_response.bits = pending_r.front() when !reset && !pending_r.empty()
+    observe write_response.bits = pending_w.front() when !reset && !pending_w.empty()
     next turn = !reset && (take_r || (turn && !take_w))
     let result_word = completion.bits
     let write_return = completion.valid && result_word.memory_operation.write
@@ -99,8 +99,8 @@ spec for rtl.CHIRamOperationScheduler:
       // At capacity a return can replace one debt on the same edge.
       let grow_read = read_issue && (read_return || (read_due =/= rd))
       let grow_write = write_issue && (write_return || (write_due =/= wd))
-      next read_due = mux(reset, rz, count_update(read_due, ~push: grow_read, ~pop: read_return))
-      next write_due = mux(reset, wz, count_update(write_due, ~push: grow_write, ~pop: write_return))
+      next read_due = mux(reset, rz, read_due.count_updated(~push: grow_read, ~pop: read_return))
+      next write_due = mux(reset, wz, write_due.count_updated(~push: grow_write, ~pop: write_return))
     requires exchange backend()
     monitor:
       publish []
@@ -122,10 +122,10 @@ spec for rtl.CHIRamOperationScheduler:
         guarantee "write-retirement-reserved" = writes =/= wz when pop_w
         guarantee "read-oldest" = oldest(read_q, read_response.bits, read_response.valid)
         guarantee "write-oldest" = oldest(write_q, write_response.bits, write_response.valid)
-      next reads = mux(reset, rz, count_update(reads, ~push: read_request.fire(), ~pop: pop_r))
-      next writes = mux(reset, wz, count_update(writes, ~push: write_request.fire(), ~pop: pop_w))
-      next read_q = mux(reset, re, seq_update(read_q, ~pop: pop_r, ~push: completion.valid && !to_write, ~item: completion.bits))
-      next write_q = mux(reset, we, seq_update(write_q, ~pop: pop_w, ~push: to_write, ~item: completion.bits))
+      next reads = mux(reset, rz, reads.count_updated(~push: read_request.fire(), ~pop: pop_r))
+      next writes = mux(reset, wz, writes.count_updated(~push: write_request.fire(), ~pop: pop_w))
+      next read_q = mux(reset, re, read_q.updated(~pop: pop_r, ~push: completion.valid && !to_write, ~item: completion.bits))
+      next write_q = mux(reset, we, write_q.updated(~pop: pop_w, ~push: to_write, ~item: completion.bits))
     refinement:
       let ru = read_completions.requirement.unpaid
       let wu = write_completions.requirement.unpaid
@@ -137,8 +137,8 @@ spec for rtl.CHIRamOperationScheduler:
       invariant write_debt = wu === requirement.write_due
       invariant read_bound = nr <= rd
       invariant write_bound = nw <= wd
-      invariant read_accounted = (ru <= nr) && (nr === (ru + seq_count(read_completions.responses)))
-      invariant write_accounted = (wu <= nw) && (nw === (wu + seq_count(write_completions.responses)))
+      invariant read_accounted = (ru <= nr) && (nr === (ru + read_completions.responses.count()))
+      invariant write_accounted = (wu <= nw) && (nw === (wu + write_completions.responses.count()))
       relate reads = nr
       relate writes = nw
       relate read_q = read_completions.responses
@@ -152,15 +152,15 @@ spec for rtl.CHIRamReturnPath:
   cycle:
     state flight: Seq(op, 1) initially [] as vacant
     def Completion = payload_type(completed)
-    let prior = front(flight)
+    let prior = flight.front()
     let result = Completion(~memory_operation: prior, ~data: mux(prior.write, 0, read_data))
-    observe completed.valid = !empty(flight) when !reset
-    observe completed.bits = result when !reset && !empty(flight)
-    next flight = mux(!reset && issued.valid, append(vacant, issued.bits), vacant)
+    observe completed.valid = !flight.empty() when !reset
+    observe completed.bits = result when !reset && !flight.empty()
+    next flight = mux(!reset && issued.valid, vacant.append(issued.bits), vacant)
     refinement:
       register valid("valid_pipe_stage.stage_valid"): Bits(1)
       register word("valid_pipe_stage.stage_bits"): op
-      relate flight = mux(valid === 1, append(vacant, word), vacant)
+      relate flight = mux(valid === 1, vacant.append(word), vacant)
       pin rst from reset
       pin offered from completed.valid
       care completed.valid = !rst
@@ -170,10 +170,10 @@ spec for rtl.CHIRamReturnPath:
     monitor:
       state flight: Seq(op, 1) initially [] as vacant
       when (!reset):
-        guarantee "return-valid" = completed.valid === (!empty(flight))
-        guarantee "retained-operation" = completed.bits.memory_operation === front(flight) when completed.valid
-        guarantee "return-data" = completed.bits.data === mux(front(flight).write, 0, read_data) when completed.valid
-      next flight = mux(!reset && issued.valid, append(vacant, issued.bits), vacant)
+        guarantee "return-valid" = completed.valid === (!flight.empty())
+        guarantee "retained-operation" = completed.bits.memory_operation === flight.front() when completed.valid
+        guarantee "return-data" = completed.bits.data === mux(flight.front().write, 0, read_data) when completed.valid
+      next flight = mux(!reset && issued.valid, vacant.append(issued.bits), vacant)
 
 /* The closed loop needs only a caller's direction tags, never an assumption about a return. */
 fun request_tags(reset :: SpecExpr, reads :: Endpoint, writes :: Endpoint):
@@ -184,11 +184,11 @@ fun request_tags(reset :: SpecExpr, reads :: Endpoint, writes :: Endpoint):
 
 /* A lane owns either no operation in the return pipe or the one issued on the previous edge. */
 fun lane_flight(pipe :: SpecExpr, write :: Boolean):
-  mux(!empty(pipe) && (front(pipe).write === write), pipe, pipe.type([]))
+  mux(!pipe.empty() && (pipe.front().write === write), pipe, pipe.type([]))
 
 /* Relate a bounded reservation count to returned records plus at most one in-flight operation. */
 fun accounted(n :: SpecExpr, q :: SpecExpr, due :: SpecExpr, depth :: PosInt):
-  (n <= depth) && (due <= n) && (n === (seq_count(q) + due))
+  (n <= depth) && (due <= n) && (n === (q.count() + due))
 
 spec for rtl.CHIRamScheduledBackend:
   def op = read_request.bits.type
@@ -210,18 +210,18 @@ spec for rtl.CHIRamScheduledBackend:
     observe write_request.ready = take_w when !reset
     observe issue.valid = take_r || take_w when !reset
     observe issue.bits = winner when !reset && (take_r || take_w)
-    observe read_response.valid = !empty(pending_r) when !reset
-    observe write_response.valid = !empty(pending_w) when !reset
-    observe read_response.bits = front(pending_r) when !reset && !empty(pending_r)
-    observe write_response.bits = front(pending_w) when !reset && !empty(pending_w)
+    observe read_response.valid = !pending_r.empty() when !reset
+    observe write_response.valid = !pending_w.empty() when !reset
+    observe read_response.bits = pending_r.front() when !reset && !pending_r.empty()
+    observe write_response.bits = pending_w.front() when !reset && !pending_w.empty()
     next turn = !reset && (take_r || (turn && !take_w))
-    let returning_now = !empty(flight)
-    let prior = front(flight)
+    let returning_now = !flight.empty()
+    let prior = flight.front()
     let result_word = Completion(~memory_operation: prior, ~data: mux(prior.write, 0, read_data))
     let write_return = returning_now && prior.write
     let read_return = returning_now && !prior.write
     observe returning = returning_now when !reset
-    next flight = mux(!reset && (take_r || take_w), append(vacant, winner), vacant)
+    next flight = mux(!reset && (take_r || take_w), vacant.append(winner), vacant)
     def values(nr, qr) = advance_lane(reset, reserved_r, pending_r, take_r, read_response.ready, read_return, result_word)
     def values(nw, qw) = advance_lane(reset, reserved_w, pending_w, take_w, write_response.ready, write_return, result_word)
     next reserved_r = nr
@@ -261,25 +261,25 @@ spec for rtl.CHIRamScheduledBackend:
       when (!reset):
         guarantee "exclusive-issue" = !(read_request.fire() && write_request.fire()) && (issue.valid === (read_request.fire() || write_request.fire()))
         guarantee "storage-issue" = issue.bits === mux(read_request.fire(), read_request.bits, write_request.bits) when issue.valid
-        guarantee "status-enable" = returning === (!empty(flight))
-      let read_return = !empty(flight) && !front(flight).write
-      let write_return = !empty(flight) && front(flight).write
+        guarantee "status-enable" = returning === (!flight.empty())
+      let read_return = !flight.empty() && !flight.front().write
+      let write_return = !flight.empty() && flight.front().write
       when (!reset):
-        guarantee "read-bound" = !full(reads) when read_return
-        guarantee "write-bound" = !full(writes) when write_return
+        guarantee "read-bound" = !reads.full() when read_return
+        guarantee "write-bound" = !writes.full() when write_return
         guarantee "read-order" = oldest(reads, read_response.bits, read_response.valid)
         guarantee "write-order" = oldest(writes, write_response.bits, write_response.valid)
-      next flight = mux(!reset && (read_request.fire() || write_request.fire()), append(vacant, mux(read_request.fire(), read_request.bits, write_request.bits)), vacant)
-      next reads = mux(reset, re, seq_update(reads, ~pop: read_response.fire(), ~push: read_return, ~item: Completion(~memory_operation: front(flight), ~data: read_data)))
-      next writes = mux(reset, we, seq_update(writes, ~pop: write_response.fire(), ~push: write_return, ~item: Completion(~memory_operation: front(flight), ~data: 0)))
+      next flight = mux(!reset && (read_request.fire() || write_request.fire()), vacant.append(mux(read_request.fire(), read_request.bits, write_request.bits)), vacant)
+      next reads = mux(reset, re, reads.updated(~pop: read_response.fire(), ~push: read_return, ~item: Completion(~memory_operation: flight.front(), ~data: read_data)))
+      next writes = mux(reset, we, writes.updated(~pop: write_response.fire(), ~push: write_return, ~item: Completion(~memory_operation: flight.front(), ~data: 0)))
     refinement:
       let pipe = feedback.flight
       let ru = scheduler.requirement.read_due
       let wu = scheduler.requirement.write_due
       def read_pipe = lane_flight(pipe, #false)
       def write_pipe = lane_flight(pipe, #true)
-      invariant read_credit = ru === mux(empty(read_pipe), Count(rd)(0), 1)
-      invariant write_credit = wu === mux(empty(write_pipe), Count(wd)(0), 1)
+      invariant read_credit = ru === mux(read_pipe.empty(), Count(rd)(0), 1)
+      invariant write_credit = wu === mux(write_pipe.empty(), Count(wd)(0), 1)
       invariant read_count = accounted(scheduler.reads, scheduler.read_q, ru, read_depth)
       invariant write_count = accounted(scheduler.writes, scheduler.write_q, wu, write_depth)
       relate flight = pipe
@@ -289,15 +289,15 @@ spec for rtl.CHIRamScheduledBackend:
 /* Intermediate write beats have no CHI response. Project only the final operations,
    oldest first, from a sealed backend's bounded public completion history. */
 fun final_operations(q :: SpecExpr):
-  def op = front(q).memory_operation.type
+  def op = q.front().memory_operation.type
   def depth = q.type.capacity
   def mutable rest = q
   def mutable finals = Seq(op, depth)([])
   for (i in 0..depth):
-    def live = !empty(rest)
-    def item = front(rest).memory_operation
-    finals := mux(live && item.last, append(finals, item), finals)
-    rest := mux(live, tail(rest), rest)
+    def live = !rest.empty()
+    def item = rest.front().memory_operation
+    finals := mux(live && item.last, finals.append(item), finals)
+    rest := mux(live, rest.tail(), rest)
   finals
 
 spec for rtl.CHIRamResponseSubsystem:
@@ -315,12 +315,12 @@ spec for rtl.CHIRamResponseSubsystem:
       state flight: Seq(op, 1) initially [] as idle
       state reads: Seq(Completion, read_depth) initially [] as no_reads
       state finals: Seq(op, write_depth) initially [] as no_writes
-      let prior = front(flight)
-      let read_arrives = !empty(flight) && !prior.write
-      let final_arrives = !empty(flight) && prior.write && prior.last
-      let head = front(reads)
+      let prior = flight.front()
+      let read_arrives = !flight.empty() && !prior.write
+      let final_arrives = !flight.empty() && prior.write && prior.last
+      let head = reads.front()
       let read_op = head.memory_operation
-      let write_op = front(finals)
+      let write_op = finals.front()
       // A DBID transfer consumes that RSP opportunity; a waiting Comp must not free its slot.
       let comp = rsp.fire() && !dbid.fire()
       // The DBID input is opaque here. A stalled offer that is not a copy
@@ -334,7 +334,7 @@ spec for rtl.CHIRamResponseSubsystem:
         guarantee "storage-operation" = issue.bits === mux(read_request.fire(), read_request.bits, write_request.bits) when issue.valid
         guarantee "dbid-forward" = rsp.fire() && (dbid.bits === rsp.bits) when dbid.fire()
         when (dat.valid):
-          guarantee "read-pending" = !empty(reads)
+          guarantee "read-pending" = !reads.empty()
           guarantee "read-opcode" = dat.bits.opcode === 4
           guarantee "read-identity" = (dat.bits.txn_id === read_op.request.return_txn_id_or_stash_lpid) && (dat.bits.tgt_id === read_op.request.return_nid_or_stash_nid_or_data_target)
           guarantee "read-source" = (dat.bits.src_id === node_id) && (dat.bits.home_nid_or_pbha_or_mismatched_mecid === node_id)
@@ -342,7 +342,7 @@ spec for rtl.CHIRamResponseSubsystem:
         guarantee "read-release" = read_completed.valid === (dat.fire() && read_op.last)
         guarantee "read-slot" = read_completed.bits === read_op.slot when read_completed.valid
         when (completion_offer):
-          guarantee "final-write-pending" = !empty(finals)
+          guarantee "final-write-pending" = !finals.empty()
           guarantee "write-opcode" = rsp.bits.opcode === 4
           guarantee "write-identity" = (rsp.bits.tgt_id === write_op.request.src_id) && (rsp.bits.txn_id === write_op.request.txn_id)
           guarantee "write-source" = rsp.bits.src_id === node_id
@@ -352,9 +352,9 @@ spec for rtl.CHIRamResponseSubsystem:
         guarantee "write-dbid" = rsp.bits.dbid_or_group_id === extend_slot(write_op.slot) when completion_offer
         guarantee "write-release" = write_completed.valid === comp
         guarantee "write-slot" = write_completed.bits === write_op.slot when write_completed.valid
-      next flight = mux(!reset && (read_request.fire() || write_request.fire()), append(idle, mux(read_request.fire(), read_request.bits, write_request.bits)), idle)
-      next reads = mux(reset, no_reads, seq_update(reads, ~pop: dat.fire(), ~push: read_arrives, ~item: Completion(~memory_operation: prior, ~data: read_data)))
-      next finals = mux(reset, no_writes, seq_update(finals, ~pop: comp, ~push: final_arrives, ~item: prior))
+      next flight = mux(!reset && (read_request.fire() || write_request.fire()), idle.append(mux(read_request.fire(), read_request.bits, write_request.bits)), idle)
+      next reads = mux(reset, no_reads, reads.updated(~pop: dat.fire(), ~push: read_arrives, ~item: Completion(~memory_operation: prior, ~data: read_data)))
+      next finals = mux(reset, no_writes, finals.updated(~pop: comp, ~push: final_arrives, ~item: prior))
     refinement:
       relate flight = backend.flight
       relate reads = backend.reads

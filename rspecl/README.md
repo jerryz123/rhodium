@@ -422,26 +422,31 @@ even if a lower-priority arm would write it. If no arm matches, all targets
 hold. Two separate writers for the same state are an error. A rejected monitor
 batch still holds the entire history.
 
-Use `signed_product(a, b)` for a full-width two's-complement product and
-`sign_extend(word, width)` for non-narrowing signed extension. Both return packed bits.
+Use `a.smul(b)` for a full-width two's-complement product and
+`word.sext(width)` for non-narrowing signed extension. Both return packed bits.
 
 Use `Count(capacity)` for an occupancy that can reach a positive capacity.
 It returns the smallest unsigned `Bits` type that includes the full count.
 For example, `Count(4)` is `Bits(3)`. In the
 [queue series](../examples/formal/queue-pair-series.rspl), each stage counts
-accepted transfers with `count_update(n, ~push: incoming, ~pop: outgoing)`.
+accepted transfers with `n.count_updated(~push: incoming, ~pop: outgoing)`.
 Simultaneous transfers cancel. Arithmetic wraps at the word width, so the
 caller must guard against overflow and underflow.
 
-For sequences use `front`, `tail`, `append`,
-`seq_concat`, or `seq_count` (the live length with type `Count(capacity)`). Guard partial
+For a sequence `q`, use `q.empty()`, `q.full()`, `q.at_least(n)` or `q.count()`
+(the live length with type `Count(capacity)`). Read the oldest value with
+`q.front()`. Build a new sequence with `q.tail()`, `q.append(item)`, or
+`q.concat(other)`. For a simultaneous transfer,
+`q.updated(~pop: pop, ~push: push, ~item: item)` removes before appending.
+Use `q.contains(item)`, `q.any(predicate)`, `q.all(predicate)`, or
+`q.map(transform)` to work on live entries only. Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `guarantee` example, and the
 [ordinary FIFO helper](../examples/formal/contracts/fifo.rspl) for a sequence monitor that different modules reuse.
 
 An inline `monitor:` in `transactions:` can read the circuit's pins directly,
 including DUT outputs. For example, [Queue](../flow/queue.rspl) checks
-`guarantee "oldest" = egress.bits === front(q) when egress.valid`.
+`guarantee "oldest" = egress.bits === q.front() when egress.valid`.
 The check still applies while stalled: `valid` is an offer, not a transfer.
 Use `egress.fire()` for an update that requires both `valid` and `ready`.
 With no named events there is no need for an `events:` or `publish []` clause.
@@ -477,7 +482,7 @@ example, [CHIRam](../chi/subordinate/ram.rspl) checks stalled request offers in
 its requester assumption without adding those offers to its readback contract.
 
 ```rhombus
-guarantee "deliver-oldest" = !empty(q) && (delivered.data === front(q)) when delivered.present
+guarantee "deliver-oldest" = !q.empty() && (delivered.data === q.front()) when delivered.present
 ```
 
 On an absent edge the dense monitor input pads data with false, zero, or an
@@ -509,8 +514,8 @@ common guard in a monitor. Each check keeps its own name and any narrower guard:
 
 ```rhombus
 when (!reset.present):
-  guarantee "response-valid" = valid === !empty(responses)
-  guarantee "response-payload" = word === front(responses) when valid
+  guarantee "response-valid" = valid === !responses.empty()
+  guarantee "response-payload" = word === responses.front() when valid
 ```
 
 This is shorthand for guarding each guarantee individually. A false outer guard
@@ -628,7 +633,7 @@ sample transfers as ev
 state owed[n]: Seq(word, 1) initially []
 for (i in 0..n):
   let sent = ev.delivery[i]
-  guarantee ("oldest-" ++ to_string(i)) = !empty(owed[i]) && (sent.data === front(owed[i])) when sent.present
+  guarantee ("oldest-" ++ to_string(i)) = !owed[i].empty() && (sent.data === owed[i].front()) when sent.present
 ```
 
 `sent` names the event locally; it does not introduce a second trace field. Use
@@ -673,12 +678,12 @@ theorem bounded from QueuePair:
       state pending: Seq(Bool, 2 * depth) initially [] as cleared
       let pop = ev.retired.present
       let push = ev.accepted.present
-      invariant count = seq_count(pending) === seq_count(history.q)
-      guarantee "no-underflow" = !empty(pending) when pop
-      guarantee "no-overflow" = !full(pending) || pop when push
+      invariant count = pending.count() === history.q.count()
+      guarantee "no-underflow" = !pending.empty() when pop
+      guarantee "no-overflow" = !pending.full() || pop when push
       cover transfer = pop
       next pending = mux(ev.reset.present, cleared,
-                         seq_update(pending, ~pop: pop, ~push: push, ~item: #true))
+                         pending.updated(~pop: pop, ~push: push, ~item: #true))
 ```
 
 The invariant relates observer state to public contract history. It must hold
@@ -769,8 +774,8 @@ uses two different relations for the same handoff.
 
 | In the cycle refinement | In the transaction refinement |
 |---|---|
-| `relate pending = seq_concat(tail_fifo.q, front.pending)` | `relate q = seq_concat(tail_fifo.q, front.q)` |
-| `relate output_valid = !empty(tail_fifo.q)` | The ordering contract makes no prediction about valid. |
+| `relate pending = tail_fifo.q.concat(front.pending)` | `relate q = tail_fifo.q.concat(front.q)` |
+| `relate output_valid = !tail_fifo.q.empty()` | The ordering contract makes no prediction about valid. |
 
 The cycle proof checks reset, successor state, cared outputs and published
 events using the child cycle models. Each occurrence has independent state,
@@ -797,7 +802,7 @@ register name to check the parent’s bookkeeping for each recipient.
 ```rspecl
 for (i in 0..n):
   register bit(rtl.due_site(i)): Bool
-  invariant matches[i] = bit === (!empty(fanout.slot[i]))
+  invariant matches[i] = bit === (!fanout.slot[i].empty())
 ```
 
 Register names and invariant labels must each be unique. A nested loop
@@ -966,7 +971,7 @@ Proof hints describe how to check the contract.
   endpoint and `resolve sample_read = issued.valid && !issued.bits.write`
   proves the implementation takes an allowed transition. Each choice must be
   resolved; an environment premise cannot make choices. In a transaction refinement,
-  write `invariant issued_read = storage.pending === !empty(history.due)` directly.
+  write `invariant issued_read = storage.pending === !history.due.empty()` directly.
   Reading `history.due` carries the enclosing monitor’s pre-edge prediction through
   the relation unless an explicit `relate due = ...` supplies a different mapping.
   The invariant must still hold at reset and be preserved on each step.
@@ -1025,9 +1030,9 @@ Proof hints describe how to check the contract.
   Field names and bit positions come from the elaborated RTL. Boolean members
   are predicates; one-bit data members remain packed words. Slices, concatenation,
   and arithmetic produce raw bits. A conditional keeps a record layout only if
-  both alternatives agree on it. Use `record_view(bits, layout)`
+  both alternatives agree on it. Use `bits.into(layout)`
   to explicitly interpret such a word as an equal-width record. Use
-  `record_field(word, "type")` if a member collides with expression metadata.
+  `word.field("type")` if a member collides with expression metadata.
 
 For spec-only history, declare fields in packed order (most significant first).
 Construct the value by name; each declared field is required exactly once.
@@ -1043,7 +1048,7 @@ def beat = PendingWrite(~dest: index, ~data: payload, ~byte_enable: mask)
 ```
 
 With `waiting: Seq(PendingWrite, limit)`, the oldest payload is
-`front(waiting).data`. See the [external CHI readback spec](../chi/subordinate/ram.rspl).
+`waiting.front().data`. See the [external CHI readback spec](../chi/subordinate/ram.rspl).
 
 The public proof driver is `lib("rspecl/runner.rkt")`. Here is a complete
 parent driver. Save it as `series.rhm` and run

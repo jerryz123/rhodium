@@ -9,11 +9,11 @@ export fifo_monitor fifo_events fifo_contract fifo_order marked_word
 fun marked_word(markers :: SpecExpr, words :: SpecExpr, saved :: SpecExpr, capacity :: PosInt):
   def mutable marks = markers
   def mutable data = words
-  def mutable holds = seq_count(markers) === seq_count(words)
+  def mutable holds = markers.count() === words.count()
   for (i in 0..capacity):
-    holds := holds && mux(at_least(markers, i + 1) && front(marks), front(data) === saved, #true)
-    marks := tail(marks)
-    data := tail(data)
+    holds := holds && mux(markers.at_least(i + 1) && marks.front(), data.front() === saved, #true)
+    marks := marks.tail()
+    data := data.tail()
   holds
 
 /* A free choice may skip any number of arrivals before marking one. The marks count
@@ -25,13 +25,13 @@ fun fifo_order(capacity :: PosInt):
     choice watch: Bool
     let push = ev.accepted.present
     let pop = ev.retired.present
-    let take = push && watch && !contains(marks, #true)
-    let deliver = pop && front(marks)
+    let take = push && watch && !marks.contains(#true)
+    let deliver = pop && marks.front()
     invariant position = marked_word(marks, history.q, saved, capacity)
-    guarantee "bounded" = !full(marks) || pop when push
+    guarantee "bounded" = !marks.full() || pop when push
     guarantee "ordered" = ev.retired.data === saved when deliver
     cover marked_retirement = deliver
-    next marks = mux(ev.reset.present, cleared, seq_update(marks, ~pop: pop, ~push: push, ~item: take))
+    next marks = mux(ev.reset.present, cleared, marks.updated(~pop: pop, ~push: push, ~item: take))
     next saved = mux(take, ev.accepted.data, saved)
 
 /* All ingress lanes carry the retired word type. Check the external directions
@@ -81,10 +81,10 @@ fun fifo_monitor(capacity :: PosInt, width :: PosInt, sampler :: Function.of_ari
     state q: Seq(word, capacity) initially [] as cleared
 
     guarantee "reset-without-transfer" = !(push || pop) when reset
-    guarantee "retire-oldest" = !empty(q) && (front(q) === out) when pop
-    guarantee "space-for-accept" = pop || !full(q) when push
-    let remaining = mux(pop, tail(q), q)
-    next q = mux(reset, cleared, mux(push, append(remaining, in), remaining))
+    guarantee "retire-oldest" = !q.empty() && (q.front() === out) when pop
+    guarantee "space-for-accept" = pop || !q.full() when push
+    let remaining = mux(pop, q.tail(), q)
+    next q = mux(reset, cleared, mux(push, remaining.append(in), remaining))
 
 /* Bind this public FIFO promise to the child's own grouped ports, independent of its implementation. */
 fun fifo_contract(capacity :: PosInt, width :: PosInt):

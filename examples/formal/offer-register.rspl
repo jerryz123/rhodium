@@ -46,20 +46,20 @@ spec for rtl.OfferRegister:
       state slot: Seq(word, 1) initially [] as vacant
 
       guarantee "reset-quiets-events" = !(installed.present || offered.present || delivered.present) when reset.present
-      guarantee "offer-presence" = mux(empty(slot), !offered.present, offered.present) when !reset.present
-      guarantee "offer-word" = !empty(slot) && (offered.data === front(slot)) when offered.present
-      guarantee "deliver-old-word" = offered.present && !empty(slot) && (delivered.data === front(slot)) when delivered.present
+      guarantee "offer-presence" = mux(slot.empty(), !offered.present, offered.present) when !reset.present
+      guarantee "offer-word" = !slot.empty() && (offered.data === slot.front()) when offered.present
+      guarantee "deliver-old-word" = offered.present && !slot.empty() && (delivered.data === slot.front()) when delivered.present
       // Judge delivery against the pre-edge slot; a simultaneous install wins ownership of the next slot.
       when (reset.present):
         next slot = vacant
       elsewhen (installed.present):
-        next slot = append(vacant, installed.data)
+        next slot = vacant.append(installed.data)
       elsewhen (delivered.present):
         next slot = vacant
 
     refinement:
       let vacant = Seq(word, 1)([])
-      relate slot = mux(live, append(vacant, stored), vacant)
+      relate slot = mux(live, vacant.append(stored), vacant)
 
 // Check the delivery on the replacement edge, then check the new word independently.
 // Each terminal has a witness for every pair of words, including equal words and zero.

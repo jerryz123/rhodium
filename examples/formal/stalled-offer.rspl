@@ -133,14 +133,14 @@ spec for rtl.BufferedStallConsumer:
     state queued: Seq(Bits(w), 1) initially [] as vacant
     state stalled: Bool initially #false
     state first: Bits(w) initially 0
-    let live = !empty(queued)
+    let live = !queued.empty()
     let hold = live && !consume
     observe valid = live when !reset
-    observe word = front(queued) when !reset && live
+    observe word = queued.front() when !reset && live
     observe remembered = first when !reset && stalled
-    next queued = mux(reset, vacant, seq_update(queued, ~pop: live && consume, ~push: offer && !live, ~item: data))
+    next queued = mux(reset, vacant, queued.updated(~pop: live && consume, ~push: offer && !live, ~item: data))
     next stalled = !reset && hold
-    next first = mux(reset, 0, mux(hold && !stalled, front(queued), first))
+    next first = mux(reset, 0, mux(hold && !stalled, queued.front(), first))
     refinement:
       relate queued = fifo.q
       relate stalled = sink.stalled

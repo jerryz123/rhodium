@@ -33,10 +33,10 @@ spec for rtl.DistributionReceipt:
         care egress[i].valid = !rst
         care egress[i].bits = !rst && offered
         // Every buffered word is still owed in addition to this lane's old copy.
-        let owed = seq_concat(distribution.slot[i], distribution.pending)
+        let owed = distribution.slot[i].concat(distribution.pending)
         for (level in 0..capacity):
           register bit(rtl.backlog_site(i, level)): Bool
-          invariant (rtl.backlog_site(i, level)) = bit === at_least(owed, level + 1)
+          invariant (rtl.backlog_site(i, level)) = bit === owed.at_least(level + 1)
 
   transactions:
     events:
@@ -60,12 +60,12 @@ spec for rtl.DistributionReceipt:
       def mutable active = push
       for (i in 0..recipients):
         let pop = ev.delivery[i].present
-        guarantee ("can-deliver-" ++ to_string(i)) = !empty(pending[i]) when pop
-        guarantee ("room-" ++ to_string(i)) = pop || !full(pending[i]) when push
-        let rest = mux(pop, tail(pending[i]), pending[i])
+        guarantee ("can-deliver-" ++ to_string(i)) = !pending[i].empty() when pop
+        guarantee ("room-" ++ to_string(i)) = pop || !pending[i].full() when push
+        let rest = mux(pop, pending[i].tail(), pending[i])
         remaining := remaining ++ [rest]
         active := active || pop
-        next pending[i] = mux(rst, suffix([]), mux(push, append(rest, incoming), rest))
+        next pending[i] = mux(rst, suffix([]), mux(push, rest.append(incoming), rest))
       // The oldest word completed iff the longest pre-existing suffix shrank.
       // An acceptance on this edge is not one of those pre-existing words.
       def mutable finished = #false
@@ -74,10 +74,10 @@ spec for rtl.DistributionReceipt:
         def mutable before = #false
         def mutable after = #false
         for (i in 0..recipients):
-          def live = at_least(pending[i], level + 1)
+          def live = pending[i].at_least(level + 1)
           before := before || live
-          after := after || at_least(remaining[i], level + 1)
-          oldest := mux(live, front(pending[i]), oldest)
+          after := after || remaining[i].at_least(level + 1)
+          oldest := mux(live, pending[i].front(), oldest)
         finished := finished || (before && !after)
       guarantee "quiet-reset" = !active when rst
       guarantee "receipt-edge" = pulse === (!rst && finished)
@@ -87,7 +87,7 @@ spec for rtl.DistributionReceipt:
         relate pending[i] = distribution.owed[i]
         for (level in 0..capacity):
           local bit(rtl.backlog_site(i, level)): Bool
-          invariant (rtl.backlog_site(i, level)) = bit === at_least(distribution.owed[i], level + 1)
+          invariant (rtl.backlog_site(i, level)) = bit === distribution.owed[i].at_least(level + 1)
 
 theorem ordered_receipt from DistributionReceipt:
   induction: distribution_order(lanes, recipients, width, depth + 1, ~receipt: #true)

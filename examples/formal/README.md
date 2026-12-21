@@ -44,7 +44,7 @@ spec for rtl.QueuePair:
     events transfers = fifo_events(reset, ingress, egress)
     monitor = fifo_monitor(2 * depth, width, transfers)
     refinement:
-      relate q = seq_concat(b.q, a.q)
+      relate q = b.q.concat(a.q)
 ```
 
 `fifo_events` samples the two grouped endpoints directly. It checks their

@@ -21,11 +21,11 @@ spec for rtl.TwoTagROB:
     state value_a: Bits(w) initially arbitrary
     state value_b: Bits(w) initially arbitrary
 
-    let live = !empty(history)
-    let two = full(history)
-    let head_b = mux(live, front(history), #false)
-    let has_a = contains(history, #false)
-    let has_b = contains(history, #true)
+    let live = !history.empty()
+    let two = history.full()
+    let head_b = mux(live, history.front(), #false)
+    let has_a = history.contains(#false)
+    let has_b = history.contains(#true)
     let a = issue_a && !has_a && !two
     let b = issue_b && !has_b && !two && !a
     // Completion can arrive out of order, but only the oldest tag's completion makes the output valid.
@@ -44,7 +44,7 @@ spec for rtl.TwoTagROB:
     let result = mux(head_b, value_b, value_a)
     observe retire_result = result when !reset && available
 
-    next history = mux(reset, cleared, seq_update(history, ~pop: pop, ~push: a || b, ~item: b))
+    next history = mux(reset, cleared, history.updated(~pop: pop, ~push: a || b, ~item: b))
     next next_gen_a = !reset && mux(a, !next_gen_a, next_gen_a)
     next next_gen_b = !reset && mux(b, !next_gen_b, next_gen_b)
     next finished_a = !reset && has_a && !(pop && !head_b) && (finished_a || response_a)
@@ -85,11 +85,11 @@ spec for rtl.TwoTagROB:
       register saved_a: Bits(w)
       register saved_b: Bits(w)
       let words = order.pending
-      invariant tag_encoding = all(words, fun (word): (word === 0) || (word === 1))
-      let tags = map(words, fun (word): word === 1)
-      invariant owns_a = busy_a === contains(tags, #false)
-      invariant owns_b = busy_b === contains(tags, #true)
-      invariant unique = !full(words) || (busy_a && busy_b)
+      invariant tag_encoding = words.all(fun (word): (word === 0) || (word === 1))
+      let tags = words.map(fun (word): word === 1)
+      invariant owns_a = busy_a === tags.contains(#false)
+      invariant owns_b = busy_b === tags.contains(#true)
+      invariant unique = !words.full() || (busy_a && busy_b)
       invariant completed_live = (!done_a || busy_a) && (!done_b || busy_b)
       relate history = tags
       relate finished_a = done_a
@@ -132,12 +132,12 @@ spec for rtl.TwoTagROB:
       let words = order.q
       local (busy_a, busy_b, gen_a, gen_b, done_a, done_b): Bool
       local (saved_a, saved_b): Bits(w)
-      let two = full(words)
+      let two = words.full()
       // Only 0 (A) and 1 (B) may enter the order queue. Prove this before interpreting words as tags.
-      invariant tag_encoding = all(words, fun (w): (w === 0) || (w === 1))
-      let tags = map(words, fun (w): w === 1)
-      let has_a = contains(tags, #false)
-      let has_b = contains(tags, #true)
+      invariant tag_encoding = words.all(fun (w): (w === 0) || (w === 1))
+      let tags = words.map(fun (w): w === 1)
+      let has_a = tags.contains(#false)
+      let has_b = tags.contains(#true)
       invariant unique = !two || (has_a && has_b)
       invariant owns_a = busy_a === has_a
       invariant owns_b = busy_b === has_b
@@ -162,7 +162,7 @@ spec for rtl.TwoTagROB:
       cover retire_b0 = ev.retired.present && ev.retired.data && !gen_b
       cover retire_b1 = ev.retired.present && ev.retired.data && gen_b
       // Look for A at the head with only B finished: even a ready consumer cannot retire B first.
-      cover younger_only = two && !front(tags) && !done_a && done_b && ready && !ev.retired.present
+      cover younger_only = two && !tags.front() && !done_a && done_b && ready && !ev.retired.present
 
 theorem ordered_retirement_payload from TwoTagROB:
   induction: retirement_order(width)

@@ -3,9 +3,6 @@
 
 import:
   "../../rhodium/formal/spec.rhm" open
-  "../../rhodium/formal/spec-dsl.rhm".any
-  "../../rhodium/formal/spec-dsl.rhm".all
-  "../../rhodium/formal/spec-dsl.rhm".map
   lib("rhodium/frontend/foundation.rhm").elaborate
   "spec-symbolic-checks.rkt" as solver
   "spec-dsl-fixture.rhdl" as shared_fixture
@@ -99,9 +96,9 @@ solver.check_membership(spec_snapshot(make_spec({"word": word}, {"q": words}, {"
 def sought = input_ref("word", word)
 fun check_word(x):
   guard_sample(bool_not(bits_equal(x, literal(word, 7))),
-               any(seq_append(literal(words, []), sought), fun (y): bits_equal(x, y)),
+               seq_append(literal(words, []), sought).any(fun (y): bits_equal(x, y)),
                "invalid word")
-def query = any(state_ref("q", words), check_word)
+def query = state_ref("q", words).any(check_word)
 def scan = make_spec({"word": word}, {"q": words}, {"q": []}, {"found": Observed(query)}, {}, {})
 solver.check_any(spec_snapshot(scan))
 fun scan_words(q): step_spec(scan, {"q": q}, {"word": 3}).outputs["found"]
@@ -113,7 +110,7 @@ check:
   scan_words([2,3]) ~is #true
   scan_words([2,4]) ~is #false
 
-def every_word = all(state_ref("q", words), check_word)
+def every_word = state_ref("q", words).all(check_word)
 def every_scan = make_spec({"word": word}, {"q": words}, {"q": []}, {"found": Observed(every_word)}, {}, {})
 fun all_match(q): step_spec(every_scan, {"q": q}, {"word": 3}).outputs["found"]
 check:
@@ -127,7 +124,7 @@ check:
 // Three slots exercise prefix assembly beyond the depth-two ROB. The mapped
 // value changes type, captures the input word, and is undefined on a live seven.
 def bank = SpecSeq(word, 3)
-def mapped = map(state_ref("q", bank), check_word)
+def mapped = state_ref("q", bank).map(check_word)
 def project = make_spec({"word": word}, {"q": bank}, {"q": []}, {"tags": Observed(mapped)}, {}, {})
 fun project_words(q): step_spec(project, {"q": q}, {"word": 3}).outputs["tags"]
 check:
@@ -138,7 +135,7 @@ check:
   project_words([3,2,3]) ~is [#true,#false,#true]
   project_words([3,7]) ~throws "invalid word"
 // A partial source must still be demanded even when the transform ignores its argument.
-solver.check_guard(guarded(Observed(map(choose_if(gate, seq_tail(empty), full), fun (_): #true)), off, empty))
+solver.check_guard(guarded(Observed(choose_if(gate, seq_tail(empty), full).map(fun (_): #true)), off, empty))
 
 // A concrete decision can settle an offer before the other pin is available.
 def pin = input_ref("pin", flag)

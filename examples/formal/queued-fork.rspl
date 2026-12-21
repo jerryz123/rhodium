@@ -20,9 +20,9 @@ spec for rtl.QueuedFork:
     let accept = room && ingress.valid
     observe ingress.ready = room when !reset
     for (i in 0..n):
-      let live = !empty(slot[i])
+      let live = !slot[i].empty()
       observe egress[i].valid = live when !reset
-      observe egress[i].bits = front(slot[i]) when !reset && live
+      observe egress[i].bits = slot[i].front() when !reset && live
       next slot[i] = next_copy(reset, slot[i], egress[i].ready, accept, ingress.bits)
 
     refinement:

@@ -31,22 +31,21 @@ spec for rtl.QueuePairSeries:
 
     observe ingress.ready = room when !reset
     observe egress.valid = valid when !reset
-    observe egress.bits = front(pending) when !reset && valid
+    observe egress.bits = pending.front() when !reset && valid
 
-    next pending = mux(reset, cleared, seq_update(pending, ~pop: pop, ~push: push, ~item: ingress.bits))
-    next a = mux(reset, 0, count_update(a, ~push: push, ~pop: ab))
-    next b = mux(reset, 0, count_update(b, ~push: ab, ~pop: bc))
-    next c = mux(reset, 0, count_update(c, ~push: bc, ~pop: cd))
-    next d = mux(reset, 0, count_update(d, ~push: cd, ~pop: pop))
+    next pending = mux(reset, cleared, pending.updated(~pop: pop, ~push: push, ~item: ingress.bits))
+    next a = mux(reset, 0, a.count_updated(~push: push, ~pop: ab))
+    next b = mux(reset, 0, b.count_updated(~push: ab, ~pop: bc))
+    next c = mux(reset, 0, c.count_updated(~push: bc, ~pop: cd))
+    next d = mux(reset, 0, d.count_updated(~push: cd, ~pop: pop))
 
     refinement:
       // Each child exposes two ordered sequences. Drain downstream first.
-      relate pending = seq_concat(seq_concat(back.downstream, back.upstream),
-                                  seq_concat(front.downstream, front.upstream))
-      relate a = seq_count(front.upstream)
-      relate b = seq_count(front.downstream)
-      relate c = seq_count(back.upstream)
-      relate d = seq_count(back.downstream)
+      relate pending = back.downstream.concat(back.upstream).concat(front.downstream.concat(front.upstream))
+      relate a = front.upstream.count()
+      relate b = front.downstream.count()
+      relate c = back.upstream.count()
+      relate d = back.downstream.count()
 
       pin rst from reset
       pin offered from egress.valid
@@ -60,7 +59,7 @@ spec for rtl.QueuePairSeries:
 
     refinement:
       // Words already downstream leave first, regardless of the relative sizes.
-      relate q = seq_concat(back.q, front.q)
+      relate q = back.q.concat(front.q)
 
 theorem ordered_series from QueuePairSeries:
   induction: fifo_order(2 * (front_depth + back_depth))

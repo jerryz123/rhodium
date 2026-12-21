@@ -22,7 +22,7 @@ spec for rtl.BroadcastReceipt:
       care receipt = #true
       for (i in 0..n):
         register bit(rtl.due_site(i)): Bool
-        invariant matches[i] = bit === (!empty(fanout.slot[i]))
+        invariant matches[i] = bit === (!fanout.slot[i].empty())
         pin offered from egress[i].valid
         care egress[i].valid = !rst
         care egress[i].bits = !rst && offered
@@ -49,5 +49,5 @@ spec for rtl.BroadcastReceipt:
       // Each physical bookkeeping bit describes one public child history.
       for (i in 0..n):
         local bit(rtl.due_site(i)): Bool
-        relate owed[i] = !empty(fanout.owed[i])
-        invariant ("matches-" ++ to_string(i)) = bit === (!empty(fanout.owed[i]))
+        relate owed[i] = !fanout.owed[i].empty()
+        invariant ("matches-" ++ to_string(i)) = bit === (!fanout.owed[i].empty())

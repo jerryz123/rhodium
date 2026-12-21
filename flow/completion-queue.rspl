@@ -19,7 +19,7 @@ fun reservation(samples :: Function, depth :: PosInt):
     guarantee "reserved-completion" = (unpaid =/= zero) || start when !rst && finish
     // Saturation never grants an extra credit and does not constrain the bridge's own issue output.
     let grow = start && (finish || (unpaid =/= depth))
-    next unpaid = mux(rst, zero, count_update(unpaid, ~push: grow, ~pop: finish))
+    next unpaid = mux(rst, zero, unpaid.count_updated(~push: grow, ~pop: finish))
 
 /* Track reservations separately from completed words: a stalled valid response still owns its slot. */
 fun bridge_monitor(reset :: SpecExpr, request :: Endpoint, issue :: Endpoint, completion :: Endpoint,
@@ -33,12 +33,12 @@ fun bridge_monitor(reset :: SpecExpr, request :: Endpoint, issue :: Endpoint, co
       guarantee "admission" = request.ready === ((reserved =/= depth) || (pipe && retire))
       guarantee "one-issue-per-request" = issue.valid === accept
       guarantee "issue-payload" = issue.bits === request.bits when issue.valid
-      guarantee "response-valid" = response.valid === (!empty(responses))
-      guarantee "response-payload" = response.bits === front(responses) when response.valid
-      guarantee "space-for-completion" = !full(responses) || retire when completion.valid
-    next reserved = mux(reset, zero, count_update(reserved, ~push: accept, ~pop: retire))
-    let rest = mux(retire, tail(responses), responses)
-    next responses = mux(reset, cleared, mux(completion.valid, append(rest, completion.bits), rest))
+      guarantee "response-valid" = response.valid === (!responses.empty())
+      guarantee "response-payload" = response.bits === responses.front() when response.valid
+      guarantee "space-for-completion" = !responses.full() || retire when completion.valid
+    next reserved = mux(reset, zero, reserved.count_updated(~push: accept, ~pop: retire))
+    let rest = mux(retire, responses.tail(), responses)
+    next responses = mux(reset, cleared, mux(completion.valid, rest.append(completion.bits), rest))
 
 spec for rtl.CompletionQueue:
   child completed: Queue
@@ -46,7 +46,7 @@ spec for rtl.CompletionQueue:
   cycle:
     state reserved: Count(depth) initially 0
     state responses: Seq(completion.bits.type, depth) initially [] as vacant
-    let valid = !empty(responses)
+    let valid = !responses.empty()
     let retire = valid && response.ready
     let ready = (reserved < depth) || (pipe && retire)
     let accept = ready && request.valid
@@ -54,12 +54,12 @@ spec for rtl.CompletionQueue:
     observe issue.valid = accept when !reset
     observe issue.bits = request.bits when !reset && accept
     observe response.valid = valid when !reset
-    observe response.bits = front(responses) when !reset && valid
+    observe response.bits = responses.front() when !reset && valid
     // Model storage acceptance even for an invalid completion. The independent
     // exchange proof establishes that a permitted completion always fits.
-    let store = completion.valid && (!full(responses) || (pipe && retire))
-    next reserved = mux(reset, 0, count_update(reserved, ~push: accept, ~pop: retire))
-    next responses = mux(reset, vacant, seq_update(responses, ~pop: retire, ~push: store, ~item: completion.bits))
+    let store = completion.valid && (!responses.full() || (pipe && retire))
+    next reserved = mux(reset, 0, reserved.count_updated(~push: accept, ~pop: retire))
+    next responses = mux(reset, vacant, responses.updated(~pop: retire, ~push: store, ~item: completion.bits))
     refinement:
       register outstanding: Count(depth)
       relate reserved = outstanding
@@ -84,7 +84,7 @@ spec for rtl.CompletionQueue:
       local (outstanding): Count(depth)
       let unpaid = requirement.unpaid
       // The inequality rules out modular wrap in the accounting equality.
-      invariant accounted = (unpaid <= outstanding) && (outstanding === (unpaid + seq_count(completed.q)))
+      invariant accounted = (unpaid <= outstanding) && (outstanding === (unpaid + completed.q.count()))
       invariant bounded = outstanding <= depth
       relate reserved = outstanding
       relate responses = completed.q

@@ -63,7 +63,7 @@ spec for rtl.CHISNTransactionSlots:
       state receipts: masks_type initially 0 as cleared
       let ordinary = write_data.valid && (write_data.bits.opcode =/= 0)
       // The exchange also runs on arbitrary output offers; idle input bits never become an owner.
-      let candidate = record_view(mux(allocation.valid, allocation.bits, 0), allocation.bits.type)
+      let candidate = mux(allocation.valid, allocation.bits, 0).into(allocation.bits.type)
       def mutable free = #false
       def mutable owns_free = #false
       def mutable grant_ok = #false

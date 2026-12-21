@@ -19,7 +19,7 @@ export:
     Composition
   rename: same_type as spec_type_equal
   SpecBool SpecBits SpecRecord SpecVec SpecSeq record_layout record_view record_field vector_from_cells
-  literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
+  scalar_operand literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
   signed_product sign_extend
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec merge_cycle_events include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
@@ -111,6 +111,66 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
     def value = if fallback is_a Expr | fallback | literal(type.element_type, fallback)
     unless same_layout(value.type, type.element_type) | error("vector lookup default type mismatch")
     vector_read(this, type, index, value)
+  /* Reinterpret a packed word without changing its width. */
+  method into(layout :: SpecRecord): record_view(this, layout)
+  /* Access a record member even if its name collides with expression metadata. */
+  method field(name :: String): record_field(this, name)
+  /* Multiply two signed words at their combined width. */
+  method smul(other :: Expr): signed_product(this, other)
+  /* Widen a packed word by replicating the sign bit. */
+  method sext(width :: PosInt): sign_extend(this, width)
+  /* Test whether the sequence has no live entries. */
+  method empty(): seq_empty(this)
+  /* Test whether every slot is occupied. */
+  method full(): seq_full(this)
+  /* Compare the live length with a static threshold. */
+  method at_least(n :: Nat): seq_at_least(this, n)
+  /* Return the live length as a packed count. */
+  method count(): seq_count(this)
+  /* Read the oldest live element of a nonempty sequence. */
+  method front(): seq_front(this)
+  /* Drop the oldest element without changing capacity. */
+  method tail(): seq_tail(this)
+  /* Add one element after the live prefix if space is available. */
+  method append(item :: Boolean || Expr): seq_append(this, scalar_operand(item))
+  /* Join live prefixes in order and sum their capacities. */
+  method concat(other :: Expr): seq_concat(this, other)
+  /* Search only live entries for a matching value. */
+  method contains(item :: Boolean || Expr): seq_contains(this, scalar_operand(item))
+  /* Construct a typed predicate over the live entries. */
+  method any(predicate :: Function.of_arity(1)):
+    seq_any(this, fun (element): scalar_operand(predicate(element)))
+  /* Every live entry matches if the search finds no counterexample. */
+  method all(predicate :: Function.of_arity(1)):
+    bool_not(seq_any(this, fun (element): bool_not(scalar_operand(predicate(element)))))
+  /* Preserve order and capacity, demanding the transformation only on live slots. */
+  method map(transform :: Function.of_arity(1)):
+    def source_type :: SpecSeq = type
+    /* Each source slot contributes at most one element of the inferred result type. */
+    fun slot(rest :: Expr, threshold :: PosInt):
+      def item = scalar_operand(transform(seq_front(rest)))
+      def vacant = literal(SpecSeq(item.type, 1), [])
+      choose_if(seq_at_least(this, threshold), seq_append(vacant, item), vacant)
+    def mutable rest = this
+    def mutable result = slot(rest, 1)
+    for (i in 1..source_type.capacity):
+      rest := seq_tail(rest)
+      result := seq_concat(result, slot(rest, i + 1))
+    result
+  /* Pop before appending so a simultaneous replacement can use the vacated slot. */
+  method updated(~pop: pop :: Boolean || Expr, ~push: push :: Boolean || Expr, ~item: item :: Boolean || Expr):
+    def retained = choose_if(scalar_operand(pop), seq_tail(this), this)
+    choose_if(scalar_operand(push), seq_append(retained, scalar_operand(item)), retained)
+  /* Count accepted transfers at the original width; simultaneous transfers cancel. */
+  method count_updated(~push: push :: Boolean || Expr, ~pop: pop :: Boolean || Expr):
+    unless type is_a SpecBits | error("count_updated expects a packed count")
+    def one = SpecBits(type.width)(1)
+    bits_sub(bits_add(this, choose_if(scalar_operand(push), one, SpecBits(type.width)(0))),
+             choose_if(scalar_operand(pop), one, SpecBits(type.width)(0)))
+
+/* Lift host Booleans at expression boundaries, leaving the IR constructors strict. */
+fun scalar_operand(value :: Boolean || Expr):
+  if value is_a Boolean | literal(SpecBool(), value) | value
 
 /* Compare specialized types by structure, not by descriptor identity. */
 fun same_type(a :: SpecType, b :: SpecType):

@@ -15,14 +15,14 @@ spec for rtl.QueuePair:
   cycle:
     state upstream: Seq(ingress.bits.type, depth) initially [] as cleared
     state downstream: Seq(ingress.bits.type, depth) initially []
-    let push = ingress.valid && !full(upstream)
-    let move = !empty(upstream) && !full(downstream)
-    let pop = !empty(downstream) && egress.ready
-    observe ingress.ready = !full(upstream) when !reset
-    observe egress.valid = !empty(downstream) when !reset
-    observe egress.bits = front(downstream) when !reset && !empty(downstream)
-    next upstream = mux(reset, cleared, seq_update(upstream, ~pop: move, ~push: push, ~item: ingress.bits))
-    next downstream = mux(reset, cleared, seq_update(downstream, ~pop: pop, ~push: move, ~item: front(upstream)))
+    let push = ingress.valid && !upstream.full()
+    let move = !upstream.empty() && !downstream.full()
+    let pop = !downstream.empty() && egress.ready
+    observe ingress.ready = !upstream.full() when !reset
+    observe egress.valid = !downstream.empty() when !reset
+    observe egress.bits = downstream.front() when !reset && !downstream.empty()
+    next upstream = mux(reset, cleared, upstream.updated(~pop: move, ~push: push, ~item: ingress.bits))
+    next downstream = mux(reset, cleared, downstream.updated(~pop: pop, ~push: move, ~item: upstream.front()))
 
     refinement:
       relate upstream = a.q
@@ -40,7 +40,7 @@ spec for rtl.QueuePair:
     refinement:
       // The runner follows the RTL wiring between these children; only their FIFO histories are public.
       // Read the two queues as one oldest-first list: b drains before any word still waiting in a.
-      relate q = seq_concat(b.q, a.q)
+      relate q = b.q.concat(a.q)
 
 theorem ordered_pair from QueuePair:
   induction: fifo_order(2 * depth)

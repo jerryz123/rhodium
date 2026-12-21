@@ -20,9 +20,9 @@ fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: P
     compact := compact && (!live || previous)
     previous := live
     def low = i * width
-    mux(live, append(vacant, words[low..(low + width)]), vacant)
+    mux(live, vacant.append(words[low..(low + width)]), vacant)
   def mutable contents = slots[0]
-  for (slot in slots.drop(1)): contents := seq_concat(contents, slot)
+  for (slot in slots.drop(1)): contents := contents.concat(slot)
   values(contents, compact)
 
 /* Build a fixed-depth reference model; reset begins an empty epoch and hides ordinary offers. */
@@ -35,16 +35,16 @@ spec for rtl.ShiftQueue:
     state q: Seq(ingress.bits.type, depth) initially [] as cleared
 
     // Use the queue before the edge: when it starts full, a departure does not make room for a simultaneous arrival.
-    let ready = !full(q)
-    let valid = !empty(q)
+    let ready = !q.full()
+    let valid = !q.empty()
     let push = ready && ingress.valid
     let pop = valid && egress.ready
     observe ingress.ready = ready when !reset
     observe egress.valid = valid when !reset
-    observe egress.bits = front(q) when !reset && valid
+    observe egress.bits = q.front() when !reset && valid
 
     // If both transfers happen, remove the old head and append the arriving word after the survivors.
-    next q = mux(reset, cleared, seq_update(q, ~pop: pop, ~push: push, ~item: ingress.bits))
+    next q = mux(reset, cleared, q.updated(~pop: pop, ~push: push, ~item: ingress.bits))
 
     refinement:
       register occupied: Bits(depth)

@@ -10,18 +10,12 @@ import:
   "spec.rhm" open
 
 export:
-  SpecExpr Bool Count count_update mux concat append any all map contains seq_update seq_concat seq_count
-  bits_slice bits_add bits_ule ! && || operand
-  === =/= < <= > >= + - watched_address current_watched_address signed_product sign_extend
+  SpecExpr Bool Count mux concat ! && || operand
+  === =/= < <= > >= + - watched_address current_watched_address
   rename:
     SpecBits as Bits
     SpecVec as Vec
     SpecSeq as Seq
-    seq_empty as empty
-    seq_full as full
-    seq_at_least as at_least
-    seq_front as front
-    seq_tail as tail
 
 def Bool = SpecBool()
 
@@ -29,7 +23,7 @@ def Bool = SpecBool()
 fun Count(capacity :: PosInt): SpecBits(bits.length(capacity))
 
 /* Lift host Boolean literals at spec boundaries; the IR constructors check operand types. */
-fun operand(v :: Boolean || SpecExpr): if v is_a Boolean | literal(Bool, v) | v
+fun operand(v :: Boolean || SpecExpr): scalar_operand(v)
 
 /* An unsigned integer borrows only its peer's packed width, never its record fields. */
 fun peer_operand(value :: Boolean || Int || SpecExpr, peer :: Boolean || Int || SpecExpr):
@@ -130,49 +124,6 @@ meta:
 
 addition_operator (+) (spec_add, plain_result)
 subtraction_operator (-) (spec_sub, spec_neg, plain_result)
-
-/* Booleans can be sequence elements; packed constants still need an explicit width. */
-fun append(seq :: SpecExpr, value :: Boolean || SpecExpr): seq_append(seq, operand(value))
-
-/* Lift a Boolean result from the author’s predicate while constructing its typed body. */
-fun any(seq :: SpecExpr, predicate :: Function.of_arity(1)):
-  seq_any(seq, fun (element): operand(predicate(element)))
-
-/* Every live element satisfies the predicate if the search finds no counterexample. */
-fun all(seq :: SpecExpr, predicate :: Function.of_arity(1)):
-  bool_not(any(seq, fun (element): bool_not(operand(predicate(element)))))
-
-/* Build one optional output slot per source slot, preserving order and capacity.
-   The occupancy guard protects both the source projection and its transformation. */
-fun map(seq :: SpecExpr, transform :: Function.of_arity(1)):
-  def source_type :: SpecSeq = seq.type
-  /* A live source slot contributes one value of the inferred result type. */
-  fun slot(rest :: SpecExpr, threshold :: PosInt):
-    def item = operand(transform(seq_front(rest)))
-    def vacant = literal(SpecSeq(item.type, 1), [])
-    mux(seq_at_least(seq, threshold), seq_append(vacant, item), vacant)
-  def mutable rest = seq
-  def mutable result = slot(rest, 1)
-  for (i in 1..source_type.capacity):
-    rest := seq_tail(rest)
-    result := seq_concat(result, slot(rest, i + 1))
-  result
-
-/* Compare a Boolean or packed word against the live entries of a bounded sequence. */
-fun contains(seq :: SpecExpr, item :: Boolean || SpecExpr): seq_contains(seq, operand(item))
-
-/* Count accepted transfers. Simultaneous transfers cancel and the caller controls admission. */
-fun count_update(count :: SpecExpr, ~push: push :: Boolean || SpecExpr, ~pop: pop :: Boolean || SpecExpr):
-  unless count.type is_a SpecBits | error("count_update expects a packed count")
-  def one = SpecBits(count.type.width)(1)
-  count + mux(push, one, 0) - mux(pop, one, 0)
-
-/* Apply accepted pop and push decisions to old state. Check append capacity after the pop,
-   and demand its item only on a selected append with room. */
-fun seq_update(seq :: SpecExpr, ~pop: pop :: Boolean || SpecExpr, ~push: push :: Boolean || SpecExpr,
-               ~item: item :: Boolean || SpecExpr):
-  def retained = mux(pop, seq_tail(seq), seq)
-  mux(push, append(retained, item), retained)
 
 /* Short-circuit static Boolean decisions during construction. A sampled left operand
    builds a guarded expression; the construction thunk never enters the IR. */
