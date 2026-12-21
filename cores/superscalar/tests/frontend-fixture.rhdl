@@ -23,7 +23,7 @@ import:
   "../fetch/frontend.rhdl".SuperscalarFrontend
   "instruction-fixture.rhdl" open
 
-sync_circuit FrontendFixture(config :: RiscvHartCHIConfig, profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~group_width: group_width :: matching(2) || matching(3) = 2):
+sync_circuit FrontendFixture(config :: RiscvHartCHIConfig, profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~group_width: group_width :: matching(2) || matching(3) = 2, ~l1_btb: l1_btb :: Boolean = #false):
   def xlen = profile.xlen
   def hypervisor = profile.hypervisor
   interface start(Valid(Bits(64)), ~role: consumer)
@@ -42,7 +42,7 @@ sync_circuit FrontendFixture(config :: RiscvHartCHIConfig, profile :: Superscala
   interface history_commit(Valid(SuperscalarHistoryCommit(group_width)), ~role: consumer)
   interface history_restore(Valid(Bits(10)), ~role: consumer)
 
-  inst frontend(SuperscalarFrontend(config, profile, ~group_width: group_width))
+  inst frontend(SuperscalarFrontend(config, profile, ~group_width: group_width, ~l1_btb: l1_btb))
   (frontend.instructions |> map_flow(packet => observe_packet(xlen, hypervisor, group_width, packet))) |> instructions
   start |> frontend.start
   redirect |> frontend.redirect

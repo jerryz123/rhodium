@@ -8,5 +8,5 @@ import:
   lib("cores/superscalar/profile.rhm").SuperscalarPipelineConfig
   "../../issue.rhdl".RV3WideIssue
 
-def program = elaborate(CoreFixture(SuperscalarPipelineConfig(), ~issue: RV3WideIssue(XLen.X64), ~fetch_collision: test_chi))
+def program = elaborate(CoreFixture(SuperscalarPipelineConfig(), ~issue: RV3WideIssue(XLen.X64), ~fetch_collision: test_chi, ~l1_btb: #true))
 export program

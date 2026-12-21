@@ -3,8 +3,9 @@
 
 # Branch prediction
 
-`bpred/` provides shared `Btb`, `Bht`, `TournamentBht`, and `Ras` components. RV5Stage uses BTB/RAS;
-RV2Wide additionally uses the tournament tables. They own predictor state, not fetch sequencing, instruction assembly, redirect
+`bpred/` provides shared target, direction, and return-stack predictors. RV5Stage uses BTB/RAS;
+RV2Wide and RV3Wide additionally use the tournament tables. RV3Wide adds a second-level target buffer.
+These components own predictor state, not fetch sequencing, instruction assembly, redirect
 priority, or retirement. See [DEVELOPING.md](DEVELOPING.md) for maintenance and
 [the core catalog](../README.md) for consumers.
 
@@ -96,6 +97,20 @@ This bounds predictor storage only, not architectural PCs or fault addresses.
 `match_bits` must include the fetch offset and
 be less than `pc_width`, which must not exceed XLEN; `page_count` must be at least two.
 BTB matching has no address-space tag.
+
+## Second-level target buffer
+
+`L1Btb(xlen)` in `l1-btb.rhdl` reads four 128×64 SRAMs, one per halfword
+position in an eight-byte block. Supply PC[9:3] at lookup and the corresponding
+full cursor and direction mask two cycles later. The earliest eligible matching
+position wins. The caller validates the instruction and selects any RAS override.
+
+Taken updates install aligned targets within the source PC's 4 GiB region.
+An unrepresentable target removes the matching entry instead of truncating it.
+Not-taken branches leave target storage alone. Source PCs must be sign extensions
+of their low 39 bits on RV64. A targeted invalidation uses one bank's read port;
+that position can miss during the invalidation. A full clear cancels in-flight
+reads and invalidates all positions without resetting the SRAMs.
 
 ## Direction table
 

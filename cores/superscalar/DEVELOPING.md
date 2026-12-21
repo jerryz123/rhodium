@@ -818,6 +818,18 @@ reuses its saved row and bimodal bits. A byte-six prefix retains its own bimodal
 bit across continuation lookup and table training.
 Rows are block-based; intra-block checkpoints still append outcomes in order.
 
+The named core selects `~l1_btb` independently of issue width and tournament
+prediction. `Superscalar` forwards it to `SuperscalarFrontend`, which launches
+the enabled L1 BTB on the accepted S0 request. Keep the SRAM output registered
+alongside S2, outside the S1 steering path. An earlier eligible L1 target
+can replace the provisional hint passed
+to predecode, but not the saved hint for a continuation. Compare the corrected
+successor against the original S1 path, not the refined hint. Both levels
+share resolved updates and invalidations; assembly discovery trains only L0.
+Without tournament prediction, the disabled direction tables supply a zero
+conditional mask. Only complete unconditional L1 hints can redirect S2 in
+this mode, since the disabled direction walk has no prefix storage.
+
 S2 scans returned bytes before fault classification. Its candidate successor is
 speculative: only a delivered, nonfaulting, nonreplayed block may use it for
 direction repair. A fault suppresses prediction and invalidation and publishes

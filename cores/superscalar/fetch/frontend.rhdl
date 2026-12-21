@@ -12,6 +12,7 @@ import:
   "../../common/cache/l1i/protocol.rhdl" open
   "../../common/chi-hart.rhdl" open
   lib("cores/common/bpred/btb.rhdl").Btb
+  lib("cores/common/bpred/l1-btb.rhdl").L1Btb
   lib("cores/common/bpred/tournament.rhdl") open
   lib("cores/common/bpred/ras.rhdl").Ras
   lib("cores/common/bpred/ras.rhdl").DisabledRas
@@ -61,7 +62,7 @@ bundle SuperscalarFetchAttempt(xlen :: XLen, hypervisor :: Boolean):
    Replay kills younger attempts but not older packets. Faults stop fetch until WB recovery.
    Invalidation stops old attempts until a restart; simultaneous redirect supplies the new PC.
    Physical PMA checks precede cache resolution; no rejected address reaches CHI. */
-sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~group_width: group_width :: matching(2) || matching(3) = 2):
+sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~group_width: group_width :: matching(2) || matching(3) = 2, ~l1_btb: has_l1_btb :: Boolean = #false):
   def xlen = profile.xlen
   def hypervisor = profile.hypervisor
   def pc_width = compact_pc_width(xlen)
@@ -157,6 +158,21 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
   def result :: SuperscalarFetchAttempt(xlen, hypervisor) = s2.egress.bits
   def s2_pc = result.cursor.address()
   def s2_prediction = result.branch_prediction()
+  wire l1_hint: BranchPrediction(xlen)
+  def use_stack = l1_hint.ras_action.is_one_of(RasAction.Pop, RasAction.PopPush) & ras.head_valid & !restore
+  def l1_target = mux(use_stack, ras.head, l1_hint.target)
+  def candidate = BranchPrediction(xlen, pc_width):
+    valid: l1_hint.valid
+    pc: l1_hint.pc[0..pc_width]
+    target: l1_target[0..pc_width]
+    compressed: l1_hint.compressed
+    ras_action: l1_hint.ras_action
+  // S1 owns ties and continuations. Only the tournament direction walk can
+  // retain a newly discovered byte-six prefix until the second parcel arrives.
+  def earlier = !s2_prediction.valid ||| (l1_hint.pc[1..3] < s2_prediction.pc[1..3])
+  def complete = l1_hint.compressed ||| (l1_hint.pc[1..3] =/= Bits(2)(3))
+  def use_l1 = l1_hint.valid & earlier & !result.cursor.continuation & (complete ||| Bool(profile.bht))
+  def refined :: BranchPrediction(xlen, pc_width) = mux(use_l1, candidate, s2_prediction)
   // Invalidation always discards this stream. Scan the raw S2 classification
   // in parallel; command vetoes delivery, repair, and predictor updates.
   def result_fault = result.fault.valid ||| memory.candidate_fault
@@ -174,7 +190,7 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
   direction.pc <== s2_pc
   direction.data <== memory.response.bits.data
   direction.fault <== result_fault
-  direction.prediction <== s2_prediction
+  direction.prediction <== refined
   direction.row <== s2.egress.bits.cursor.row
   direction.history <== speculative_history
   direction.base_taken <== s2.egress.bits.cursor.base_taken
@@ -188,12 +204,13 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
   bht.prefix_gshare_row <== direction.prefix_row
   bht.prefix_choice_row <== direction.prefix_choice_row
   btb.invalidate.valid <== mux(assembler.repair.valid, assembler.repair.bits.invalidate, direction.valid & direction.invalidate & Bool(profile.bht))
-  btb.invalidate.bits <== mux(assembler.repair.valid, assembler.repair.bits.entry, s2_prediction.address())
+  btb.invalidate.bits <== mux(assembler.repair.valid, assembler.repair.bits.entry, refined.address())
   def s2_straddle = s2_prediction.valid & (s2_prediction.address()[0..3] === Bits(3)(6)) & !s2_prediction.compressed & !s2.egress.bits.cursor.continuation
   def provisional_successor = mux(s2.egress.bits.cursor.continuation ||| (s2_prediction.valid & !s2_straddle), s2_prediction.destination(), s2_pc.align_down(8) + Bits(xlen.width)(8))
-  def direction_candidate = Bool(profile.bht) & s2.egress.valid & !replay & !result_fault
-  def direction_updates_history = direction_candidate & !command
-  direction_repair <== direction_candidate & (direction.candidate_next_pc =/= provisional_successor)
+  def corrected_successor = if profile.bht | direction.candidate_next_pc | mux(use_l1, l1_target, provisional_successor)
+  def direction_candidate = s2.egress.valid & !replay & !result_fault
+  def direction_updates_history = Bool(profile.bht) & direction_candidate & !command
+  direction_repair <== direction_candidate & (corrected_successor =/= provisional_successor)
 
 
   /* History recovery.
@@ -235,7 +252,7 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
   def restart = start.valid ||| redirect.valid
   def replace = restart ||| (!command & (repair ||| replay))
   def restart_pc = mux(start.valid, start.bits[0..xlen.width], redirect.bits.target)
-  def repair_pc = mux(assembler.repair.valid, assembler.repair.bits.target, direction.candidate_next_pc)
+  def repair_pc = mux(assembler.repair.valid, assembler.repair.bits.target, corrected_successor)
   def straddle = prediction.valid & (source_offset === Bits(3)(6)) & !prediction.compressed & !s1.egress.bits.continuation
   def successor = mux(s1.egress.bits.continuation ||| (prediction.valid & !straddle), prediction.target.expanded(), s1_pc.align_down(8) + Bits(xlen.width)(8))
   def next_cursor = SuperscalarFetchCursor(xlen):
@@ -281,6 +298,22 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
   ) |> virtual_lookup
 
   context |> to_valid() |> s1.ingress
+  // Read the accepted S0 index in parallel with the ICache. No SRAM data
+  // participates in the S1 next-PC recurrence.
+  if has_l1_btb
+  | block:
+      inst l1_btb(L1Btb(xlen))
+      l1_btb.lookup.valid <== attempt.fire()
+      l1_btb.lookup.bits <== selected.pc[3..10]
+      l1_btb.cursor <== s2_pc
+      l1_btb.update.valid <== branch_update.valid
+      l1_btb.update.bits <== branch_update.bits
+      l1_btb.invalidate_all.valid <== clear_prediction_context
+      l1_btb.invalidate.valid <== btb.invalidate.valid
+      l1_btb.invalidate.bits <== btb.invalidate.bits
+      l1_btb.conditional_taken <== vec(for List (i in 0..4): mux(bht.use_gshare[i], bht.gshare_taken[i], result.cursor.base_taken[i]))
+      l1_hint <== l1_btb.prediction
+  | l1_hint <== literal(BranchPrediction(xlen), 0)
   when (start.valid):
     active <== Bool(#true)
   elsewhen (redirect.valid):
@@ -374,7 +407,7 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
     | fetch_fault.guest <== attempt.fault.guest
     | #void
 
-    def offered_prediction :: BranchPrediction(xlen, pc_width) = mux(Bool(profile.bht), direction.corrected, s2_prediction)
+    def offered_prediction :: BranchPrediction(xlen, pc_width) = direction.corrected
     fetch_block(xlen, hypervisor,
                 s2_pc, memory.response.bits.data, fetch_fault,
                 offered_prediction.valid, offered_prediction.address(), offered_prediction.destination(), offered_prediction.compressed, offered_prediction.ras_action,

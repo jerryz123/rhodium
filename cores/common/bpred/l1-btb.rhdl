@@ -1,0 +1,124 @@
+#lang rhodium
+/* Stores four halfword-position target banks for a registered second-level fetch lookup. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "protocol.rhdl" open
+  lib("riscv/isa/xlen.rhm").XLen
+  lib("rhodium/std/bits.rhdl") open
+  lib("flow/main.rhdl") open
+
+/* The row and bank supply PC[9:1]. An aligned target shares the source's 4 GiB region. */
+bundle L1BtbEntry():
+  tag: Bits(29)
+  target: Bits(31)
+  conditional: Bool
+  compressed: Bool
+  action: RasAction
+
+/* Reads one position per fetch. A targeted removal borrows this bank's read
+   port to compare the full tag; it never clears a conflicting alias. */
+sync_circuit L1BtbBank():
+  interface lookup(Valid(Bits(7)), ~role: consumer)
+  interface install(Valid(L1BtbEntry()), ~role: consumer)
+  input install_row: Bits(7)
+  interface remove(Valid(Bits(36)), ~role: consumer)
+  interface clear(Pulse(), ~role: consumer)
+  interface result(Valid(L1BtbEntry()), ~role: producer)
+
+  sync_mem storage(128, Bits(64)):
+    read
+    write
+  reg resident(~init: Bits(128)(0))
+  def row = mux(remove.valid, remove.bits[0..7], lookup.bits)
+  def writing = install.valid & !clear.valid
+  // Suppress a colliding read instead of depending on the macro's read-during-write mode.
+  def read = (lookup.valid ||| remove.valid) & !(writing & (row === install_row)) & !clear.valid
+  storage.read.enable <== read.as_bits()
+  storage.read.address <== row
+  storage.write.enable <== writing.as_bits()
+  storage.write.address <== install_row
+  storage.write.data <== install.bits.as_bits()
+
+  // S1 is the SRAM access. Register the entire payload before S2 comparison.
+  reg s1_row(~next: row)
+  reg s1_valid(~init: Bool(#false))
+  reg s1_remove(~next: remove.valid)
+  reg s1_tag(~next: remove.bits[7..36])
+  s1_valid <== read
+  reg s2_entry(~next: storage.read.data.into(L1BtbEntry()))
+  reg s2_valid(~init: Bool(#false))
+  reg s2_remove(~next: s1_remove)
+  reg s2_row(~next: s1_row)
+  reg s2_tag(~next: s1_tag)
+  def erase = s2_valid & s2_remove & (s2_entry.tag === s2_tag)
+  def replaced = (writing & (s1_row === install_row)) ||| (erase & (s1_row === s2_row))
+  s2_valid <== s1_valid & resident.as_vec(Bool)[s1_row] & !clear.valid & !replaced
+  result.valid <== s2_valid & !s2_remove & !clear.valid
+  result.bits <== s2_entry
+
+  def cleared = mux(erase, one_hot(s2_row).into(Bits(128)), Bits(128)(0))
+  def installed = mux(writing, one_hot(install_row).into(Bits(128)), Bits(128)(0))
+  when (clear.valid): resident <== Bits(128)(0)
+  otherwise: resident <== (resident & !cleared) ||| installed
+
+/* Reads the S0 row and selects the earliest S2 target at or after the cursor.
+   The caller supplies tournament decisions and retains ownership of the RAS. */
+sync_circuit L1Btb(xlen :: XLen):
+  interface lookup(Valid(Bits(7)), ~role: consumer)
+  interface update(Valid(BranchUpdate(xlen)), ~role: consumer)
+  interface invalidate(Valid(Bits(xlen.width)), ~role: consumer)
+  interface invalidate_all(Pulse(), ~role: consumer)
+  input cursor: Bits(xlen.width)
+  input conditional_taken: Vec(4, Bool)
+  output prediction: BranchPrediction(xlen)
+
+  /* Use the same 39-bit source field on RV32 with sign padding. */
+  fun compact(pc :: Bits(xlen.width)) :~ Bits(39):
+    if xlen == XLen.X64 | pc[0..39] | pc.sext(39)
+
+  def pc = compact(cursor)
+  def u = update.bits
+  def source = mux(invalidate.valid, invalidate.bits, u.pc)
+  def key = compact(source)
+  def admits = (key.sext(64) === source.sext(64)) & !source[0].into(Bool)
+  def change = admits & (invalidate.valid ||| (update.valid & (!u.branch ||| u.taken)))
+  def same_region = if xlen == XLen.X64 | source[32..64] === u.target[32..64] | Bool(#true)
+  def allocate = !invalidate.valid & u.branch & same_region & !u.target[0].into(Bool)
+  def entry = L1BtbEntry():
+    tag: key[10..39]
+    target: u.target[1..32]
+    conditional: u.conditional
+    compressed: u.compressed
+    action: u.ras_action
+
+  /* Reconstruct both aligned addresses from a matching position. */
+  fun expand(stored :: L1BtbEntry(), offset :: Bits(2)):
+    def target = stored.target ++ Bits(1)(0)
+    BranchPrediction(xlen, xlen.width):
+      valid: Bool(#true)
+      pc: cursor[3..xlen.width] ++ offset ++ Bits(1)(0)
+      target: (if xlen == XLen.X64 | cursor[32..64] ++ target | target)
+      compressed: stored.compressed
+      ras_action: stored.action
+
+  def hits = for List (parcel in 0..4):
+    inst bank(L1BtbBank())
+    def offset = Bits(2)(parcel)
+    def selected = change & (key[1..3] === offset)
+    bank.lookup.valid <== lookup.valid
+    bank.lookup.bits <== lookup.bits
+    bank.clear.valid <== invalidate_all.valid
+    bank.install_row <== key[3..10]
+    bank.install.valid <== selected & allocate
+    bank.install.bits <== entry
+    bank.remove.valid <== selected & !allocate
+    bank.remove.bits <== key[3..39]
+    def stored = bank.result.bits
+    def hit = bank.result.valid & (stored.tag === pc[10..39]) & (offset >= cursor[1..3])
+    def taken = !stored.conditional ||| conditional_taken[parcel]
+    [hit & taken & (pc.sext(64) === cursor.sext(64)), expand(stored, offset)]
+
+  prediction <== priority_mux(hits, ~default: literal(BranchPrediction(xlen), 0))
+
+export L1Btb

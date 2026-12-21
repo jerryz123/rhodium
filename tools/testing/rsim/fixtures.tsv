@@ -320,6 +320,9 @@ superscalar-frontend-three-retention	cores-components	cores/superscalar/tests/rs
 rv2wide-frontend-retention-h	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-frontend-prediction.rhm	guest_program	cores/superscalar/tests/rsim/rv2wide-frontend-retention.cpp
 rv2wide-bht-retention	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-bht.rhm	program	cores/superscalar/tests/rsim/rv2wide-frontend-retention.cpp
 rv2wide-bht	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-bht.rhm	program	cores/superscalar/tests/rsim/rv2wide-bht.cpp
+superscalar-l1-btb-two	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-bht.rhm	two_l1	cores/superscalar/tests/rsim/rv3wide-l1-btb.cpp
+rv3wide-l1-btb	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-bht.rhm	three_l1	cores/superscalar/tests/rsim/rv3wide-l1-btb.cpp
+rv3wide-l1-btb-local	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-frontend-prediction.rhm	three_l1	cores/superscalar/tests/rsim/rv3wide-l1-btb.cpp
 rv2wide-direction-prefix	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-bht.rhm	compact_prefix	cores/superscalar/tests/rsim/rv2wide-direction-prefix.cpp
 rv2wide-direction-prefix-rv32	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-bht.rhm	rv32_prefix	cores/superscalar/tests/rsim/rv2wide-direction-prefix-rv32.cpp
 rv2wide-mmu	cores-components	cores/superscalar/tests/rsim/emit-rv2wide-mmu.rhm	program	cores/superscalar/tests/rsim/rv2wide-mmu.cpp
@@ -460,3 +463,5 @@ tiled-distribution	protocols	socs/tests/tiled-distribution-fixture.rhdl	distribu
 tiled-time	protocols	socs/tests/tiled-distribution-fixture.rhdl	time_program	socs/tests/rsim/tiled-time.cpp
 bpred-tournament	cores-components	cores/common/bpred/tests/rsim/emit-bpred-tournament.rhm	program	cores/common/bpred/tests/rsim/bpred-tournament.cpp
 bpred-btb-external	cores-components	cores/common/bpred/tests/rsim/emit-bpred-btb-external.rhm	program	cores/common/bpred/tests/rsim/bpred-btb-external.cpp
+bpred-l1-btb	cores-components	cores/common/bpred/tests/rsim/emit-l1-btb.rhm	program	cores/common/bpred/tests/rsim/l1-btb.cpp
+bpred-l1-btb-rv32	cores-components	cores/common/bpred/tests/rsim/emit-l1-btb.rhm	rv32	cores/common/bpred/tests/rsim/l1-btb.cpp

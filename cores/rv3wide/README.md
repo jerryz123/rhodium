@@ -34,7 +34,7 @@ not an alias of RV2WideConfig or SuperscalarPipelineConfig. Its sole field is
 The shared type owns parameters, defaults, and validation; the wrapper exposes
 only `isa_profile`, `csr_config`, and `hart_description` as metadata conveniences.
 For example, `RV3WideConfig(SuperscalarPipelineConfig(~btb_entries: 16))`
-selects a smaller BTB. Import the pipeline type from `cores/superscalar/profile.rhm`.
+selects a smaller L0 BTB. Import the pipeline type from `cores/superscalar/profile.rhm`.
 `RV3WideHart` independently
 owns reset/start and CHI wiring. `RV3Wide` is a host factory that projects
 configuration without adding pipeline hierarchy. For the generic execution slice with
@@ -44,6 +44,12 @@ same contained pipeline config; there is still only one execution implementation
 
 Fetch remains eight bytes per cycle, issue/retirement support three lanes, and the
 GPR file is 4R3W. Pipeline payloads come from `cores/superscalar/bundles.rhdl`.
+The default predictor steers fetch in S1 with a 32-entry L0 BTB. Every RV3Wide
+has a 512-entry [L1 BTB](../common/bpred/README.md#second-level-target-buffer)
+that reads alongside the ICache and can correct the path in S2. With tournament
+prediction disabled, L0's local counters handle conditional branches and L1
+still supplies unconditional targets.
+
 RV3Wide's [row-banked L1D](../common/cache/banked-l1d/README.md) reads a double-XLEN row per way: 64 bits on RV32 and 128 bits on RV64.
 It has eight interchangeable miss slots: independent loads to distinct sets can
 fill out of order, while authorized load responses remain in request order.

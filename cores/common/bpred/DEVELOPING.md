@@ -51,6 +51,7 @@ contract without allocating return-stack state.
 | `protocol.rhdl` | Target/direction predictions, shared next-PC accuracy status, saved-index training, and RAS event payloads |
 | `statistics.rhdl` | Pure failure classification and passive count declarations; callers qualify the winning recovery |
 | `btb.rhdl` | Associative low-address entries, shared upper tags, local counters, discovery, and replacement |
+| `l1-btb.rhdl` | Position-banked backing targets, registered lookup, valid maps, and tag-checked removal |
 | `counter-table.rhdl` | Single-write-port banked counter storage and reset-only row sweep shared by the direction predictors |
 | `bht.rhdl` | Standalone BHT with its own reset sweep and saved-index training |
 | `tournament.rhdl` | Independent bimodal/gshare lookup ports and saved-disagreement chooser training |

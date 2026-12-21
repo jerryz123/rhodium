@@ -87,7 +87,7 @@ import:
   "../../common/chi-hart.rhdl".RiscvHartCHIConfig
   "instruction-fixture.rhdl" open
 
-sync_circuit CoreFixture(profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~issue: issue :: Module || CircuitDefinition = RV2WideIssue(profile.xlen), ~vector_backend: vector_backend :: VectorBackendKind = VectorBackendKind.Unified, ~fp_timing: selected_fp_timing :: FpExecutionTiming = FpExecutionTiming(), ~owns_translation_epoch: owns_translation_epoch :: Boolean = #false, ~fetch_collision: fetch_config :: maybe(RiscvHartCHIConfig) = #false):
+sync_circuit CoreFixture(profile :: SuperscalarPipelineConfig = SuperscalarPipelineConfig(), ~issue: issue :: Module || CircuitDefinition = RV2WideIssue(profile.xlen), ~vector_backend: vector_backend :: VectorBackendKind = VectorBackendKind.Unified, ~fp_timing: selected_fp_timing :: FpExecutionTiming = FpExecutionTiming(), ~owns_translation_epoch: owns_translation_epoch :: Boolean = #false, ~fetch_collision: fetch_config :: maybe(RiscvHartCHIConfig) = #false, ~l1_btb: l1_btb :: Boolean = #false):
   def xlen = profile.xlen
   def issue_width = superscalar_issue_width(xlen, issue)
   def hypervisor = profile.hypervisor
@@ -153,7 +153,7 @@ sync_circuit CoreFixture(profile :: SuperscalarPipelineConfig = SuperscalarPipel
   if fetch_config
   | block:
       // Issue a real MEM jump or WB fence independently of the frontend's S1/S2 pair.
-      inst fetch(SuperscalarFrontend(fetch_config, profile, ~group_width: issue_width))
+      inst fetch(SuperscalarFrontend(fetch_config, profile, ~group_width: issue_width, ~l1_btb: l1_btb))
       inst resolve(SuperscalarSv39Translation(fetch_config, ~hypervisor: #false))
       inst router(InstructionMemoryRouter(64, 64, ~executable_address_width: fetch_config.physical_map.executable_address_width))
       interface fetch_start(Valid(Bits(64)), ~role: consumer)

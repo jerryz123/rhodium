@@ -1,0 +1,10 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  "../../l1-btb.rhdl".L1Btb
+  lib("riscv/isa/xlen.rhm").XLen
+
+def program = elaborate(L1Btb(XLen.X64))
+def rv32 = elaborate(L1Btb(XLen.X32))
+export program rv32

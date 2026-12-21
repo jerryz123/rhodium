@@ -11,6 +11,8 @@ import:
   "../cache-fixture.rhdl".test_chi
 
 def program = elaborate(FrontendFixture(test_chi))
+def two_l1 = elaborate(FrontendFixture(test_chi, ~l1_btb: #true))
+def three_l1 = elaborate(FrontendFixture(test_chi, ~group_width: 3, ~l1_btb: #true))
 def compact_prefix = elaborate(SuperscalarDirection(SuperscalarPipelineConfig()))
 def rv32_prefix = elaborate(SuperscalarDirection(SuperscalarPipelineConfig(~xlen: XLen.X32, ~mmu_type: RiscvMmuType.Bare)))
-export program compact_prefix rv32_prefix
+export program two_l1 three_l1 compact_prefix rv32_prefix

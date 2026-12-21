@@ -107,6 +107,10 @@ selects different L1I geometry; otherwise both use the supplied geometry.
 capacities and enables three 4,096-counter tournament tables. BTB capacity must
 be positive. Set `~ras_entries: 0` to omit the RAS or `~bht: #false` to use
 BTB-local direction counters without the tournament tables.
+`Superscalar` and `SuperscalarFrontend` accept `~l1_btb: #true` to add a
+[512-entry backing BTB](../common/bpred/README.md#second-level-target-buffer).
+This defaults to `#false` regardless of issue width. RV3Wide enables it;
+RV2Wide keeps the default.
 Connect separate `instruction_chi` RN-I, `data_chi` RN-F, and `uncached_chi` RN-I
 endpoints with distinct `instruction_node_id`, `data_node_id`, and
 `uncached_node_id` inputs. Pulse
@@ -640,7 +644,7 @@ misaligned faults.
 
 ## Branch prediction
 
-The frontend uses the shared 32-entry BTB, a six-entry RAS, and a bimodal/gshare
+The default frontend uses the shared 32-entry L0 BTB, a six-entry RAS, and a bimodal/gshare
 tournament predictor. BTB source admission uses the fixed successful-PC
 bound: out-of-range lookups miss, and source writes or invalidations never
 alias an in-range entry. Architectural fetch and fault addresses remain exact.
