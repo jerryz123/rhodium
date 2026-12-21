@@ -193,8 +193,10 @@ Standalone cache users can leave the factory unset to omit predictor hardware.
 The predictor holds each address until the cache consumes it. Select an
 unreserved set first, alternating attempts between equal-priority offers.
 A reserved set cannot launch a probe, but a redundant offer can still be
-dismissed. A grant holds the selected lane through the next cycle's tag
-result; it does not acknowledge the candidate. If the allocation loses,
+dismissed. Each valid attempt sets the next preference to the other lane,
+even if the probe stalls. Only a grant sets `probing`; on the return cycle,
+the inverse preference selects the granted lane. The grant does not
+acknowledge the candidate. If the allocation loses,
 arbitrate again without reserving a way. Consume on allocation, an existing fill or resident hit, or
 a policy rejection (including no clean victim or the unused-line limit).
 Neither a held suggestion nor a lost grant owns a demand drain resource. Once allocated,

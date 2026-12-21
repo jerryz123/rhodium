@@ -1330,24 +1330,24 @@ sync_circuit BankedL1DCache(xlen :: XLen,
         assert(misses.allocate.fire() & misses.allocate.bits.target.install, "training_requires_install")
         assert(demand_line === misses.allocate.bits.target.address[offset_width..physical_width], "training_matches_allocation")
 
-      /* Prefer an unreserved set, then alternate attempts. A granted probe
-         owns selection through its return edge, not through a retry. */
+      /* Prefer an unreserved set, then alternate attempts. Each valid
+         attempt gives the other lane priority next, so the inverse
+         preference selects the owner on a granted probe's return. */
 
       def lanes = Array(port.candidate0, port.candidate1)
       def available = for List (lane :: Endpoint in lanes):
         lane.valid & !reserved_set(lane.bits[0..set_width])
       reg prefer_second(~init: Bool(#false))
       reg probing(~init: Bool(#false))
-      reg probe_second(Bool)
+
       def second = priority_mux(~default: prefer_second):
-        probing: probe_second
+        probing: !prefer_second
         available[0] ^ available[1]: available[1]
         !port.candidate0.valid: Bool(#true)
         !port.candidate1.valid: Bool(#false)
+
       def selected = grant_merge(vec([!second, second]).into(MaybeOneHot(2)), lanes)
       probing <== probe_prediction
-      when probe_prediction:
-        probe_second <== second
       when (selected.valid & !probing):
         prefer_second <== !second
 
