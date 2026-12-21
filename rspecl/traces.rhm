@@ -25,8 +25,11 @@ class trace_case(~start: start :: trace_row, ~idle_between: idle :: trace_row,
                  ~expect_next: expected :: Map = {}, ~feasible_with: witness :: Map)
 
 /* Check the shape before filling omitted fields with physical zero in declaration order. */
-fun pin_value(sort :: ir.SpecBool || ir.SpecBits, value :: Map || ir.SpecExpr || Boolean || Nat):
+fun pin_value(sort :: ir.SpecBool || ir.SpecBits, value :: Map || ir.EnumValue || ir.SpecExpr || Boolean || Nat):
   cond
+  | value is_a ir.EnumValue:
+      unless sort is_a ir.SpecEnum | error("enum literal requires an enum pin or symbol")
+      sort(value)
   | value is_a Map:
       unless sort is_a ir.SpecRecord | error("trace fields require an RTL record")
       for (k in value.keys()):

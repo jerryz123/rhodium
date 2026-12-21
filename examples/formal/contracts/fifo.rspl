@@ -6,15 +6,9 @@ import lib("rspecl/rtl-boundary.rhm").check_pin_roles
 export fifo_monitor fifo_events fifo_contract fifo_order marked_word
 
 /* A mark follows an arbitrary accepted word. Skip inactive slots, including stale payloads. */
-fun marked_word(markers :: SpecExpr, words :: SpecExpr, saved :: SpecExpr, capacity :: PosInt):
-  def mutable marks = markers
-  def mutable data = words
-  def mutable holds = markers.count() === words.count()
-  for (i in 0..capacity):
-    holds := holds && mux(markers.at_least(i + 1) && marks.front(), data.front() === saved, #true)
-    marks := marks.tail()
-    data := data.tail()
-  holds
+fun marked_word(markers :: SpecExpr, words :: SpecExpr, saved :: SpecExpr):
+  (markers.count() === words.count())
+    && markers.zip(words).all(fun (pair): !pair.left || (pair.right === saved))
 
 /* A free choice may skip any number of arrivals before marking one. The marks count
    outstanding transfers independently; popping an empty sequence or overflowing fails. */
@@ -27,9 +21,9 @@ fun fifo_order(capacity :: PosInt):
     let pop = ev.retired.present
     let take = push && watch && !marks.contains(#true)
     let deliver = pop && marks.front()
-    invariant position = marked_word(marks, history.q, saved, capacity)
-    guarantee "bounded" = !marks.full() || pop when push
-    guarantee "ordered" = ev.retired.data === saved when deliver
+    invariant position = marked_word(marks, history.q, saved)
+    guarantee bounded = !marks.full() || pop when push
+    guarantee ordered = ev.retired.data === saved when deliver
     cover marked_retirement = deliver
     next marks = mux(ev.reset.present, cleared, marks.updated(~pop: pop, ~push: push, ~item: take))
     next saved = mux(take, ev.accepted.data, saved)
@@ -42,7 +36,7 @@ fun check_fifo_roles(rst :: SpecExpr, lanes :: List, out :: SampledReadyValid):
     | error("expected equal-width FIFO payload pins")
     [p.valid, p.bits]
   def ready = for List (p :: SampledReadyValid in lanes): p.ready
-  check_pin_roles(List.append(& inputs) ++ [out.ready], ready ++ [out.valid, out.bits], ~reset: rst)
+  check_pin_roles(List.append(spread inputs) ++ [out.ready], ready ++ [out.valid, out.bits], ~reset: rst)
 
 /* Emit only external transfers; a multi-lane FIFO must prove at most one ingress fires off reset. */
 fun fifo_events(rst :: SpecExpr, incoming :: (List || SampledReadyValid), out :: SampledReadyValid):
@@ -80,11 +74,10 @@ fun fifo_monitor(capacity :: PosInt, width :: PosInt, sampler :: Function.of_ari
     let out = ev.retired.data
     state q: Seq(word, capacity) initially [] as cleared
 
-    guarantee "reset-without-transfer" = !(push || pop) when reset
-    guarantee "retire-oldest" = !q.empty() && (q.front() === out) when pop
-    guarantee "space-for-accept" = pop || !q.full() when push
-    let remaining = mux(pop, q.tail(), q)
-    next q = mux(reset, cleared, mux(push, remaining.append(in), remaining))
+    guarantee reset-without-transfer = !(push || pop) when reset
+    guarantee retire-oldest = !q.empty() && (q.front() === out) when pop
+    guarantee space-for-accept = pop || !q.full() when push
+    next q = mux(reset, cleared, q.updated(~pop: pop, ~push: push, ~item: in))
 
 /* Bind this public FIFO promise to the child's own grouped ports, independent of its implementation. */
 fun fifo_contract(capacity :: PosInt, width :: PosInt):

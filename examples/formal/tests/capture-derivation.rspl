@@ -84,7 +84,7 @@ spec for flow.Arbiter:
       publish []
       let ga = ev.grant[0].present
       let gb = ev.grant[1].present
-      guarantee "exclusive" = !(ga && gb)
+      guarantee exclusive = !(ga && gb)
 
 spec for raw.HighGrant:
   cycle:
@@ -96,7 +96,7 @@ spec for raw.HighGrant:
 
   transactions:
     monitor:
-      guarantee "always-grants" = grant
+      guarantee always-grants = grant
 
 spec for raw.CircularGrants:
   child a: HighGrant
@@ -110,7 +110,7 @@ spec for raw.CircularGrants:
 
   transactions:
     monitor:
-      guarantee "always-grants" = granted
+      guarantee always-grants = granted
 
 // Keep the identical public monitor and gate premise, but observe lane B's word for lane A.
 def crossed_payload:

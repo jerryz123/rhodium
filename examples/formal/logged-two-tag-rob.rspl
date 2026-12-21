@@ -23,19 +23,19 @@ fun last_record(samples :: Function, w :: PosInt):
     let retire = ev.retired.present
     let retire_tag = ev.retired.data
     let retire_data = ev.retired_value.data
-    guarantee "recorder-retired-value-pair" = ev.retired_value.present === retire
+    guarantee recorder-retired-value-pair = ev.retired_value.present === retire
     let valid = ev.record.present
     let last_tag = ev.record.data
     let last_payload = ev.record_data.data
-    guarantee "record-data-pair" = ev.record_data.present === valid
+    guarantee record-data-pair = ev.record_data.present === valid
 
     state occupied: Bool initially #false
     state tag: Bool initially #false
     state data: Bits(w) initially 0
-    guarantee "reset-quiets-retirement" = !retire when reset
+    guarantee reset-quiets-retirement = !retire when reset
     when (!reset):
-      guarantee "record-valid" = valid === occupied
-      guarantee "record-value" = (last_tag === tag) && (last_payload === data) when valid
+      guarantee record-valid = valid === occupied
+      guarantee record-value = (last_tag === tag) && (last_payload === data) when valid
     // Reset invalidates the record. An offered retirement with ready low leaves the last captured tag and data alone.
     next occupied = !reset && (occupied || retire)
     when (retire):

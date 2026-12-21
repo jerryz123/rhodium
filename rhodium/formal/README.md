@@ -140,7 +140,7 @@ guarantee can relate otherwise independent events:
 ```rhombus
     sample samples as ev
     let grant = ev.issued.present
-    guarantee "grant-generation-pair" = ev.issued_gen.present === grant
+    guarantee grant-generation-pair = ev.issued_gen.present === grant
 ```
 
 A false payload is still a present event. Missing either partner rejects the

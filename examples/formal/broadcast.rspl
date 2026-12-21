@@ -56,7 +56,7 @@ spec for rtl.Broadcast:
       pin rst from reset
       care ingress.ready = !rst
       for (i in 0..n):
-        relate slot[i] = mux(pending[i] === 1, copy, vacant)
+        relate slot[i] = mux(pending.test(i), copy, vacant)
         pin offered from egress[i].valid
         care egress[i].valid = !rst
         care egress[i].bits = !rst && offered

@@ -130,7 +130,7 @@ fun broadcast_checks(n, width):
     for List (mode in ["repeat", "early", "replace"]):
       monitor_trace(mode ++ " lane " ++ to_string(last), cut, types, fun (x): trace(x, mode))
   def groups = for List (i in 0..n): cases(i)
-  List.append(& groups)
+  List.append(spread groups)
 
 fun delivery_checks():
   def top = rtl.single_direct

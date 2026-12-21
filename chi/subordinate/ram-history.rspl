@@ -2,6 +2,7 @@
 /* Check per-slot custody and read expansion order across queued CHI operations. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("chi/protocol/flits.rhdl").CHIRspOpcode as Rsp
 import "subordinate-slots.rspl" open
 
 /* Enumerate only live FIFO records in public order. The caller guards each partial head. */
@@ -21,7 +22,7 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
   def want = fun (r): expected_ids(r.address, r.size_or_num_req[0..3], data_width)
   def highest = fun (mask, id):
     def mutable last = Bits(2)(0)
-    for (j in 0..4): last := mux(flag(mask, j), j, last)
+    for (j in 0..4): last := mux(mask.test(j), j, last)
     last === id
   def result = MutableMap{}
   def in_range = fun (x): x <= (slot_count - 1)
@@ -30,15 +31,15 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
   result["flight_tag"] := flight.all(fun (x): in_range(x.slot))
   result["return_tags"] := read_returns.all(fun (x): in_range(x.slot))
   result["completed_tags"] := write_finals.all(fun (x): x.write && x.last && in_range(x.slot))
-  result["dbid_tags"] := dbid_responses.all(fun (x): (x.opcode === 6) && in_range(x.dbid_or_group_id))
+  result["dbid_tags"] := dbid_responses.all(fun (x): (x.opcode === Rsp.DBIDResp) && in_range(x.dbid_or_group_id))
   def a_slot = allocation[(request_type.width + 1)..allocation.type.width]
-  result["generator"] := !active || (in_range(a_slot) && (pending =/= 0))
+  result["generator"] := !active || (in_range(a_slot) && pending.any())
   // The expander emits the lowest remaining DataID. A queued beat of
   // this allocation must precede every beat still waiting to be emitted.
   def earlier = fun (op):
     def mutable before = #true
     for (j in 0..4):
-      before := before && (!flag(pending, j) || (op.data_id < j))
+      before := before && (!pending.test(j) || (op.data_id < j))
     (op.slot =/= a_slot) || before
   result["expansion-order"] := !active || read_queue.all(earlier)
   for (i in 0..slot_count):
@@ -51,14 +52,13 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
     def rec = o.request
     def expected = want(rec)
     def mask = received_ids[i]
-    def window = flag(grant_windows, i)
+    def window = grant_windows.test(i)
     def mutable valid = #true
     def mutable final_r = #false
     def mutable final_w = #false
     def mutable db = #false
     def read_beat = fun (here, k, final):
-      def mutable member = #false
-      for (j in 0..4): member := member || ((k === j) && flag(expected, j))
+      def member = expected.test(k)
       valid := valid && (!here || (!final_r && live && !write && member && (final === highest(expected, k))))
       final_r := final_r || (here && final)
     def on_read = fun (present, x):
@@ -80,16 +80,16 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
     def expanding = active && (a_slot === i)
     valid := valid && (!expanding || (!final_r && live && !write && (allocation[0..request_type.width] === rec)))
     for (j in 0..4):
-      def higher = for List (k in (j + 1)..4): flag(pending, k)
+      def higher = for List (k in (j + 1)..4): pending.test(k)
       def mutable tail = #true
       for (h in higher): tail := tail && !h
-      def here = expanding && flag(pending, j)
-      valid := valid && (!here || flag(expected, j))
+      def here = expanding && pending.test(j)
+      valid := valid && (!here || expected.test(j))
       read_beat(here, Bits(2)(j), tail)
     def queued_grant = fun (present, x):
       def here = present && (x.dbid_or_group_id === i)
       valid := valid && (!here || (!db && !window && !final_w && live && write && (mask === 0)))
-      valid := valid && (!here || ((x.txn_id === rec.txn_id) && (x.tgt_id === rec.src_id)))
+      valid := valid && (!here || (x.matches(~txn_id: rec.txn_id, ~tgt_id: rec.src_id)))
       db := db || here
     visit(dbid_responses, queued_grant)
     // A read owns exactly one terminal token. A write owns exactly one of:

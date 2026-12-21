@@ -5,6 +5,7 @@
 import:
   rhombus
   rhombus/meta open
+  rhombus.(&) as spread
   lib("rhodium/core/ir.rhm").Module
   lib("rhodium/formal/spec-dsl.rhm") open
   lib("rhodium/formal/spec.rhm") as ir
@@ -20,6 +21,7 @@ export:
         rename: . as .
   all_from(lib("rhodium/formal/spec-dsl.rhm")):
     except operand
+  spread
   spec theorem observer use_cycle
   rename: traces.fields as fields
   rename: traces.trace_row as trace_row
@@ -374,6 +376,31 @@ meta:
           | ~else: translate(entry)
         'for ($args, ...): $lowered; ...'
 
+  /* A diagnostic name is not a variable reference. Preserve hyphens and the
+     external spelling of indexed labels, including legacy dash-number traces. */
+  fun verdict(line :: Syntax):
+    /* Translate just the name; leave arbitrary computed labels in parentheses alone. */
+    fun named(kind :: Syntax, label :: Syntax, rhs :: Syntax, prefix :: String):
+      match label
+      | '$(id :: Identifier) - $rest ...':
+          named(kind, '$rest ...', rhs, prefix ++ field_name(id) ++ "-")
+      | '$(id :: Identifier)[$i ...]':
+          let '$body ...' = rhs
+          '$kind (boundary.indexed_key($(prefix ++ field_name(id)), ($i ...))) = $body ...'
+      | '$(id :: Identifier)($i ...)':
+          let '$body ...' = rhs
+          '$kind ($(prefix ++ field_name(id) ++ "-") ++ to_string($i ...)) = $body ...'
+      | '$(id :: Identifier)':
+          let '$body ...' = rhs
+          if field_name(kind) == "invariant"
+          | line
+          | '$kind $(prefix ++ field_name(id)) = $body ...'
+      | ~else: line
+    match line
+    | '$(kind :: Identifier) $label ... = $rhs ...' when field_name(kind) in ["guarantee", "assume", "invariant"]:
+        named(kind, '$label ...', '$rhs ...', "")
+    | ~else: line
+
   /* Share a guard across assumptions and guarantees without merging their verdicts. */
   fun guarded_guarantees(lines :: List, outer :: maybe(Syntax) = #false):
     /* Recognize monitor declarations, not arbitrary host when expressions. */
@@ -385,7 +412,8 @@ meta:
       | 'for ($(args :: Group), ...): $body; ...': [body, ...].find(contains_goal)
       | ~else: #false
     def mutable result = []
-    for (line in lines):
+    for (item in lines):
+      def line = verdict(item)
       match line
       | 'when ($guard ...): $body; ...' when contains_goal(line):
           def id = Syntax.make_temp_id("guarantee_guard")
@@ -554,7 +582,7 @@ expr.macro 'observer ($(history :: Identifier), $(events :: Identifier)): $line;
     match line
     | 'next $(id :: Identifier)[$i ...] = $rhs ...': update('$id[$i ...]', '($rhs ...)')
     | ~else: line
-  for (clause in [line, ...]):
+  for (clause in [line, ...].map(verdict)):
     match clause
     | 'state $(id :: Identifier)[$names ...]: $t ... initially $v ...':
         model_clause(declare_family(id, '($names ...)', '($t ...)', '($v ...)'))
@@ -653,10 +681,10 @@ expr.macro 'monitor_view: $line; ...':
         split := declarations().length()
     | 'publish [$(entry :: Group), ...] ++ $family ...':
         let [key, ...] = [entry, ...].map(published_name)
-        record(attachment, "publish", 'List.append(& [$key, ...]) ++ ($family ...)', clause)
+        record(attachment, "publish", 'List.append(spread [$key, ...]) ++ ($family ...)', clause)
     | 'publish [$(entry :: Group), ...]':
         let [key, ...] = [entry, ...].map(published_name)
-        record(attachment, "publish", 'List.append(& [$key, ...])', clause)
+        record(attachment, "publish", 'List.append(spread [$key, ...])', clause)
     | 'publish $names ...': record(attachment, "publish", '($names ...)', clause)
     | 'assume $rest ...': syntax_meta.error("a monitor judges batches with guarantees, not assumptions", clause)
     | ~else: model_clause(clause)
@@ -719,7 +747,7 @@ expr.macro 'refined_view($view, $parent, $defer, $history_ns, $requirement_ns, (
   def values(add_cut, all_cuts) = iterated_fields("children", emit)
   /* Read named histories and local registers at the checked cut, not from a child's RTL. */
   fun projected(line :: Syntax):
-    match line
+    match verdict(line)
     | 'if $condition ... | $yes; ... | $no; ...':
         let [a, ...] = [yes, ...].map(projected)
         let [b, ...] = [no, ...].map(projected)
@@ -844,7 +872,7 @@ expr.macro 'refined_view($view, $parent, $defer, $history_ns, $requirement_ns, (
                  def reachable = $(map_expr(covers))
                  def edge = ir.make_spec(state_inputs ++ $(map_expr(pins)) ++ $(scope).sorts.snapshot(), {}, {}, goals, reachable, {})
                  def bindings = $(all_cuts(cuts))
-                 boundary.attach_refinement(public_view, $(if family_sites | 'PairList[& bindings.keys().sort()]' | 'PairList[$site, ...]'), bindings, rel, edge, PairList[$forward_site, ...])'
+                 boundary.attach_refinement(public_view, $(if family_sites | 'PairList[spread bindings.keys().sort()]' | 'PairList[$site, ...]'), bindings, rel, edge, PairList[$forward_site, ...])'
   def scoped:
     match [[ns, ...], [reader, ...]]
     | [[namespace], _]:
@@ -987,7 +1015,7 @@ expr.macro 'rtl_relation($cycle, $top, $ports, $sync, $context, $models, ($site,
   /* Resolve computed names in the loop's lexical scope. Reads may repeat,
      but each register, state projection and proof obligation has one owner. */
   fun physical_line(line :: Syntax):
-    match line
+    match verdict(line)
     | 'event $(id :: Identifier)[$i ...] = $rhs ...': physical_line('event (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
     | 'relate $(id :: Identifier)[$i ...] = $rhs ...': physical_line('relate (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')
     | 'invariant $(id :: Identifier)[$i ...] = $rhs ...': physical_line('invariant (boundary.indexed_key($(field_name(id)), ($i ...))) = $rhs ...')

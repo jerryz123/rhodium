@@ -41,5 +41,5 @@ spec for rtl.AtomicFork:
         let sent = ev.delivery[i].present
         let word = ev.delivery[i].data
         together := together && (take === sent)
-        guarantee ("payload-" ++ to_string(i)) = incoming === word when take && sent
-      guarantee "atomic-transfer" = together
+        guarantee payload(i) = incoming === word when take && sent
+      guarantee atomic-transfer = together

@@ -53,15 +53,15 @@ spec for rtl.DistributionReceipt:
       for (i in 0..lanes):
         let take = ev.accepted[i].present
         let data = ev.accepted[i].data
-        guarantee ("one-input-" ++ to_string(i)) = !push when take
+        guarantee one-input(i) = !push when take
         incoming := mux(take, data, incoming)
         push := push || take
       def mutable remaining = []
       def mutable active = push
       for (i in 0..recipients):
         let pop = ev.delivery[i].present
-        guarantee ("can-deliver-" ++ to_string(i)) = !pending[i].empty() when pop
-        guarantee ("room-" ++ to_string(i)) = pop || !pending[i].full() when push
+        guarantee can-deliver(i) = !pending[i].empty() when pop
+        guarantee room(i) = pop || !pending[i].full() when push
         let rest = mux(pop, pending[i].tail(), pending[i])
         remaining := remaining ++ [rest]
         active := active || pop
@@ -79,9 +79,9 @@ spec for rtl.DistributionReceipt:
           after := after || remaining[i].at_least(level + 1)
           oldest := mux(live, pending[i].front(), oldest)
         finished := finished || (before && !after)
-      guarantee "quiet-reset" = !active when rst
-      guarantee "receipt-edge" = pulse === (!rst && finished)
-      guarantee "receipt-word" = recorded === oldest when pulse
+      guarantee quiet-reset = !active when rst
+      guarantee receipt-edge = pulse === (!rst && finished)
+      guarantee receipt-word = recorded === oldest when pulse
     refinement:
       for (i in 0..recipients):
         relate pending[i] = distribution.owed[i]

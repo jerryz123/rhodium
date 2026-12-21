@@ -422,6 +422,7 @@ sync_circuit CHIHNF(config :: CHIHNFConfig):
       completion_error <== incoming_requester_response.resp_err
 
 export:
+  CHIHNFPhase
   CHIHNFConfig
   CHIHNFParams
   CHIHNFIdentity

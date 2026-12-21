@@ -30,7 +30,7 @@ fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt,
     for (i in 0..lanes):
       let take = ev.accepted[i].present
       let data = ev.accepted[i].data
-      guarantee ("only-winner-" ++ to_string(i)) = !push when take
+      guarantee only-winner(i) = !push when take
       incoming := mux(take, data, incoming)
       push := push || take
     def mutable active = push
@@ -38,12 +38,11 @@ fun distribution_monitor(lanes :: PosInt, recipients :: PosInt, width :: PosInt,
       let pop = ev.delivery[i].present
       let out = ev.delivery[i].data
       // A delivery must consume this recipient's old head, even on a new acceptance.
-      guarantee ("ordered-" ++ to_string(i)) = !owed[i].empty() && (out === owed[i].front()) when pop
-      guarantee ("space-" ++ to_string(i)) = pop || !owed[i].full() when push
-      let rest = mux(pop, owed[i].tail(), owed[i])
-      next owed[i] = mux(rst, suffix([]), mux(push, rest.append(incoming), rest))
+      guarantee ordered(i) = !owed[i].empty() && (out === owed[i].front()) when pop
+      guarantee space(i) = pop || !owed[i].full() when push
+      next owed[i] = mux(rst, suffix([]), owed[i].updated(~pop: pop, ~push: push, ~item: incoming))
       active := active || pop
-    guarantee "quiet-reset" = !active when rst
+    guarantee quiet-reset = !active when rst
 
 /* Bind the contract to actual indexed interfaces, without a recipe for proving the producer. */
 fun distribution_contract(capacity :: PosInt):
@@ -83,7 +82,7 @@ fun distribution_order(lanes :: PosInt, recipients :: PosInt, width :: PosInt, c
     def mutable longest = marks[0].count()
     for (i in 0..recipients):
       def q = if receipt | history.pending[i] | history.owed[i]
-      aligned := aligned && marked_word(marks[i], q, saved, capacity)
+      aligned := aligned && marked_word(marks[i], q, saved)
       for (j in 0..i):
         aligned := aligned && aligned_marks(marks[i], marks[j], capacity)
       idle := idle && !marks[i].contains(#true)
@@ -99,7 +98,7 @@ fun distribution_order(lanes :: PosInt, recipients :: PosInt, width :: PosInt, c
       unique := unique && !(push && fire)
       word := mux(fire, ev.accepted[i].data, word)
       push := push || fire
-    guarantee "single-winner" = unique
+    guarantee single-winner = unique
     let take = push && idle && watch
     next saved = mux(take, word, saved)
     def mutable complete = longest =/= 0
@@ -114,7 +113,7 @@ fun distribution_order(lanes :: PosInt, recipients :: PosInt, width :: PosInt, c
       // The recorder publishes delivery presence only. Its payload claim concerns the receipt.
       unless receipt | correct := correct && (!selected || (ev.delivery[i].data === saved))
       next marks[i] = mux(ev.reset.present, queue([]), marks[i].updated(~pop: pop, ~push: push, ~item: take))
-    guarantee "recipient-order" = correct
-    guarantee "last-delivery" = (if receipt | ev.receipt.present === complete | #true)
-    guarantee "receipt-order" = (if receipt | ev.receipt.data === saved | #true) when complete && tracked
+    guarantee recipient-order = correct
+    guarantee last-delivery = (if receipt | ev.receipt.present === complete | #true)
+    guarantee receipt-order = (if receipt | ev.receipt.data === saved | #true) when complete && tracked
     cover marked_completion = complete && tracked

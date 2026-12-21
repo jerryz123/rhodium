@@ -334,8 +334,11 @@ For an interface array, a Rhombus `for (i in 0..n):` can generate
 `observe egress[i].bits = ...` in a cycle model and `pin`/`care` declarations
 in its RTL refinement. Within a monitor loop, read an indexed event just
 like a scalar: `ev.delivery[i].present` and `ev.delivery[i].data`.
-`guarantee (label) = ...` names a verdict for that iteration. These expressions
-run at specialization time; generated names must be unique within their schema.
+Name verdicts with identifiers, e.g. `guarantee same-payload = ...` or
+`assume exclusive = ...`. In a loop, `guarantee payload[i] = ...` reports
+`payload[0]` for lane zero. Use `payload(i)` for a dash-number diagnostic
+like `payload-0`, or `(label)` for a computed name. Labels are evaluated at
+specialization time and must be unique within their schema.
 A loop can also declare a named cycle or physical transfer with `event (name) = value when guard`.
 See the [AtomicFork spec](../examples/formal/atomic-fork.rspl) for a complete example.
 
@@ -389,6 +392,23 @@ or `concat(tag, Bits(4)(0))`.
 `word[low..=high]` includes it. Indices are host naturals, and ranges must be
 bounded, nonempty, and inside the word. A sampled index is not a static slice.
 
+Sampled hardware enum fields retain their domain. Write `rsp.opcode === Rsp.Comp`
+or `rsp.opcode.is_one_of(Rsp.DBIDResp, Rsp.Comp)`. Use `Enum(Rsp)` to declare
+the sort explicitly. Comparing two different enum families is an error, even
+at the same width. Unused encodings remain possible; membership is a check,
+not an assumption. The same method accepts a list of alternatives.
+
+Use `&`, `|||`, `^` and `!` for packed AND, OR, XOR and complement.
+Both operands of a binary packed operator must be defined. Use a guarded
+`mux` to avoid demanding a partial read, not a bit mask.
+Use `spread` for Rhombus argument splicing, e.g. `List.append(spread groups)`.
+Unlike `mask[i]`, `mask.test(i)` returns a predicate. It and the immutable
+`mask.set(i)` and `mask.clear(i)` also accept sampled indices, with the same
+bounds rules as vector indexing. Use `mask.any()`, `mask.all()`, `mask.onehot()`
+or `mask.popcount()` to reduce a word. `mask.first_set()` gives the lowest
+set index, or zero for an empty mask; check `mask.any()` to distinguish them.
+`word.zext(width)` widens with zeros and rejects narrowing.
+
 Use the RHDL spelling `Vec(n, T)` for fixed-length vectors, including sampled
 RTL ports and vectors nested in record fields. For example,
 `state words: Vec(depth, Bits(8)) initially 0` places word zero in the low bits.
@@ -398,10 +418,11 @@ read is observed or otherwise needed, the proof must establish that it is in
 range. An unused encoding is **not** a zero or an implicit assumption.
 For a total read use `words.lookup(i, ~default: 0)`; a wider packed selector
 is also accepted for lookup. An explicit range still slices the packed bits.
+`words.updated(i, value)` returns a new vector and checks the index like `words[i]`.
 Unlike a `Seq`, a vector has no live length. See the
 [RHDL vector contract](../rhodium/frontend/layers/README.md#fixed-length-vectors).
 
-With only host operands these operators keep their Rhombus meaning
+With only host operands arithmetic and comparison operators keep their Rhombus meaning
 (`=/=` negates identity). When inspecting the IR itself, use `a host.(===) b`
 with `import rhombus as host` to test node identity rather than build a predicate.
 Use `mux(condition, yes, no)` on sampled conditions. Like RHDL, `concat(high, ..., low)`
@@ -439,14 +460,19 @@ For a sequence `q`, use `q.empty()`, `q.full()`, `q.at_least(n)` or `q.count()`
 `q.concat(other)`. For a simultaneous transfer,
 `q.updated(~pop: pop, ~push: push, ~item: item)` removes before appending.
 Use `q.contains(item)`, `q.any(predicate)`, `q.all(predicate)`, or
-`q.map(transform)` to work on live entries only. Guard partial
+`q.map(transform)` to work on live entries only. `q.filter(predicate)` keeps
+matches in order at the same capacity, `q.count(predicate)` counts them and
+`q.find(predicate, ~default: value)` returns the oldest match or the default.
+`q.fold(initial, fun (acc, item): ...)` processes live items oldest first.
+`q.zip(other)` pairs the common live prefix into records with `left` and
+`right` fields. Check lengths separately if equality matters. Guard partial
 operations such as reading an empty sequence. See the [capture monitor](../examples/formal/capture-history.rspl)
 for a complete `sample` / `publish` / `guarantee` example, and the
 [ordinary FIFO helper](../examples/formal/contracts/fifo.rspl) for a sequence monitor that different modules reuse.
 
 An inline `monitor:` in `transactions:` can read the circuit's pins directly,
 including DUT outputs. For example, [Queue](../flow/queue.rspl) checks
-`guarantee "oldest" = egress.bits === q.front() when egress.valid`.
+`guarantee oldest = egress.bits === q.front() when egress.valid`.
 The check still applies while stalled: `valid` is an offer, not a transfer.
 Use `egress.fire()` for an update that requires both `valid` and `ready`.
 With no named events there is no need for an `events:` or `publish []` clause.
@@ -482,14 +508,14 @@ example, [CHIRam](../chi/subordinate/ram.rspl) checks stalled request offers in
 its requester assumption without adding those offers to its readback contract.
 
 ```rhombus
-guarantee "deliver-oldest" = !q.empty() && (delivered.data === q.front()) when delivered.present
+guarantee deliver-oldest = !q.empty() && (delivered.data === q.front()) when delivered.present
 ```
 
 On an absent edge the dense monitor input pads data with false, zero, or an
 empty sequence. Never use the data to decide whether a transfer happened:
 a present zero is a real word. If any guarantee rejects the batch, monitor
 history holds. Co-presence is an ordinary guarantee, for example
-`guarantee "grant-generation-pair" = ev.issued.present === ev.issued_gen.present`.
+`guarantee grant-generation-pair = ev.issued.present === ev.issued_gen.present`.
 
 In the Rosette proof API, `transaction-step` accepts a map from sampler event names
 to `(event-value present data)`. Omitting a name means absent. `sample-transaction`
@@ -507,15 +533,15 @@ monitor, `Name(top, ~transaction_view: #true)` returns its description,
 **not** a proof. A monitor-only spec need not predict cycle outputs.
 
 A guarded guarantee still returns a verdict on **every** sample:
-`guarantee "left-payload" = incoming === left_word when take && send_left`
+`guarantee left-payload = incoming === left_word when take && send_left`
 passes when the guard is false without evaluating the body. It does not assume
 that the two events coincide; that needs its own guarantee. Group checks with a
 common guard in a monitor. Each check keeps its own name and any narrower guard:
 
 ```rhombus
 when (!reset.present):
-  guarantee "response-valid" = valid === !responses.empty()
-  guarantee "response-payload" = word === responses.front() when valid
+  guarantee response-valid = valid === !responses.empty()
+  guarantee response-payload = word === responses.front() when valid
 ```
 
 This is shorthand for guarding each guarantee individually. A false outer guard
@@ -633,7 +659,7 @@ sample transfers as ev
 state owed[n]: Seq(word, 1) initially []
 for (i in 0..n):
   let sent = ev.delivery[i]
-  guarantee ("oldest-" ++ to_string(i)) = !owed[i].empty() && (sent.data === owed[i].front()) when sent.present
+  guarantee oldest(i) = !owed[i].empty() && (sent.data === owed[i].front()) when sent.present
 ```
 
 `sent` names the event locally; it does not introduce a second trace field. Use
@@ -679,8 +705,8 @@ theorem bounded from QueuePair:
       let pop = ev.retired.present
       let push = ev.accepted.present
       invariant count = pending.count() === history.q.count()
-      guarantee "no-underflow" = !pending.empty() when pop
-      guarantee "no-overflow" = !pending.full() || pop when push
+      guarantee no-underflow = !pending.empty() when pop
+      guarantee no-overflow = !pending.full() || pop when push
       cover transfer = pop
       next pending = mux(ev.reset.present, cleared,
                          pending.updated(~pop: pop, ~push: push, ~item: #true))
@@ -953,8 +979,8 @@ Proof hints describe how to check the contract.
   The resulting parent seal still requires its declared external exchange.
 - Use `monitor exchange:` when a premise and a guarantee track **the same
   history**, as in [CHISNTransactionSlots](../chi/subordinate/subordinate-slots.rspl).
-  Write the `state` and `next` clauses once. Use `assume "name" = ...` for
-  caller obligations and `guarantee "name" = ...` for hardware obligations.
+  Write the `state` and `next` clauses once. Use `assume name = ...` for
+  caller obligations and `guarantee name = ...` for hardware obligations.
   Both read the old state and actual pins. The checker verifies that the
   histories start together and advance together on every jointly legal edge.
   The parent must still prove admission without using that child's current
@@ -1027,7 +1053,11 @@ Proof hints describe how to check the contract.
   direction. It inspects the declaration; it does not read a DUT output.
   Read fields directly: `packet.memory_operation.write` works on a sample,
   a state field, or the head of a sequence declared with that record sort.
-  Field names and bit positions come from the elaborated RTL. Boolean members
+  Compare selected fields with `packet.matches(~txn_id: id, ~opcode: Rsp.Comp)`
+  or construct a copy with `packet.with(~txn_id: id)`. Both check field names
+  and types. Matching tests the selected fields from high to low in the packed
+  layout, stopping at the first mismatch. Field names and bit positions come
+  from the elaborated RTL. Boolean members
   are predicates; one-bit data members remain packed words. Slices, concatenation,
   and arithmetic produce raw bits. A conditional keeps a record layout only if
   both alternatives agree on it. Use `bits.into(layout)`

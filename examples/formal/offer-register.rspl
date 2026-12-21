@@ -45,10 +45,10 @@ spec for rtl.OfferRegister:
       // An empty list means no offer; a list containing zero means there really is a word to deliver.
       state slot: Seq(word, 1) initially [] as vacant
 
-      guarantee "reset-quiets-events" = !(installed.present || offered.present || delivered.present) when reset.present
-      guarantee "offer-presence" = mux(slot.empty(), !offered.present, offered.present) when !reset.present
-      guarantee "offer-word" = !slot.empty() && (offered.data === slot.front()) when offered.present
-      guarantee "deliver-old-word" = offered.present && !slot.empty() && (delivered.data === slot.front()) when delivered.present
+      guarantee reset-quiets-events = !(installed.present || offered.present || delivered.present) when reset.present
+      guarantee offer-presence = mux(slot.empty(), !offered.present, offered.present) when !reset.present
+      guarantee offer-word = !slot.empty() && (offered.data === slot.front()) when offered.present
+      guarantee deliver-old-word = offered.present && !slot.empty() && (delivered.data === slot.front()) when delivered.present
       // Judge delivery against the pre-edge slot; a simultaneous install wins ownership of the next slot.
       when (reset.present):
         next slot = vacant

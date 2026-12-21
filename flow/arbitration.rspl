@@ -26,10 +26,10 @@ fun arbitration_monitor(n :: PosInt, width :: PosInt, transfers :: Function):
       let take = ev.lane[i].present
       let incoming = ev.lane[i].data
       when (take):
-        guarantee ("one-winner-" ++ to_string(i)) = !admitted
-        guarantee ("forward-" ++ to_string(i)) = incoming === out
+        guarantee one-winner(i) = !admitted
+        guarantee forward(i) = incoming === out
       admitted := admitted || take
-    guarantee "conserve-transfer" = send === admitted
+    guarantee conserve-transfer = send === admitted
 
 /* Select only the sampling epoch from the physical signature, never an implementation or winner policy. */
 fun arbitration_contract(top :~ matching(_), ~transaction_view: view :: Boolean = #false, ~proof_plan: plan :: Boolean = #false):

@@ -17,7 +17,7 @@ spec for rtl.LaneSelector:
 
   transactions:
     monitor:
-      guarantee "selected-lane" = selected === mux(enable_a, word_a, mux(enable_b, word_b, 0))
+      guarantee selected-lane = selected === mux(enable_a, word_a, mux(enable_b, word_b, 0))
 
 spec for rtl.GrantedSelector:
   child arb: Arbiter
@@ -32,7 +32,7 @@ spec for rtl.GrantedSelector:
 
   transactions:
     monitor:
-      guarantee "grant-word" = selected === mux(accept && request_a, word_a, mux(accept && request_b, word_b, 0))
+      guarantee grant-word = selected === mux(accept && request_a, word_a, mux(accept && request_b, word_b, 0))
 
 spec for rtl.LaneRouter:
   cycle:
@@ -47,9 +47,9 @@ spec for rtl.LaneRouter:
   transactions:
     monitor:
       // Export the consequence of the input assumption to downstream clients.
-      guarantee "exclusive-routes" = !(route_a && route_b)
-      guarantee "route-a" = route_a === mux(swap, grant_b, grant_a)
-      guarantee "route-b" = route_b === mux(swap, grant_a, grant_b)
+      guarantee exclusive-routes = !(route_a && route_b)
+      guarantee route-a = route_a === mux(swap, grant_b, grant_a)
+      guarantee route-b = route_b === mux(swap, grant_a, grant_b)
 
 spec for rtl.RoutedSelector:
   child arb: Arbiter
@@ -68,7 +68,7 @@ spec for rtl.RoutedSelector:
     monitor:
       let enabled = accept && (request_a || request_b)
       let choose_a = mux(swap, !request_a, request_a)
-      guarantee "routed-word" = selected === mux(enabled, mux(choose_a, word_a, word_b), 0)
+      guarantee routed-word = selected === mux(enabled, mux(choose_a, word_a, word_b), 0)
 
 spec for rtl.RegisteredLaneSelector:
   def w = word_a.type.width
@@ -118,7 +118,7 @@ def continuous_readback:
     transactions:
       monitor:
         state previous: Bits(width) initially 0
-        guarantee "readback" = selected === previous when !reset
+        guarantee readback = selected === previous when !reset
         next previous = mux(reset, 0, mux(enable_a, word_a, mux(enable_b, word_b, previous)))
   RegisteredLaneSelector
 
@@ -148,7 +148,7 @@ spec for rtl.RegisteredRoutedSelector:
       state previous: Bits(width) initially 0
       let enabled = accept && (request_a || request_b)
       let choose_a = mux(swap, !request_a, request_a)
-      guarantee "retained-word" = selected === previous when !reset
+      guarantee retained-word = selected === previous when !reset
       next previous = mux(reset, 0, mux(enabled, mux(choose_a, word_a, word_b), previous))
     refinement:
       relate previous = lanes.previous

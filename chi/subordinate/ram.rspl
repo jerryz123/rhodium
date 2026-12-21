@@ -1,6 +1,7 @@
 #lang rspecl
 /* Prove CHI response identity, multibeat accounting and masked readback from external transfers. */
 // SPDX-License-Identifier: Apache-2.0
+import lib("chi/protocol/flits.rhdl").CHIRespErr as Err
 import "ram.rhdl" as rtl
 import "ram-history.rspl" open
 import "subordinate-slots.rspl" open
@@ -10,7 +11,6 @@ import lib("flow/queue.rspl").Queue
 import lib("chi/protocol/flits.rhdl").CHIReqOpcode as Req
 import lib("chi/protocol/flits.rhdl").CHIRspOpcode as Rsp
 import lib("chi/protocol/flits.rhdl").CHIDatOpcode as Dat
-import lib("support/variants.rhm").EnumValue
 import rhombus.bits as bits
 
 spec for rtl.CHIRam:
@@ -56,8 +56,8 @@ spec for rtl.CHIRam:
           def first = i + 1 - (2 ** n)
           def overlaps = (offset <= i) && (if first <= 0 | #true | offset >= first)
           enabled := enabled || ((size === n) && overlaps)
-        def lane = flag(d.byte_enable, i)
-        ok := ok && mux(r.opcode === 28, !lane || enabled, lane === enabled)
+        def lane = d.byte_enable.test(i)
+        ok := ok && mux(r.opcode === Req.WriteNoSnpPtl, !lane || enabled, lane === enabled)
       if d.type.fields.has_key("poison") | ok && (d.poison === 0) | ok
     def ids_for = fun (r): expected_ids(r.address, r.size_or_num_req[0..3], width)
     monitor request_domain():
@@ -68,19 +68,19 @@ spec for rtl.CHIRam:
       state remaining: mt initially 0 as cleared
       let r = port.req.bits
       let size = r.size_or_num_req[0..3]
-      let active = !ev.reset.present && port.req.valid && (r.opcode =/= 0)
-      guarantee "aligned_region" = identity.base_address[0..region_bits] === 0 when !ev.reset.present
+      let active = !ev.reset.present && port.req.valid && (r.opcode =/= Req.ReqLCrdReturn)
+      guarantee aligned_region = identity.base_address[0..region_bits] === 0 when !ev.reset.present
       when (active):
-        guarantee "request_opcode" = (r.opcode === 4) || (r.opcode === 28) || (r.opcode === 29)
-        guarantee "request_range" = identity.base_address[region_bits..source_address.width] === r.address[region_bits..source_address.width]
-        guarantee "request_size" = size <= max_size
+        guarantee request_opcode = r.opcode.is_one_of(Req.ReadNoSnp, Req.WriteNoSnpPtl, Req.WriteNoSnpFull)
+        guarantee request_range = identity.base_address[region_bits..source_address.width] === r.address[region_bits..source_address.width]
+        guarantee request_size = size <= max_size
       for (i in 1..(max_size + 1)):
-        guarantee ("aligned-" ++ to_string(i)) = r.address[0..i] === 0 when active && (size === i)
+        guarantee aligned(i) = r.address[0..i] === 0 when active && (size === i)
       // An unsolicited DBID must fail the guarantee, not make the requester's
       // premise undefined when a client considers a symbolic response opcode.
-      let db = ev.rsp.present && (ev.rsp.data.opcode === 6) && !grants_waiting.empty()
-      let wr = ev.req.present && ((ev.req.data.opcode === 28) || (ev.req.data.opcode === 29))
-      let ordinary = port.dat.request.valid && (port.dat.request.bits.opcode =/= 0)
+      let db = ev.rsp.present && (ev.rsp.data.opcode === Rsp.DBIDResp) && !grants_waiting.empty()
+      let wr = ev.req.present && (ev.req.data.opcode.is_one_of(Req.WriteNoSnpPtl, Req.WriteNoSnpFull))
+      let ordinary = port.dat.request.valid && (port.dat.request.bits.opcode =/= Dat.DataLCrdReturn)
       let d = port.dat.request.bits
       def mutable valid_dat = #false
       def mutable owners_next = #false
@@ -90,18 +90,13 @@ spec for rtl.CHIRam:
         def target = d.txn_id === i
         def r = permitted[i]
         def left = remaining[i]
-        def mutable mask = #false
-        def mutable member = #false
-        for (j in 0..4):
-          def selected = d.data_id === j
-          def keep = !(ev.write_dat.present && ordinary && target && selected)
-          mask := above(bit(flag(left, j) && keep), mask)
-          member := member || (selected && flag(left, j))
+        def member = left.test(d.data_id)
+        def mask = mux(ev.write_dat.present && ordinary && target, left.clear(d.data_id), left)
         valid_dat := valid_dat || (target && member && (d.src_id === r.src_id) && legal_packet(r, d))
         def saved = grants_waiting.front()
         remains_next := above(mux(grant, ids_for(saved), mask), remains_next)
         owners_next := above(mux(grant, saved, mux(mask === 0, 0, r)), owners_next)
-      guarantee "requester_owns_beat" = valid_dat when ordinary && !ev.reset.present
+      guarantee requester_owns_beat = valid_dat when ordinary && !ev.reset.present
       // Hold the original packed histories on stutters. Rebuilding symbolic
       // masks one bit at a time can make identical idle states look distinct.
       let changed = db || (ev.write_dat.present && ordinary)
@@ -171,67 +166,65 @@ spec for rtl.CHIRam:
       let received = ev.write_dat.data
       let response = mux(ev.rsp.present, ev.rsp.data, ev.rsp_offer.data)
       let request = ev.req.data
-      let arrival = ev.write_dat.present && (received.opcode =/= 0)
+      let arrival = ev.write_dat.present && (received.opcode =/= Dat.DataLCrdReturn)
       // Define the observer on every external encoding; slot legality belongs to the exchange contract.
       let from_req = granted.lookup(received.txn_id[0..sid.width], ~default: 0)
       let received_write = PendingWrite(~slot: received.txn_id[0..sid.width], ~dest: beat_index(from_req.address, received.data_id), ~data: received.data, ~byte_enable: received.byte_enable)
       let w = waiting.front()
-      def mutable first_id = Bits(2)(0)
-      def mutable rest_ids = #false
-      def mutable seen = #false
-      for (i in 0..4):
-        def present = flag(to_issue, i)
-        first_id := mux(present && !seen, i, first_id)
-        rest_ids := above(bit(present && seen), rest_ids)
-        seen := seen || present
+      let first_id = to_issue.first_set()
+      let rest_ids = to_issue.clear(first_id)
       let left = mux(dispatch, rest_ids, to_issue)
       let idx = scheduled.front().dest
       let dbid = response.dbid_or_group_id
       let slot = dbid[0..sid.width]
       let owner = granted.lookup(slot, ~default: 0)
-      let grant = ev.rsp.present && (response.opcode === 6)
-      let comp = ev.rsp.present && (response.opcode === 4)
-      let read_req = ev.req.present && (request.opcode === 4)
-      let write_req = ev.req.present && ((request.opcode === 28) || (request.opcode === 29))
+      let grant = ev.rsp.present && (response.opcode === Rsp.DBIDResp)
+      let comp = ev.rsp.present && (response.opcode === Rsp.Comp)
+      let read_req = ev.req.present && (request.opcode === Req.ReadNoSnp)
+      let write_req = ev.req.present && (request.opcode.is_one_of(Req.WriteNoSnpPtl, Req.WriteNoSnpFull))
       let want = ExpectedRead(~beat: scheduled.front(), ~known: mux(idx === watch, known, 0), ~data: mux(idx === watch, contents, 0))
       let h = ready.front()
       let d = mux(ev.dat.present, ev.dat.data, ev.dat_offer.data)
       when (!ev.reset.present):
-        guarantee "external-write-origin" = !waiting.empty() when commit_write
+        guarantee external-write-origin = !waiting.empty() when commit_write
         when (ev.rsp_offer.present):
-          guarantee "response-kind" = (response.opcode === 6) || (response.opcode === 4)
-          guarantee "dbid-range" = dbid <= (limit - 1)
-          guarantee "response-success" = response.resp_err === 0
-        when (ev.rsp_offer.present && (response.opcode === 6)):
-          guarantee "external-grant-origin" = !ungranted.empty()
-          guarantee "grant-source" = !grant_sources.empty() && (response.src_id === grant_sources.front())
-          guarantee "dbid-free" = owner.opcode === 0
-          guarantee "grant-identity" = (response.txn_id === ungranted.front().txn_id) && (response.tgt_id === ungranted.front().src_id)
-        when (ev.rsp_offer.present && (response.opcode === 4)):
-          guarantee "completion-source" = response.src_id === ev.source.data
-          guarantee "completion-owner" = owner.opcode =/= 0
-          guarantee "completion-identity" = (response.txn_id === owner.txn_id) && (response.tgt_id === owner.src_id)
-          guarantee "all-beats-received" = owed.lookup(slot, ~default: 0) === 0
-          guarantee "completed-write" = waiting.all(fun (p): p.slot =/= slot)
-        guarantee "beat-origin" = to_issue =/= 0 when dispatch
-        guarantee "request-expanded" = left === 0 when read_req
-        guarantee "external-read-issue" = !scheduled.empty() when sample_read
-        guarantee "single-storage-order" = !(commit_write && sample_read)
+          guarantee response-kind = response.opcode.is_one_of(Rsp.DBIDResp, Rsp.Comp)
+          guarantee dbid-range = dbid <= (limit - 1)
+          guarantee response-success = response.resp_err === Err.OK
+        when (ev.rsp_offer.present && (response.opcode === Rsp.DBIDResp)):
+          guarantee external-grant-origin = !ungranted.empty()
+          guarantee grant-source = !grant_sources.empty() && (response.src_id === grant_sources.front())
+          guarantee dbid-free = owner.opcode === Req.ReqLCrdReturn
+          guarantee grant-identity = response.matches(~txn_id: ungranted.front().txn_id, ~tgt_id: ungranted.front().src_id)
+        when (ev.rsp_offer.present && (response.opcode === Rsp.Comp)):
+          guarantee completion-source = response.src_id === ev.source.data
+          guarantee completion-owner = owner.opcode =/= Req.ReqLCrdReturn
+          guarantee completion-identity = response.matches(~txn_id: owner.txn_id, ~tgt_id: owner.src_id)
+          guarantee all-beats-received = owed.lookup(slot, ~default: 0) === 0
+          guarantee completed-write = waiting.all(fun (p): p.slot =/= slot)
+        guarantee beat-origin = to_issue.any() when dispatch
+        guarantee request-expanded = left === 0 when read_req
+        guarantee external-read-issue = !scheduled.empty() when sample_read
+        guarantee single-storage-order = !(commit_write && sample_read)
         when (ev.dat_offer.present):
-          guarantee "external-read-origin" = !ready.empty()
-          guarantee "return-source" = d.src_id === ev.source.data
-          guarantee "return-identity" = (d.opcode === 4) && (d.txn_id === h.beat.txn) && (d.tgt_id === h.beat.target)
-          guarantee "return-beat" = d.data_id === h.beat.id
-          guarantee "external-readback" = replace_lanes(data_t(0), d.data, h.known) === h.data
-      def update_owner = fun (i):
-        def here = dbid === i
-        mux(here && comp, 0, mux(here && grant, ungranted.front(), granted[i]))
-      def update_owed = fun (i):
-        mux(grant && (dbid === i), beats_for(ungranted.front()),
-            mux(arrival && (received.txn_id === i), owed[i] - 1, owed[i]))
+          guarantee external-read-origin = !ready.empty()
+          guarantee return-source = d.src_id === ev.source.data
+          guarantee return-identity = d.matches(~opcode: Dat.CompData, ~txn_id: h.beat.txn, ~tgt_id: h.beat.target)
+          guarantee return-beat = d.data_id === h.beat.id
+          guarantee external-readback = replace_lanes(data_t(0), d.data, h.known) === h.data
+      // Invalid physical IDs change no lane. The grant takes precedence over a
+      // simultaneous arrival to the same ID, as in the per-slot ownership rule.
+      let owns = dbid <= (limit - 1)
+      let arrive_slot = received.txn_id[0..sid.width]
+      let spend = arrival && (received.txn_id <= (limit - 1))
+      let debited = mux(spend, owed.updated(arrive_slot, owed[arrive_slot] - 1), owed)
       let store = commit_write && (w.dest === watch)
-      next granted = mux(ev.reset.present, free, mux(grant || comp, build_word(limit, update_owner), granted))
-      next owed = mux(ev.reset.present, no_beats, mux(grant || arrival, build_word(limit, update_owed), owed))
+      when (ev.reset.present):
+        next granted = free
+      elsewhen (owns && (grant || comp)):
+        next granted = granted.updated(slot, mux(comp, word(0), ungranted.front()))
+      next owed = mux(ev.reset.present, no_beats,
+                      mux(grant && owns, debited.updated(slot, beats_for(ungranted.front())), debited))
       next ungranted = mux(ev.reset.present, no_grant, ungranted.updated(~pop: grant, ~push: write_req, ~item: request))
       next grant_sources = mux(ev.reset.present, no_sources, grant_sources.updated(~pop: grant, ~push: write_req, ~item: ev.source.data))
       // A stalled expansion must preserve the original request, even on
@@ -268,17 +261,17 @@ spec for rtl.CHIRam:
       let dbid = transaction_slots.dbid_sent
       let read_done = transaction_slots.read_completed
       let write_done = transaction_slots.write_completed
-      let grant = ev.rsp.present && (ev.rsp.data.opcode === 6)
-      let comp = ev.rsp.present && (ev.rsp.data.opcode === 4)
-      let write_request = (ev.req.data.opcode === 28) || (ev.req.data.opcode === 29)
-      let ordinary_req = (ev.req.data.opcode === 4) || write_request
+      let grant = ev.rsp.present && (ev.rsp.data.opcode === Rsp.DBIDResp)
+      let comp = ev.rsp.present && (ev.rsp.data.opcode === Rsp.Comp)
+      let write_request = ev.req.data.opcode.is_one_of(Req.WriteNoSnpPtl, Req.WriteNoSnpFull)
+      let ordinary_req = (ev.req.data.opcode === Req.ReadNoSnp) || write_request
       check request_claim = reset || (claim === (ev.req.present && ordinary_req))
       check allocation_request = reset || !claim || ((allocation.bits.request === ev.req.data) && (allocation.bits.write === write_request))
       check never_reuse_live = reset || !claim || ((claimed <= limit - 1) && !slot_owners.lookup(claimed, ~default: 0).live)
       check dbid_on_transfer = reset || (dbid.valid === grant)
-      check dbid_slot = reset || !grant || (ev.rsp.data.dbid_or_group_id === concat(Bits(12 - sid.width)(0), dbid.bits))
+      check dbid_slot = reset || !grant || (ev.rsp.data.dbid_or_group_id === dbid.bits.zext(12))
       let grant_owner = slot_owners.lookup(dbid.bits, ~default: 0)
-      check dbid_owner = reset || !grant || (grant_owner.live && grant_owner.write && (ev.rsp.data.txn_id === grant_owner.request.txn_id) && (ev.rsp.data.tgt_id === grant_owner.request.src_id))
+      check dbid_owner = reset || !grant || (grant_owner.live && grant_owner.write && ev.rsp.data.matches(~txn_id: grant_owner.request.txn_id, ~tgt_id: grant_owner.request.src_id))
       let read_op = memory_operations.reads.front().memory_operation
       let read_owner = slot_owners.lookup(read_op.slot, ~default: 0)
       check read_owner_matches = reset || !ev.dat.present || (read_owner.live && !read_owner.write && (ev.dat.data.txn_id === read_owner.request.return_txn_id_or_stash_lpid) && (ev.dat.data.tgt_id === read_owner.request.return_nid_or_stash_nid_or_data_target) && (ev.dat.data.data_id === read_op.data_id))
@@ -286,30 +279,22 @@ spec for rtl.CHIRam:
       check read_release_slot = reset || !read_done.valid || (read_done.bits === read_op.slot)
       let write_owner = slot_owners.lookup(write_done.bits, ~default: 0)
       check write_final_transfer = reset || (write_done.valid === comp)
-      check write_dbid = reset || !comp || (ev.rsp.data.dbid_or_group_id === concat(Bits(12 - sid.width)(0), write_done.bits))
-      check write_owner_matches = reset || !comp || (write_owner.live && write_owner.write && (write_done.bits === memory_operations.finals.front().slot) && (ev.rsp.data.txn_id === write_owner.request.txn_id) && (ev.rsp.data.tgt_id === write_owner.request.src_id))
+      check write_dbid = reset || !comp || (ev.rsp.data.dbid_or_group_id === write_done.bits.zext(12))
+      check write_owner_matches = reset || !comp || (write_owner.live && write_owner.write && (write_done.bits === memory_operations.finals.front().slot) && ev.rsp.data.matches(~txn_id: write_owner.request.txn_id, ~tgt_id: write_owner.request.src_id))
       for (i in 0..limit):
         def o = slot_owners[i]
-        def open = flag(grant_windows, i)
-        invariant ("write-kind-" ++ to_string(i)) = !o.live || !o.write || (o.request.opcode === 28) || (o.request.opcode === 29)
+        def open = grant_windows.test(i)
+        invariant write-kind(i) = !o.live || !o.write || o.request.opcode.is_one_of(Req.WriteNoSnpPtl, Req.WriteNoSnpFull)
         def want = expected_ids(o.request.address, o.request.size_or_num_req[0..3], width)
-        def mutable mask = #false
-        def mutable subset = #true
-        for (j in 0..4):
-          mask := above(bit(open && flag(want, j) && !flag(received_ids[i], j)), mask)
-          subset := subset && (!flag(received_ids[i], j) || flag(want, j))
-        invariant ("receipt-mask-" ++ to_string(i)) = !open || subset
-        invariant ("permit-" ++ to_string(i)) = requirement.permitted[i] === mux(open, o.request, 0)
-        invariant ("remaining-" ++ to_string(i)) = requirement.remaining[i] === mask
-      def remaining_count = fun (i):
-        def mutable n = Bits(3)(0)
-        for (j in 0..4):
-          n := mux(flag(requirement.remaining[i], j), n + 1, n)
-        n
-      relate owed = build_word(limit, remaining_count)
+        def mask = mux(open, want & !received_ids[i], 0)
+        def subset = (received_ids[i] & !want) === 0
+        invariant receipt-mask(i) = !open || subset
+        invariant permit(i) = requirement.permitted[i] === mux(open, o.request, 0)
+        invariant remaining(i) = requirement.remaining[i] === mask
+      relate owed = build_word(limit, fun (i): requirement.remaining[i].popcount())
       let grants = dbid_responses.q
       relate grant_sources = grants.map(fun (r): r.src_id)
-      invariant grant_success = grants.all(fun (r): r.resp_err === 0)
+      invariant grant_success = grants.all(fun (r): r.resp_err === Err.OK)
       let read_queue = read_operations.q
       let write_queue = write_operations.q
       local (read_allocation): Bits(sid.width + 1 + word.width)
@@ -338,44 +323,31 @@ spec for rtl.CHIRam:
       def mutable actual = memory_operations.reads
       for (i in 0..limit):
         def h = expected.front()
-        invariant ("return-" ++ to_string(i)) = actual.empty() || (h.beat === issued_beat(actual.front().memory_operation))
-        invariant ("queued-" ++ to_string(i)) = (expected.empty() === actual.empty()) && (expected.empty() || (replace_lanes(data_t(0), actual.front().data, h.known) === h.data))
+        invariant return(i) = actual.empty() || (h.beat === issued_beat(actual.front().memory_operation))
+        invariant queued(i) = (expected.empty() === actual.empty()) && (expected.empty() || (replace_lanes(data_t(0), actual.front().data, h.known) === h.data))
         expected := mux(expected.empty(), expected, expected.tail())
         actual := mux(actual.empty(), actual, actual.tail())
       def granted_owner = fun (i):
         def o = slot_owners[i]
-        def owned = o.live && o.write && (flag(grant_windows, i) || (received_ids[i] =/= 0))
+        def owned = o.live && o.write && (grant_windows.test(i) || received_ids[i].any())
         mux(owned, o.request, 0)
       relate granted = build_word(limit, granted_owner)
-      def mutable records = grants_t([])
-      def mutable gs_rest = grants
-      for (i in 0..limit):
-        def tag = gs_rest.front().dbid_or_group_id[0..sid.width]
-        // This projection is total; the separate custody invariant proves that every live grant tag is legal.
-        def saved = slot_owners.lookup(tag, ~default: 0).request
-        records := mux(grants.at_least(i + 1), records.append(saved), records)
-        gs_rest := gs_rest.tail()
+      // The custody invariant separately proves that every live grant tag is legal.
+      def grant_request = fun (g): slot_owners.lookup(g.dbid_or_group_id[0..sid.width], ~default: 0).request
+      def mutable records = grants.map(grant_request)
       relate ungranted = records
       def mutable queued = requirement.grants_waiting
       for (i in 0..limit):
-        invariant ("grant-" ++ to_string(i)) = (queued.empty() === records.empty()) && (queued.empty() || (queued.front() === records.front()))
+        invariant grant(i) = (queued.empty() === records.empty()) && (queued.empty() || (queued.front() === records.front()))
         queued := mux(queued.empty(), queued, queued.tail())
         records := mux(records.empty(), records, records.tail())
       relate expanding = mux(read_active, read_allocation[0..word.width].into(word), 0)
       relate to_issue = mux(read_active, pending_read_data_ids, 0)
       relate scheduled = read_queue.map(issued_beat)
       // Project actual queued operations only in the proof relation, never in the observer.
-      def mutable pending = waiting_t([])
-      def mutable rest = write_queue
-      for (i in 0..limit):
-        def h = rest.front()
-        def projected = PendingWrite(~slot: h.slot, ~dest: beat_index(h.request.address, h.data_id), ~data: h.data, ~byte_enable: h.mask)
-        pending := mux(write_queue.at_least(i + 1), pending.append(projected), pending)
-        rest := rest.tail()
-      relate waiting = pending
-
-/* Take the wire encoding of a protocol member without constructing a hardware expression. */
-fun opcode(member :: EnumValue): member.encoding
+      def projected = fun (h):
+        PendingWrite(~slot: h.slot, ~dest: beat_index(h.request.address, h.data_id), ~data: h.data, ~byte_enable: h.mask)
+      relate waiting = write_queue.map(projected)
 
 /* Describe only handshakes. Idle edges leave both independent return channels stalled. */
 fun pin_trace(base :: SpecExpr):
@@ -412,23 +384,23 @@ theorem masked_readback from CHIRam:
     def response = fun (opcode, tag, dbid):
       row(~rsp: fields(~opcode: opcode, ~txn_id: tag, ~dbid_or_group_id: dbid, ~tgt_id: 7, ~src_id: 9))
     def write = fun (request_opcode, tag, dbid, word, mask, offset):
-      [request(request_opcode, tag, offset), response(opcode(Rsp.DBIDResp), tag, dbid),
-       row(~write: fields(~opcode: opcode(Dat.NonCopyBackWriteData), ~txn_id: dbid, ~src_id: 7,
+      [request(request_opcode, tag, offset), response(Rsp.DBIDResp, tag, dbid),
+       row(~write: fields(~opcode: Dat.NonCopyBackWriteData, ~txn_id: dbid, ~src_id: 7,
                           ~data_id: data_id(offset), ~byte_enable: mask, ~data: word)),
-       response(opcode(Rsp.Comp), tag, dbid)]
+       response(Rsp.Comp, tag, dbid)]
     def write_full = fun (tag, dbid, word, offset = target):
-      write(opcode(Req.WriteNoSnpFull), tag, dbid, word, 2 ** lanes - 1, offset)
-    def write_partial = fun (dbid, offset = target): write(opcode(Req.WriteNoSnpPtl), 18, dbid, patch, enables, offset)
-    def read_request = request(opcode(Req.ReadNoSnp), 19, target)
+      write(Req.WriteNoSnpFull, tag, dbid, word, 2 ** lanes - 1, offset)
+    def write_partial = fun (dbid, offset = target): write(Req.WriteNoSnpPtl, 18, dbid, patch, enables, offset)
+    def read_request = request(Req.ReadNoSnp, 19, target)
     def check_read = fun (steps, predicate, witness):
       trace_case(~start: row(~reset: #true), ~idle_between: row(), ~steps: steps,
-                 ~terminal: row(~dat: fields(~opcode: opcode(Dat.CompData), ~txn_id: 19, ~data: returned,
+                 ~terminal: row(~dat: fields(~opcode: Dat.CompData, ~txn_id: 19, ~data: returned,
                                              ~data_id: data_id(target), ~tgt_id: 7, ~src_id: 9)),
                  ~expect: predicate, ~feasible_with: fields(~returned: witness))
     // Independent byte muxes, not the RAM spec's masked-store helper.
     def byte = fun (i):
       def lo = 8 * i
-      mux(enables[i] === 1, patch[lo..(lo + 8)], original[lo..(lo + 8)])
+      mux(enables.test(i), patch[lo..(lo + 8)], original[lo..(lo + 8)])
     def mutable expected = byte(0)
     for (i in 1..lanes):
       expected := concat(byte(i), expected)
@@ -461,7 +433,7 @@ theorem masked_readback from CHIRam:
 theorem transaction_identity from CHIRam:
   traces (sender: port.req.bits.src_id.type, tag: port.req.bits.txn_id.type,
           target: port.req.bits.src_id.type, txn: port.req.bits.txn_id.type,
-          rsp_op: Bits(5), dbid: port.dat.request.bits.txn_id.type,
+          rsp_op: Enum(Rsp), dbid: port.dat.request.bits.txn_id.type,
           dat_op: port.dat.request.bits.opcode.type, id: port.dat.request.bits.data_id.type,
           line: Bits(512), payload: Bits(config.flit.data_width)):
     def width = config.flit.data_width
@@ -474,9 +446,9 @@ theorem transaction_identity from CHIRam:
       trace_case(~start: row(~reset: #true), ~idle_between: row(), ~steps: steps,
                  ~terminal: last, ~expect: predicate, ~feasible_with: witness)
     def write = fun (src, tag, size):
-      row(~req: fields(~opcode: opcode(Req.WriteNoSnpFull), ~src_id: src, ~txn_id: tag, ~size_or_num_req: size))
+      row(~req: fields(~opcode: Req.WriteNoSnpFull, ~src_id: src, ~txn_id: tag, ~size_or_num_req: size))
     def grant = fun (src, tag, slot):
-      row(~rsp: fields(~opcode: opcode(Rsp.DBIDResp), ~tgt_id: src, ~txn_id: tag,
+      row(~rsp: fields(~opcode: Rsp.DBIDResp, ~tgt_id: src, ~txn_id: tag,
                        ~dbid_or_group_id: slot, ~src_id: 9))
     def response = row(~rsp: fields(~opcode: rsp_op, ~tgt_id: target, ~txn_id: txn,
                                     ~dbid_or_group_id: dbid, ~src_id: 9))
@@ -485,7 +457,7 @@ theorem transaction_identity from CHIRam:
     def index = fun (i): i * (width div 128)
     def word = fun (i): line[(i * width)..((i + 1) * width)]
     def packet = fun (src, slot, i):
-      row(~write: fields(~opcode: opcode(Dat.NonCopyBackWriteData), ~src_id: src, ~txn_id: slot,
+      row(~write: fields(~opcode: Dat.NonCopyBackWriteData, ~src_id: src, ~txn_id: slot,
                          ~data_id: index(i), ~byte_enable: 2 ** (width div 8) - 1, ~data: word(i)))
     def descending = for List (i in 0..beats): packet(sender, 0, beats - 1 - i)
     // A second grant may choose any free DBID. Complete a younger, single-beat
@@ -498,33 +470,33 @@ theorem transaction_identity from CHIRam:
     def grant_src = if slots == 1 | sender | 3
     def grant_tag = if slots == 1 | tag | 11
     def check_grant = check(grant_steps, response,
-                            (rsp_op === opcode(Rsp.DBIDResp)) && (txn === grant_tag) && (target === grant_src)
+                            (rsp_op === Rsp.DBIDResp) && (txn === grant_tag) && (target === grant_src)
                               && (dbid <= other) && (if slots == 1 | #true | dbid =/= 0),
-                            fields(~rsp_op: opcode(Rsp.DBIDResp), ~txn: grant_tag, ~target: grant_src, ~dbid: other))
+                            fields(~rsp_op: Rsp.DBIDResp, ~txn: grant_tag, ~target: grant_src, ~dbid: other))
     def interleave:
       if slots == 1
       | []
       | [younger, grant(3, 11, other), packet(3, other, 0),
-         row(~rsp: fields(~opcode: opcode(Rsp.Comp), ~txn_id: 11, ~tgt_id: 3, ~src_id: 9, ~dbid_or_group_id: other))]
+         row(~rsp: fields(~opcode: Rsp.Comp, ~txn_id: 11, ~tgt_id: 3, ~src_id: 9, ~dbid_or_group_id: other))]
     def writes = start ++ descending.take(split) ++ interleave ++ descending.drop(split)
     def check_comp = check(writes, response,
-                           (rsp_op === opcode(Rsp.Comp)) && (txn === tag) && (target === sender) && (dbid === 0),
-                           fields(~rsp_op: opcode(Rsp.Comp), ~txn: tag, ~target: sender, ~dbid: 0))
+                           (rsp_op === Rsp.Comp) && (txn === tag) && (target === sender) && (dbid === 0),
+                           fields(~rsp_op: Rsp.Comp, ~txn: tag, ~target: sender, ~dbid: 0))
     // The read's return route is independent of its requester. At each beat
     // leave the whole response symbolic, including its position within the line.
     def read = fun (size, address):
-      row(~req: fields(~opcode: opcode(Req.ReadNoSnp), ~size_or_num_req: size, ~address: address, ~src_id: 5, ~txn_id: 23,
+      row(~req: fields(~opcode: Req.ReadNoSnp, ~size_or_num_req: size, ~address: address, ~src_id: 5, ~txn_id: 23,
                        ~return_nid_or_stash_nid_or_data_target: sender, ~return_txn_id_or_stash_lpid: tag))
-    def done = row(~rsp: fields(~opcode: opcode(Rsp.Comp), ~txn_id: tag, ~tgt_id: sender, ~src_id: 9))
+    def done = row(~rsp: fields(~opcode: Rsp.Comp, ~txn_id: tag, ~tgt_id: sender, ~src_id: 9))
     def replies = for List (i in 0..beats):
-      row(~dat: fields(~opcode: opcode(Dat.CompData), ~tgt_id: sender, ~txn_id: tag, ~src_id: 9,
+      row(~dat: fields(~opcode: Dat.CompData, ~tgt_id: sender, ~txn_id: tag, ~src_id: 9,
                        ~data_id: index(i), ~data: word(i)))
     def returned = row(~dat: fields(~opcode: dat_op, ~tgt_id: target, ~txn_id: txn, ~src_id: 9,
                                     ~data_id: id, ~data: payload))
     def watch = watched_address(config.size_bytes div (width div 8))
-    def routed = fun (i): (dat_op === opcode(Dat.CompData)) && (target === sender) && (txn === tag) && (id === index(i))
+    def routed = fun (i): (dat_op === Dat.CompData) && (target === sender) && (txn === tag) && (id === index(i))
     def reply = fun (i):
-      fields(~dat_op: opcode(Dat.CompData), ~target: sender, ~txn: tag, ~id: index(i), ~payload: word(i))
+      fields(~dat_op: Dat.CompData, ~target: sender, ~txn: tag, ~id: index(i), ~payload: word(i))
     // With no preceding stores, every earlier payload is unconstrained.
     // Check the route and position of each beat of one multibeat response.
     def order = for List (i in 0..beats):

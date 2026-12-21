@@ -60,12 +60,11 @@ spec for rtl.OfferQueue:
       state committed: Seq(Bits(w), 1) initially []
 
       let handoff = ready && !pending.empty()
-      guarantee "reset-quiets-events" = !(install || ready || retire) when rst
-      guarantee "retire-committed-head" = !committed.empty() && (outgoing === committed.front()) when retire
-      guarantee "space-for-handoff" = !committed.full() || retire when handoff
+      guarantee reset-quiets-events = !(install || ready || retire) when rst
+      guarantee retire-committed-head = !committed.empty() && (outgoing === committed.front()) when retire
+      guarantee space-for-handoff = !committed.full() || retire when handoff
       // On a handoff plus a new update, the old pending word enters the FIFO and the new word stays pending.
-      let rest = mux(retire, committed.tail(), committed)
-      next committed = mux(rst, vacant, mux(handoff, rest.append(pending.front()), rest))
+      next committed = mux(rst, vacant, committed.updated(~pop: retire, ~push: handoff, ~item: pending.front()))
       next pending = mux(rst, vacant, mux(install, vacant.append(incoming), mux(handoff, vacant, pending)))
 
     refinement:

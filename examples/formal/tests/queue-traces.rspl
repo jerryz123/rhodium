@@ -77,7 +77,7 @@ fun fifo_traffic():
     def fill = row[0]["q"].map(fun (v): drive(#false, #true, v, #false))
     def last = sample(row[1])
     [drive(#true, #true, 3, #true)] ++ fill ++ [last]
-  def rows = List.append(& groups)
+  def rows = List.append(spread groups)
   def mutable queue = []
   fun contents(index, pins, state, sites):
     def reset = pins["reset"]

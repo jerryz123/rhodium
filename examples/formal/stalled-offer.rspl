@@ -26,8 +26,8 @@ fun stable_offer(sampler :: Function.of_arity(2), w :: PosInt = 2):
     // After a stall, compare the next sample with this remembered word. Reset cancels the comparison.
     state last: Bits(w) initially 0
     when (!rst && pending):
-      guarantee "stable-valid" = offered
-      guarantee "stable-payload" = last === word
+      guarantee stable-valid = offered
+      guarantee stable-payload = last === word
     next pending = offered && !ready
     next last = mux(offered && !ready, word, 0)
 
@@ -61,7 +61,7 @@ fun receipt(sampler :: Function.of_arity(2), w :: PosInt = 2):
     let fire = ev.receipt.present
     let saved = ev.receipt.data
     state pending: Bool initially #false
-    guarantee "first-stalled-word" = saved === word when pending && fire
+    guarantee first-stalled-word = saved === word when pending && fire
     next pending = offered && !ready
 
 spec for rtl.StallConsumer:

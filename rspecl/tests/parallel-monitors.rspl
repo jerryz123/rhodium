@@ -7,7 +7,7 @@ fun same(a, b): mux(a, b, !b)
 fun mark_monitor(reset, mark, marked, toggle :: Boolean):
   monitor:
     state seen: Bool initially #false
-    guarantee "marked" = reset || same(marked, seen)
+    guarantee marked = reset || same(marked, seen)
     next seen = !reset && mux(mark, (if toggle | !seen | Bool(#true)), seen)
 
 spec for rtl.StickyMark:
@@ -44,7 +44,7 @@ fun implicit_mark(toggle, renamed = #false):
     | mark_monitor(reset, mark, marked, toggle)
     | monitor:
         state prior: Bool initially #false
-        guarantee "marked" = reset || same(marked, prior)
+        guarantee marked = reset || same(marked, prior)
         next prior = !reset && (prior || mark)
   spec for rtl.StickyMark:
     cycle:
@@ -77,8 +77,8 @@ def shared_mark:
       monitor exchange:
         state seen: Bool initially #false
         when (!reset):
-          assume "once" = !seen || !mark
-          guarantee "read" = marked === seen
+          assume once = !seen || !mark
+          guarantee read = marked === seen
         next seen = !reset && (seen || mark)
       refinement:
         local saved from seen: Bool
@@ -103,7 +103,7 @@ fun optional_mark(invert):
       monitor:
         state seen: Bool initially #false
         choice set_now: Bool
-        guarantee "read" = marked === seen when !reset
+        guarantee read = marked === seen when !reset
         next seen = !reset && (seen || set_now)
       refinement:
         local saved from seen: Bool
@@ -142,8 +142,8 @@ spec for rtl.ParallelMarks:
       let marked_b = ev.marked_b.present
       state left_seen: Bool initially #false
       state right_seen: Bool initially #false
-      guarantee "marked-a" = reset || same(marked_a, left_seen)
-      guarantee "marked-b" = reset || same(marked_b, right_seen)
+      guarantee marked-a = reset || same(marked_a, left_seen)
+      guarantee marked-b = reset || same(marked_b, right_seen)
       next left_seen = !reset && (left_seen || mark_a)
       next right_seen = !reset && mux(mark_b, !right_seen, right_seen)
     refinement:
@@ -160,8 +160,8 @@ fun mixed_pair(inspect_seal):
       monitor exchange:
         state left: Bool initially #false
         state right: Bool initially #false
-        assume "once" = reset || !left || !mark_a
-        guarantee "both" = reset || ((marked_a === left) && (marked_b === right))
+        assume once = reset || !left || !mark_a
+        guarantee both = reset || ((marked_a === left) && (marked_b === right))
         next left = !reset && (left || mark_a)
         next right = !reset && mux(mark_b, !right, right)
       refinement:
@@ -206,7 +206,7 @@ spec for probes.ParamProbe:
       care bad = #true
   transactions:
     monitor:
-      guarantee "clear" = !bad
+      guarantee clear = !bad
 
 theorem initially_clear from StickyMark:
   traces (seen: Bool):
@@ -224,7 +224,7 @@ fun sticky_contract(pins, bind):
     sample bind(batch) as ev
     publish []
     state seen: Bool initially #false
-    guarantee "marked" = ev.clear.present || (ev.read.present === seen)
+    guarantee marked = ev.clear.present || (ev.read.present === seen)
     next seen = !ev.clear.present && (seen || ev.set_bit.present)
 
 def original = ParallelMarks
@@ -325,7 +325,7 @@ fun quiet_claim(mode):
           inert ready when condition
     transactions:
       monitor:
-        guarantee "transfer" = transfer === (offered && ready)
+        guarantee transfer = transfer === (offered && ready)
   Qualified
 
 export quiet_claim

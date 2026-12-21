@@ -9,9 +9,7 @@ import lib("flow/arbitration.rspl").arbitration_events
 
 /* Enumerate legal priority positions rather than copying the RTL's mask and encoder. */
 fun legal_position(p :: SpecExpr, n :: PosInt):
-  def mutable legal = #false
-  for (i in 0..n): legal := legal || (p === i)
-  legal
+  p.is_one_of(for List (i in 0..n): i)
 
 spec for rtl.RRArbiter:
   cycle:
@@ -67,7 +65,7 @@ def offer_view:
         def mutable selected = #false
         for (i in 0..n):
           selected := selected || (ingress[i].valid && (egress.bits === ingress[i].bits))
-        guarantee "offer-origin" = selected when !reset && egress.valid
+        guarantee offer-origin = selected when !reset && egress.valid
   RRArbiter
 
 def arbitrated_offers = extend_leaf_transactions(RRArbiter, offer_view)

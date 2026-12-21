@@ -3,6 +3,14 @@
 
 import "spec-helper.rhm".routed_pair
 
+hardware_enum Command(~width: 2):
+  Read = 0
+  Write = 2
+hardware_enum Verdict(~width: 2):
+  Accept = 0
+  Reject = 2
+export Command Verdict
+
 circuit RoutedPair():
   input swap: Bool
   input (a, b): Bits(2)

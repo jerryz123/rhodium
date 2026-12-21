@@ -13,7 +13,7 @@ fun build_word(count :: PosInt, f :: Function):
 /* Masked lanes come from new; all other lanes retain old. */
 fun replace_lanes(old :: SpecExpr, new :: SpecExpr, mask :: SpecExpr):
   def g = old.type.width div mask.type.width
-  build_word(mask.type.width, fun (i): mux(mask[i..(i + 1)] === 1, new[(i*g)..((i+1)*g)], old[(i*g)..((i+1)*g)]))
+  build_word(mask.type.width, fun (i): mux(mask.test(i), new[(i*g)..((i+1)*g)], old[(i*g)..((i+1)*g)]))
 
 spec for rtl.SyncRam1RW:
   def word = port.request.bits.data.type
@@ -26,7 +26,7 @@ spec for rtl.SyncRam1RW:
     // Only an enabled request outside reset needs an in-range address.
     monitor domain():
       publish []
-      guarantee "in-range" = port.request.bits.address <= (depth - 1) when !reset && port.request.valid
+      guarantee in-range = port.request.bits.address <= (depth - 1) when !reset && port.request.valid
     requires domain()
     monitor:
       publish []
@@ -39,8 +39,8 @@ spec for rtl.SyncRam1RW:
       let rd = port.request.valid && !port.request.bits.write
       let hit = port.request.bits.address === watch
       let wr = port.request.valid && port.request.bits.write && hit
-      guarantee "read-valid" = port.response.valid === pending when !reset
-      guarantee "read-data" = replace_lanes(zero, port.response.bits, care) === returned_word when !reset && port.response.valid
+      guarantee read-valid = port.response.valid === pending when !reset
+      guarantee read-data = replace_lanes(zero, port.response.bits, care) === returned_word when !reset && port.response.valid
       next known = mux(reset, blank, mux(wr, replace_lanes(known, ones, port.request.bits.mask), known))
       next care = mux(!reset && rd && hit, known, 0)
       next contents = mux(reset, zero, mux(wr, replace_lanes(contents, port.request.bits.data, port.request.bits.mask), contents))

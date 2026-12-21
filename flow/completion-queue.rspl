@@ -16,7 +16,7 @@ fun reservation(samples :: Function, depth :: PosInt):
     let start = ev.issue.present
     let finish = ev.completion.present
     state unpaid: Count(depth) initially 0 as zero
-    guarantee "reserved-completion" = (unpaid =/= zero) || start when !rst && finish
+    guarantee reserved-completion = (unpaid =/= zero) || start when !rst && finish
     // Saturation never grants an extra credit and does not constrain the bridge's own issue output.
     let grow = start && (finish || (unpaid =/= depth))
     next unpaid = mux(rst, zero, unpaid.count_updated(~push: grow, ~pop: finish))
@@ -30,15 +30,14 @@ fun bridge_monitor(reset :: SpecExpr, request :: Endpoint, issue :: Endpoint, co
     let retire = response.fire()
     let accept = request.fire()
     when (!reset):
-      guarantee "admission" = request.ready === ((reserved =/= depth) || (pipe && retire))
-      guarantee "one-issue-per-request" = issue.valid === accept
-      guarantee "issue-payload" = issue.bits === request.bits when issue.valid
-      guarantee "response-valid" = response.valid === (!responses.empty())
-      guarantee "response-payload" = response.bits === responses.front() when response.valid
-      guarantee "space-for-completion" = !responses.full() || retire when completion.valid
+      guarantee admission = request.ready === ((reserved =/= depth) || (pipe && retire))
+      guarantee one-issue-per-request = issue.valid === accept
+      guarantee issue-payload = issue.bits === request.bits when issue.valid
+      guarantee response-valid = response.valid === (!responses.empty())
+      guarantee response-payload = response.bits === responses.front() when response.valid
+      guarantee space-for-completion = !responses.full() || retire when completion.valid
     next reserved = mux(reset, zero, reserved.count_updated(~push: accept, ~pop: retire))
-    let rest = mux(retire, responses.tail(), responses)
-    next responses = mux(reset, cleared, mux(completion.valid, rest.append(completion.bits), rest))
+    next responses = mux(reset, cleared, responses.updated(~pop: retire, ~push: completion.valid, ~item: completion.bits))
 
 spec for rtl.CompletionQueue:
   child completed: Queue

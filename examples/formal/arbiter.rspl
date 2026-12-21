@@ -27,7 +27,7 @@ fun raw_grants(samples :: Function, count :: PosInt, eager :: Boolean):
       exclusive := exclusive && !(granted && counted)
       granted := granted || counted
       requested := requested || req
-    guarantee "exclusive" = exclusive
+    guarantee exclusive = exclusive
 
 /* Bind the raw sampler once to the actual pins, independently of the expected ready equations. */
 def raw_view:

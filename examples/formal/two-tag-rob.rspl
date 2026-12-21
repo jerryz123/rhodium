@@ -85,7 +85,7 @@ spec for rtl.TwoTagROB:
       register saved_a: Bits(w)
       register saved_b: Bits(w)
       let words = order.pending
-      invariant tag_encoding = words.all(fun (word): (word === 0) || (word === 1))
+      invariant tag_encoding = words.all(fun (word): word.is_one_of(0, 1))
       let tags = words.map(fun (word): word === 1)
       invariant owns_a = busy_a === tags.contains(#false)
       invariant owns_b = busy_b === tags.contains(#true)
@@ -134,7 +134,7 @@ spec for rtl.TwoTagROB:
       local (saved_a, saved_b): Bits(w)
       let two = words.full()
       // Only 0 (A) and 1 (B) may enter the order queue. Prove this before interpreting words as tags.
-      invariant tag_encoding = words.all(fun (w): (w === 0) || (w === 1))
+      invariant tag_encoding = words.all(fun (w): w.is_one_of(0, 1))
       let tags = words.map(fun (w): w === 1)
       let has_a = tags.contains(#false)
       let has_b = tags.contains(#true)
@@ -184,9 +184,9 @@ def stable_retirement:
         state saved_tag: Bool initially #false
         state saved_word: Bits(width) initially 0
         when (pending && !ev.clear.present):
-          guarantee "head-present" = ev.tag.present && ev.result.present
-          guarantee "head-tag" = saved_tag === ev.tag.data
-          guarantee "head-result" = saved_word === ev.result.data
+          guarantee head-present = ev.tag.present && ev.result.present
+          guarantee head-tag = saved_tag === ev.tag.data
+          guarantee head-result = saved_word === ev.result.data
         next pending = ev.waiting.present
         next saved_tag = mux(ev.waiting.present, ev.tag.data, #false)
         next saved_word = mux(ev.waiting.present, ev.result.data, 0)

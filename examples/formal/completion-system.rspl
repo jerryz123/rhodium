@@ -11,7 +11,7 @@ fun produce(issued :: SpecExpr, data :: SpecExpr, defer :: SpecExpr, saved :: Sp
   def converted:
     cond
     | data.type.width > width: data[0..width]
-    | data.type.width < width: concat(Bits(width - data.type.width)(0), data)
+    | data.type.width < width: data.zext(width)
     | ~else: data
   def live = !saved.empty()
   def vacant = saved.type([])

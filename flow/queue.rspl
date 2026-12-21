@@ -66,9 +66,8 @@ spec for rtl.Queue:
       // A live empty-queue bypass consumes no capacity. A stalled offer must still be saved.
       let bypass = q.empty() && flow
       when (!reset):
-        guarantee "admission" = ingress.ready === (!q.full() || (pipe && egress.ready))
-        guarantee "offer" = egress.valid === (!q.empty() || (bypass && ingress.valid))
-        guarantee "oldest" = egress.bits === mux(bypass, ingress.bits, q.front()) when egress.valid
-        guarantee "occupancy" = count === q.count()
-      let rest = mux(egress.fire() && !bypass, q.tail(), q)
-      next q = mux(reset, cleared, mux(ingress.fire() && !(bypass && egress.fire()), rest.append(ingress.bits), rest))
+        guarantee admission = ingress.ready === (!q.full() || (pipe && egress.ready))
+        guarantee offer = egress.valid === (!q.empty() || (bypass && ingress.valid))
+        guarantee oldest = egress.bits === mux(bypass, ingress.bits, q.front()) when egress.valid
+        guarantee occupancy = count === q.count()
+      next q = mux(reset, cleared, q.updated(~pop: egress.fire() && !bypass, ~push: ingress.fire() && !(bypass && egress.fire()), ~item: ingress.bits))

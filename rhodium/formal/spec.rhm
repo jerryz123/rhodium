@@ -6,6 +6,9 @@ import:
   "spec-native.rkt" as native
   "spec-cpp.rhm".model_header
   "spec-cpp.rhm".current_watched_address
+  "../../support/variants.rhm".EnumType
+  "../../support/variants.rhm".OneHotEnumType
+  "../../support/variants.rhm".EnumValue
   rhombus/meta.annot
   lib("racket/base.rkt").#{call-with-escape-continuation} as escape_step
   "../../support/expression-operators.rhm".packed_slice_bounds
@@ -18,8 +21,8 @@ export:
     rename: Model as LeafModel
     Composition
   rename: same_type as spec_type_equal
-  SpecBool SpecBits SpecRecord SpecVec SpecSeq record_layout record_view record_field vector_from_cells
-  scalar_operand literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
+  SpecBool SpecBits SpecEnum EnumValue SpecRecord SpecVec SpecSeq record_layout record_view record_field vector_from_cells
+  packed_op enum_literal scalar_operand literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
   signed_product sign_extend
   seq_empty seq_full seq_at_least seq_any seq_contains seq_front seq_tail seq_append seq_concat seq_count bits_add bits_sub bits_ule
   Observed make_spec merge_cycle_events include_sampled_events make_composition step_spec spec_snapshot composition_snapshot monitor_projection
@@ -42,6 +45,14 @@ class SpecBits(width :: PosInt):
   nonfinal
   implements SpecType
 
+/* Keep the nominal enum identity until snapshotting; every physical encoding is still possible. */
+class SpecEnum(domain :: EnumType || OneHotEnumType):
+  extends SpecBits
+  /* Derive the wire width from the RTL declaration. */
+  constructor (domain :: EnumType || OneHotEnumType): super(domain.width)(domain)
+  /* Accept both named members and physical encodings (including unassigned ones). */
+  override method call(value :: EnumValue || Nat): field_operand(this, value)
+
 /* Detached record layout: each name maps to its low bit offset and sampled sort. */
 class SpecRecord(fields :: Map):
   extends SpecBits
@@ -60,7 +71,7 @@ class SpecRecord(fields :: Map):
       unless members.has_key(key) | error("missing record field: " ++ name)
       def sort = fields[name][1]
       def arg = members[key]
-      def value = if arg is_a Expr | arg | literal(sort, arg)
+      def value = field_operand(sort, arg)
       unless same_layout(sort, value.type) | error("record field type mismatch: " ++ name)
       def word:
         if sort is_a SpecBool
@@ -119,6 +130,95 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
   method smul(other :: Expr): signed_product(this, other)
   /* Widen a packed word by replicating the sign bit. */
   method sext(width :: PosInt): sign_extend(this, width)
+  /* Match a subset of a record; field membership and widths are checked before sampling. */
+  method matches(~& members :: Map): record_changes(this, members, #true)
+  /* Replace named fields without requiring the caller to reconstruct the record. */
+  method with(~& members :: Map): record_changes(this, members, #false)
+  /* Compare a scalar to same-domain alternatives or one elaboration-time list. */
+  method is_one_of(& items :: List):
+    def choices = if items.length() == 1 && items[0] is_a List | items[0] | items
+    unless type is_a SpecBits || type is_a SpecBool | error("membership requires a scalar")
+    def mutable found = #false
+    for (candidate in choices):
+      def value = field_operand(type, candidate)
+      unless same_layout(type, value.type) | error("membership type mismatch")
+      def hit = scalar_equal(this, value)
+      found := if found | choose_if(found, literal(SpecBool(), #true), hit) | hit
+    found || literal(SpecBool(), #false)
+  /* Extend an unsigned word without changing its low bits. */
+  method zext(width :: PosInt):
+    def n = word_width(this)
+    unless width >= n | error("zero extension requires a non-narrowing width")
+    if width == n | this | bits_concat(SpecBits(width - n)(0), this)
+  /* Test a selected bit as a logical predicate. */
+  method test(i :: Nat || Expr):
+    def n = word_width(this)
+    if i is_a Nat
+    | packed_member(this, SpecBool(), i)
+    | vector_read(this, SpecVec(n, SpecBool()), i, #false)
+  /* Return a mask with one selected bit asserted. */
+  method set(i :: Nat || Expr): change_bit(this, i, #true)
+  /* Return a mask with one selected bit removed. */
+  method clear(i :: Nat || Expr): change_bit(this, i, #false)
+  /* Return the number of set bits including the all-ones case. */
+  method popcount():
+    def n = word_width(this)
+    def sort = SpecBits(bits.length(n))
+    def mutable total = sort(0)
+    for (i in 0..n): total := choose_if(this.test(i), bits_add(total, sort(1)), total)
+    total
+  /* Exactly one asserted bit, excluding zero. */
+  method onehot():
+    def n = this.popcount()
+    bits_equal(n, n.type(1))
+  /* Lowest asserted position, with zero on empty as in the RTL priority encoder. */
+  method first_set():
+    def n = word_width(this)
+    def sort = SpecBits(if n == 1 | 1 | bits.length(n - 1))
+    def mutable result = sort(0)
+    for (i in 0..n): result := choose_if(this.test(n - 1 - i), sort(n - 1 - i), result)
+    result
+  /* Fold only live entries, oldest first. A dead slot never demands the combining expression. */
+  method fold(initial :: Expr || Boolean, combine :: Function.of_arity(2)):
+    def mutable acc = scalar_operand(initial)
+    def mutable rest = this
+    for (i in 0..sequence_type(this).capacity):
+      def value = scalar_operand(combine(acc, seq_front(rest)))
+      unless same_layout(acc.type, value.type) | error("fold accumulator type mismatch")
+      acc := choose_if(seq_at_least(this, i + 1), value, acc)
+      rest := seq_tail(rest)
+    acc
+  /* Keep matching live entries in order and retain the original capacity. */
+  method filter(predicate :: Function.of_arity(1)):
+    this.fold(literal(sequence_type(this), []), fun (q, x): choose_if(scalar_operand(predicate(x)), seq_append(q, x), q))
+  /* Select the first live match, without demanding later matches or an unused fallback. */
+  method find(predicate :: Function.of_arity(1), ~default: fallback :: Boolean || Nat || Expr || EnumValue):
+    def t = sequence_type(this)
+    def mutable result = field_operand(t.element, fallback)
+    unless same_layout(result.type, t.element) | error("find default type mismatch")
+    def mutable rest = this
+    def slots = for List (i in 0..t.capacity):
+      def x = seq_front(rest)
+      rest := seq_tail(rest)
+      [bool_and(seq_at_least(this, i + 1), scalar_operand(predicate(x))), x]
+    for ([hit, x] in slots.reverse()): result := choose_if(hit, x, result)
+    result
+  /* Pair live prefixes, stopping at the shorter input. */
+  method zip(other :: Expr):
+    def a = sequence_type(this)
+    def b = sequence_type(other)
+    def pair = record_layout([["left", a.element], ["right", b.element]])
+    def n = if a.capacity < b.capacity | a.capacity | b.capacity
+    def mutable result = literal(SpecSeq(pair, n), [])
+    def mutable left = this
+    def mutable right = other
+    for (i in 0..n):
+      def present = bool_and(seq_at_least(this, i + 1), seq_at_least(other, i + 1))
+      def item = pair(~left: seq_front(left), ~right: seq_front(right))
+      result := choose_if(present, seq_append(result, item), result)
+      left := seq_tail(left)
+      right := seq_tail(right)
+    result
   /* Test whether the sequence has no live entries. */
   method empty(): seq_empty(this)
   /* Test whether every slot is occupied. */
@@ -126,7 +226,12 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
   /* Compare the live length with a static threshold. */
   method at_least(n :: Nat): seq_at_least(this, n)
   /* Return the live length as a packed count. */
-  method count(): seq_count(this)
+  method count(predicate :: maybe(Function.of_arity(1)) = #false):
+    if predicate
+    | block:
+        def sort = SpecBits(bits.length(sequence_type(this).capacity))
+        this.fold(sort(0), fun (n, x): choose_if(scalar_operand(predicate(x)), bits_add(n, sort(1)), n))
+    | seq_count(this)
   /* Read the oldest live element of a nonempty sequence. */
   method front(): seq_front(this)
   /* Drop the oldest element without changing capacity. */
@@ -138,11 +243,15 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
   /* Search only live entries for a matching value. */
   method contains(item :: Boolean || Expr): seq_contains(this, scalar_operand(item))
   /* Construct a typed predicate over the live entries. */
-  method any(predicate :: Function.of_arity(1)):
-    seq_any(this, fun (element): scalar_operand(predicate(element)))
-  /* Every live entry matches if the search finds no counterexample. */
-  method all(predicate :: Function.of_arity(1)):
-    bool_not(seq_any(this, fun (element): bool_not(scalar_operand(predicate(element)))))
+  method any(predicate :: maybe(Function.of_arity(1)) = #false):
+    if predicate
+    | seq_any(this, fun (element): scalar_operand(predicate(element)))
+    | bool_not(bits_equal(this, SpecBits(word_width(this))(0)))
+  /* Require all packed bits, or all live sequence entries, to satisfy the test. */
+  method all(predicate :: maybe(Function.of_arity(1)) = #false):
+    if predicate
+    | bool_not(seq_any(this, fun (element): bool_not(scalar_operand(predicate(element)))))
+    | bits_equal(this, SpecBits(word_width(this))((1 << word_width(this)) - 1))
   /* Preserve order and capacity, demanding the transformation only on live slots. */
   method map(transform :: Function.of_arity(1)):
     def source_type :: SpecSeq = type
@@ -158,9 +267,11 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
       result := seq_concat(result, slot(rest, i + 1))
     result
   /* Pop before appending so a simultaneous replacement can use the vacated slot. */
-  method updated(~pop: pop :: Boolean || Expr, ~push: push :: Boolean || Expr, ~item: item :: Boolean || Expr):
-    def retained = choose_if(scalar_operand(pop), seq_tail(this), this)
-    choose_if(scalar_operand(push), seq_append(retained, scalar_operand(item)), retained)
+  method updated(& items :: List, ~& options :: Map):
+    cond
+    | items.length() == 2 && options.length() == 0: vector_update(this, items[0], items[1])
+    | items.length() == 0: sequence_update(this, ~& options)
+    | ~else: error("expected updated(index, value) or a sequence transfer")
   /* Count accepted transfers at the original width; simultaneous transfers cancel. */
   method count_updated(~push: push :: Boolean || Expr, ~pop: pop :: Boolean || Expr):
     unless type is_a SpecBits | error("count_updated expects a packed count")
@@ -171,6 +282,92 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
 /* Lift host Booleans at expression boundaries, leaving the IR constructors strict. */
 fun scalar_operand(value :: Boolean || Expr):
   if value is_a Boolean | literal(SpecBool(), value) | value
+
+/* Apply a pop before the push so either a spare or a freshly freed slot is sufficient. */
+fun sequence_update(q :: Expr, ~pop: pop :: Boolean || Expr, ~push: push :: Boolean || Expr, ~item: item :: Boolean || Expr):
+  def retained = choose_if(scalar_operand(pop), seq_tail(q), q)
+  choose_if(scalar_operand(push), seq_append(retained, scalar_operand(item)), retained)
+
+/* Replace one packed lane with the same bounds and type obligations as a vector read. */
+fun vector_update(vec :: Expr, index :: Expr || Nat, item :: Expr || Boolean || Nat || EnumValue):
+  def t = vec.type
+  unless t is_a SpecVec | error("indexed update requires a Vec")
+  def value = field_operand(t.element_type, item)
+  unless same_layout(value.type, t.element_type) | error("vector update type mismatch")
+  def guard = vector_guard(t, index, #false)
+  def cells = for List (i in 0..t.length):
+    if index is_a Nat
+    | (if index == i | value | vec[i])
+    | choose_if(bits_equal(index, index.type(i)), value, vec[i])
+  def result = vector_from_cells(t, cells)
+  if guard | guard_sample(guard, result, "vector index out of range") | result
+
+/* Validate keyword names and types, then compare selected fields or reconstruct the word. */
+fun record_changes(word :: Expr, fields :: Map, compare :: Boolean):
+  def t = word.type
+  unless t is_a SpecRecord && fields.length() > 0 | error("expected a record and at least one named field")
+  def changes = for Map ((key, raw) in fields):
+    def name = to_string(key)
+    unless t.fields.has_key(name) | error("unknown record field: " ++ name)
+    def sort = t.fields[name][1]
+    def value = field_operand(sort, raw)
+    unless same_layout(sort, value.type) | error("record field type mismatch: " ++ name)
+    values(key, value)
+  cond
+  | compare:
+      // The order of demand must not depend on keyword hash iteration.
+      def mutable matches = #false
+      for (name in t.fields.keys().sort(fun (a, b): t.fields[a][0] > t.fields[b][0])):
+        def key = Keyword.from_string(name)
+        when changes.has_key(key)
+        | block:
+            def hit = scalar_equal(record_field(word, name), changes[key])
+            matches := if matches | bool_and(matches, hit) | hit
+      matches
+  | ~else:
+      def members = for Map (name in t.fields.keys()):
+        def key = Keyword.from_string(name)
+        values(key, changes.get(key, record_field(word, name)))
+      t(~& members)
+
+/* Restrict bitwise operations to packed words, not nominal enum values. */
+fun word_width(word :: Expr):
+  unless word.type is_a SpecBits && !(word.type is_a SpecEnum) | error("expected a packed word")
+  word.type.width
+
+/* Assemble low-first Boolean lanes from existing typed IR, including a single-bit result. */
+fun build_bits(width :: PosInt, lane :: Function.of_arity(1)):
+  def mutable result = #false
+  for (i in 0..width):
+    def b = choose_if(lane(i), SpecBits(1)(1), SpecBits(1)(0))
+    result := if result | bits_concat(b, result) | b
+  result
+
+/* Lower a bitwise operator to checked scalar expressions shared by both interpreters. */
+fun packed_op(op :: String, left :: Expr, right :: Expr = left):
+  def n = word_width(left)
+  unless word_width(right) == n | error("expected equal-width packed words")
+  build_bits(n, fun (i):
+                  def a = left.test(i)
+                  def b = right.test(i)
+                  match op
+                  | "not": bool_not(a)
+                  // Even the constant arm must demand b. Keep the formula Boolean
+                  // so mask checks simplify together with logical predicates.
+                  | "and":
+                      def off = SpecBool()(#false)
+                      choose_if(a, b, choose_if(b, off, off))
+                  | "or":
+                      def on = SpecBool()(#true)
+                      choose_if(a, choose_if(b, on, on), b)
+                  | "xor": bool_not(scalar_equal(a, b)))
+
+/* Set or clear one bit, using the same checked selectors as a vector of Booleans. */
+fun change_bit(mask :: Expr, index :: Nat || Expr, on :: Boolean):
+  def n = word_width(mask)
+  def vec = Expr(mask.op, SpecVec(n, SpecBool()), mask.args, mask.datum)
+  def updated = vector_update(vec, index, on)
+  Expr(updated.op, SpecBits(n), updated.args, updated.datum)
 
 /* Compare specialized types by structure, not by descriptor identity. */
 fun same_type(a :: SpecType, b :: SpecType):
@@ -183,6 +380,8 @@ fun same_type(a :: SpecType, b :: SpecType):
 fun same_layout(a :: SpecType, b :: SpecType):
   cond
   | a === b: #true
+  | a is_a SpecEnum && b is_a SpecEnum: a.domain.type_equal(b.domain)
+  | a is_a SpecEnum || b is_a SpecEnum: #false
   | a is_a SpecVec || b is_a SpecVec:
       a is_a SpecVec && b is_a SpecVec && a.length == b.length && same_layout(a.element_type, b.element_type)
   | a is_a SpecRecord && b is_a SpecRecord:
@@ -196,7 +395,7 @@ fun same_layout(a :: SpecType, b :: SpecType):
 fun common_layout(a :: SpecType, b :: SpecType):
   cond
   | a === b: a
-  | a is_a SpecVec || b is_a SpecVec:
+  | a is_a SpecVec || b is_a SpecVec || a is_a SpecEnum || b is_a SpecEnum:
       if same_layout(a, b) | a | SpecBits(a.width)
   | a is_a SpecRecord && !same_layout(a, b): SpecBits(a.width)
   | a is_a SpecSeq: SpecSeq(common_layout(a.element, b.element), a.capacity)
@@ -214,6 +413,23 @@ fun check_value(type :: SpecType, value :: Boolean || Int || List):
       | error("value does not fit spec bits")
   | ~else:
       unless value is_a Boolean | error("expected a spec boolean")
+
+/* Reject nominally different enum families before erasing them to bitvectors. */
+fun check_domains(left :: Expr, right :: Expr):
+  when left.type is_a SpecEnum && right.type is_a SpecEnum && !same_layout(left.type, right.type)
+  | error("enum type mismatch")
+
+/* A named member can supply its own sort, unlike a bare integer literal. */
+fun enum_literal(member :: EnumValue): literal(SpecEnum(member.type), member.encoding)
+
+/* Resolve one field, vector element or membership candidate against its declared layout. */
+fun field_operand(sort :: SpecBool || SpecBits, value :: Expr || Boolean || Nat || EnumValue):
+  cond
+  | value is_a Expr: value
+  | value is_a EnumValue:
+      unless sort is_a SpecEnum && sort.domain.type_equal(value.type) | error("enum type mismatch")
+      enum_literal(value)
+  | ~else: literal(sort, value)
 
 /* Embed a checked, concrete initial or constant value in an expression. */
 fun literal(type :: SpecType, value :: Boolean || Nat || List):
@@ -242,6 +458,7 @@ fun guard_sample(test :: Expr, value :: Expr, label :: String):
 /* Form a typed conditional; only its selected branch must be defined on an edge. */
 fun choose_if(test :: Expr, yes :: Expr, no :: Expr):
   check_bool(test)
+  check_domains(yes, no)
   unless same_type(yes.type, no.type) | error("conditional branch type mismatch")
   Expr("if", common_layout(yes.type, no.type), [test, yes, no])
 
@@ -284,6 +501,7 @@ fun bits_sub(left :: Expr, right :: Expr):
 
 /* Compare unsigned words at their declared common width. */
 fun bits_ule(left :: Expr, right :: Expr):
+  check_domains(left, right)
   unless left.type is_a SpecBits && same_type(left.type, right.type) | error("expected equal-width packed words")
   Expr("bits-ule", SpecBool(), [left, right])
 
@@ -294,6 +512,7 @@ fun bits_concat(high :: Expr, low :: Expr):
 
 /* Build equality on same-sort scalar samples, including logical equivalence on Bool. */
 fun scalar_equal(left :: Expr, right :: Expr):
+  check_domains(left, right)
   unless same_type(left.type, right.type) && !(left.type is_a SpecSeq)
   | error("expected matching scalar types for equality")
   if left.type is_a SpecBool | choose_if(left, right, bool_not(right)) | bits_equal(left, right)
@@ -319,28 +538,35 @@ fun vector_from_cells(layout :: SpecVec, cells :: List.of(Expr)):
   for (high in packed.drop(1)): word := bits_concat(high, word)
   Expr(word.op, layout, word.args, word.datum)
 
-/* Lower dynamic reads to ordinary muxes; partial reads additionally carry a demand-time obligation. */
-fun vector_read(vec :: Expr, layout :: SpecVec, addr :: Nat || Expr, fallback :: maybe(Expr)):
-  def lane_t = layout.element_type
-  /* Preserve the layout and packed offset of each logical lane. */
-  fun cell(i :: Nat): packed_member(vec, lane_t, i * (layout.width div layout.length))
+/* Share bounds checks across vector reads, updates and indexed mask operations. */
+fun vector_guard(layout :: SpecVec, addr :: Nat || Expr, total :: Boolean):
   cond
   | addr is_a Nat:
       unless addr < layout.length | error("constant index outside vector")
-      cell(addr)
+      #false
   | ~else:
       def t = addr.type
       unless t is_a SpecBits && !(t is_a SpecVec || t is_a SpecRecord)
       | error("vector selector must be Bits")
       def width = if layout.length == 1 | 1 | bits.length(layout.length - 1)
-      unless (if fallback | t.width >= width | t.width == width)
+      unless (if total | t.width >= width | t.width == width)
       | error("vector selector width mismatch")
+      if total || layout.length == (1 << width) | #false | bits_ule(addr, literal(t, layout.length - 1))
+
+/* Lower dynamic reads to ordinary muxes; partial reads additionally carry a demand-time obligation. */
+fun vector_read(vec :: Expr, layout :: SpecVec, addr :: Nat || Expr, fallback :: maybe(Expr)):
+  def lane_t = layout.element_type
+  /* Preserve the layout and packed offset of each logical lane. */
+  fun cell(i :: Nat): packed_member(vec, lane_t, i * (layout.width div layout.length))
+  def guard = vector_guard(layout, addr, fallback != #false)
+  cond
+  | addr is_a Nat: cell(addr)
+  | ~else:
+      def t = addr.type
       def mutable result = fallback || literal(lane_t, if lane_t is_a SpecBool | #false | 0)
       for (i in 0..layout.length):
         result := choose_if(bits_equal(addr, literal(t, i)), cell(i), result)
-      if fallback || layout.length == (1 << width)
-      | result
-      | guard_sample(bits_ule(addr, literal(t, layout.length - 1)), result, "vector index out of range")
+      if guard | guard_sample(guard, result, "vector index out of range") | result
 
 /* Distinguish a projected subrecord from a slice explicitly reinterpreted by the author. */
 class ProjectedRecord():

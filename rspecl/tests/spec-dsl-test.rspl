@@ -177,6 +177,67 @@ def rom = bytes3(0xccbbaa)
 def addr = input_ref("addr", Bits(2))
 fun read_result(expr, inputs = {}, pins = {}):
   step_spec(make_spec(inputs, {}, {}, {"word": Observed(expr)}, {}, {}), {}, pins).outputs["word"]
+// The enum domain is nominal, but unused encodings on the physical pins are observable.
+def Command = Enum(rtl.Command)
+def cmd = Command(rtl.Command.Read)
+def request_layout = Record:
+  op_code: Command
+  value: Bits(4)
+def request_sample = request_layout(~op_code: rtl.Command.Write, ~value: 3)
+check:
+  read_result(cmd === rtl.Command.Read) ~is #true
+  read_result(rtl.Command.Write =/= cmd) ~is #true
+  read_result(Command(1).is_one_of(rtl.Command.Read, rtl.Command.Write)) ~is #false
+  read_result(cmd.is_one_of([])) ~is #false
+  cmd.is_one_of(rtl.Verdict.Accept) ~throws "enum type mismatch"
+  (cmd === rtl.Verdict.Accept) ~throws "enum type mismatch"
+  (cmd <= rtl.Verdict.Accept) ~throws "enum type mismatch"
+  mux(#true, cmd, rtl.Verdict.Accept) ~throws "enum type mismatch"
+  read_result(request_sample.matches(~op_code: rtl.Command.Write)) ~is #true
+  read_result(request_sample.with(~value: 9).matches(~op_code: rtl.Command.Write, ~value: 9)) ~is #true
+  request_sample.matches(~op_code: rtl.Verdict.Accept) ~throws "enum type mismatch"
+  request_sample.with(~invalid: 0) ~throws "unknown record field"
+  request_sample.with(~value: 16) ~throws "does not fit"
+  read_result(rom.updated(1, 42)) ~is 0xcc2aaa
+  read_result(rom.updated(Bits(2)(2), 42)[2]) ~is 42
+  read_result(rom.updated(Bits(2)(3), 42)) ~throws "vector index out of range"
+  rom.updated(3, 1) ~throws "constant index outside vector"
+  rom.updated(0, Bits(9)(0)) ~throws "vector update type mismatch"
+  read_result(Bits(4)(9).set(2).clear(0)) ~is 12
+  read_result(Bits(4)(9).test(Bits(2)(3))) ~is #true
+  read_result(Bits(4)(9).any()) ~is #true
+  read_result(Bits(4)(15).all()) ~is #true
+  read_result(Bits(4)(15).popcount()) ~is 4
+  read_result(Bits(4)(4).onehot()) ~is #true
+  read_result(Bits(4)(0).onehot()) ~is #false
+  read_result(Bits(4)(12).first_set()) ~is 2
+  read_result(Bits(4)(0).first_set()) ~is 0
+  read_result(Bits(4)(12).zext(8)) ~is 12
+  read_result(Bits(4)(12) & !Bits(4)(5)) ~is 8
+  read_result(Bits(4)(10) ||| Bits(4)(5)) ~is 15
+  read_result(Bits(4)(10) ^ 3) ~is 9
+  // Packed operators demand both operands, unlike logical short-circuiting.
+  read_result(Bits(8)(0) & rom[Bits(2)(3)]) ~throws "vector index out of range"
+  read_result(Bits(8)(255) ||| rom[Bits(2)(3)]) ~throws "vector index out of range"
+  read_result(mux(#false, Bits(8)(0) & rom[Bits(2)(3)], 7)) ~is 7
+  Bits(3)(1).clear(4) ~throws "constant index outside vector"
+  (Bits(4)(2) & Bits(2)(0)) ~throws "equal-width"
+
+def samples = Seq(Bits(4), 4)([4, 1, 6])
+def no_samples = Seq(Bits(4), 4)([])
+def even_sample = fun (v): !v.test(0)
+check:
+  read_result(samples.fold(Bits(4)(0), fun (sum, x): sum + x)) ~is 11
+  read_result(samples.count(even_sample)) ~is 2
+  read_result(samples.filter(even_sample)) ~is [4, 6]
+  read_result(samples.find(even_sample, ~default: no_samples.front())) ~is 4
+  read_result(no_samples.find(even_sample, ~default: 3)) ~is 3
+  read_result(no_samples.fold(Bits(4)(7), fun (acc, v): v)) ~is 7
+  read_result(samples.zip(Seq(Bool, 2)([#true])).map(fun (p): mux(p.right, p.left, 0))) ~is [4]
+  read_result(no_samples.zip(samples)) ~is []
+  samples.fold(Bits(3)(0), fun (acc, v): v) ~throws "fold accumulator type mismatch"
+  samples.find(even_sample, ~default: Bits(3)(0)) ~throws "default type mismatch"
+
 fun lookup_through_helper(xs, i): xs.lookup(i, ~default: 0x55)
 check:
   read_result(concat(#true, Bits(2)(2), #false)) ~is 12
@@ -216,7 +277,7 @@ def sampled_vectors:
         event selected = lanes[1] when bool_lanes[0]
       monitor:
         publish [selected]
-        guarantee "nonzero" = selected.data =/= 0 when selected.present
+        guarantee nonzero = selected.data =/= 0 when selected.present
   AsBits(elaborate(vectors.AsBits()).top, ~transaction_view: #true)
 check step_spec(event_projection_model(sampled_vectors), {}, {"lanes": 42, "bool_lanes": 1}).events ~is {"selected": 5}
 
@@ -327,7 +388,7 @@ fun misbound_retirement():
     sample (fun (read, _write): (events: event retired = sample_pin(read, retire.ready, Bool))) as ev
     publish []
     let retire = ev.retired.present
-    guarantee "other" = #true
+    guarantee other = #true
 check:
   combine_transactions(tx, misbound_retirement()) ~throws "conflicting public field: retired"
   combine_transactions(tx, tx) ~throws "conflicting public field"
@@ -343,7 +404,7 @@ check:
           publish []
           let sampled = ev.value.present
           state flag: Bool initially #true
-          guarantee "ok" = #true
+          guarantee ok = #true
         refinement:
           output (bad): Bool
           invariant hide_bad = !bad
@@ -368,7 +429,7 @@ def mixed_view:
         sample handshakes
         publish [release]
         state seen: Bool initially #false
-        guarantee "zero-while-stalled" = egress.bits === 0 when egress.valid && !egress.ready
+        guarantee zero-while-stalled = egress.bits === 0 when egress.valid && !egress.ready
         next seen = seen || release.present
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
 def held = {"seen": #false}
@@ -393,7 +454,7 @@ def shared_view:
         event epoch when reset
       monitor:
         publish [word]
-        guarantee "no-phantom" = accepted.present || !accepted.present
+        guarantee no-phantom = accepted.present || !accepted.present
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~event_view: #true).sampler
 check:
   shared_view.events.keys().sort() ~is ["accepted", "word"]
@@ -401,7 +462,7 @@ check:
 
 fun zero_when_valid(ep :: Endpoint):
   monitor:
-    guarantee "zero" = ep.bits === 0 when ep.valid
+    guarantee zero = ep.bits === 0 when ep.valid
 def factory_view:
   spec for offers.OfferRegister:
     transactions:
@@ -410,7 +471,7 @@ def factory_view:
         event accepted when egress.fire()
       monitor:
         publish [accepted]
-        guarantee "transfer" = egress.valid when accepted.present
+        guarantee transfer = egress.valid when accepted.present
       refinement:
         cover delivery = accepted.present
   OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~proof_plan: #true)
@@ -436,9 +497,9 @@ def typed_events:
         event item when reset
       monitor:
         publish [item, flag[0..1]]
-        guarantee "zero" = item.data === Bits(2)(0) when occurred(item)
-        guarantee "together" = flag[0].present === item.present
-        guarantee "false" = !flag[0].data when occurred(flag[0])
+        guarantee zero = item.data === Bits(2)(0) when occurred(item)
+        guarantee together = flag[0].present === item.present
+        guarantee false = !flag[0].data when occurred(flag[0])
       refinement:
         check takes_zero = !occurred(item) || (item.data === Bits(2)(0))
         cover low_flag = occurred(flag[0]) && !flag[0].data
@@ -471,7 +532,7 @@ check:
     monitor:
       sample one_event as ev
       publish []
-      guarantee "typo" = ev.missing.present
+      guarantee typo = ev.missing.present
   ~throws "unknown sampled event: missing"
 
 check:
@@ -481,7 +542,7 @@ check:
         monitor:
           sample one_event as ev
           publish []
-          guarantee "seen" = ev.item.present
+          guarantee seen = ev.item.present
         refinement as events_seen:
           check no_hidden_payload = events_seen.item.data
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
@@ -495,7 +556,7 @@ check:
         monitor:
           sample one_event as ev
           publish []
-          guarantee "seen" = ev.item.present
+          guarantee seen = ev.item.present
         refinement as ev:
           invariant cannot_assume_edge = ev.item.present
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
@@ -512,7 +573,7 @@ fun lane_view(n, selected):
         sample transfers as ev
         publish [item[0..n]]
         let picked = ev.item[selected].present
-        guarantee "ok" = #true
+        guarantee ok = #true
   QueuePair(pair_top, ~transaction_view: #true)
 check:
   lane_view(12, 11).cycle_names ~is for List (i in 0..12): "item[" ++ to_string(i) ++ "]"
@@ -529,7 +590,7 @@ check:
         monitor:
           sample raw
           publish [item]
-          guarantee "ok" = #true
+          guarantee ok = #true
     OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top, ~transaction_view: #true)
   ~throws "unknown physical pin: egress.absent"
 
@@ -550,7 +611,7 @@ fun nested_sampler(~bad: bad = #false):
       monitor:
         sample samples
         publish []
-        guarantee "ok" = #true
+        guarantee ok = #true
   NestedInterfaceSource(nested_top, ~event_view: #true).sampler
 def nested_ports = nested_sampler()
 fun sample_channels(command_ready, response_ready, epoch):
@@ -578,7 +639,7 @@ check:
         monitor:
           sample samples
           publish []
-          guarantee "ok" = #true
+          guarantee ok = #true
     def view = Qualified(elaborate(rtl.Qualified()).top, ~event_view: #true)
     spec_snapshot(view.sampler)
   ~is spec_snapshot(make_spec({"offered": Bool, "prior": Bool, "transfer": Bool}, {}, {}, {},
@@ -607,7 +668,7 @@ check:
         monitor:
           sample samples
           publish []
-          guarantee "ok" = #true
+          guarantee ok = #true
     OfferRegister(elaborate(offers.OfferRegister(rtl_types.Bits(2))).top)
   ~throws "not a cycle input: egress.valid"
 check:
@@ -623,7 +684,7 @@ check:
         monitor:
           sample raw
           publish [item]
-          guarantee "ok" = #true
+          guarantee ok = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "undeclared or mistyped spec reference: predicted"
 check:
@@ -638,7 +699,7 @@ check:
       monitor:
         sample raw
         publish []
-        guarantee "ok" = #true
+        guarantee ok = #true
   ~throws "duplicate spec declaration: item"
 check:
   block:
@@ -651,7 +712,7 @@ check:
         monitor:
           sample raw
           publish []
-          guarantee "ok" = #true
+          guarantee ok = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "duplicate spec declaration: item[0]"
 
@@ -666,7 +727,7 @@ check:
         monitor:
           sample raw
           publish []
-          guarantee "ok" = #true
+          guarantee ok = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "physical sampler requires a named event"
 
@@ -682,7 +743,7 @@ check:
         monitor:
           sample fun (_read, _write): (events: event item = #true)
           publish []
-          guarantee "ok" = #true
+          guarantee ok = #true
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
   ~throws "missing output observation: bad"
 
@@ -702,7 +763,7 @@ fun shifted_flags(n):
     state flags[n]: Bool initially #false
     for (i in 0..n):
       next flags[i] = if i == 0 | #true | flags[i - 1]
-    guarantee "ok" = #true
+    guarantee ok = #true
 def values(_, shift, _, _) = transaction_parts(shifted_flags(2))
 check:
   step_spec(shift, shift.initial, {}).next_state ~is {"flags[0]": #true, "flags[1]": #false}
@@ -717,14 +778,14 @@ check:
     monitor:
       sample one_event
       publish [itme]
-      guarantee "ok" = #true
+      guarantee ok = #true
   ~throws "unknown published transaction event: itme"
 check:
   block:
     monitor:
       sample one_event
       publish [item, "it" ++ "em"]
-      guarantee "ok" = #true
+      guarantee ok = #true
   ~throws "duplicate published transaction event"
 
 def guarded_head:
@@ -734,7 +795,7 @@ def guarded_head:
       publish []
       let check_head = ev.item.present
       state q: Seq(Bool, 1) initially []
-      guarantee "head" = q.front() when check_head
+      guarantee head = q.front() when check_head
   def values(_, model, _, _) = transaction_parts(view)
   model
 check:
@@ -749,13 +810,24 @@ def grouped:
     state q: Seq(Bool, 1) initially []
     state seen: Bool initially #false
     when (ev.item.present):
-      guarantee "head" = q.front() when seen
+      guarantee head = q.front() when seen
       when (!q.empty()):
         for (i in 0..2):
-          guarantee ("copy-" ++ to_string(i)) = q.front()
-    guarantee "outside" = !seen || ev.item.present
+          guarantee copy(i) = q.front()
+    guarantee outside = !seen || ev.item.present
     next seen = #true
 def values(_, grouped_model, _, _) = transaction_parts(grouped)
+// The two indexed spellings preserve distinct diagnostic keys on the same edge.
+def indexed_labels:
+  monitor:
+    sample one_event as ev
+    publish []
+    for (i in 0..2):
+      guarantee has-item[i] = ev.item.present
+      guarantee has-item(i) = !ev.item.present
+def values(_, indexed_model, _, _) = transaction_parts(indexed_labels)
+check:
+  step_spec(indexed_model, {}, {"item.present": #false}).outputs ~is {"has-item[0]": #false, "has-item[1]": #false, "has-item-0": #true, "has-item-1": #true, "allowed": #false}
 fun judge(q, seen, present):
   step_spec(grouped_model, {"q": q, "seen": seen}, {"item.present": present})
 check:
@@ -774,7 +846,7 @@ check:
         sample one_event
         publish []
         when (#false):
-          guarantee "unused" = #false when error("disabled guard was evaluated")
+          guarantee unused = #false when error("disabled guard was evaluated")
     def values(_, model, _, _) = transaction_parts(view)
     step_spec(model, {}, {}).outputs
   ~is {"unused": #true, "allowed": #true}
@@ -787,7 +859,7 @@ check:
           sample one_event
           publish []
           state saved: Bool initially #false
-          guarantee "ok" = #true
+          guarantee ok = #true
         refinement:
           relate saved = history.bad
     ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true)
@@ -801,10 +873,10 @@ fun history_projection(read_lanes):
         sample one_event
         publish []
         state flags[2]: Bool initially #false
-        guarantee "ok" = #true
+        guarantee ok = #true
       refinement:
         for (i in 0..read_lanes):
-          invariant ("seen-" ++ to_string(i)) = history.flags[i]
+          invariant seen(i) = history.flags[i]
         relate flags[0] = #false when history.flags[0]
   ParamProbe(elaborate(rtl.ParamProbe(0)).top, ~transaction_view: #true).hints[2]
 def lane_relation = history_projection(2)
@@ -823,7 +895,7 @@ check:
           publish []
           state saved: Bool initially #false
           state tracked: Bool initially #false
-          guarantee "ok" = #true
+          guarantee ok = #true
         refinement:
           local (saved): Bool
           invariant matches = saved === history.tracked
@@ -840,7 +912,7 @@ check:
         monitor:
           publish [offered]
           state q: Seq(ingress.bits.type, depth) initially []
-          guarantee "ok" = #true
+          guarantee ok = #true
         refinement:
           invariant child_empty = a.q.empty()
     refinement_parts(QueuePair(pair_top, ~transaction_view: #true), pair_top, #false)
@@ -857,7 +929,7 @@ fun pin_scope_probe(mode, child_spec = ShiftQueue):
       monitor:
         publish [offered]
         state seen: Bool initially #false
-        guarantee "ok" = #true
+        guarantee ok = #true
       refinement:
         relate seen = if mode == "relation" | a.ingress.valid | #false
         invariant state_only = if mode == "invariant" | a.ingress.ready | #true
@@ -889,7 +961,7 @@ check:
         monitor:
           publish [item]
           state ingress: Bool initially #false
-          guarantee "ok" = #true
+          guarantee ok = #true
     pin_scope_probe("edge", ShiftQueue)
   ~throws "ambiguous child history and pin: a.ingress"
 
@@ -903,7 +975,7 @@ fun child_lane_inputs(width, lanes):
         event taken = egress.bits when egress.fire()
       monitor:
         publish [taken]
-        guarantee "ok" = #true
+        guarantee ok = #true
       refinement:
         let last_lane = arbiter_stage.ingress[lanes - 1]
         cover nonzero = last_lane.fire() && (last_lane.bits =/= 0)
@@ -924,7 +996,7 @@ check:
           sample one_event
           publish []
           state saved: Bool initially #false
-          guarantee "ok" = #true
+          guarantee ok = #true
         refinement:
           local memory missing
           relate saved = missing[0] === 0
@@ -947,7 +1019,7 @@ check:
           publish []
           let fire = ev.item.present
           state flag: Bool initially #false
-          guarantee "ok" = #true
+          guarantee ok = #true
         refinement:
           relate flag = handshake(chosen, chosen)
         let chosen = !bit
@@ -962,7 +1034,7 @@ check:
           sample one_event as ev
           publish []
           let fire = ev.absent.present
-          guarantee "ok" = fire
+          guarantee ok = fire
     ParamProbe(~transaction_view: #true)
   ~throws "unknown sampled event: absent"
 
@@ -982,8 +1054,8 @@ def probe_monitor:
         state q: Seq(Bool, 1) initially []
         state previous: Bool initially #true
         state older: Bool initially #false
-        guarantee "can-take" = !take || !q.empty()
-        guarantee "can-put" = take || !q.full()
+        guarantee can-take = !take || !q.empty()
+        guarantee can-put = take || !q.full()
         let accepted_value = handshake(!take, value)
         next q = mux(take, q.tail(), q.append(accepted_value))
         next previous = value
@@ -1014,7 +1086,7 @@ check:
           sample (fun (_, _write): (events: event word = Bits(1)(0))) as ev
           publish []
           let word = ev.word.data
-          guarantee "bad-sort" = word
+          guarantee bad-sort = word
     ParamProbe(~transaction_view: #true)
   ~throws "expected a boolean expression"
 check:
@@ -1024,8 +1096,8 @@ check:
   spec for rtl.ParamProbe:
     transactions:
       monitor:
-        guarantee "capacity" = #true
-        guarantee "capacity" = #false
+        guarantee capacity = #true
+        guarantee capacity = #false
   ~throws "duplicate spec declaration: capacity"
 check:
   ~eval
@@ -1034,7 +1106,7 @@ check:
   spec for rtl.ParamProbe:
     transactions:
       monitor:
-        guarantee "allowed" = #true
+        guarantee allowed = #true
   ~throws "allowed is the combined monitor verdict"
 check:
   ~eval
@@ -1494,10 +1566,10 @@ check:
   spec for rtl.Swap:
     transactions:
       monitor:
-        guarantee "ok" = #true
+        guarantee ok = #true
     transactions:
       monitor:
-        guarantee "other" = #true
+        guarantee other = #true
   ~throws "duplicate transactions block"
 
 check:
@@ -1731,7 +1803,7 @@ fun indexed_hints(~sites: sites = ["a", "b"], ~field: field = "q", ~sort: sort =
         event clear when reset
       monitor:
         publish [clear]
-        guarantee "ok" = #true
+        guarantee ok = #true
       refinement:
         invariant ok = #true
   def build = QueuePair(pair_top, ~proof_plan: #true)[3]
@@ -1755,7 +1827,7 @@ def witness_plan:
     transactions:
       monitor:
         choice passed: Bool
-        guarantee "transfer" = !passed || passed
+        guarantee transfer = !passed || passed
       refinement:
         witness middle from a.egress
         resolve passed = middle.fire()

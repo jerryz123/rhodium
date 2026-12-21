@@ -15,7 +15,7 @@ fun live_slots(flags :: SpecExpr, words :: SpecExpr, depth :: PosInt, width :: P
   def mutable compact = #true
   def mutable previous = #true
   def slots = for List (i in 0..depth):
-    def live = flags[i] === 1
+    def live = flags.test(i)
     // A live slot after a vacant one would be a hole. Remember that failure even if later slots look valid.
     compact := compact && (!live || previous)
     previous := live

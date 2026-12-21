@@ -10,9 +10,10 @@ import:
   "spec.rhm" open
 
 export:
-  SpecExpr Bool Count mux concat ! && || operand
+  SpecExpr Bool Count mux concat ! && || & ||| ^ operand
   === =/= < <= > >= + - watched_address current_watched_address
   rename:
+    SpecEnum as Enum
     SpecBits as Bits
     SpecVec as Vec
     SpecSeq as Seq
@@ -26,23 +27,24 @@ fun Count(capacity :: PosInt): SpecBits(bits.length(capacity))
 fun operand(v :: Boolean || SpecExpr): scalar_operand(v)
 
 /* An unsigned integer borrows only its peer's packed width, never its record fields. */
-fun peer_operand(value :: Boolean || Int || SpecExpr, peer :: Boolean || Int || SpecExpr):
+fun peer_operand(value :: Boolean || Int || EnumValue || SpecExpr, peer :: Boolean || Int || EnumValue || SpecExpr):
   cond
+  | value is_a EnumValue: enum_literal(value)
   | value is_a Int:
       unless peer is_a SpecExpr && peer.type is_a SpecBits
       | error("integer needs a packed peer or an explicit width, e.g. Bits(8)(3)")
       unless value is_a Nat | error("value does not fit spec bits")
-      literal(SpecBits(peer.type.width), value)
+      literal((if peer.type is_a SpecEnum | peer.type | SpecBits(peer.type.width)), value)
   | ~else: operand(value)
 
 /* Resolve literals in either position before invoking the unchanged typed IR constructor. */
-fun packed_binary(make :: Function.of_arity(2), left :: Boolean || Int || SpecExpr, right :: Boolean || Int || SpecExpr):
+fun packed_binary(make :: Function.of_arity(2), left :: Boolean || Int || EnumValue || SpecExpr, right :: Boolean || Int || EnumValue || SpecExpr):
   make(peer_operand(left, right), peer_operand(right, left))
 
 /* Both arms are type-checked at construction; only the selected arm must be defined on an edge. */
-fun mux(test :: Boolean || SpecExpr, yes :: Boolean || Int || SpecExpr, no :: Boolean || Int || SpecExpr):
+fun mux(test :: Boolean || SpecExpr, yes :: Boolean || Int || EnumValue || SpecExpr, no :: Boolean || Int || EnumValue || SpecExpr):
   /* A numeric vector initializer takes its packed layout from the other arm. */
-  fun branch(v :: Boolean || Int || SpecExpr, other :: Boolean || Int || SpecExpr):
+  fun branch(v :: Boolean || Int || EnumValue || SpecExpr, other :: Boolean || Int || EnumValue || SpecExpr):
     if v is_a Nat && other is_a SpecExpr && other.type is_a SpecVec
     | literal(other.type, v)
     | peer_operand(v, other)
@@ -141,7 +143,22 @@ expr.macro '! $v':
   ~order: logical_negation
   'block:
      def value = $v
-     if value is_a Boolean | value == #false | bool_not(value)'
+     cond
+     | value is_a Boolean: value == #false
+     | value.type is_a SpecBits: packed_op("not", value)
+     | ~else: bool_not(value)'
+
+expr.macro '$a & $b':
+  ~order: bitwise_conjunction
+  'packed_binary(fun (a, b): packed_op("and", a, b), $a, $b)'
+
+expr.macro '$a ||| $b':
+  ~order: bitwise_disjunction
+  'packed_binary(fun (a, b): packed_op("or", a, b), $a, $b)'
+
+expr.macro '$a ^ $b':
+  ~order: bitwise_disjunction
+  'packed_binary(fun (a, b): packed_op("xor", a, b), $a, $b)'
 
 expr.macro '$a && $b':
   ~order: logical_conjunction

@@ -43,15 +43,15 @@ fun broadcast_monitor(n :: PosInt, width :: PosInt, transfers :: Function.of_ari
       let pop = ev.delivery[i].present
       let out = ev.delivery[i].data
       any_transfer := any_transfer || pop
-      guarantee ("delivery-" ++ to_string(i)) = !owed[i].empty() && (out === owed[i].front()) when pop
-      guarantee ("space-" ++ to_string(i)) = owed[i].empty() || pop when take
+      guarantee delivery(i) = !owed[i].empty() && (out === owed[i].front()) when pop
+      guarantee space(i) = owed[i].empty() || pop when take
       when (rst):
         next owed[i] = vacant
       elsewhen (take):
         next owed[i] = replacement
       elsewhen (pop):
         next owed[i] = vacant
-    guarantee "quiet-reset" = !any_transfer when rst
+    guarantee quiet-reset = !any_transfer when rst
 
 /* Bind the same contract to an implementation's actual ready/valid groups.
    The proof driver chooses the implementation; consumers need only this declaration. */

@@ -74,7 +74,7 @@ fun faulty_observer(fault):
         state marks: Seq(Bool, 2 * depth) initially (if fault == "initial" | [#true] | [])
         choice pick: Bool
         invariant matches = marks.count() === history.q.count()
-        guarantee "token" = (if fault == "claim" | !pick | #true)
+        guarantee token = (if fault == "claim" | !pick | #true)
         cover can_choose = (if fault == "cover" | pick && !pick | pick)
         let advance = marks.updated(~pop: ev.retired.present, ~push: ev.accepted.present, ~item: pick)
         next marks = mux(ev.reset.present || (fault == "step"), Seq(Bool, 2 * depth)([]), advance)
@@ -113,7 +113,7 @@ fun count_only(inputs :: Map):
     let ga = ev.grant[0].present
     let gb = ev.grant[1].present
     let send = ev.sent.present
-    guarantee "count" = mux(ga || gb, send, !send)
+    guarantee count = mux(ga || gb, send, !send)
 
 def count_producer = extend_leaf_transactions(arb.Arbiter, count_only)
 
