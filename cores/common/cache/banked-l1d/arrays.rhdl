@@ -145,12 +145,13 @@ sync_circuit BankResidentStates(depth :: PosInt, ways :: PosInt):
     dirty.value <== mux(mark, !clear_dirty, state.is_dirty())
     port.response.bits.modified[way] <== dirty.modified
 
-/* Route pre-granted operations to independent 1RW SRAMs. A state reader
-   combines its own forwarding mask with the selected bank's raw bits. */
+/* Present the default reader's address before arbitration. Only another
+   granted operation overrides it; enables and returns still require a grant.
+   The default reader is first in the return and forwarding order. */
 fun route_banks(clients :: List.of(Endpoint), banks :: List.of(Endpoint), depth :: PosInt, T :: DataType, lanes :: PosInt,
-                ~default_read: default_read :: maybe(Endpoint) = #false,
+                ~default_read: default_read :: Endpoint,
                 ~decode: decode :: maybe(Function) = #false):
-  def ports = if default_read | clients ++ [default_read] | clients
+  def ports = [default_read] ++ clients
   def n = banks.length()
   def select_width = index_width(n)
   def local_width = index_width(depth div n)
@@ -159,26 +160,14 @@ fun route_banks(clients :: List.of(Endpoint), banks :: List.of(Endpoint), depth 
     def hits = for List (port :: Endpoint in ports):
       port.request.valid & (port.request.bits.address[0..select_width] === Bits(select_width)(bank_index))
 
-    def grant = vec(hits).into(MaybeOneHot(ports.length()))
     assert((vec(hits).as_bits() & (vec(hits).as_bits() - Bits(ports.length())(1))) === Bits(ports.length())(0), "l1d_one_request_per_bank")
-    def requests = for List (port :: Endpoint in ports): port.request.bits
-    def req = grant.mux(requests, ~default: requests[0])
-
-    /* Present the demand/bypass row without waiting for its compound grant.
-       Only another actual bank owner can override it. An idle address never
-       enables a read or claims a return. */
-
-    def address :: Bits = if default_read
-    | block:
-        def reader :: Endpoint = default_read
-        def overrides = vec(hits.take(clients.length())).into(MaybeOneHot(clients.length()))
-        def addresses = for List (client :: Endpoint in clients): client.request.bits.address
-        overrides.mux(addresses, ~default: reader.request.bits.address)
-    | req.address
+    def overrides = vec(hits.drop(1)).into(MaybeOneHot(clients.length()))
+    def requests = for List (client :: Endpoint in clients): client.request.bits
+    def req = overrides.mux(requests, ~default: default_read.request.bits)
 
     bank.request.valid <== vec(hits).any()
     bank.request.bits <== ReadWriteRequest(local_width, T, lanes):
-      address: (address >> select_width)[0..local_width]
+      address: (req.address >> select_width)[0..local_width]
       write: req.write
       mask: req.mask
       data: req.data
@@ -232,7 +221,8 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
   /* State reads: prewrite each reader's mask independently of admission.
      Only the granted bank route makes its matching result observable. */
 
-  def readers = [states, demand_states, probe_states, prefetch_states]
+  def foreground = [states, demand_states, probe_states]
+  def readers = [prefetch_states] ++ foreground
   reg forwarded(Vec(readers.length(), Mask(cache.ways)))
   reg cleared(Vec(readers.length(), Mask(cache.ways)))
   def read_aliases :: List.of(Vec(2, Bool)) = for List (port :: Endpoint in readers, i in 0..readers.length()):
@@ -294,8 +284,8 @@ sync_circuit BankedL1DArrays(xlen :: XLen, cache :: CacheConfig, tag_width :: Po
     can_lend[b] <== row_bank.can_lend
     row_bank.port
 
-  route_banks([tags, demand_tags, probe_tags, publish_tags, prefetch_tags], tag_ports, cache.sets, Bits(tag_width), cache.ways)
-  route_banks(readers ++ [change_state], state_ports, cache.sets, CHICacheState, cache.ways, ~decode: decode_state)
+  route_banks([tags, demand_tags, probe_tags, publish_tags], tag_ports, cache.sets, Bits(tag_width), cache.ways, ~default_read: prefetch_tags)
+  route_banks(foreground ++ [change_state], state_ports, cache.sets, CHICacheState, cache.ways, ~default_read: prefetch_states, ~decode: decode_state)
   route_banks([data, victim, gather], data_ports, depth, Bits(8), cache.ways * word_bytes, ~default_read: demand_data)
 
 export:

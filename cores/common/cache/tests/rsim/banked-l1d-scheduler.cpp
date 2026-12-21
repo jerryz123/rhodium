@@ -411,5 +411,30 @@ int main() {
     eval(); CHECK(!writes_pending && !spec_result_out.pvalid && demand_out.pready);
     tick_model(); eval();
     CHECK(spec_result_out.pvalid && spec_result_out.pbits.ptags[0] == 0xdef);
+
+    // Sets 0 and 4 share a bank but have different local addresses. A
+    // denied prefetch must not steer demand or claim its return.
+    prefetch_in.pvalid = 1; prefetch_in.pbits.pset = 0;
+    prefetch_in.pbits.pwith_ustate = 1;
+    eval(); CHECK(demand_out.pready && !prefetch_out.pready);
+    tick_model(); eval();
+    CHECK(!prefetch_result_out.pvalid && spec_result_out.pvalid);
+    CHECK(spec_result_out.pbits.ptags[0] == 0xdef && spec_result_out.pbits.pstates[0] == 2);
+
+    // Write set 4's state while the independent tag bank reads set 0.
+    // Check both halves on return, then read back the replacement state.
+    demand_in.pvalid = 0;
+    update_in.pvalid = 1; update_in.pbits.pset = 4; update_in.pbits.pstate = 3;
+    eval(); CHECK(update_out.pready && !prefetch_out.pready);
+    prefetch_in.pbits.pwith_ustate = 0;
+    eval(); CHECK(update_out.pready && prefetch_out.pready);
+    tick_model(); update_in.pvalid = prefetch_in.pvalid = 0;
+    lookup(demand_in, 16, false);
+    eval(); CHECK(demand_out.pready && prefetch_result_out.pvalid);
+    CHECK(prefetch_result_out.pbits.ptags[0] == 0x789);
+    CHECK(!prefetch_result_out.pbits.pclean && !prefetch_result_out.pbits.punique_udirty);
+    tick_model(); eval();
+    CHECK(!prefetch_result_out.pvalid && spec_result_out.pvalid);
+    CHECK(spec_result_out.pbits.ptags[0] == 0xdef && spec_result_out.pbits.pstates[0] == 3);
   });
 }

@@ -65,11 +65,13 @@ not the later SRAM drain. No reader can observe stale bytes in between.
 Include pending writes in quiescence and maintenance drain. Run
 `cache-banked-l1d-scheduler` for grants, collisions and returned bytes.
 
-Each row bank's read mux defaults to the demand/bypass address. Only another
-granted reader overrides it. The bank still selects the write address when
-draining or writing directly to SRAM.
-The address alone grants nothing: qualify the bank enable and each client's
-return route with the actual transfer, including when a lookup is canceled.
+Tag and state banks default to the prefetch address. Row banks default to
+the demand/bypass address and select the write address on a drain or direct
+write. Only another granted client overrides a default. A tag-only prefetch
+can therefore read one set while a state update writes another in the same
+bank. Keep the default reader first in both state forwarding and return
+routing. Qualify bank enables and returns with the actual transfer, never
+the address alone.
 
 A background fill yields its first eligible tag-publication opportunity to
 a speculative scalar pipeline lookup in the same metadata bank, unless
