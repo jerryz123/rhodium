@@ -57,3 +57,18 @@ spec for rtl.RRArbiter:
     monitor = arbitration_monitor(n, ingress[0].bits.type.width, transfers)
     refinement:
       invariant legal_priority = legal_position(priority, n)
+
+/* A stalled Decoupled selection can change. Each displayed word must still
+   come from a currently valid input, even before a transfer is possible. */
+def offer_view:
+  spec for rtl.RRArbiter:
+    transactions:
+      monitor:
+        def mutable selected = #false
+        for (i in 0..n):
+          selected := selected || (ingress[i].valid && (egress.bits === ingress[i].bits))
+        guarantee "offer-origin" = selected when !reset && egress.valid
+  RRArbiter
+
+def arbitrated_offers = extend_leaf_transactions(RRArbiter, offer_view)
+export arbitrated_offers

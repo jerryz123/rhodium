@@ -4,7 +4,7 @@
 
 import "memory-controller.rhdl" as rtl
 import lib("flow/completion-queue.rspl").CompletionQueue
-import lib("flow/rr-arbiter.rspl").RRArbiter
+import lib("flow/rr-arbiter.rspl").arbitrated_offers
 
 /* Check the whole offered head even when stalled; an empty history must not offer a response. */
 fun oldest(words :: SpecExpr, word :: SpecExpr, valid :: SpecExpr):
@@ -267,8 +267,8 @@ spec for rtl.CHIRamScheduledBackend:
       when (!reset):
         guarantee "read-bound" = !full(reads) when read_return
         guarantee "write-bound" = !full(writes) when write_return
-        guarantee "read-order" = !empty(reads) && (read_response.bits === front(reads)) when read_response.fire()
-        guarantee "write-order" = !empty(writes) && (write_response.bits === front(writes)) when write_response.fire()
+        guarantee "read-order" = oldest(reads, read_response.bits, read_response.valid)
+        guarantee "write-order" = oldest(writes, write_response.bits, write_response.valid)
       next flight = mux(!reset && (read_request.fire() || write_request.fire()), append(vacant, mux(read_request.fire(), read_request.bits, write_request.bits)), vacant)
       next reads = mux(reset, re, seq_update(reads, ~pop: read_response.fire(), ~push: read_return, ~item: Completion(~memory_operation: front(flight), ~data: read_data)))
       next writes = mux(reset, we, seq_update(writes, ~pop: write_response.fire(), ~push: write_return, ~item: Completion(~memory_operation: front(flight), ~data: 0)))
@@ -307,7 +307,7 @@ spec for rtl.CHIRamResponseSubsystem:
     memory_operation: op
     data: data
   child backend: CHIRamScheduledBackend
-  child response_arbiter: RRArbiter
+  child response_arbiter: arbitrated_offers
 
   transactions:
     requires monitor request_tags(reset, read_request, write_request)
@@ -323,6 +323,9 @@ spec for rtl.CHIRamResponseSubsystem:
       let write_op = front(finals)
       // A DBID transfer consumes that RSP opportunity; a waiting Comp must not free its slot.
       let comp = rsp.fire() && !dbid.fire()
+      // The DBID input is opaque here. A stalled offer that is not a copy
+      // of that input must be the oldest terminal write response.
+      let completion_offer = comp || (rsp.valid && !(dbid.valid && (rsp.bits === dbid.bits)))
       // The two request queues share one issue port. Without this promise a
       // consumer of this seal would have to allow two dequeues into one flight.
       when (!reset):
@@ -330,7 +333,7 @@ spec for rtl.CHIRamResponseSubsystem:
         guarantee "storage-issue" = issue.valid === (read_request.fire() || write_request.fire())
         guarantee "storage-operation" = issue.bits === mux(read_request.fire(), read_request.bits, write_request.bits) when issue.valid
         guarantee "dbid-forward" = rsp.fire() && (dbid.bits === rsp.bits) when dbid.fire()
-        when (dat.fire()):
+        when (dat.valid):
           guarantee "read-pending" = !empty(reads)
           guarantee "read-opcode" = dat.bits.opcode === 4
           guarantee "read-identity" = (dat.bits.txn_id === read_op.request.return_txn_id_or_stash_lpid) && (dat.bits.tgt_id === read_op.request.return_nid_or_stash_nid_or_data_target)
@@ -338,14 +341,15 @@ spec for rtl.CHIRamResponseSubsystem:
           guarantee "read-payload" = (dat.bits.data === head.data) && (dat.bits.data_id === read_op.data_id)
         guarantee "read-release" = read_completed.valid === (dat.fire() && read_op.last)
         guarantee "read-slot" = read_completed.bits === read_op.slot when read_completed.valid
-        when (comp):
+        when (completion_offer):
           guarantee "final-write-pending" = !empty(finals)
           guarantee "write-opcode" = rsp.bits.opcode === 4
           guarantee "write-identity" = (rsp.bits.tgt_id === write_op.request.src_id) && (rsp.bits.txn_id === write_op.request.txn_id)
           guarantee "write-source" = rsp.bits.src_id === node_id
+          guarantee "write-success" = rsp.bits.resp_err === 0
       def extend_slot = fun (s :: SpecExpr): if slot_width == 12 | s | concat(Bits(12 - slot_width)(0), s)
       when (!reset):
-        guarantee "write-dbid" = rsp.bits.dbid_or_group_id === extend_slot(write_op.slot) when comp
+        guarantee "write-dbid" = rsp.bits.dbid_or_group_id === extend_slot(write_op.slot) when completion_offer
         guarantee "write-release" = write_completed.valid === comp
         guarantee "write-slot" = write_completed.bits === write_op.slot when write_completed.valid
       next flight = mux(!reset && (read_request.fire() || write_request.fire()), append(idle, mux(read_request.fire(), read_request.bits, write_request.bits)), idle)

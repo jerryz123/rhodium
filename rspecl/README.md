@@ -916,7 +916,12 @@ Proof hints describe how to check the contract.
   occurrence per name. `history h from (site).q: T` reads public cell `q`
   on the selected occurrence; inside a loop use `(site, field)` when the
   history reference also varies. `local bit(name): Bool` reads a parent
-  register. Neither construct grants access to a child's registers.
+  register. Neither construct grants access to a sealed child's registers.
+  In an exchange proof, `local phase from home.phase: Bits(4)` explicitly
+  includes an **unsealed** subtree in the parent's RTL transition. The proof
+  checks its assertions and next state alongside the sealed occurrences.
+  [MiniMemory](../socs/mini-soc/main.rspl) does this for its Home while
+  using only the RAM's public contract.
 - An alternate monitor can use `under` to retain a declaration's input
   **assumptions**, not its guarantees. See [GatedCapture](../examples/formal/gated-capture.rspl).
   For an assumption spanning samples, see [stalled-offer requirements and suppliers](../examples/formal/stalled-offer.rspl).

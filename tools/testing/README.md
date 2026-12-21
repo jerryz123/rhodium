@@ -179,7 +179,7 @@ explains suite configuration, proof coverage and conditional results.
 | `moon run rhodium:check--formal-std` | Standalone RAM parameter sweep |
 | `moon run rhodium:check--formal-flow` | FIFO, completion and arbitration sweeps |
 | `moon run rhodium:check--formal-chi` | CHI lane credits, native SRAM/DPI response paths, slot limits, masked readback, adjacent-beat preservation and overlapping snapshots |
-| `moon run rhodium:check--formal-mini-rv5stage-rva23` | MiniSoC's 64 KiB CHIRam, masked readback and discovered cache RAM contracts |
+| `moon run rhodium:check--formal-mini-rv5stage-rva23` | MiniSoC's 64 KiB CHIRam, Home–RAM admission, transaction identity and masked readback at both boundaries, and discovered cache RAM contracts |
 | `moon run rhodium:check--formal-simple-rv5stage-rva23` | All discovered goals in a configured SoC; see [other enrollments](../../socs/configs/formal.json) |
 | `moon run rhodium:formal-test` | Probe Rosette and Z3, then run the equivalence, register-transition, replay, and fail-closed suite |
 | `moon run rhodium:examples-formal` | Run the optional formal example |

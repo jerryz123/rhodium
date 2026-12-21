@@ -164,6 +164,15 @@ check:
   step_spec(swap, swap.initial, {"extra": 0}) ~throws "exact spec bindings"
   step_spec(swap, {"x": 2, "y": 0, "held": 1}, Map{}) ~throws "does not fit"
 
+// Repeated branches form a small DAG, not a tree. Link it separately in each schema.
+def mutable shared = input_ref("branch", SpecBool())
+for (i in 0..28):
+  shared := choose_if(input_ref("branch", SpecBool()), shared, bool_not(shared))
+def repeated = {"both": Observed(shared)}
+check:
+  make_spec({"branch": SpecBool()}, {}, {}, repeated, {}, {}).outputs.length() ~is 1
+  make_spec({"branch": bit}, {}, {}, repeated, {}, {}) ~throws "reference"
+
 // Thresholds count only live entries and always demand a defined sequence.
 check:
   spec_snapshot(view(seq_empty(empty))) ~is spec_snapshot(view(bool_not(seq_at_least(empty, 1))))

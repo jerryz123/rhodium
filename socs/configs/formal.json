@@ -21,7 +21,10 @@
         "chi/subordinate/subordinate-slots.rspl:CHISNTransactionSlots",
         "chi/subordinate/ram.rspl:CHIRam",
         "chi/subordinate/ram.rspl:transaction_identity",
-        "chi/subordinate/ram.rspl:masked_readback"
+        "chi/subordinate/ram.rspl:masked_readback",
+        "socs/mini-soc/main.rspl:MiniMemory",
+        "socs/mini-soc/main.rspl:home_transaction_identity",
+        "socs/mini-soc/main.rspl:home_masked_readback"
       ]
     },
     {
@@ -93,6 +96,12 @@
     }
   ],
   "allow": {
+    "socs/mini-soc/main.rspl:MiniMemory": [
+      "requirement:coherent-request",
+      "requirement:control",
+      "requirement:dirty-packet",
+      "requirement:granted-packet"
+    ],
     "flow/completion-queue.rspl:CompletionQueue": [
       "requirement:reserved-completion"
     ],

@@ -69,7 +69,9 @@ from opposite sides of a racing write. A later write can complete while a
 previously offered read is stalled. A parent uses only the CHI pins; its
 readback seal does not expose when storage issued.
 
-The public `CHIRam` contract counts handshakes, not offers. DBIDResp
+The public `CHIRam` contract checks the origin and identity of valid RSP
+and DAT offers even when the receiver is stalled. Only handshakes advance
+ownership and delivery; an offer alone does not guarantee progress. DBIDResp
 identifies the oldest ungranted write by SrcID and TxnID. Its DBID stays
 reserved through the Comp handshake, including after all its write data
 has arrived. Comp must match that write and cannot precede any of its stores.

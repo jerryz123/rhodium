@@ -152,6 +152,28 @@ spec for rtl.ParallelMarks:
       relate left_seen = left_seen
       relate right_seen = right_seen
 
+// One side is opaque; check the other side's real register and wiring in the same edge.
+fun mixed_pair(inspect_seal):
+  spec for rtl.ParallelMarks:
+    child a: StickyMark
+    transactions:
+      monitor exchange:
+        state left: Bool initially #false
+        state right: Bool initially #false
+        assume "once" = reset || !left || !mark_a
+        guarantee "both" = reset || ((marked_a === left) && (marked_b === right))
+        next left = !reset && (left || mark_a)
+        next right = !reset && mux(mark_b, !right, right)
+      refinement:
+        relate left = a.seen
+        if inspect_seal
+        | local saved from a.seen: Bool
+          relate right = saved
+        | local saved from b.seen: Bool
+          relate right = saved
+  ParallelMarks
+export mixed_pair
+
 // Compare the inferred public input schema and relation against the explicit-history oracle above.
 fun inferred_pair(base):
   fun actual(top = #false, ~transaction_view: tx = #false):

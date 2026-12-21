@@ -398,15 +398,20 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
     for ((name, type) in schema):
       unless name is_a String && type is_a SpecType | error("invalid spec declaration")
   check_bindings(state, initial, ~allow_arbitrary: #true)
-  /* Link expression leaves against declarations rather than guessing from sample values. */
+  def linked = MutableMap.by(===){}
+  /* Link each shared expression once per declaration environment. Walking
+     every path through a reused mask can otherwise expand a small DAG exponentially. */
   fun link(expr :: Expr):
-    when expr.op == "input" || expr.op == "state"
+    unless linked.has_key(expr)
     | block:
-        def schema = if expr.op == "input" | inputs | state
-        unless schema.has_key(expr.datum) && same_type(schema[expr.datum], expr.type)
-        | error("undeclared or mistyped spec reference: " ++ expr.datum)
-    when expr.op == "element" | error("sequence element outside its predicate")
-    for (child in expr.args): link(child)
+        when expr.op == "input" || expr.op == "state"
+        | block:
+            def schema = if expr.op == "input" | inputs | state
+            unless schema.has_key(expr.datum) && same_type(schema[expr.datum], expr.type)
+            | error("undeclared or mistyped spec reference: " ++ expr.datum)
+        when expr.op == "element" | error("sequence element outside its predicate")
+        for (child in expr.args): link(child)
+        linked[expr] := #true
   /* Input contracts use only total scalar expressions over the current sample. */
   fun check_input_expr(expr :: Expr):
     when expr.op == "state" || expr.op == "watched-address" || expr.type is_a SpecSeq

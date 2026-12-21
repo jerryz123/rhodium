@@ -306,8 +306,23 @@ fun populate_single_core(params :: SingleCoreSystemParams,
                          memory :: Endpoint.of(CHISNChannels(params.flit)),
                          uart :: Endpoint.of(SoCUartInterface()),
                          ~home: home_module :: CircuitDefinition = CHIHNF(params.home_config)):
-  inst hart(hart_module)
   inst home(home_module)
+  home.identity <== CHIHNFIdentity(params.flit):
+    home_node_id: Bits(params.flit.node_id_width)(params.home_params.home.node_id)
+    subordinate_node_id: Bits(params.flit.node_id_width)(params.home_params.subordinate_endpoint.node_id)
+    service_base: Bits(params.flit.request_address_width)(params.memory_base)
+
+  home.port.subordinate <=> memory
+  populate_single_core_fabric(params, description, hart_module, host, home.port.requester, uart)
+
+/* Connect the routers to an already constructed memory Home's requester boundary. */
+fun populate_single_core_fabric(params :: SingleCoreSystemParams,
+                                description :: RiscvSoCDescription,
+                                hart_module :: CircuitDefinition,
+                                host :: Endpoint.of(SoCHostInterface(params.flit)),
+                                requester :: Endpoint,
+                                uart :: Endpoint.of(SoCUartInterface())):
+  inst hart(hart_module)
   inst device_home(CHIHNI(params.device_home_params))
   inst bootrom(CHIBootROM(params.platform.bootrom.rom_config(description)))
   inst boot_address(CHIBootAddressRegister(params.platform.boot_address_config))
@@ -324,11 +339,6 @@ fun populate_single_core(params :: SingleCoreSystemParams,
     instruction_node_id: Bits(params.flit.node_id_width)(params.hart_params.instruction_node.node_id)
     data_node_id: Bits(params.flit.node_id_width)(params.hart_params.data_node.node_id)
     uncached_node_id: Bits(params.flit.node_id_width)(params.hart_params.uncached_node.node_id)
-
-  home.identity <== CHIHNFIdentity(params.flit):
-    home_node_id: Bits(params.flit.node_id_width)(params.home_params.home.node_id)
-    subordinate_node_id: Bits(params.flit.node_id_width)(params.home_params.subordinate_endpoint.node_id)
-    service_base: Bits(params.flit.request_address_width)(params.memory_base)
 
   bootrom.identity <== CHIBootROMIdentity(params.flit):
     node_id: Bits(params.flit.node_id_width)(params.platform.bootrom.rom_params.node.node_id)
@@ -360,14 +370,13 @@ fun populate_single_core(params :: SingleCoreSystemParams,
   connect_chi_rni_node(hart.imem, ~node: params.instruction_site, ~ports: router_ports, ~adapters: params.adapter_plans)
   connect_chi_rnf_node(hart.dmem, ~node: params.data_site, ~ports: router_ports, ~adapters: params.adapter_plans)
   connect_chi_rni(hart.umem, device_home.port.requester, ~node: params.uncached_site, ~icn: params.device_home_requester_site, ~ports: router_ports, ~adapters: params.adapter_plans)
-  connect_chi_hn_requesters(home.port.requester, ~home: params.home_requester_site, ~ports: router_ports, ~adapters: params.adapter_plans)
+  connect_chi_hn_requesters(requester, ~home: params.home_requester_site, ~ports: router_ports, ~adapters: params.adapter_plans)
   connect_chi_hn_subordinate(device_home.port.subordinate, ~home: params.device_home_subordinate_site, ~ports: router_ports, ~adapters: params.adapter_plans)
   connect_chi_sn_node(bootrom.port, ~node: params.bootrom_site, ~ports: router_ports, ~adapters: params.adapter_plans)
   connect_chi_sn_node(boot_address.port, ~node: params.boot_address_site, ~ports: router_ports, ~adapters: params.adapter_plans)
   connect_chi_sn_node(aclint.port, ~node: params.aclint_site, ~ports: router_ports, ~adapters: params.adapter_plans)
   connect_chi_sn_node(plic.port, ~node: params.plic_site, ~ports: router_ports, ~adapters: params.adapter_plans)
   connect_chi_sn_node(uart_device.port, ~node: params.uart_site, ~ports: router_ports, ~adapters: params.adapter_plans)
-  home.port.subordinate <=> memory
   timebase.enable <== Bool(#true)
   aclint.tick <== timebase.wrap
   uart_device.rx <== uart.rx
@@ -399,3 +408,4 @@ export:
   SingleCoreSoCParams
   make_single_core_soc_params
   populate_single_core
+  populate_single_core_fabric

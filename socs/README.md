@@ -155,6 +155,18 @@ profile determines its ISA, caches, MMU, and device-tree properties; the shape
 determines the fabric and memory topology. All configurations expose the same
 [`SoCHostInterface`](platform/host-interface.rhdl): a
 non-caching RN-F port for coherent RAM and non-snooping MMIO access.
+
+Mini's [memory service](mini-soc/main.rhdl) connects the noncaching Home
+directly to RAM. Its [requester contract](mini-soc/main.rspl) checks aligned
+`ReadOnce`, `ReadClean`, `ReadUnique` and `WriteUniquePtl` transactions on
+the Mini RV5Stage RVA23 configuration. The requester supplies legal packets
+and acknowledgements. The Home must preserve the return route and beat order;
+reads must return all known bytes. A complete dirty snoop response supplies
+the older line underneath a pending partial write, so only lanes outside
+the write mask retain the cache's data.
+These are safety checks at the Home, not a proof of router behavior, requester
+compliance, maintenance operations, copybacks or eventual service.
+
 Each author-facing SoC parameter object owns one hart binding, which projects the same implementation-neutral
 `RiscvHartDescription` consumed by platform generators. `SingleCoreRV5StageSoC`
 defaults to RV64D, V 1.0 with VLEN 128,

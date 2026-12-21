@@ -29,13 +29,16 @@ spec for rtl.CHIRam:
   child write_operations: Queue
 
   transactions:
-    // Both monitors count handshakes even on reset. Only requester admission reads unaccepted offers.
+    // Transfers update ownership. A receiver can also inspect offers before accepting them.
     observations samples:
       event reset when reset
       event req = port.req.bits when port.req.fire()
       event write_dat = port.dat.request.bits when port.dat.request.fire()
       event rsp = port.rsp.bits when port.rsp.fire()
       event dat = port.dat.response.bits when port.dat.response.fire()
+      event rsp_offer = port.rsp.bits when port.rsp.valid
+      event dat_offer = port.dat.response.bits when port.dat.response.valid
+      event source = identity.node_id when !reset
     def source_address = port.req.bits.address.type
     def aw = bits.length(depth - 1)
     def bytes = width div 8
@@ -154,6 +157,8 @@ spec for rtl.CHIRam:
       state granted: Vec(limit, word) initially 0 as free
       state owed: Vec(limit, Bits(3)) initially 0 as no_beats
       state ungranted: grants_t initially [] as no_grant
+      // The grant's source is captured at allocation, not resampled while RSP stalls.
+      state grant_sources: Seq(ev.source.data.type, limit) initially [] as no_sources
       // Expand a request in increasing DataID order, pausing between beats.
       state expanding: word initially 0 as inactive
       state to_issue: Bits(4) initially 0 as exhausted
@@ -164,7 +169,7 @@ spec for rtl.CHIRam:
       state due: due_t initially [] as idle
       state ready: ready_t initially [] as none
       let received = ev.write_dat.data
-      let response = ev.rsp.data
+      let response = mux(ev.rsp.present, ev.rsp.data, ev.rsp_offer.data)
       let request = ev.req.data
       let arrival = ev.write_dat.present && (received.opcode =/= 0)
       // Define the observer on every external encoding; slot legality belongs to the exchange contract.
@@ -190,17 +195,20 @@ spec for rtl.CHIRam:
       let write_req = ev.req.present && ((request.opcode === 28) || (request.opcode === 29))
       let want = ExpectedRead(~beat: front(scheduled), ~known: mux(idx === watch, known, 0), ~data: mux(idx === watch, contents, 0))
       let h = front(ready)
-      let d = ev.dat.data
+      let d = mux(ev.dat.present, ev.dat.data, ev.dat_offer.data)
       when (!ev.reset.present):
         guarantee "external-write-origin" = !empty(waiting) when commit_write
-        when (ev.rsp.present):
-          guarantee "response-kind" = grant || comp
+        when (ev.rsp_offer.present):
+          guarantee "response-kind" = (response.opcode === 6) || (response.opcode === 4)
           guarantee "dbid-range" = dbid <= (limit - 1)
-        when (grant):
+          guarantee "response-success" = response.resp_err === 0
+        when (ev.rsp_offer.present && (response.opcode === 6)):
           guarantee "external-grant-origin" = !empty(ungranted)
+          guarantee "grant-source" = !empty(grant_sources) && (response.src_id === front(grant_sources))
           guarantee "dbid-free" = owner.opcode === 0
           guarantee "grant-identity" = (response.txn_id === front(ungranted).txn_id) && (response.tgt_id === front(ungranted).src_id)
-        when (comp):
+        when (ev.rsp_offer.present && (response.opcode === 4)):
+          guarantee "completion-source" = response.src_id === ev.source.data
           guarantee "completion-owner" = owner.opcode =/= 0
           guarantee "completion-identity" = (response.txn_id === owner.txn_id) && (response.tgt_id === owner.src_id)
           guarantee "all-beats-received" = owed.lookup(slot, ~default: 0) === 0
@@ -209,8 +217,9 @@ spec for rtl.CHIRam:
         guarantee "request-expanded" = left === 0 when read_req
         guarantee "external-read-issue" = !empty(scheduled) when sample_read
         guarantee "single-storage-order" = !(commit_write && sample_read)
-        when (ev.dat.present):
+        when (ev.dat_offer.present):
           guarantee "external-read-origin" = !empty(ready)
+          guarantee "return-source" = d.src_id === ev.source.data
           guarantee "return-identity" = (d.opcode === 4) && (d.txn_id === h.beat.txn) && (d.tgt_id === h.beat.target)
           guarantee "return-beat" = d.data_id === h.beat.id
           guarantee "external-readback" = replace_lanes(data_t(0), d.data, h.known) === h.data
@@ -224,6 +233,7 @@ spec for rtl.CHIRam:
       next granted = mux(ev.reset.present, free, mux(grant || comp, build_word(limit, update_owner), granted))
       next owed = mux(ev.reset.present, no_beats, mux(grant || arrival, build_word(limit, update_owed), owed))
       next ungranted = mux(ev.reset.present, no_grant, seq_update(ungranted, ~pop: grant, ~push: write_req, ~item: request))
+      next grant_sources = mux(ev.reset.present, no_sources, seq_update(grant_sources, ~pop: grant, ~push: write_req, ~item: ev.source.data))
       // A stalled expansion must preserve the original request, even on
       // symbolic prefixes where the remaining mask is not yet concrete.
       next expanding = mux(ev.reset.present, inactive, mux(read_req, request, mux(dispatch && (rest_ids === 0), inactive, expanding)))
@@ -298,6 +308,8 @@ spec for rtl.CHIRam:
         n
       relate owed = build_word(limit, remaining_count)
       let grants = dbid_responses.q
+      relate grant_sources = map(grants, fun (r): r.src_id)
+      invariant grant_success = all(grants, fun (r): r.resp_err === 0)
       let read_queue = read_operations.q
       let write_queue = write_operations.q
       local (read_allocation): Bits(sid.width + 1 + word.width)

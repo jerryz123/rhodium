@@ -252,6 +252,17 @@ example is work *within* a milestone, not a milestone of its own.
     at 128, 256 and 512 bits. [MiniSoC](../../socs/configs/formal.json)
     requires the same theorem for its 64 KiB RAM.
 
+14. **Close the MiniSoC Home–RAM protocol boundary.** Check the production
+    [MiniMemory](../../socs/mini-soc/main.rhdl) wiring between the noncaching
+    CHIHNF and its dedicated 64 KiB RAM. Prove the RAM requester obligations
+    before using its current responses. Conversely, check the Home's RTL
+    assertions against all offers admitted by the RAM contract, including
+    stalled offers. Retain only requester-side premises at this boundary.
+    The [requester contract](../../socs/mini-soc/main.rspl) must preserve
+    DBID/Comp and multibeat read identity and the initialized bytes at an
+    arbitrary address. Require both symbolic trace theorems on that seal in
+    the existing Mini inventory. Do not claim progress or cache coherence.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

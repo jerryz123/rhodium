@@ -567,8 +567,13 @@ relation on active edges. A sibling seal that is unconditional at these pins
 may supply facts (for example, one-edge metadata retention). Never include
 any still-conditional child's same-edge verdict in that query. Then use the
 discharged contracts to check the parent and successor
-relation. Cut only the declared sites; evaluate stateless glue and its active
-assertions as RTL.
+relation. Cut only the declared sites. Evaluate stateless glue and its active
+assertions as RTL. In a transaction proof with a cut, a private `local`
+register path into a different occurrence explicitly includes that subtree
+in the parent's induction. Execute its full transition and assertions; never
+substitute an unconstrained register for its next state. A sealed occurrence
+cannot also supply private registers. Check this per occurrence even when
+multiple sites share one module definition.
 
 ### Wiring and event sampling
 

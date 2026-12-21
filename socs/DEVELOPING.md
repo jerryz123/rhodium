@@ -52,10 +52,14 @@ when entering that resolver; concrete source specializations explicitly select
 their preset through the same profile factories. No shape
 imports a config or a named core. The shared `one-hart/system.rhdl` owns the
 single-router memory map, NodeIDs, external service, CHI derivation, and
-`populate_single_core` helper used by Mini and Single. That helper emits the
-selected hart with its Home, routers, and platform devices into the caller;
-it adds no hardware wrapper. Mini supplies on-chip RAM and a forwarding Home,
-while Single supplies the inclusive LLC and an external memory boundary.
+`populate_single_core_fabric` helper used by Mini and Single. It emits the
+hart, routers and devices, connecting them to a requester-facing endpoint.
+Single uses `populate_single_core` to add its inclusive Home and external
+memory boundary. Mini instantiates [MiniMemory](mini-soc/main.rhdl), which
+owns the forwarding Home, on-chip RAM and their private connection. Keep
+their identities and service base inside that boundary. Its [refinement](mini-soc/main.rspl)
+executes the Home RTL against the RAM contract. Run
+`moon run rhodium:check--formal-mini-rv5stage-rva23` after changing this link.
 `SoCBootConfig` contains no XLEN specialization: the common reset program
 detects XLEN at runtime and selects its entry load. Image finalization validates
 boot addresses against the hart description and embeds its device tree.

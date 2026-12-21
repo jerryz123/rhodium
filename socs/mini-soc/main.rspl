@@ -1,0 +1,402 @@
+#lang rspecl
+/* Verify Mini's closed Home-to-RAM link and the requester's initialized-byte view. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "main.rhdl" as rtl
+import lib("chi/subordinate/ram.rspl").CHIRam
+import lib("chi/subordinate/subordinate-slots.rspl") open
+import lib("rhodium/std/sync-ram.rspl") open
+import lib("chi/protocol/flits.rhdl").CHIReqOpcode as Req
+import lib("chi/protocol/flits.rhdl").CHIRspOpcode as Rsp
+import lib("chi/protocol/flits.rhdl").CHIDatOpcode as Dat
+import rhombus.bits as bits
+import lib("support/variants.rhm").EnumValue
+
+/* Select a constant encoding without building an RTL expression. */
+fun opcode(member :: EnumValue): member.encoding
+
+/* Mark a transferred beat only if it belongs to the current packet set. */
+fun pending(ids :: SpecExpr, seen :: SpecExpr, id :: SpecExpr):
+  def mutable ok = #false
+  for (i in 0..4): ok := ok || ((id === i) && flag(ids, i) && !flag(seen, i))
+  ok
+
+/* Walk a set of DataIDs in wire order. The gaps on wide links are not beats. */
+fun first_id(mask :: SpecExpr):
+  def mutable first = Bits(2)(0)
+  for (i in 0..4): first := mux(flag(mask, 3 - i), 3 - i, first)
+  first
+
+/* Remove every already transferred beat from a request's DataID mask. */
+fun remaining(ids :: SpecExpr, seen :: SpecExpr):
+  build_word(4, fun (i): bit(flag(ids, i) && !flag(seen, i)))
+
+/* Remove only this physical beat; don't recursively expand the predicted head. */
+fun clear_id(mask :: SpecExpr, id :: SpecExpr, present :: SpecExpr):
+  build_word(4, fun (i): bit(flag(mask, i) && (!present || (id =/= i))))
+
+/* RAM counts outstanding beats, while the Home retains their identities. */
+fun population(mask :: SpecExpr):
+  def mutable n = Bits(3)(0)
+  for (i in 0..4): n := mux(flag(mask, i), n + 1, n)
+  n
+
+spec for rtl.MiniMemory:
+  child ram: CHIRam
+  def width = config.flit.data_width
+  def slots = config.max_outstanding
+  def bytes = width div 8
+  def low = bits.length(bytes - 1)
+  def high = bits.length(config.size_bytes - 1)
+  def watch = watched_address(config.size_bytes div bytes)
+  def data_t = Bits(width)
+  def mask_t = Bits(bytes)
+  def full_mask = mask_t(2 ** bytes - 1)
+  def line_ids = expected_ids(Bits(6)(0), Bits(3)(6), width)
+  def word = requester.requests.bits.type
+  def packet = requester.request_data.bits.type
+  def node = requester.requests.bits.src_id.type
+  def address = fun (r, id):
+    if low == 6 | r.address[6..high] | concat(r.address[6..high], id[(low - 4)..2])
+  def expected = fun (r): expected_ids(r.address, r.size_or_num_req[0..3], width)
+  def writing = fun (r): r.opcode === opcode(Req.WriteUniquePtl)
+  // Low response bits encode Invalid, SharedClean, Unique or SharedDirty.
+  // PassDirty is a separate bit: it requires data instead of control.
+  def permitted_state = fun (r, resp):
+    def state = resp[0..2]
+    (state === 0) || ((r.opcode === opcode(Req.ReadClean)) && (state === 1))
+      || ((r.opcode === opcode(Req.ReadOnce)) && (state <= 2))
+  // Mini's requesters: host, instruction, data and uncached. These are
+  // independent expectations, checked against the elaborated Home assertions.
+  def legal = fun (r):
+    def clean = r.opcode === opcode(Req.ReadClean)
+    def once = r.opcode === opcode(Req.ReadOnce)
+    def unique = r.opcode === opcode(Req.ReadUnique)
+    def host = (r.src_id === 1) && (clean || writing(r))
+    def instruction = (r.src_id === 2) && once
+    def data = (r.src_id === 3) && (clean || unique || writing(r))
+    def uncached = (r.src_id === 4) && (once || writing(r))
+    def mutable aligned = r.size_or_num_req === 0
+    for (size in 1..=bits.length(config.max_transfer_bytes - 1)):
+      aligned := aligned || ((r.size_or_num_req === size) && (r.address[0..size] === 0))
+    (host || instruction || data || uncached) && (r.tgt_id === home_id)
+      && (r.address[high..r.address.type.width] === (base div config.size_bytes))
+      && aligned && !r.multi_req && (!r.exp_comp_ack || (!writing(r) && (instruction || data)))
+  // A partial write can omit any authorized lane, but cannot name a byte
+  // outside its naturally aligned transfer.
+  def permitted_mask = fun (r, mask):
+    def mutable ok = #true
+    for (size in 0..low):
+      for (i in 0..bytes):
+        def same = r.address[size..low] === (i div (2 ** size))
+        ok := ok && ((r.size_or_num_req =/= size) || !flag(mask, i) || same)
+    ok
+
+  transactions:
+    // Only the public requester interface is sampled. A snoop response
+    // belongs to the last dispatched target, not the current REQ source.
+    monitor exchange:
+      let request = requester.requests
+      let response = requester.responses
+      let write = requester.request_data
+      let read = requester.response_data
+      let snoop = requester.snoops
+      let control = requester.requester_responses
+      state owner: word initially 0 as none
+      state granted: Bool initially #false
+      state seen: Bits(4) initially 0 as blank
+      // A cache may supply the older line after write data has already arrived.
+      // Remember which bytes the younger requester write supersedes.
+      state overwrite: mask_t initially 0 as untouched
+      state dirty_seen: Bits(4) initially 0 as clean
+      state snooping: Bool initially #false
+      state responder: node initially 0 as nobody
+      state known: mask_t initially 0 as unknown
+      state contents: data_t initially 0 as clear
+      let live = owner.opcode =/= 0
+      let wr = writing(owner)
+      let ids = expected(owner)
+      let w = write.bits
+      let d = read.bits
+      let f = response.bits
+      let c = control.bits
+      let take = request.fire()
+      let intervention = write.fire() && snooping
+      let dirty_after = received(dirty_seen, w.data_id)
+      let dirty_done = intervention && (dirty_after === line_ids)
+      let put = write.fire() && !snooping
+      let get = read.fire()
+      let grant = response.fire() && (f.opcode === opcode(Rsp.DBIDResp))
+      let complete = response.fire() && (f.opcode === opcode(Rsp.Comp))
+      let after = received(seen, mux(put, w.data_id, d.data_id))
+      let ack = live && !wr && owner.exp_comp_ack && (seen === ids)
+      let done = complete || (get && (after === ids) && !owner.exp_comp_ack) || (control.valid && ack)
+      let store = put && (address(owner, w.data_id) === watch)
+      let replace = intervention && (address(owner, w.data_id) === watch)
+      when (!reset):
+        assume "coherent-request" = legal(request.bits) when take
+        when (control.valid):
+          assume "control" = (c.tgt_id === home_id) && (c.txn_id === 0)
+            && mux(ack, (c.src_id === owner.src_id) && (c.opcode === opcode(Rsp.CompAck)),
+                   snooping && (dirty_seen === 0) && !intervention && (c.src_id === responder)
+                     && (c.opcode === opcode(Rsp.SnpResp)) && !flag(c.resp, 2) && permitted_state(owner, c.resp))
+        when (intervention):
+          assume "dirty-packet" = pending(line_ids, dirty_seen, w.data_id) && (w.src_id === responder)
+            && (w.tgt_id === home_id) && (w.txn_id === 0) && (w.opcode === opcode(Dat.SnpRespData))
+            && (w.byte_enable === full_mask) && flag(w.resp, 2) && permitted_state(owner, w.resp)
+        when (put):
+          assume "granted-packet" = granted && pending(ids, seen, w.data_id) && (w.src_id === owner.src_id)
+            && (w.txn_id === 0) && (w.tgt_id === home_id) && (w.opcode === opcode(Dat.NonCopyBackWriteData))
+            && permitted_mask(owner, w.byte_enable)
+        guarantee "one-owner" = !live when take
+        guarantee "snoop-owner" = live && !snooping when snoop.fire()
+        when (response.fire()):
+          guarantee "response-route" = live && wr && (f.src_id === home_id) && (f.tgt_id === owner.src_id) && (f.txn_id === owner.txn_id)
+          guarantee "write-order" = mux(granted, complete && (seen === ids), grant && (f.dbid_or_group_id === 0))
+        when (get):
+          guarantee "read-owner" = live && !wr && pending(ids, seen, d.data_id) && (d.data_id === first_id(remaining(ids, seen)))
+          guarantee "read-route" = (d.opcode === opcode(Dat.CompData)) && (d.src_id === home_id) && (d.tgt_id === owner.return_nid_or_stash_nid_or_data_target) && (d.txn_id === owner.return_txn_id_or_stash_lpid)
+          guarantee "masked-readback" = replace_lanes(clear, d.data, known) === contents when address(owner, d.data_id) === watch
+      next owner = mux(reset || done, none, mux(take, request.bits, owner))
+      next granted = !reset && !done && (grant || granted)
+      next seen = mux(reset || done, blank, mux(put || get, after, seen))
+      next overwrite = mux(reset || done, untouched, mux(store, w.byte_enable, overwrite))
+      next dirty_seen = mux(reset || dirty_done, clean, mux(intervention, dirty_after, dirty_seen))
+      next snooping = !reset && !dirty_done && !control.valid && (snooping || snoop.fire())
+      next responder = mux(reset, nobody, mux(snoop.fire(), snoop.bits.target_id, responder))
+      next known = mux(reset, unknown, mux(replace, full_mask, mux(store, replace_lanes(known, full_mask, w.byte_enable), known)))
+      next contents = mux(reset, clear, mux(replace, replace_lanes(w.data, contents, overwrite), mux(store, replace_lanes(contents, w.data, w.byte_enable), contents)))
+
+    refinement:
+      input (reset): Bool
+      // The Home and its snoop selector execute as RTL. Only the RAM is opaque.
+      local phase from home.phase: Bits(4)
+      local req from home.request: word
+      local dbid from home.subordinate_dbid: Bits(12)
+      local receipt from home.received_data_ids: Bits(4)
+      local target from home.snoop_targets.accepted_node: node
+      // CHIHNFPhase: idle; grant/collect (1–2); snoop (3–4); issue,
+      // grant, send and finish (5–8); reply, read and ack (9–11).
+      // The last four phases repeat issue through finish for a dirty beat.
+      let idle = phase === 0
+      let wr = writing(req)
+      local dirty from home.snoop_data: packet
+      local sn_ids from home.received_snoop_data_ids: Bits(4)
+      let writing_back = phase >= 12
+      let awaiting = (phase === 4) || (writing_back && (sn_ids =/= line_ids))
+      let dirty_addr = concat(req.address[6..req.address.type.width], concat(dirty.data_id, Bits(4)(0)))
+      let destination = mux(writing_back, dirty_addr, req.address)
+      let size = mux(writing_back, low, req.size_or_num_req)
+      let work = mux(writing_back, received(Bits(4)(0), dirty.data_id), receipt)
+      let requested = (phase === 6) || (phase === 13)
+      let sending = (phase === 7) || (phase === 14)
+      let finishing = (phase === 8) || (phase === 15)
+      let backing = sending || finishing
+      let reading = phase === 10
+      let ids = expected(req)
+      let operation = mux(writing_back, opcode(Req.WriteNoSnpFull),
+                          mux(wr, opcode(Req.WriteNoSnpPtl), Bits(7)(opcode(Req.ReadNoSnp))))
+      let downstream = ram.port_in.req
+      let payload = ram.port_in.dat.request
+      check translated = reset || !downstream.valid
+        || ((downstream.bits.tgt_id === ram_id) && (downstream.bits.src_id === home_id)
+              && (downstream.bits.txn_id === 0) && (downstream.bits.address === destination)
+              && (downstream.bits.size_or_num_req === size)
+              && (downstream.bits.opcode === operation))
+      check forwarded = reset || !payload.valid
+        || ((payload.bits.tgt_id === ram_id) && (payload.bits.txn_id === dbid)
+              && (payload.bits.opcode === opcode(Dat.NonCopyBackWriteData)))
+      cover grant = ram.port_out.rsp.valid && ram.port_in.rsp.ready && (ram.port_out.rsp.bits.opcode === opcode(Rsp.DBIDResp))
+      cover stalled_return = ram.port_out.dat.response.valid && !ram.port_in.dat.response.ready
+      cover last = ram.port_out.dat.response.valid && ram.port_in.dat.response.ready && (received(receipt, ram.port_out.dat.response.bits.data_id) === ids)
+      cover intervention = writing_back && payload.valid && ram.port_out.dat.request.ready
+      invariant dirty_ids = !(awaiting || writing_back) || (remaining(sn_ids, line_ids) === 0)
+      invariant collecting_dirty = (phase =/= 4) || (sn_ids =/= line_ids)
+      invariant stored_dirty = !writing_back || ((dirty.byte_enable === full_mask) && pending(sn_ids, Bits(4)(0), dirty.data_id))
+      invariant staged = !writing_back || (receipt === mux(wr, ids, 0))
+      invariant admission = idle || legal(req)
+      relate owner = mux(idle, 0, req)
+      relate snooping = awaiting
+      relate dirty_seen = mux(awaiting, sn_ids, 0)
+      relate responder = target
+      relate granted = !idle && wr && (phase =/= 1)
+      invariant direction = idle || writing_back || mux(wr, phase <= 9, (phase >= 3) && ((phase <= 5) || (phase >= 10)))
+      invariant ack_pending = (phase =/= 11) || (req.exp_comp_ack && (receipt === ids))
+      invariant subset = idle || (remaining(receipt, ids) === 0)
+      invariant accepting = ((phase =/= 2) && !reading) || (receipt =/= ids)
+      invariant collected = !wr || (phase < 3) || (phase > 6) || (receipt === ids)
+      invariant sending_data = !sending || (work =/= 0)
+      invariant drained = idle || (phase === 2) || (phase >= 10) || (wr && (phase >= 3) && (phase <= 7)) || (receipt === 0)
+      relate seen = mux(idle, 0, mux(wr && (phase >= 3), ids, receipt))
+      // A DBID offer is not a grant. A transfer establishes exactly one live owner.
+      def matches = fun (r):
+        (r.opcode === mux(writing_back, Bits(7)(29), 28)) && (r.src_id === home_id) && (r.txn_id === 0) && (r.address === destination) && (r.size_or_num_req === size)
+      for (q in [ram.ungranted, ram.requirement.grants_waiting], label in ["ungranted", "request"]):
+        invariant (label) = mux(requested, !empty(q) && (seq_count(q) === 1) && matches(front(q)), empty(q))
+      invariant origin = mux(requested, !empty(ram.grant_sources) && (seq_count(ram.grant_sources) === 1) && (front(ram.grant_sources) === ram_id), empty(ram.grant_sources))
+      invariant slot = !backing || (dbid <= (slots - 1))
+      for (i in 0..slots):
+        def here = dbid === i
+        def permitted = ram.requirement.permitted[i]
+        def claimed = ram.granted[i]
+        invariant ("owner-" ++ to_string(i)) = mux(backing && here, matches(claimed), claimed.opcode === 0)
+        invariant ("window-" ++ to_string(i)) = mux(sending && here, matches(permitted), permitted === 0)
+        invariant ("mask-" ++ to_string(i)) = ram.requirement.remaining[i] === mux(sending && here, work, 0)
+        invariant ("debt-" ++ to_string(i)) = ram.owed[i] === mux(sending && here, population(work), 0)
+      invariant waiting = all(ram.waiting, fun (w): backing && (w.slot === dbid[0..w.slot.type.width]))
+      // Fold unapplied stores over RAM, then apply the Home's buffered data.
+      def mutable known = ram.known
+      def mutable contents = ram.contents
+      def mutable queue = ram.waiting
+      for (i in 0..slots):
+        def h = front(queue)
+        def apply = !empty(queue) && (h.dest === watch)
+        known := mux(apply, replace_lanes(known, full_mask, h.byte_enable), known)
+        contents := mux(apply, replace_lanes(contents, h.data, h.byte_enable), contents)
+        queue := mux(empty(queue), queue, tail(queue))
+      def intervening = writing_back && (phase =/= 15) && (address(req, dirty.data_id) === watch)
+      known := mux(intervening, full_mask, known)
+      contents := mux(intervening, dirty.data, contents)
+      def mutable overwrite = mask_t(0)
+      local packets from home.write_data: Vec(4, packet)
+      for (i in 0..4):
+        def buffered = !idle && wr && flag(receipt, i)
+        def v = packets[i]
+        invariant ("authorized-" ++ to_string(i)) = !buffered || permitted_mask(req, v.byte_enable)
+        def watched = address(req, Bits(2)(i)) === watch
+        def accepted = !idle && wr && ((phase >= 3) || flag(receipt, i)) && flag(ids, i)
+        overwrite := mux(accepted && watched, v.byte_enable, overwrite)
+        def apply = buffered && watched
+        known := mux(apply, replace_lanes(known, full_mask, v.byte_enable), known)
+        contents := mux(apply, replace_lanes(contents, v.data, v.byte_enable), contents)
+      relate overwrite = overwrite
+      relate known = known
+      relate contents = contents
+      // Walk the oldest-first suffix, including the in-flight sample.
+      // No new store may change memory while a read is outstanding.
+      def mutable left = mux(reading, remaining(ids, receipt), 0)
+      def consume = fun (h, present):
+        def head = first_id(left)
+        def ok = (left =/= 0) && (h.txn === 0) && (h.target === home_id) && (h.id === head) && (h.dest === address(req, head))
+        left := clear_id(left, h.id, present)
+        !present || ok
+      for (q in [ram.ready, ram.due], label in ["ready", "due"]):
+        def mutable rest = q
+        for (i in 0..q.type.capacity):
+          def h = front(rest)
+          def present = !empty(rest)
+          def matches = consume(h.beat, present)
+          invariant (label ++ to_string(i)) = matches && (!present || (h.beat.dest =/= watch) || ((h.known === ram.known) && (h.data === ram.contents)))
+          rest := mux(present, tail(rest), rest)
+      def mutable scheduled = ram.scheduled
+      for (i in 0..ram.scheduled.type.capacity):
+        def present = !empty(scheduled)
+        invariant ("scheduled" ++ to_string(i)) = consume(front(scheduled), present)
+        scheduled := mux(present, tail(scheduled), scheduled)
+      invariant pending_read = ram.to_issue === left
+      invariant expand = (left === 0) || ((ram.expanding.address === req.address) && (ram.expanding.return_nid_or_stash_nid_or_data_target === home_id) && (ram.expanding.return_txn_id_or_stash_lpid === 0))
+
+/* These rows mention only the requester link. The checks never drive a RAM pin. */
+fun rn_row(~reset: rst :: Boolean = #false,
+           ~req: req :: maybe(Map) = #false, ~write: w :: maybe(Map) = #false,
+           ~read: d :: maybe(Map) = #false, ~rsp: s :: maybe(Map) = #false,
+           ~snoop: sn :: maybe(Map) = #false, ~control: c :: maybe(Map) = #false):
+  def offer = fun (p): fields(~valid: (if p | #true | #false), ~bits: (if p | p | 0))
+  def ready = fun (p): fields(~ready: (if p | #true | #false))
+  trace_row(fields(~reset: rst,
+                   ~requester_in: fields(~requests: offer(req), ~request_data: offer(w), ~requester_responses: offer(c),
+                                         ~responses: ready(s), ~response_data: ready(d), ~snoops: ready(sn))),
+            fields(~requester_out: fields(~requests: ready(req), ~request_data: ready(w), ~requester_responses: ready(c),
+                                          ~responses: offer(s), ~response_data: offer(d), ~snoops: offer(sn))))
+
+/* Exercise the other coherent requester and a clean, invalid snoop response. */
+fun invalidation(home :: Nat):
+  [rn_row(~snoop: fields(~target_id: 3)),
+   rn_row(~control: fields(~src_id: 3, ~tgt_id: home, ~opcode: opcode(Rsp.SnpResp)))]
+
+/* Challenge each response independently and supply a separate non-vacuity witness. */
+fun check_terminal(steps :: List.of(trace_row), last :: trace_row, predicate :: SpecExpr, witness :: Map):
+  trace_case(~start: rn_row(~reset: #true), ~idle_between: rn_row(), ~steps: steps,
+             ~terminal: last, ~expect: predicate, ~feasible_with: witness)
+
+/* The upstream tag belongs to the requester; the Home uses its own downstream tag. */
+fun store_request(home :: Nat, tag :: Nat || SpecExpr, address :: Nat || SpecExpr, size :: Nat):
+  rn_row(~req: fields(~src_id: 1, ~tgt_id: home, ~txn_id: tag, ~address: address,
+                      ~opcode: opcode(Req.WriteUniquePtl), ~size_or_num_req: size))
+
+/* A single-owner Home gives the requester DBID zero, independent of RAM allocation. */
+fun grant_row(home :: Nat, tag :: Nat || SpecExpr):
+  rn_row(~rsp: fields(~src_id: home, ~tgt_id: 1, ~txn_id: tag, ~opcode: opcode(Rsp.DBIDResp)))
+
+/* Send one byte-enabled beat against that grant. */
+fun store_packet(home :: Nat, id :: Nat || SpecExpr, data :: SpecExpr, mask :: Nat || SpecExpr):
+  rn_row(~write: fields(~src_id: 1, ~tgt_id: home, ~data_id: id, ~byte_enable: mask, ~data: data,
+                        ~opcode: opcode(Dat.NonCopyBackWriteData)))
+
+theorem home_transaction_identity from MiniMemory:
+  traces (tag: Bits(12), dest: requester.requests.bits.src_id.type, route: Bits(12),
+          target: requester.requests.bits.src_id.type, txn: Bits(12), dbid: Bits(12),
+          rsp_op: Bits(5), dat_op: requester.request_data.bits.opcode.type, id: Bits(2), line: Bits(512)):
+    def width = config.flit.data_width
+    def beats = 512 div width
+    def index = fun (i): i * (width div 128)
+    def request = store_request(home_id, tag, base, 6)
+    def rsp = rn_row(~rsp: fields(~opcode: rsp_op, ~src_id: home_id, ~tgt_id: target, ~txn_id: txn,
+                                  ~dbid_or_group_id: dbid))
+    def route_ok = (target === 1) && (txn === tag)
+    def grant = check_terminal([request], rsp, route_ok && (rsp_op === opcode(Rsp.DBIDResp)) && (dbid === 0),
+                               fields(~target: 1, ~txn: tag, ~rsp_op: opcode(Rsp.DBIDResp), ~dbid: 0))
+    def descending = for List (j in 0..beats):
+      def i = beats - 1 - j
+      store_packet(home_id, index(i), line[(i * width)..((i + 1) * width)], 2 ** (width div 8) - 1)
+    def writes = [request, grant_row(home_id, tag)] ++ descending ++ invalidation(home_id)
+    def finish = check_terminal(writes, rsp, route_ok && (rsp_op === opcode(Rsp.Comp)),
+                                fields(~target: 1, ~txn: tag, ~rsp_op: opcode(Rsp.Comp), ~dbid: 0))
+    def read = rn_row(~req: fields(~src_id: 1, ~tgt_id: home_id, ~txn_id: tag, ~address: base,
+                                   ~return_nid_or_stash_nid_or_data_target: dest, ~return_txn_id_or_stash_lpid: route,
+                                   ~opcode: opcode(Req.ReadClean), ~size_or_num_req: 6))
+    def response = rn_row(~read: fields(~opcode: dat_op, ~src_id: home_id, ~tgt_id: target, ~txn_id: txn, ~data_id: id))
+    def reads = for List (i in 0..beats):
+      def prior = for List (j in 0..i):
+        rn_row(~read: fields(~opcode: opcode(Dat.CompData), ~src_id: home_id, ~tgt_id: dest, ~txn_id: route,
+                             ~data_id: index(j), ~data: line[(j * width)..((j + 1) * width)]))
+      check_terminal([read] ++ invalidation(home_id) ++ prior, response,
+                     (target === dest) && (txn === route) && (id === index(i)) && (dat_op === opcode(Dat.CompData)),
+                     fields(~target: dest, ~txn: route, ~id: index(i), ~dat_op: opcode(Dat.CompData)))
+    [grant, finish] ++ reads
+
+// Arbitrary original bytes and patch bytes share a symbolic beat address.
+// Compute expected bytes independently of the monitor's replace_lanes helper.
+theorem home_masked_readback from MiniMemory:
+  traces (original: Bits(config.flit.data_width), patch: Bits(config.flit.data_width),
+          enables: Bits(config.flit.data_width div 8), returned: Bits(config.flit.data_width)):
+    def lanes = enables.type.width
+    def size = bits.length(lanes - 1)
+    def high = bits.length(config.size_bytes - 1)
+    def region = Bits(requester.requests.bits.address.type.width - high)(base div config.size_bytes)
+    def address = concat(region, concat(watched_address(config.size_bytes div lanes), Bits(size)(0)))
+    def id = address[4..6]
+    def store = fun (tag, data, mask, snoop = invalidation(home_id)):
+      [store_request(home_id, tag, address, size), grant_row(home_id, tag), store_packet(home_id, id, data, mask)]
+        ++ snoop
+        ++ [rn_row(~rsp: fields(~src_id: home_id, ~tgt_id: 1, ~txn_id: tag, ~opcode: opcode(Rsp.Comp)))]
+    def read = rn_row(~req: fields(~src_id: 1, ~tgt_id: home_id, ~txn_id: 21, ~address: address,
+                                   ~return_nid_or_stash_nid_or_data_target: 1, ~return_txn_id_or_stash_lpid: 22,
+                                   ~opcode: opcode(Req.ReadClean), ~size_or_num_req: size))
+    def steps = store(19, original, 2 ** lanes - 1) ++ store(20, patch, enables) ++ [read] ++ invalidation(home_id)
+    def last = rn_row(~read: fields(~opcode: opcode(Dat.CompData), ~src_id: home_id, ~tgt_id: 1, ~txn_id: 22,
+                                    ~data_id: id, ~data: returned))
+    def byte = fun (i):
+      def lo = i * 8
+      mux(enables[i] === 1, patch[lo..(lo + 8)], original[lo..(lo + 8)])
+    def expected = build_word(lanes, byte)
+    // Alternatively the older bytes come from the responding cache, after
+    // the Home has collected the partial write. Non-target beats are zero.
+    def responses = for List (i in 0..(64 div lanes)):
+      def index = i * (lanes div 16)
+      rn_row(~write: fields(~src_id: 3, ~tgt_id: home_id, ~opcode: opcode(Dat.SnpRespData), ~resp: 4,
+                            ~data_id: index, ~data: mux(id === index, original, 0), ~byte_enable: 2 ** lanes - 1))
+    def dirty = [rn_row(~snoop: fields(~target_id: 3))] ++ responses
+    def intervention = store(20, patch, enables, dirty) ++ [read] ++ invalidation(home_id)
+    for List (prefix in [steps, intervention]):
+      check_terminal(prefix, last, returned === expected, fields(~returned: expected))

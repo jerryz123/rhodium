@@ -85,6 +85,11 @@
     (check-equal? (cddr (refinement_parts inferred mark_pair #f))
                   (cddr (refinement_parts view mark_pair #f)))
     (check-true (transaction-for? (prove-transaction mark_pair inferred children) mark_pair inferred)))
+  (test-case "an explicit local subtree participates in induction beside a sealed child"
+    (define mixed (mixed_pair #f))
+    (check-equal? (proof-conditions (prove-design mark_pair mixed)) '("requirement:once"))
+    (check-exn #rx"not proved" (lambda () (prove-design crossed_marks mixed)))
+    (check-exn #rx"cannot inspect sealed occurrence" (lambda () (prove-design mark_pair (mixed_pair #t)))))
   (test-case "the design runner needs neither FIFO-specific state nor an external child map"
     (check-true (transaction-for? (prove-design mark_pair ParallelMarks) mark_pair view))
     (define correct (clocked_mark #f #f))

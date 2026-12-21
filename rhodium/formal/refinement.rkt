@@ -431,8 +431,16 @@
   (define defs (for/hash ([(k s) sites])
                  (when (guarded-site? s) (error 'exchange "a child with current-edge premises requires a combinational supplier"))
                  (values k (monitor-site-definition s))))
+  ;; Only a private register path can opt a stateful subtree into the local
+  ;; transition. It cannot also be an opaque occurrence in this proof.
+  (define local-sites
+    (for*/hash ([model (list relation checks)] [key (hash-keys (hash-ref model "inputs"))]
+                [match (in-value (regexp-match #rx"^local[.]([^.]+)[.]" key))] #:when match)
+      (define site (second match))
+      (when (hash-has-key? defs site) (error 'exchange "cannot inspect sealed occurrence: ~a" site))
+      (values site #t)))
   (define plan (prepare_transition_snapshot (if (zero? (hash-count defs)) (formal_snapshot definition)
-                                                (cut_snapshot definition defs)) "clock" #:watch-sync? #t))
+                                                (cut_snapshot definition defs local-sites)) "clock" #:watch-sync? #t))
   (define old (symbolic_transition_state plan))
   (define inputs (fresh-fields input-types))
   (define opened (for/hash ([(k d) defs]) (values k (fresh-fields (third (signature-of d))))))

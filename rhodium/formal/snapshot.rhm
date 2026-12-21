@@ -183,9 +183,10 @@ fun formal_snapshot(subject :: DesignElaboration || Module || Design):
   rkt.hash("top", top.id,
            "modules", to_pair_list(reachable_modules(top).map(module_snapshot)))
 
-/* Cut the declared occurrences on their actual pins. Unsealed stateless glue is interpreted
-   as RTL (including assertions); no implementation operations below a sealed site are copied. */
-fun cut_snapshot(top :: Module, definitions :: Map):
+/* Cut only sealed occurrences. A subtree named by a local register relation
+   participates in the parent's induction as RTL, including all of its assertions.
+   Never copy implementation operations below a sealed occurrence. */
+fun cut_snapshot(top :: Module, definitions :: Map, local_sites :: Map = {}):
   verify_design(top.design)
   def mod = module_snapshot(top)
   def ins = MutableList[& mod["inputs"]]
@@ -200,12 +201,13 @@ fun cut_snapshot(top :: Module, definitions :: Map):
     | op.opcode != "rtl.instance": ops.add(row)
     | !definitions.has_key(op.attribute("name")):
         for (m in reachable_modules(op.attribute("module"))):
+          // Check permission per occurrence, even if the same definition is already present.
+          unless local_sites.has_key(op.attribute("name"))
+          | for (inner in m.operations):
+              when inner.opcode.starts_with("rtl.register") || inner.opcode.starts_with("rtl.memory") || inner.opcode == "rtl.sync_memory"
+              | error("stateful child requires a declared cut: " ++ op.attribute("name"))
           unless glue.has_key(m.id)
-          | block:
-              for (inner in m.operations):
-                when inner.opcode.starts_with("rtl.register") || inner.opcode.starts_with("rtl.memory")
-                | error("stateful child requires a declared cut: " ++ op.attribute("name"))
-              glue[m.id] := module_snapshot(m)
+          | glue[m.id] := module_snapshot(m)
         ops.add(row)
     | ~else:
         def child = op.attribute("module")
