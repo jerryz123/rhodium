@@ -1129,11 +1129,16 @@ void check_ordered_refill_credit(const Line &a, const Line &b) {
   for (unsigned i = 0; i < 4; ++i) refill_packet(txn, i, 2, b[i]);
   until([] { return !cycles(InstallSite, "index", 1).empty(); });
 
-  // A younger resident row must wait for a dequeue before reading again.
+  // The queued row must wait for a dequeue. A disjoint fresh hit can
+  // still capture its bytes on return, but cannot pass any older reply.
   const auto reads = [] {
     return cycles(ReadSite, "index", 2).size() + cycles(DemandReadSite, "index", 2).size();
   };
   const auto before = reads();
+  constexpr unsigned fresh = base + 64 + 16;
+  request(fresh, load, {}, 0xffff, true, 4);
+  tick_model();
+  CHECK(cycles(RowHitSite, "address", fresh).size() == 1);
   for (unsigned i = 0; i < 6; ++i) {
     eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 1);
     tick_model();
@@ -1143,7 +1148,9 @@ void check_ordered_refill_credit(const Line &a, const Line &b) {
   eval(); CHECK(core_out.presponse.pvalid && core_out.presponse.pbits.pcontext == 2);
   response(Row{{b[0].words[0], b[0].words[1], 0, 0}}, 2);
   response(a[2], 3);
+  response(b[1], 4);
   CHECK(reads() == before + 1);
+  CHECK(cycles(RowHitSite, "address", fresh).size() == 1);
   until([] { return core_out.pdrained; });
   CHECK(!core_out.presponse.pvalid);
 }

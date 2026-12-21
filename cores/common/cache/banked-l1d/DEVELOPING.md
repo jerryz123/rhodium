@@ -84,15 +84,18 @@ For both data and store ACK credit, predict the ordered refill turn with
 `publish_available` before speculative deferral. It includes snoop and
 update conflicts. An ordered refill never yields, and a non-installing
 completion needs no metadata bank. Check the turn against the completion
-transfer and the store ACK claim against the actual FIFO enqueue. Only
-the transfer can enqueue a refill reply or release the MSHR.
+transfer and the store ACK claim against the actual FIFO enqueue. Use
+the same ordered data claim to veto a queued bypass hit and to predict
+next-cycle reply space. Only the transfer can enqueue a refill reply or
+release the MSHR.
 
 [The controller](cache.rhdl) reserves an ordered return entry before
 accepting a data-producing request. Retry a denied ordinary load lookup
 at ingress. At the return edge, recheck coherence and older aliases,
 including a store still at ingress. Capture a safe hit's bytes in its
-return entry; otherwise enqueue the descriptor for replay and mark the
-entry to consume a slow reply. Only the oldest entry may deliver data.
+return entry independently of slow FIFO credit or ordered replies;
+otherwise enqueue the descriptor for replay and mark the entry to consume
+a slow reply. Only the oldest entry may deliver data.
 
 A returning ordinary load has already used its banks. Allow a
 speculative scalar load of another set to launch even if the older load

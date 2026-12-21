@@ -1593,6 +1593,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def refill_data_reply = refill_response & !refill_access.is_store()
   def non_refill_data = replay_reply ||| maintenance_complete ||| immediate_data ||| local_mutation_complete ||| forward_row
   def ordered_data = non_refill_data ||| refill_data_reply
+
+  // A queued row must yield to an ordered reply. Predict that claim before
+  // speculative publication arbitration; only the transfer above owns data.
+  def refill_claim = ordered_turn & reply_owed
+  def ordered_data_claim = non_refill_data ||| (refill_claim & !refill_access.is_store())
+
   // A disjoint ordinary store may already have left the window for resolution
   // or acquisition. All other retained operations are ordering barriers.
   def bypass_load = service_requests.returned_load
@@ -1623,10 +1629,16 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def row_current = row_read.valid & row_clear & !certified_conflict
   def resident_row = row_way.valid & !reserved_way(row_set, row_way.index)
   def row_hit = (row_current ||| (fresh_load & row_clear)) & resident_row & scheduler.row_result.valid & scheduler.row_result.bits.with_data
-  def row_reply = row_hit & (fresh_load ||| (!ordered_data & service_responses.ingress.ready & !(service_requests.returned_at_head & retire_head)))
-  def captured_hit = row_reply & fresh_load
-  service_requests.bypass_complete <== row_reply & !fresh_load
+
+  /* Fresh hits have a reserved return ticket. Only a queued hit needs
+     slow FIFO credit and must avoid retiring the same head twice. */
+
+  def captured_hit = fresh_load & row_hit
   front_done <== capture_first ||| captured_hit
+  def slow_row = !fresh_load & row_hit & !ordered_data_claim & service_responses.ingress.ready & !(service_requests.returned_at_head & retire_head)
+  service_requests.bypass_complete <== slow_row
+  def row_reply = captured_hit ||| slow_row
+
   def fresh_parent = load_parent |> filter_valid(_req => fresh_load) |> map_valid(_req => Bool(#true))
   def queued_parent = row_read |> map_valid(_id => Bool(#false))
   def row_return = Array(fresh_parent, queued_parent) |> valid_arbiter() |> filter_valid(_fresh => row_reply) |> trace_valid_event("dcache/row.hit", ~fields: _fresh):
@@ -1648,7 +1660,6 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   bypass_format.width <== mux(fresh_load, first_req.width, bypass_load.width)
   bypass_format.unsigned_load <== mux(fresh_load, first_req.unsigned, bypass_load.unsigned)
   def row_value = mux(mux(fresh_load, is_raw_beat(first_req), bypass_load.raw_beat), bypass_row, scalar_response(bypass_format.value))
-  def slow_row = row_reply & !fresh_load
   def response_data = priority_mux(~default: Bits(beat_width)(0)):
     slow_row: row_value
     replay_reply: mux(is_raw_beat(lookup_request), lookup_word, scalar_response(service_load_gen.value))
@@ -1696,13 +1707,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      A store hit spends credit only on its write grant. A dequeue from
      either two-entry FIFO leaves room even with a simultaneous enqueue. */
 
-  def refill_claim = ordered_turn & reply_owed
   def ack_claimed = store_hit_write ||| (refill_claim & refill_access.is_store())
   assert(ack_claimed === store_acks.ingress.fire(), "l1d_ack_claim_matches_enqueue")
   next_ack_free <== store_acks.egress.fire() ||| (store_acks.ingress.ready & (!store_acks.count.any() ||| !ack_claimed))
 
   def reply_count = service_responses.count
-  def reply_claimed = non_refill_data ||| (refill_claim & !refill_access.is_store()) ||| row_read.valid ||| fresh_load
+  def reply_claimed = ordered_data_claim ||| row_read.valid ||| fresh_load
   next_reply_free <== service_responses.egress.fire() ||| ((reply_count < Bits(2)(2)) & (!reply_claimed ||| !reply_count.any()))
   when (data_reply.valid):
     assert(service_responses.ingress.ready, "l1d_data_reply_capacity")
