@@ -8,12 +8,14 @@
 #include "Composed.hpp"
 #include "Dense.hpp"
 #include "Join.hpp"
+#include "Matrices.hpp"
 #include "Mixed.hpp"
 #include "Pair.hpp"
 #include "Pipeline.hpp"
 #include "Products.hpp"
 #include "Reader.hpp"
 #include "Rotating.hpp"
+#include "Routed.hpp"
 #include "Seeded.hpp"
 #include <cassert>
 #include <deque>
@@ -299,6 +301,65 @@ static void check_folding() {
   }
 }
 
+static void check_matrices() {
+  rspecsim_pMatrices::Model model;
+  auto transpose_3x5 = [](unsigned rows) {
+    unsigned result = 0;
+    for (unsigned i = 0; i < 15; ++i)
+      result |= ((rows >> i) & 1) << ((i % 5) * 3 + i / 5);
+    return result;
+  };
+  model.inputs.pshow = model.inputs.pok = true;
+  for (unsigned rows = 0; rows < (1u << 15); ++rows) {
+    model.inputs.prows = rows;
+    unsigned reversed = 0;
+    for (unsigned i = 0; i < 15; ++i)
+      reversed |= ((rows >> i) & 1) << (i / 5 * 5 + 4 - i % 5);
+    auto out = model.tick_outputs();
+    assert(out.pwire == transpose_3x5(rows) && out.poriginal == rows);
+    assert(out.preversed == reversed && out.pdifferent == transpose_3x5(*out.pwire));
+    assert(out.plast == (rows ? rows - 1 : 0));
+  }
+  model.inputs.pok = false;
+  model.inputs.prows = 17;
+  expect_error("undefined event sample: matrix", [&] { model.tick_outputs(); });
+  model.inputs.pshow = false;
+  auto hidden = model.tick().outputs;
+  assert(!hidden.pwire && hidden.poriginal == 0 && hidden.preversed == 0);
+  assert(hidden.plast == 32767 && model.tick_outputs().plast == 0);
+}
+
+static void check_routed() {
+  rspecsim_pRouted::Model model;
+  auto& in = model.inputs;
+  in.pleft[9] = 1;
+  in.psrc[2] = 42;
+  in.pright[7] = 9;
+  auto empty = model.tick_outputs();
+  assert(empty.pout == in.pright && empty.pchecked->at(0) == 7);
+  assert(empty.pdirect == in.pleft && empty.pcopy == empty.pout);
+  in.preq = 7;
+  in.pstart = 3;
+  auto wrapped = model.tick().outputs;
+  assert(wrapped.pout == in.pleft && wrapped.pchecked == in.pleft);
+  assert(wrapped.pdirect == in.pright && wrapped.pcopy == wrapped.pout);
+  in.pstart = 2;
+  assert(model.tick_outputs().pout == in.pright);
+  in.pstart = 1;
+  expect_error("undefined event sample: middle lane", [&] { model.tick_outputs(); });
+  in.pok = true;
+  in.pshow = true;
+  auto visible = model.tick().outputs;
+  assert(visible.pout == in.psrc && visible.pchecked == in.psrc);
+  in.pshow = false;
+  auto hidden = model.tick_outputs();
+  assert(hidden.pout == decltype(in.psrc){} && hidden.pchecked == hidden.pout);
+  assert(hidden.pdirect == in.psrc && hidden.pbypass == in.psrc && hidden.pcopy == hidden.pout);
+  in.pleft = {};
+  in.psrc = {};
+  assert(visible.pout->at(2) == 42 && wrapped.pout->at(9) == 1);
+}
+
 static void check_feedback() {
   rspecsim_pFeedback::Model model;
   model.inputs.pmask[8] = 1;
@@ -320,6 +381,8 @@ static void check_feedback() {
 }
 
 int main() {
+  check_matrices();
+  check_routed();
   check_feedback();
   check_folding();
   check_arbitration();

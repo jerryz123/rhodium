@@ -159,6 +159,32 @@ def arbitration = make_spec({"requests": requests.type, "cursor": cursor.type}, 
                              "remaining": Observed(mask_binary("bits-and", requests, mask_not(selected.mask)))},
                             {}, {})
 
+// Two wide operands come directly from the parent. The middle wire is an
+// optional offer and must keep its own zero-filled storage when hidden.
+def payload = SpecBits(73)
+def src = input_ref("src", payload)
+def relay = make_spec({"src": payload, "show": flag}, {}, {}, {"out": Observed(src, show)}, {}, {})
+def operands = for List (k in ["a", "b", "c"]): input_ref(k, payload)
+def choice = select_circular(input_ref("req", SpecMask(3)), input_ref("start", SpecBits(2)))
+def routed = choice.mux(operands, ~default: operands[2])
+def checked_lane = guard_sample(ok, operands[1], "middle lane")
+def guarded = choice.mux([operands[0], checked_lane, operands[2]], ~default: payload(7))
+def picker = make_spec({"req": SpecMask(3), "start": SpecBits(2), "ok": flag,
+                        "a": payload, "b": payload, "c": payload}, {}, {},
+                       {"out": Observed(routed), "checked": Observed(guarded)}, {}, {})
+def routed_pair = make_composition({"req": SpecMask(3), "start": SpecBits(2), "ok": flag, "show": flag,
+                                    "left": payload, "src": payload, "right": payload},
+                                   {"out": payload, "checked": payload, "copy": payload,
+                                    "direct": payload, "bypass": payload},
+                                   {"relay": relay, "pick": picker, "other": picker},
+                                   {"relay.src": "src", "relay.show": "show",
+                                    "pick.a": "left", "pick.b": "relay.out", "pick.c": "right",
+                                    "pick.req": "req", "pick.start": "start", "pick.ok": "ok",
+                                    "other.a": "right", "other.b": "src", "other.c": "left",
+                                    "other.req": "req", "other.start": "start", "other.ok": "ok",
+                                    "out": "pick.out", "copy": "pick.out", "checked": "pick.checked",
+                                    "direct": "other.out", "bypass": "src"})
+
 // Multi-byte mask iteration and rectangular tiles spanning both word boundaries.
 def rectangle = input_ref("rows", SpecVec(17, SpecMask(9)))
 def visited = fold_active(input_ref("mask", requests.type), SpecBits(7)(127), fun (a, i): i)
@@ -167,6 +193,30 @@ def invert = fold_active(enabled_rows, rectangle, fun (a, i): a.updated(i, mask_
 def folding = make_spec({"rows": rectangle.type, "mask": requests.type, "enabled": enabled_rows.type}, {}, {},
                         {"columns": Observed(transpose(rectangle)), "last": Observed(visited),
                          "inverted": Observed(invert)}, {}, {})
+
+// Forward the inverse view across a conditional offer. The original wire
+// also feeds an export, a reordered matrix, and a different factorization.
+def rows = input_ref("rows", SpecVec(3, SpecMask(5)))
+def columns = transpose(guard_sample(ok, rows, "matrix"))
+def sender = make_spec({"rows": rows.type, "show": flag, "ok": flag}, {}, {},
+                       {"out": Observed(columns, show)}, {}, {})
+def bus = input_ref("bus", columns.type)
+def restored = transpose(vector_from_cells(bus.type, for List (i in 0..5): bus[i]))
+def reordered = transpose(vector_from_cells(bus.type, for List (i in 0..5): bus[4 - i]))
+def receiver = make_spec({"bus": bus.type, "other": rows.type, "copy": bus.type},
+                         {"last": rows.type}, {"last": 0},
+                         {"original": Observed(restored), "reversed": Observed(reordered),
+                          "reshaped": Observed(transpose(input_ref("other", rows.type))),
+                          "last": Observed(state_ref("last", rows.type))}, {},
+                         {"last": transpose(input_ref("copy", bus.type))})
+def matrices = make_composition(sender.inputs,
+                                {"wire": bus.type, "original": rows.type, "reversed": rows.type,
+                                 "different": bus.type, "last": rows.type},
+                                {"src": sender, "dst": receiver},
+                                {"src.rows": "rows", "src.show": "show", "src.ok": "ok",
+                                 "dst.bus": "src.out", "dst.other": "src.out", "dst.copy": "src.out",
+                                 "wire": "src.out", "original": "dst.original", "reversed": "dst.reversed",
+                                 "different": "dst.reshaped", "last": "dst.last"})
 
 // The fold is used by the offer, a second observation, and the next state.
 // Acceptance is not settled until the consumer sees the first offer.
@@ -198,7 +248,7 @@ try:
                          ["Rotating", rotating], ["Mixed", mixed], ["Pipeline", pipeline],
                          ["Products", products], ["Dense", dense], ["Composed", composed],
                          ["Broadcast", broadcast], ["Join", joined], ["Cascade", cascade],
-                         ["Feedback", feedback]]):
+                         ["Feedback", feedback], ["Routed", routed_pair], ["Matrices", matrices]]):
     f.#{display-to-file}(emit_spec_cpp(model, name), r.#{build-path}(dir, name ++ ".hpp"))
   def exe = r.#{build-path}(dir, "driver")
   def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")

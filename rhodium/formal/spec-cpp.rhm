@@ -188,12 +188,40 @@ Parameter.def expression_depth = 0
 Parameter.def next_chunk = 0
 Parameter.def cell_paths = {}
 
+/* Identify a settled transpose by occurrence and the row count of its inverse. */
+class MatrixSource(site :: String, pin :: String, rows :: PosInt)
+
+/* Private bindings for one child. Public models keep ordinary owning fields. */
+class InputPlan(borrowed :: List, tables :: Map, views :: Map)
+
+def ordinary_inputs = InputPlan([], {}, {})
+Parameter.def input_plan = ordinary_inputs
+
+/* A vector of masks may be rebuilt from slices of a packed input. Prove
+   identity by checking every source offset, including the low concatenand. */
+fun matrix_pin(matrix :: PairList):
+  def width = matrix[1][1]
+  /* Every piece must come from the same full-width input at its final offset. */
+  fun source(e :: PairList, offset :: Nat):
+    match e[0]
+    | "input": e[1][1] == width && e[2]
+    | "bits-slice": e[2] == offset && e[3][0] == "input" && source(e[3], 0)
+    | "bits-concat":
+        def low = source(e[4], offset)
+        low && low == source(e[3], offset + e[4][1][1]) && low
+    | ~else: #false
+  source(matrix, 0)
+
 /* Break deep trees into sibling lambdas evaluated at the original demand sites.
    Keep state references direct so a lambda never copies private ring storage
    into a logical sequence value. */
 fun expr(e :: PairList):
   def depth = expression_depth()
-  def local = local_name()(e)
+  // A forwarded matrix already has stable storage. Bypass the expression
+  // planner so it does not allocate a second saved value across offers.
+  def pin = e[0] == "transpose" && input_plan().views.length() > 0 && matrix_pin(e[3])
+  def view = pin && input_plan().views.get(pin, #false)
+  def local = if view && view.rows == e[2] | "in.view_" ++ cpp_id(pin) | local_name()(e)
   cond
   | local: local
   | depth < 32 || e[0] == "state":
@@ -271,14 +299,26 @@ fun emit_fold(e :: PairList):
   fmt("([&]{ const auto live = ~a; auto acc_~a = ~a; if (live == decltype(live){}) return acc_~a; ~a for_active(live, [&](std::size_t lane_~a){ ~a }); return acc_~a; }())",
       mask, tag, seed, tag, String.join(List[& captures], " "), tag, body, tag)
 
-/* Keep computed lanes lazy, including partial reads and nested selections. */
+/* Only immutable input fields have stable addresses across the entire offer.
+   Computed lanes stay lazy, including partial reads and nested selections. */
 fun select_lane(e :: PairList):
   def index = expr(e[3])
   def lanes = e.drop(4)
-  def cases = for List (lane in lanes, i in 0..):
-    fmt("case ~a: return ~a;", i, expr(lane))
-  fmt("([&]() -> ~a { switch (~a) { ~a default: undefined(\"invalid selection index\"); } }())",
-      cpp_type(e[1]), index, String.join(cases, " "))
+  cond
+  | (for all (lane in lanes): lane[0] == "input"):
+      def pins = for List (lane in lanes): lane[2]
+      def table = input_plan().tables.get(pins, #false)
+      if table
+      | fmt("(*in.~a[~a])", table, index)
+      | block:
+          def refs = for List (pin in pins): "&in." ++ cpp_id(pin)
+          fmt("(*std::array<const ~a*, ~a>{~a}[~a])", cpp_type(e[1]), e[2], String.join(refs, ", "), index)
+  | ~else:
+      def cases = for List (lane in lanes, i in 0..):
+        fmt("case ~a: return ~a;", i, expr(lane))
+      fmt("([&]() -> ~a { switch (~a) { ~a default: undefined(\"invalid selection index\"); } }())",
+          cpp_type(e[1]), index, String.join(cases, " "))
+
 /* Preserve left-to-right failures for binary operations with partial operands. */
 fun emit_expr(e :: PairList):
   let PairList[op, t, data, & args] = e
@@ -681,9 +721,21 @@ fun grid_update(grid :: Grid):
   println("  }")
 
 /* Emit typed fields in stable order for drivers and explicit-state transitions. */
-fun record(name :: String, schema :: Map, ~optional: optional :: Boolean = #false, ~initial: initial :: maybe(Map) = #false):
+fun record(name :: String, schema :: Map, ~optional: optional :: Boolean = #false,
+           ~initial: initial :: maybe(Map) = #false, ~plan: plan :: InputPlan = ordinary_inputs):
   r.printf("  struct ~a {\n", name)
+  for (k in plan.borrowed):
+    r.printf("    const ~a& ~a;\n", cpp_type(schema[k]), cpp_id(k))
+  for (k in plan.views.keys().sort()):
+    r.printf("    ~a view_~a{};\n", cpp_type(schema[k]), cpp_id(k))
+  // Only borrowed fields point outside the child, so these addresses stay
+  // stable even if the private input aggregate is copied.
+  for ((pins, id) in plan.tables):
+    def refs = for List (pin in pins): "&" ++ cpp_id(pin)
+    r.printf("    std::array<const ~a*, ~a> ~a{~a};\n",
+             cpp_type(schema[pins[0]]), pins.length(), id, String.join(refs, ", "))
   for (k in schema.keys().sort()):
+    keep_when !(k in plan.borrowed)
     def t = schema[k]
     def type = cpp_type(t)
     r.printf("    ~a ~a~a;\n", (if optional | fmt("std::optional<~a>", type) | type),
@@ -771,7 +823,8 @@ fun begin_sample():
 
 /* Emit one leaf transition, reused by native ticks, wired parents and replay.
    Offer functions may only read their own settled dependencies. */
-fun leaf(model :: Map, name :: String, ~schedule: schedule :: maybe(List) = #false):
+fun leaf(model :: Map, name :: String, ~schedule: schedule :: maybe(List) = #false,
+         ~forward: forward :: Set = Set{}):
   def shapes = model.get("shapes", {})
   // One independent group avoids any ordering between in-place commits.
   // Keep mixed queue layouts on the ordinary staged path.
@@ -788,11 +841,11 @@ fun leaf(model :: Map, name :: String, ~schedule: schedule :: maybe(List) = #fal
     | for Map (k in grid.keys, i in 0..): values(k, fmt("~a[~a]", grid.id, i))
     | {}
   parameterize {cell_paths: paths, slot_cache: MutableMap{}, scalar_cache: MutableMap.by(===){}}:
-    emit_leaf(model, name, schedule, grid)
+    emit_leaf(model, name, schedule, grid, forward)
 
 /* Scalar fields always stage into next. Dense cells are nonthrowing and
    independent, so only their shared control and old inputs must survive. */
-fun emit_leaf(model :: Map, name :: String, schedule :: maybe(List), grid :: maybe(Grid)):
+fun emit_leaf(model :: Map, name :: String, schedule :: maybe(List), grid :: maybe(Grid), forward :: Set):
   def inputs = model["inputs"]
   /* Separate the compact array from staged scalars without rebuilding the
      schema or changing iteration order in ordinary leaves. */
@@ -854,7 +907,18 @@ fun emit_leaf(model :: Map, name :: String, schedule :: maybe(List), grid :: may
      settle it before the remaining input pins have been bound. */
   fun offer(k :: String):
     def pair = outputs[k]
-    fun (): r.printf("    if (~a) return ~a;\n    return std::nullopt;\n", expr(pair[0]), expr(pair[1]))
+    fun ():
+      def care = expr(pair[0])
+      def value = pair[1]
+      cond
+      | k in forward:
+          // Capture inside the care branch. An absent offer leaves both the
+          // physical wire and its inverse zero, without demanding the payload.
+          def field = "view_" ++ cpp_id(k)
+          r.printf("    if (~a) {\n      ~a = ~a;\n      return transpose<~a,~a>(~a);\n    }\n",
+                   care, field, expr(value[3]), value[2], value[1][1] div value[2], field)
+      | ~else: r.printf("    if (~a) return ~a;\n", care, expr(value))
+      println("    return std::nullopt;")
   def offers = (schedule || []).map(offer)
   def values(cost, emit, carried) = plan_expressions(body, inputs, model["state"], assumptions, rings, ~offers: offers)
   def hint = inline_hint(cost)
@@ -870,7 +934,7 @@ fun emit_leaf(model :: Map, name :: String, schedule :: maybe(List), grid :: may
       r.printf("  struct State : Scalars { std::array<~a, ~a> ~a{~a}; };\n",
                cpp_type(grid.body[1]), seeds.length(), grid.id, initial)
   | ~else: record("State", states, ~initial: model["initial"])
-  record("Inputs", inputs)
+  record("Inputs", inputs, ~plan: input_plan())
   record("Outputs", view_types(outputs), ~optional: #true)
   unless schedule
   |
@@ -893,6 +957,8 @@ fun emit_leaf(model :: Map, name :: String, schedule :: maybe(List), grid :: may
       // The parent creates one of these per occurrence per tick. Only values
       // used across phases need storage beyond the method computing them.
       println("  struct Settled {\n    Outputs outputs{};")
+      for (k in forward):
+        r.printf("    ~a view_~a{};\n", cpp_type(outputs[k][1][1]), cpp_id(k))
       for (e in carried.keys().sort(fun (a, b): carried[a] < carried[b])):
         r.printf("    ~a ~a;\n", cpp_type(e[1]), carried[e])
       // Let the compiler inline independent pin reads on its own. Keep small
@@ -928,6 +994,38 @@ fun emit_leaf(model :: Map, name :: String, schedule :: maybe(List), grid :: may
       println("    return sample;\n  }\n};")
   cost
 
+/* Borrow stable external operands and request inverse matrix views from
+   sibling offers. Keep physical wires for all other uses of the same pins. */
+fun plan_inputs(child :: Map, site :: String, wires :: Map, inputs :: Map, matrices :: MutableMap):
+  def pins = MutableSet{}
+  def tables = MutableMap{}
+  def views = MutableMap{}
+  def seen = MutableSet.by(===){}
+  /* A shared selector or payload subtree needs only one visit. */
+  fun visit(e :: PairList):
+    unless e in seen
+    | seen.add(e)
+      when e[0] == "transpose"
+      | block:
+          def pin = matrix_pin(e[3])
+          def driver = pin && matrices.get(wires[site ++ "." ++ pin], #false)
+          when driver && driver.rows == e[2] | views[pin] := driver
+      when e[0] == "select-lane" && (for all (lane in e.drop(4)): lane[0] == "input")
+      | block:
+          def group = for List (lane in e.drop(4)): lane[2]
+          for (pin in group):
+            when inputs.has_key(wires[site ++ "." ++ pin]) | pins.add(pin)
+          when !tables.has_key(group) && (for all (pin in group): pin in pins)
+          | tables[group] := fmt("lanes_~a", tables.length())
+      for (arg in e.drop(3)): visit(arg)
+  for (fields in [child["outputs"], child["events"]]):
+    for (pair in fields.values()):
+      visit(pair[0])
+      visit(pair[1])
+  for (fields in [child["updates"], child["assumptions"]]):
+    for (e in fields.values()): visit(e)
+  InputPlan((for List (pin in pins): pin).sort(), tables.snapshot(), views.snapshot())
+
 /* Settle the checked offer schedule, then advance all children using old state.
    Only external observations retain care. Inactive physical wires carry zero. */
 fun composition(model :: Map):
@@ -935,12 +1033,32 @@ fun composition(model :: Map):
   def wires = model["wires"]
   def nets = MutableMap{}
   for (k in model["inputs"].keys()): nets[k] := ["in." ++ cpp_id(k), #false]
+  // Let one exported field own the settled value. Further consumers can
+  // read that field until the edge commits, including other exported pins.
+  def destinations = MutableMap{}
+  for (k in model["outputs"]):
+    unless nets.has_key(wires[k]) | destinations[wires[k]] := k
   // Bound the whole composition, including wiring and each occurrence's work.
   def mutable cost = model["order"].length() + wires.length()
   def schedules = for Map (site in children.keys()): values(site, MutableList[])
+  // Discover both ends before emitting either child. Wires already agree
+  // on total width, so the producer's column count fixes the inverse shape.
+  def matrices = MutableMap{}
+  def sends = for Map (site in children.keys()): values(site, MutableSet{})
+  for ((site, child) in children):
+    for ((pin, pair) in child["outputs"]):
+      def value = pair[1]
+      when value[0] == "transpose"
+      | matrices[site ++ "." ++ pin] := MatrixSource(site, pin, value[1][1] div value[2])
+  def plans = for Map ((site, child) in children):
+    def plan = plan_inputs(child, site, wires, model["inputs"], matrices)
+    for (driver in plan.views.values()): sends[driver.site].add(driver.pin)
+    values(site, plan)
   for (offer in model["order"]): schedules[offer[0]].add(offer[1])
   for ((site, child) in children):
-    cost := cost + leaf(child, "Child" ++ cpp_id(site), ~schedule: List[& schedules[site]])
+    parameterize {input_plan: plans[site]}:
+      cost := cost + leaf(child, "Child" ++ cpp_id(site), ~schedule: List[& schedules[site]],
+                          ~forward: sends[site].snapshot())
   /* A repeated definition still has distinct storage and edits at each site. */
   fun child_record(type :: String):
     r.printf("  struct ~a {\n", type)
@@ -960,10 +1078,15 @@ fun composition(model :: Map):
   begin_advance(model["inputs"], hint)
   println("    [[maybe_unused]] const Owned& old = state_;\n    [[maybe_unused]] const Inputs& in = inputs;")
   begin_sample()
+  def bound = MutableSet{}
   for (site in children.keys()):
     def id = cpp_id(site)
-    r.printf("    Child~a::Inputs in_~a{};\n    Child~a::Settled edge_~a;\n", id, id, id, id)
-  def bound = MutableSet{}
+    def refs = for List (pin in plans[site].borrowed):
+      def sink = site ++ "." ++ pin
+      bound.add(sink)
+      nets[wires[sink]][0]
+    r.printf("    Child~a::Inputs in_~a{~a};\n    Child~a::Settled edge_~a;\n",
+             id, id, String.join(refs, ", "), id, id)
   /* Each driver is settled at first use and stays fixed for the edge.
      Track destinations so fanout still binds every receiving pin. */
   fun bind_pin(site :: String, pin :: String):
@@ -971,20 +1094,31 @@ fun composition(model :: Map):
     unless sink in bound
     | bound.add(sink)
       def net = nets[wires[sink]]
+      def view = plans[site].views.get(pin, #false)
+      when view
+      | r.printf("    in_~a.view_~a = edge_~a.view_~a;\n",
+                 cpp_id(site), cpp_id(pin), cpp_id(view.site), cpp_id(view.pin))
       r.printf("    in_~a.~a = ~a~a;\n", cpp_id(site), cpp_id(pin), net[0],
                (if net[1] | fmt(".value_or(~a{})", cpp_type(net[1])) | ""))
   for (offer in model["order"], i in 0..):
     let PairList[site, pin, deps] = offer
     for (dep in deps): bind_pin(site, dep)
     def id = cpp_id(site)
-    r.printf("    const auto wire~a = edge_~a.offer_~a(old.~a, in_~a);\n", i, id, cpp_id(pin), id, id)
-    r.printf("    edge_~a.outputs.~a = wire~a;\n", id, cpp_id(pin), i)
-    nets[site ++ "." ++ pin] := [fmt("wire~a", i), children[site]["outputs"][pin][1][1]]
+    def key = site ++ "." ++ pin
+    def dest = destinations.get(key, #false)
+    def wire = if dest | "outputs." ++ cpp_id(dest) | fmt("wire~a", i)
+    r.printf("    ~a~a = edge_~a.offer_~a(old.~a, in_~a);\n",
+             (if dest | "" | "const auto "), wire, id, cpp_id(pin), id, id)
+    when children[site]["events"].length() > 0
+    | r.printf("    edge_~a.outputs.~a = ~a;\n", id, cpp_id(pin), wire)
+    nets[key] := [wire, children[site]["outputs"][pin][1][1]]
   for ((site, child) in children):
     for (pin in child["inputs"].keys()): bind_pin(site, pin)
     def id = cpp_id(site)
     r.printf("    edge_~a.stage(old.~a, in_~a, next.~a);\n", id, id, id, id)
-  for (k in model["outputs"]): r.printf("    outputs.~a = ~a;\n", cpp_id(k), nets[wires[k]][0])
+  for (k in model["outputs"]):
+    unless destinations.get(wires[k], #false) == k
+    | r.printf("    outputs.~a = ~a;\n", cpp_id(k), nets[wires[k]][0])
   // No child may mutate its queue while a later transition can still reject.
   for (site in children.keys()):
     def id = cpp_id(site)

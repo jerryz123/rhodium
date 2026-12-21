@@ -45,6 +45,8 @@ independent of the RTL graph and Rosette.
   tick the parent settles offers in dependency order. Bind each child input
   once at first use, filling any remaining pins before staging that child.
   Track the destination pin because one settled wire can drive several inputs.
+  A parent output can store a settled offer directly. Keep the optional value
+  there for other consumers and preserve the child's sample for event checks.
   Each occurrence has separate owned storage and stages its own pending edits
   from old state. Run every child transition and sample the external outputs
   before calling any child’s nonthrowing commit. A failure in a later child
@@ -107,9 +109,22 @@ value cycle. Check partial operations separately even when no output uses them.
 
 Keep the bounded index in `Selection.mux` as a `select-lane` node. The
 symbolic interpreter guards each operand's definedness by its selection.
-The native emitter evaluates only the selected switch arm. An empty circular selection
+The native emitter indexes input fields by address and evaluates computed
+operands only in their selected switch arm. An empty circular selection
 encodes lane zero. Reuse that index for a lane-zero default only when
 evaluating the starting cursor on an empty mask cannot fail.
+
+In a composed edge, borrow immutable parent inputs for payload selection.
+Share one address table per ordered group of external inputs in a child.
+An optional sibling offer still needs a settled value with zero for absence.
+Keep all references local to the edge and return owning output values.
+
+When one child offers a transposed matrix, another child can reuse the
+original matrix for the inverse transpose. Check the axes and every bit
+offset when the consumer rebuilds its input from slices. Capture the
+original only under the producer's care guard and bind both views together.
+An absent offer supplies zero in both orientations. Preserve the published
+orientation for other consumers, including assumptions and parent outputs.
 
 Flatten nested wide concatenations into writes to a single packed result.
 Evaluate leaves high operand first to preserve failure order. Place the low
