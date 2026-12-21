@@ -48,34 +48,134 @@ inline constexpr bool head_in_low_byte = true;
 inline constexpr bool head_in_low_byte = false;
 #endif
 
-// Wide packed words use little-endian bytes, including a partial final byte.
-template<class Result, std::size_t Offset, std::size_t Width, std::size_t N>
-Result wide_slice(const Bits<N>& word) {
-  Result result{};
-  for (std::size_t i = 0; i < Width; ++i) {
-    const auto source = Offset + i;
-    const auto bit = (word[source / 8] >> (source % 8)) & 1u;
-    if constexpr (std::is_integral_v<Result>) result |= std::uint64_t(bit) << i;
-    else result[i / 8] |= bit << (i % 8);
+// Read at most eight bits, including a fragment spanning two adjacent bytes.
+// The caller supplies an in-range interval, excluding padding in the last byte.
+template<class Word>
+unsigned fragment(const Word& word, std::size_t offset, unsigned width) {
+  const unsigned mask = (1u << width) - 1;
+  if constexpr (std::is_integral_v<Word>) return (word >> offset) & mask;
+  else {
+    const auto byte = offset / 8;
+    const auto shift = offset % 8;
+    unsigned bits = word[byte] >> shift;
+    if (shift + width > 8) bits |= unsigned(word[byte + 1]) << (8 - shift);
+    return bits & mask;
   }
-  return result;
 }
 
-// The emitter verifies every lane offset against its original constant slice.
+// Replace a fragment without disturbing the neighboring cells of a packed vector.
+template<class Word>
+void put_fragment(Word& word, std::size_t offset, unsigned width, unsigned value) {
+  const unsigned mask = (1u << width) - 1;
+  if constexpr (std::is_integral_v<Word>)
+    word = Word((word & ~(std::uint64_t(mask) << offset)) | (std::uint64_t(value & mask) << offset));
+  else {
+    const auto byte = offset / 8;
+    const auto shift = offset % 8;
+    const unsigned field = mask << shift, bits = (value & mask) << shift;
+    word[byte] = Byte((word[byte] & ~field) | bits);
+    if (shift + width > 8) word[byte + 1] = Byte((word[byte + 1] & ~(field >> 8)) | (bits >> 8));
+  }
+}
+
+// Both fixed projections and dynamically selected cells use little-endian bytes.
 template<class Result, std::size_t Width, class Word>
-Result packed_lane(const Word& word, std::size_t lane) {
-  if constexpr (std::is_integral_v<Word>) {
-    return Result((word >> (Width * lane)) & (UINT64_MAX >> (64 - Width)));
-  } else if constexpr (Width == 8) {
-    return word[lane];
-  } else {
+Result packed_slice(const Word& word, std::size_t offset) {
+  if constexpr (std::is_integral_v<Word>)
+    return Result((word >> offset) & (UINT64_MAX >> (64 - Width)));
+  else {
     Result result{};
-    for (std::size_t i = 0; i < Width; ++i) {
-      const auto bit = Width * lane + i;
-      result |= std::uint64_t((word[bit / 8] >> (bit % 8)) & 1u) << i;
+    for (std::size_t i = 0; i < Width; i += 8) {
+      const auto bits = fragment(word, offset + i, std::min<std::size_t>(8, Width - i));
+      if constexpr (std::is_integral_v<Result>) result |= std::uint64_t(bits) << i;
+      else result[i / 8] = Byte(bits);
     }
     return result;
   }
+}
+
+template<class Result, std::size_t Offset, std::size_t Width, std::size_t N>
+Result wide_slice(const Bits<N>& word) {
+  return packed_slice<Result, Width>(word, Offset);
+}
+
+// A lane of at most 24 bits fits a four-byte window even at bit offset seven.
+// Move the window back at the end of the buffer and use unaligned-safe copies.
+template<class Result, std::size_t Width, class Word>
+Result packed_lane(const Word& word, std::size_t lane) {
+  if constexpr (head_in_low_byte && Width <= 24 && !std::is_integral_v<Word> && sizeof(Word) >= 4) {
+    const auto bit = lane * Width;
+    const auto pos = std::min(bit / 8, word.size() - 4);
+    std::uint32_t window;
+    std::memcpy(&window, word.data() + pos, 4);
+    return Result((window >> (bit - pos * 8)) & ((1u << Width) - 1));
+  } else return packed_slice<Result, Width>(word, Width * lane);
+}
+
+// The vector index was checked by the enclosing guard or the fold bound.
+template<std::size_t Width, class Word, class Cell>
+Word replace_lane(Word word, std::size_t lane, const Cell& cell) {
+  if constexpr (std::is_integral_v<Word>) {
+    const auto mask = UINT64_MAX >> (64 - Width);
+    const auto offset = Width * lane;
+    return Word((word & ~(mask << offset)) | (std::uint64_t(cell) << offset));
+  } else if constexpr (head_in_low_byte && Width <= 24 && sizeof(Word) >= 4) {
+    const auto bit = lane * Width;
+    const auto pos = std::min(bit / 8, word.size() - 4);
+    const auto shift = bit - pos * 8;
+    std::uint32_t window;
+    std::memcpy(&window, word.data() + pos, 4);
+    window = (window & ~(((1u << Width) - 1) << shift)) | (std::uint32_t(cell) << shift);
+    std::memcpy(word.data() + pos, &window, 4);
+    return word;
+  }
+  for (std::size_t i = 0; i < Width; i += 8) {
+    const auto n = std::min<std::size_t>(8, Width - i);
+    put_fragment(word, Width * lane + i, n, fragment(cell, i, n));
+  }
+  return word;
+}
+
+// Exchange 1-, 2- and 4-bit blocks across the diagonal of a packed 8x8 tile.
+inline std::uint64_t transpose_tile(std::uint64_t x) {
+  auto t = (x ^ (x >> 7)) & UINT64_C(0x00aa00aa00aa00aa);
+  x ^= t ^ (t << 7);
+  t = (x ^ (x >> 14)) & UINT64_C(0x0000cccc0000cccc);
+  x ^= t ^ (t << 14);
+  t = (x ^ (x >> 28)) & UINT64_C(0x00000000f0f0f0f0);
+  return x ^ t ^ (t << 28);
+}
+
+// Rectangular edge tiles read and write only their live rows and columns.
+template<std::size_t Rows, std::size_t Cols, class Word>
+Word transpose(const Word& word) {
+  if constexpr (Rows == 1 || Cols == 1) return word;
+  if constexpr (Rows * Cols > 64) {
+    if (word == Word{}) return word;
+  }
+  Word out{};
+  auto block = [&](std::size_t i, std::size_t j) {
+    const auto height = std::min<std::size_t>(8, Rows - i);
+    const auto width = std::min<std::size_t>(8, Cols - j);
+    std::uint64_t tile = 0;
+    for (std::size_t r = 0; r < height; ++r)
+      tile |= std::uint64_t(fragment(word, (i + r) * Cols + j, width)) << (8 * r);
+    tile = transpose_tile(tile);
+    for (std::size_t c = 0; c < width; ++c)
+      put_fragment(out, (j + c) * Rows + i, height, Byte(tile >> (8 * c)));
+  };
+  // Expose constant fragment offsets for up to four tiles. Keep the code
+  // size independent of the dimensions of larger matrices.
+  if constexpr (Rows <= 16 && Cols <= 16) {
+    block(0, 0);
+    if constexpr (Rows > 8) block(8, 0);
+    if constexpr (Cols > 8) block(0, 8);
+    if constexpr (Rows > 8 && Cols > 8) block(8, 8);
+  } else {
+    for (std::size_t i = 0; i < Rows; i += 8)
+      for (std::size_t j = 0; j < Cols; j += 8) block(i, j);
+  }
+  return out;
 }
 
 // Operate on canonical words. Even complement uses XOR with a width-limited literal.
@@ -115,6 +215,20 @@ inline unsigned first_lane(std::uint64_t live) {
   while (!(live & 1u)) { ++lane; live >>= 1; }
   return lane;
 #endif
+}
+
+// Visit live lanes exactly once in ascending order. Wide masks have canonical
+// padding and the same lane numbering across byte boundaries.
+template<class Word, class Step>
+void for_active(const Word& mask, Step step) {
+  auto visit = [&](std::uint64_t live, std::size_t offset) {
+    while (live) {
+      step(offset + first_lane(live));
+      live &= live - 1;
+    }
+  };
+  if constexpr (std::is_integral_v<Word>) visit(mask, 0);
+  else for (std::size_t i = 0; i < mask.size(); ++i) visit(mask[i], 8 * i);
 }
 
 // Prefer the suffix, then wrap. Keep the encoded index canonical on an empty set.

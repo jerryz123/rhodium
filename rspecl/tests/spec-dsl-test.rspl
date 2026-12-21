@@ -268,6 +268,41 @@ for (i in 0..4):
   | check read_result(rom[addr], inputs, pins) ~throws "vector index out of range"
   | check read_result(rom[addr], inputs, pins) ~is [0xaa, 0xbb, 0xcc][i]
   check read_result(lookup_through_helper(rom, addr), inputs, pins) ~is [0xaa, 0xbb, 0xcc, 0x55][i]
+
+// Matrix axes preserve the least-significant row and column, including partial tiles.
+def grid = vector_from_cells(Vec(2, Mask(3)), [Mask(3)(5), Mask(3)(3)])
+def by_column = transpose(grid)
+def live = Mask(3)(5)
+def shift_in = fun (prior, lane): concat(prior[0..4], lane)
+def nested_step = fun (prior, outer):
+  fold_active(Mask(3)(3), prior, fun (a, inner): shift_in(a, outer + inner))
+def mutable escaped = #false
+def remember = fun (a, i):
+  escaped := i
+  a
+def captured_fold = fold_active(live, addr, remember)
+check:
+  read_result(by_column) ~is 27
+  read_result(transpose(by_column)) ~is 29
+  read_result(by_column[1][1]) ~is #true
+  read_result(fold_active(live, Bits(6)(1), shift_in)) ~is 18
+  read_result(fold_active(live, Bits(6)(0), nested_step)) ~is 27
+  read_result(fold_active(live, Bool(#false), fun (a, i): a || (i === 2))) ~is #true
+  read_result(fold_active(Mask(3)(0), Bits(8)(4), fun (a, i): rom[Bits(2)(3)])) ~is 4
+  read_result(fold_active(live, Bits(8)(4), fun (a, i): rom[Bits(2)(3)])) ~throws "vector index out of range"
+  read_result(fold_active(live, rom, fun (a, i): a.updated(i, Bits(8)(1)))) ~is 0x01bb01
+  read_result(rom.updated(Bits(2)(3), Bits(8)(1))) ~throws "vector index out of range"
+  read_result(captured_fold, {"addr": Bits(2)}, {"addr": 2}) ~is 2
+  read_result(escaped) ~throws "fold binding outside"
+  read_result(fold_active(Mask(3)(0), rom[Bits(2)(3)], fun (a, i): a)) ~throws "vector index out of range"
+  read_result(fold_active(live, rom, fun (a, i): mux(i === 1, a.updated(Bits(2)(3), Bits(8)(7)), a))) ~is 0xccbbaa
+  transpose(rom) ~throws "vector of masks"
+  transpose(live) ~throws "vector of masks"
+  rom.updated(Bits(1)(0), Bits(8)(0)) ~throws "selector width"
+  rom.updated(addr, Mask(8)(0)) ~throws "vector update type mismatch"
+  fold_active(addr, addr, shift_in) ~throws "requires a mask"
+  fold_active(live, Mask(2)(0), fun (a, i): i) ~throws "accumulator layout"
+
 // Lane order, wraparound, absence and unused encodings are observable on the sampled edge.
 def offers = Mask(3)([#true, #false, #true])
 def choice = select_circular(offers, addr)

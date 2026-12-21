@@ -21,6 +21,7 @@ export:
     rename: Model as LeafModel
     Composition
   rename: same_type as spec_type_equal
+  transpose fold_active
   SpecMask check_index mask_binary mask_not select_circular priority_encoder_oh MaybeOneHot
   SpecBool SpecBits SpecEnum EnumValue SpecRecord SpecVec SpecSeq record_layout record_view record_field vector_from_cells
   packed_op enum_literal scalar_operand literal input_ref state_ref choose_if bool_not bool_and scalar_equal bits_equal bits_slice bits_concat guard_sample
@@ -321,11 +322,18 @@ fun vector_update(vec :: Expr, index :: Expr || Nat, item :: Expr || Boolean || 
   def value = field_operand(t.element_type, item)
   unless same_layout(value.type, t.element_type) | error("vector update type mismatch")
   def guard = vector_guard(t, index, #false)
-  def cells = for List (i in 0..t.length):
-    if index is_a Nat
-    | (if index == i | value | vec[i])
-    | choose_if(bits_equal(index, index.type(i)), value, vec[i])
-  def result = vector_from_cells(t, cells)
+  // Preserve the scalar expansion for constant and Boolean lanes. A
+  // singleton replacement never demands the replaced vector's value.
+  def result:
+    cond
+    | index is_a Expr && t.element_type is_a SpecBits && t.length > 1:
+        Expr("vec-update", t, [vec, index, value], t.length)
+    | ~else:
+        def cells = for List (i in 0..t.length):
+          if index is_a Nat
+          | (if index == i | value | vec[i])
+          | choose_if(bits_equal(index, index.type(i)), value, vec[i])
+        vector_from_cells(t, cells)
   if guard | guard_sample(guard, result, "vector index out of range") | result
 
 /* Validate keyword names and types, then compare selected fields or reconstruct the word. */
@@ -641,6 +649,31 @@ fun vector_from_cells(layout :: SpecVec, cells :: List.of(Expr)):
   for (high in packed.drop(1)): word := bits_concat(high, word)
   Expr(word.op, layout, word.args, word.datum)
 
+/* Swap the axes of a nonempty row-major bit matrix. Both axes start at bit zero. */
+fun transpose(matrix :: Expr):
+  def t = matrix.type
+  unless t is_a SpecVec && t.element_type is_a SpecMask
+  | error("transpose requires a vector of masks")
+  Expr("transpose", SpecVec(t.element_type.width, SpecMask(t.length)), [matrix], t.length)
+
+/* Remember the exact bound while constructing indexed reads in the step. */
+class ActiveIndex(limit :: PosInt = 1):
+  extends Expr
+
+/* Build one lexical body, independent of mask width. Only live lanes demand it,
+   with the previous result and an increasing, in-range sampled lane number. */
+fun fold_active(mask :: Expr, initial :: Expr, step :: Function.of_arity(2)):
+  unless mask.type is_a SpecMask | error("fold_active requires a mask")
+  unless initial.type is_a SpecBool || initial.type is_a SpecBits
+  | error("expected a Boolean or packed accumulator")
+  def n = mask.type.width
+  def key = Symbol.gen(#'fold)
+  def acc = Expr("fold-value", initial.type, [], key)
+  def lane = ActiveIndex("fold-index", SpecBits(math.max(1, bits.length(n - 1))), [], key, n)
+  def body :: Expr = step(acc, lane)
+  unless same_layout(body.type, initial.type) | error("fold accumulator layout mismatch")
+  Expr("fold-active", initial.type, [mask, initial, body], key)
+
 /* Share bounds checks across vector reads, updates and indexed mask operations. */
 fun vector_guard(layout :: SpecVec, addr :: Nat || Expr, total :: Boolean):
   cond
@@ -654,7 +687,7 @@ fun vector_guard(layout :: SpecVec, addr :: Nat || Expr, total :: Boolean):
       def width = if layout.length == 1 | 1 | bits.length(layout.length - 1)
       unless (if total | t.width >= width | t.width == width)
       | error("vector selector width mismatch")
-      if total || layout.length == (1 << width) | #false | bits_ule(addr, literal(t, layout.length - 1))
+      if total || (addr is_a ActiveIndex && addr.limit <= layout.length) || layout.length == (1 << width) | #false | bits_ule(addr, literal(t, layout.length - 1))
 
 /* Lower dynamic reads to ordinary muxes; partial reads additionally carry a demand-time obligation. */
 fun vector_read(vec :: Expr, layout :: SpecVec, addr :: Nat || Expr, fallback :: maybe(Expr)):
@@ -664,6 +697,8 @@ fun vector_read(vec :: Expr, layout :: SpecVec, addr :: Nat || Expr, fallback ::
   def guard = vector_guard(layout, addr, fallback != #false)
   cond
   | addr is_a Nat: cell(addr)
+  | addr is_a ActiveIndex && addr.limit == layout.length && lane_t is_a SpecBits:
+      Expr("active-lane", lane_t, [vec, addr], layout.length)
   | ~else:
       def t = addr.type
       def mutable result = fallback || literal(lane_t, if lane_t is_a SpecBool | #false | 0)
@@ -787,11 +822,11 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
     for ((name, type) in schema):
       unless name is_a String && type is_a SpecType | error("invalid spec declaration")
   check_bindings(state, initial, ~allow_arbitrary: #true)
-  def linked = MutableMap.by(===){}
-  /* Link each shared expression once per declaration environment. Walking
-     every path through a reused mask can otherwise expand a small DAG exponentially. */
-  fun link(expr :: Expr):
-    unless linked.has_key(expr)
+  def linked = MutableSet.by(===){}
+  /* Link shared nodes once per lexical scope. A body reference reaching
+     an observation outside its fold must still be rejected there. */
+  fun link(expr :: Expr, scope :: Set = Set{}, seen :: MutableSet = linked):
+    unless expr in seen
     | block:
         when expr.op == "input" || expr.op == "state"
         | block:
@@ -799,8 +834,15 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
             unless schema.has_key(expr.datum) && same_type(schema[expr.datum], expr.type)
             | error("undeclared or mistyped spec reference: " ++ expr.datum)
         when expr.op == "element" | error("sequence element outside its predicate")
-        for (child in expr.args): link(child)
-        linked[expr] := #true
+        when expr.op in ["fold-index", "fold-value"] && !(expr.datum in scope)
+        | error("fold binding outside its step")
+        cond
+        | expr.op == "fold-active":
+            link(expr.args[0], scope, seen)
+            link(expr.args[1], scope, seen)
+            link(expr.args[2], scope ++ Set{expr.datum}, MutableSet.by(===){})
+        | ~else: for (child in expr.args): link(child, scope, seen)
+        seen.add(expr)
   /* Input contracts use only total scalar expressions over the current sample. */
   fun check_input_expr(expr :: Expr):
     when expr.op == "state" || expr.op == "watched-address" || expr.type is_a SpecSeq
@@ -912,12 +954,20 @@ fun snapshot_type(type :: SpecType):
 fun expression_snapshotter():
   def copied = MutableMap.by(===){}
   def nodes = MutableMap{}
+  def bindings = MutableMap{}
   /* Associate each checked expression with its canonical ID and plain-data node. */
   fun visit(expr :: Expr):
     unless copied.has_key(expr)
     | block:
         def type = snapshot_type(expr.type)
-        def data = if expr.datum is_a List | PairList[& expr.datum] | expr.datum
+        // Replace fresh lexical identities with deterministic snapshot-local numbers.
+        def data:
+          cond
+          | expr.op in ["fold-active", "fold-index", "fold-value"]:
+              unless bindings.has_key(expr.datum) | bindings[expr.datum] := bindings.length()
+              bindings[expr.datum]
+          | expr.datum is_a List: PairList[& expr.datum]
+          | ~else: expr.datum
         def children = expr.args.map(visit)
         def key = [expr.op, type, data, children.map(fun (c): c[0])]
         unless nodes.has_key(key)

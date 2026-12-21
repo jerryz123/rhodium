@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Arbitration.hpp"
+#include "Folding.hpp"
 #include "Latch.hpp"
 #include "Broadcast.hpp"
 #include "Composed.hpp"
@@ -271,7 +272,33 @@ static void check_arbitration() {
   }
 }
 
+static void check_folding() {
+  rspecsim_pFolding::Model model;
+  assert(model.tick_outputs().plast == 127);
+  for (unsigned i = 0; i < 17 * 9; ++i) {
+    model.inputs.prows = {};
+    model.inputs.prows[i / 8] = 1u << (i % 8);
+    const unsigned lane = i % 65;
+    model.inputs.pmask = {};
+    model.inputs.pmask[0] = 1;
+    model.inputs.pmask[lane / 8] |= 1u << (lane % 8);
+    // Exercise unaligned replacements at the last lane and across byte boundaries.
+    model.inputs.penabled = (1u << 16) | (1u << (i % 17));
+    auto inverted = model.inputs.prows;
+    for (unsigned k = 0; k < 17 * 9; ++k)
+      if ((model.inputs.penabled >> (k / 9)) & 1) inverted[k / 8] ^= 1u << (k % 8);
+    auto out = model.tick_outputs();
+    assert(out.pinverted == inverted);
+    assert(out.plast == lane);
+    const unsigned bit = (i % 9) * 17 + i / 9;
+    std::array<unsigned char, 20> expected{};
+    expected[bit / 8] = 1u << (bit % 8);
+    assert(out.pcolumns == expected);
+  }
+}
+
 int main() {
+  check_folding();
   check_arbitration();
   check_dense();
   check_join();

@@ -176,3 +176,17 @@ for ([source, output] in [[observe_pin, off], [limit_domain, Observed(gate)]]):
     step_spec(model, {}, {"gate": #false}).events ~is (if source === observe_pin | {} | {"ev": #false})
     include_sampled_events(source, outputs, {"ev": off}) ~throws "duplicate spec declaration"
   solver.check_guard(spec_snapshot(model))
+
+// The solver sees an arbitrary rectangular matrix and active mask. Lane one
+// is partial even if a later lane overwrites its value.
+def rows = input_ref("rows", SpecVec(2, SpecMask(3)))
+def active = input_ref("active", SpecMask(3))
+def shifted = fold_active(active, SpecBits(6)(1),
+                          fun (a, i): guard_sample(bool_not(bits_equal(i, SpecBits(2)(1))),
+                                                   bits_concat(a[0..4], i), "one"))
+def edited = fold_active(active, SpecVec(3, SpecMask(2))(21),
+                         fun (a, i): a.updated(i, transpose(rows)[i]))
+def folds = make_spec({"rows": rows.type, "active": active.type}, {}, {},
+                      {"columns": Observed(transpose(rows)), "value": Observed(shifted),
+                       "edited": Observed(edited)}, {}, {})
+solver.check_fold(spec_snapshot(folds))

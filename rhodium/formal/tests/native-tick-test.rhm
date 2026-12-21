@@ -148,10 +148,19 @@ def arbitration = make_spec({"requests": requests.type, "cursor": cursor.type}, 
                              "remaining": Observed(mask_binary("bits-and", requests, mask_not(selected.mask)))},
                             {}, {})
 
+// Multi-byte mask iteration and rectangular tiles spanning both word boundaries.
+def rectangle = input_ref("rows", SpecVec(17, SpecMask(9)))
+def visited = fold_active(input_ref("mask", requests.type), SpecBits(7)(127), fun (a, i): i)
+def enabled_rows = input_ref("enabled", SpecMask(17))
+def invert = fold_active(enabled_rows, rectangle, fun (a, i): a.updated(i, mask_not(a[i])))
+def folding = make_spec({"rows": rectangle.type, "mask": requests.type, "enabled": enabled_rows.type}, {}, {},
+                        {"columns": Observed(transpose(rectangle)), "last": Observed(visited),
+                         "inverted": Observed(invert)}, {}, {})
+
 runtime_path.def driver: "native-tick.cpp"
 def dir = f.#{make-temporary-file}("rspecsim-test~a", #'directory)
 try:
-  for ([name, model] in [["Arbitration", arbitration], ["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded],
+  for ([name, model] in [["Folding", folding], ["Arbitration", arbitration], ["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded],
                          ["Rotating", rotating], ["Mixed", mixed], ["Pipeline", pipeline],
                          ["Products", products], ["Dense", dense], ["Composed", composed],
                          ["Broadcast", broadcast], ["Join", joined]]):

@@ -485,6 +485,33 @@ is also accepted for lookup. An explicit range still slices the packed bits.
 Unlike a `Seq`, a vector has no live length. See the
 [RHDL vector contract](../rhodium/frontend/layers/README.md#fixed-length-vectors).
 
+`transpose(rows)` turns a `Vec(r, Mask(c))` into a `Vec(c, Mask(r))`.
+Column `j` has bit `i` set exactly when row `i` has bit `j` set. Use
+`vector_from_cells(layout, cells)` to pack a list of typed samples in
+increasing lane order. The first cell occupies the least significant bits.
+
+```rhombus
+def rows = vector_from_cells(Vec(2, Mask(3)), [Mask(3)(5), Mask(3)(3)])
+def columns = transpose(rows)  // masks 3, 2, 1 in that order
+def visit = fun (seen, j): seen ||| columns[j]
+def sources = fold_active(Mask(3)(6), Mask(2)(0), visit)
+```
+
+`fold_active(mask, initial, step)` visits set bits once each, from lowest
+to highest. The ordinary function `step(prior, index)` builds one sampled
+expression. Its result must preserve the accumulator's Boolean or packed
+layout, including record fields and vector dimensions. The index is a
+sampled `Bits` value with the mask's index width. The initial value is
+always demanded. An empty mask returns it unchanged. Errors in skipped
+steps are irrelevant, and a later step cannot erase an earlier error.
+
+Use `vector.updated(index, cell)` to return a vector with one sampled
+lane replaced. The index must have the same width as a sampled bracket
+index and the cell must match the element layout. A demanded out-of-range
+index is an error. The
+[router allocator](../noc/rtl/allocator.rspl) folds over requested targets
+in order, then advances the accepted winners' cursors.
+
 With only host operands arithmetic and comparison operators keep their Rhombus meaning
 (`=/=` negates identity). When inspecting the IR itself, use `a host.(===) b`
 with `import rhombus as host` to test node identity rather than build a predicate.

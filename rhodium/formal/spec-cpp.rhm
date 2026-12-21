@@ -213,6 +213,38 @@ fun packed_join(e :: PairList):
   visit(e, 0)
   fmt("([&]{ ~a packed{}; ~a return packed; }())", cpp_type(e[1]), String.join(List[& writes], "\n"))
 
+/* A fold body can capture a whole matrix. Compute total loop invariants once,
+   after the empty-mask test. Partial expressions stay on their original path.
+   Bind the step in a fresh scope so no accumulator read escapes the iteration. */
+fun emit_fold(e :: PairList):
+  def tag = e[2]
+  def mask = expr(e[3])
+  def seed = expr(e[4])
+  def names = MutableMap.by(===){}
+  def captures = MutableList[]
+  /* A nested fold may itself close over this accumulator or index. */
+  fun depends_on(x :: PairList, key :: Nat):
+    (x[0] in ["fold-value", "fold-index"] && x[2] == key)
+      || (for any (child in x.drop(3)): depends_on(child, key))
+  /* Capture maximal closed subtrees and reuse locals already planned outside. */
+  fun visit(x :: PairList):
+    cond
+    | names.has_key(x) || x[0] in ["input", "state", "literal", "fold-index", "fold-value"]: #void
+    | !depends_on(x, tag) && total_event(x, ~hoist: #true):
+        def name = fmt("capture_~a_~a", tag, names.length())
+        captures.add(fmt("const auto ~a = ~a;", name, expr(x)))
+        names[x] := name
+    // A guarded vector write may have an invalid address on the skipped path.
+    | !(x[0] in ["fold-active", "guarded"]): for (child in x.drop(3)): visit(child)
+    | ~else: #void
+  visit(e[5])
+  def body = port.#{with-output-to-string}(
+    fun ():
+      parameterize {local_name: (fun (x): names.get(x, #false)), expression_depth: 0}:
+        r.printf("acc_~a = ~a;", tag, expr(e[5])))
+  fmt("([&]{ const auto live = ~a; auto acc_~a = ~a; if (live == decltype(live){}) return acc_~a; ~a for_active(live, [&](std::size_t lane_~a){ ~a }); return acc_~a; }())",
+      mask, tag, seed, tag, String.join(List[& captures], " "), tag, body, tag)
+
 /* Keep computed lanes lazy, including partial reads and nested selections. */
 fun select_lane(e :: PairList):
   def index = expr(e[3])
@@ -249,6 +281,14 @@ fun emit_expr(e :: PairList):
   | "sign-extend": fmt("extend_signed<~a,~a,~a>(~a)", cpp_type(t), e[3][1][1], t[1], expr(e[3]))
   | "bits-concat" when t[1] > 64 && (e[3][0] == "bits-concat" || e[4][0] == "bits-concat"):
       packed_join(e)
+  | "fold-active": emit_fold(e)
+  | "fold-value": fmt("acc_~a", data)
+  | "fold-index": fmt("static_cast<~a>(lane_~a)", cpp_type(t), data)
+  | "transpose": fmt("transpose<~a,~a>(~a)", data, t[1] div data, expr(e[3]))
+  | "active-lane": fmt("packed_lane<~a,~a>(~a, ~a)", cpp_type(t), e[3][1][1] div data, expr(e[3]), expr(e[4]))
+  | "vec-update":
+      fmt("([&]{ const auto& vec = ~a; const auto lane = ~a; return replace_lane<~a>(vec, lane, ~a); }())",
+          expr(e[3]), expr(e[4]), t[1] div data, expr(e[5]))
   | "mask-from-index": fmt("mask_from_index<~a,~a>(~a)", cpp_type(t), t[1], expr(e[3]))
   | "bits-and" || "bits-or" || "bits-xor" || "select-circular" || "signed-product" || "bits-add" || "bits-sub" || "bits-ule" || "bits-concat" || "sequence-concat":
       def callee:
@@ -375,8 +415,10 @@ fun assume(facts :: Map, e :: PairList, truth :: Boolean):
 
 /* Outputs-only edges may omit an event only when it cannot fail. A sampled
    output has already passed its own checks on the proven-present branch. */
-fun total_event(e :: PairList):
-  !(e[0] in ["front", "tail", "append", "guarded"]) && (for all (arg in e.drop(3)): total_event(arg))
+fun total_event(e :: PairList, ~hoist: hoist :: Boolean = #false):
+  // A sampled pin is safe at the event, but is not populated at transition entry.
+  !(e[0] in ["front", "tail", "append", "guarded"]) && !(hoist && e[0] == "sampled")
+    && (for all (arg in e.drop(3)): total_event(arg, ~hoist: hoist))
 
 /* Reuse sampled outputs for events only where the corresponding care holds.
    Keep the left operand of a false conjunction when evaluating it can fail. */

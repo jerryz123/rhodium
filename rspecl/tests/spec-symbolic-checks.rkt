@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit racket/match "../../rhodium/formal/spec-engine.rkt")
-(provide check_selection check_guard check_short_circuit check_sharing check_concat check_membership check_any check_subtraction check_vec)
+(provide check_fold check_selection check_guard check_short_circuit check_sharing check_concat check_membership check_any check_subtraction check_vec)
 
 ;; The spare selector must be reachable, not removed from the solver's input domain.
 (define (check_vec snapshot total?)
@@ -137,3 +137,19 @@
   (check-true (unsat? (solve (assert (&& (edge-legal e)
                                          (|| (! (equal? (edge-defined e) defined))
                                              (&& defined (! (equal? found expected))))))))))
+
+(define (check_fold snapshot)
+  (define e (symbolic-spec-edge snapshot))
+  (define rows (hash-ref (edge-inputs e) "rows"))
+  (define mask (hash-ref (edge-inputs e) "active"))
+  (define (out name) (observation-value (hash-ref (edge-outputs e) name)))
+  (define (live i) (bveq (extract i i mask) (bv 1 1)))
+  (define (column i) (concat (extract (+ 3 i) (+ 3 i) rows) (extract i i rows)))
+  (define (edited i) (if (live i) (column i) (bv 1 2)))
+  (define shifted (if (live 0) (bv 4 6) (bv 1 6)))
+  (define final (if (live 2) (concat (extract 3 0 shifted) (bv 2 2)) shifted))
+  (define ok (&& (edge-legal e) (equal? (edge-defined e) (! (live 1)))
+                 (bveq (out "columns") (concat (column 2) (column 1) (column 0)))
+                 (bveq (out "edited") (concat (edited 2) (edited 1) (edited 0)))
+                 (=> (edge-defined e) (bveq (out "value") final))))
+  (check-true (unsat? (solve (assert (! ok))))))

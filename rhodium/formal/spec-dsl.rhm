@@ -10,7 +10,7 @@ import:
   "spec.rhm" open
 
 export:
-  MaybeOneHot select_circular priority_encoder_oh wrap_increment
+  transpose fold_active vector_from_cells MaybeOneHot select_circular priority_encoder_oh wrap_increment
   SpecExpr Bool Count mux concat ! && || & ||| ^ operand
   === =/= < <= > >= + - watched_address current_watched_address
   rename:

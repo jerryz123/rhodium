@@ -106,6 +106,17 @@ Flatten nested wide concatenations into writes to a single packed result.
 Evaluate leaves high operand first to preserve failure order. Place the low
 operand at bit zero and keep unused bits of the last byte clear.
 
+Keep a mask fold's accumulator and lane lexical. Link the body in its
+own scope and assign deterministic binder numbers in the snapshot.
+The symbolic evaluator unrolls lanes with a fresh body cache per step
+and guards both the update and its definedness. Preserve common mask
+contributions when splitting a guarded update across packed record fields.
+The native emitter visits set bits in increasing order, hoisting only
+total expressions independent of the current step. Matrix transposition
+keeps row zero and bit zero at the low end, including rectangular edge
+tiles. Exercise both axes across a tile boundary and compare against an
+independent bit permutation.
+
 For standalone headers, `owned_snapshot` retains the axes of vector outputs.
 The emitter may group one vector or matrix of distinct state fields into a
 contiguous array. Check every lane's expression and input slice against the

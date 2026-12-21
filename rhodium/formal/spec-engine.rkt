@@ -2,7 +2,7 @@
 #| Interprets checked spec snapshots as symbolic one-edge functions with explicit domain obligations. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/match)
+(require racket/match (only-in racket/base [equal? host-equal?]))
 (provide fresh-event-sample checked-event-sample monitor-event-inputs
          symbolic-spec-edge symbolic-spec-state spec-initial-state fresh-fields spec-state-legal? spec-edge-at spec-pin-at wired-edge-at
          spec-input-assumptions wired-sample-at watched-address
@@ -57,18 +57,97 @@
 
 #| Snapshot nodes are immutable and shared by identity. Keep the cache local to
    these bindings so a different edge, pin offer or choice gets fresh results. |#
-(define (make-evaluator state inputs)
+(define (make-evaluator state inputs [bindings (hasheq)])
   (define cache (make-hasheq))
   #| Memoize the value and its definedness together, only when demanded. |#
   (define (run expr)
-    (hash-ref! cache expr (lambda () (interpret expr run state inputs))))
+    (hash-ref! cache expr (lambda () (interpret expr run state inputs bindings))))
   run)
+
+#| Bit zero of row zero stays at the low end during both permutations.
+   Keep each Boolean visible to the packed output equivalence checker. |#
+(define (transpose-word word rows)
+  (define cols (quotient (bitvector-size (type-of word)) rows))
+  (apply concat
+         (for*/list ([j (in-range (sub1 cols) -1 -1)] [i (in-range (sub1 rows) -1 -1)])
+           (define k (+ (* i cols) j))
+           (extract k k word))))
+
+#| A checked lane replacement preserves both fragments outside the new cell. |#
+(define (replace-cell word count index cell)
+  (define width (bitvector-size (type-of word)))
+  (define stride (quotient width count))
+  (define bits (if (boolean? cell) (if cell (bv 1 1) (bv 0 1)) cell))
+  #| Unrolled fold indices need no symbolic address decoder. |#
+  (define (replace i)
+    (define offset (* i stride))
+    (define end (+ offset stride))
+    (define low (if (zero? offset) bits (concat bits (extract (sub1 offset) 0 word))))
+    (if (= end width) low (concat (extract (sub1 width) end word) low)))
+  (if (concrete? index)
+      (if (< (bitvector->natural index) count) (replace (bitvector->natural index)) word)
+      (for/fold ([out word]) ([i (in-range count)])
+        (if (bveq index (bv i (type-of index))) (replace i) out))))
+
+#| Preserve shared contributions when a guarded update both accumulates
+   a mask and writes it to a vector. A skipped OR contributes zero, and
+   a skipped cell replacement preserves exactly the original cell. |#
+(define (fold-merge live old body run)
+  (define next (result-value (run body)))
+  #| Child values come from this iteration’s cache, including their original guards. |#
+  (define (value expr) (result-value (run expr)))
+  #| Use the same packed predicates for all consumers of one guarded contribution. |#
+  (define (gated word)
+    (apply concat
+           (for/list ([i (in-range (sub1 (bitvector-size (type-of word))) -1 -1)])
+             (if (&& live (bveq (extract i i word) (bv 1 1))) (bv 1 1) (bv 0 1)))))
+  (match body
+    [(list "bits-concat" (list _ width) _ high low)
+     (define cut (second (second low)))
+     (concat (fold-merge live (extract (sub1 width) cut old) high run)
+             (fold-merge live (extract (sub1 cut) 0 old) low run))]
+    [(list "bits-or" _ _ left right) #:when (host-equal? (value left) old)
+     (bvor old (gated (value right)))]
+    [(list "vec-update" (list _ width) count vec addr cell)
+     #:when (and (host-equal? (value vec) old) (concrete? (value addr)) (bv? (value cell)))
+     (define stride (quotient width count))
+     (define start (* stride (bitvector->natural (value addr))))
+     (cond
+       [(>= start width) old]
+       [else
+        (define prior (extract (sub1 (+ start stride)) start old))
+        (define item (if (host-equal? prior (bv 0 stride)) (gated (value cell))
+                         (if live (value cell) prior)))
+        (replace-cell old count (value addr) item)])]
+    [_ (if live next old)]))
+
+#| Each active step has its own memo table and immutable lexical bindings.
+   An inactive step contributes neither a value change nor a domain obligation. |#
+(define (ordered-fold mask initial key body state inputs bindings)
+  (define lanes (result-value mask))
+  (define width (bitvector-size (type-of lanes)))
+  (for/fold ([acc (result (result-value initial) (&& (result-defined mask) (result-defined initial)))])
+            ([i (in-range width)])
+    (define live (bveq (extract i i lanes) (bv 1 1)))
+    (cond
+      [(and (concrete? live) (not live)) acc]
+      [else
+       (define index (bv i (max 1 (integer-length (sub1 width)))))
+       (define local (hash-set bindings key (cons (result-value acc) index)))
+       (define run (make-evaluator state inputs local))
+       (define step (run body))
+       (result (fold-merge live (result-value acc) body run)
+               (&& (result-defined acc) (=> live (result-defined step))))])))
 
 #| Skip inactive operands when a trace supplies a concrete decision. A symbolic
    decision still needs both terms, with definedness guarded by the decision.
    In either case the decision itself must be defined. |#
-(define (interpret expr run state inputs)
+(define (interpret expr run state inputs bindings)
   (match expr
+    [(list "fold-active" _ key mask initial body)
+     (ordered-fold (run mask) (run initial) key body state inputs bindings)]
+    [(list "fold-index" _ key) (result (cdr (hash-ref bindings key)) #t)]
+    [(list "fold-value" _ key) (result (car (hash-ref bindings key)) #t)]
     [(list "state" _ name) (result (hash-ref state name) #t)]
     [(list "input" _ name) (result (hash-ref inputs name) #t)]
     [(list* "select-lane" _ _ index lanes)
@@ -138,6 +217,13 @@
     [(list "bits-and" p q) (result (bvand p q) all-defined)]
     [(list "bits-or" p q) (result (bvor p q) all-defined)]
     [(list "bits-xor" p q) (result (bvxor p q) all-defined)]
+    [(list "transpose" word) (result (transpose-word word data) all-defined)]
+    [(list "vec-update" word index cell) (result (replace-cell word data index cell) all-defined)]
+    [(list "active-lane" word index)
+     (define stride (quotient (bitvector-size (type-of word)) data))
+     (define lo (* (bitvector->natural index) stride))
+     (define cell (extract (sub1 (+ lo stride)) lo word))
+     (result (if (equal? type '("bool")) (bveq cell (bv 1 1)) cell) all-defined)]
     [(list "mask-from-index" index) (result (singleton (second type) index) all-defined)]
     [(list "select-circular" requests start) (result (circular-index requests start) all-defined)]
     [(list "bits-add" p q) (result (bvadd p q) all-defined)]
