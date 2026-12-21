@@ -9,7 +9,7 @@ void check_fetch_fault_group(std::initializer_list<const Stage *> stages) {
   enum class Older { Nop, Jump, LoadFault, LoadReplay };
   constexpr std::uint64_t fetch_pc = 0xffffffff80001ffe;
   constexpr std::uint64_t fetch_gpa = 0x8000000000001000;
-  constexpr std::uint64_t data_gpa = 0x0080000000001000;
+  constexpr std::uint64_t data_gpa = 0x8080000000002abc;
   const unsigned width = stages.size();
 
   auto read_csr = [](unsigned csr) {
@@ -34,7 +34,7 @@ void check_fetch_fault_group(std::initializer_list<const Stage *> stages) {
     }
   };
 
-  for (auto older : {Older::Nop, Older::Jump, Older::LoadFault, Older::LoadReplay}) {
+  auto check_group = [&](Older older, bool delay) {
     for (unsigned owner = older == Older::Nop ? 0 : 1; owner < width; ++owner) {
       dut.inputs = {};
       reset = 1;
@@ -63,9 +63,14 @@ void check_fetch_fault_group(std::initializer_list<const Stage *> stages) {
       }
 
       bool saw_group = false, redirected = false;
-      unsigned retired_prefix = 0;
+      unsigned retired_prefix = 0, blocked = 0;
       for (unsigned cycle = 0; cycle < 20; ++cycle) {
+        // Force WB to retain the winning trap after its pipeline lane is gone.
+        const bool stalling = delay && saw_group && blocked < 5;
+        memory_in.pdrained = !stalling;
+        if (stalling) ++blocked;
         eval();
+        if (stalling) CHECK(!redirect_out.pvalid);
         const bool accepted = instructions_in.pvalid && instructions_out.pready;
         const bool lookup = pipeline_out.prequest.pvalid;
         if (!saw_group && memory_stage_0_out.pvalid) {
@@ -103,6 +108,7 @@ void check_fetch_fault_group(std::initializer_list<const Stage *> stages) {
         tick_model();
         if (accepted) instructions_in = {};
         pipeline_in.presponse = {};
+        pipeline_in.presponse.pbits.pguest.pdetails.pguest_uphysical_uaddress = 0xdead0000;
         if (lookup) {
           CHECK(load);
           pipeline_in.presponse.pvalid = 1;
@@ -113,11 +119,70 @@ void check_fetch_fault_group(std::initializer_list<const Stage *> stages) {
       // A lane-zero jump kills the middle instruction as well as the fault.
       const unsigned expected_prefix = older == Older::Jump ? 1 : load ? 0 : owner;
       CHECK(redirected && retired_prefix == expected_prefix);
+      CHECK(blocked == (delay ? 5u : 0u));
       const auto gpa = older == Older::Nop ? fetch_gpa : older == Older::LoadFault ? data_gpa : 0;
       CHECK(read_csr(0x34b) == (gpa >> 2)); // mtval2
       CHECK(read_csr(0x34a) == (older == Older::Nop && implicit ? 0x3000 : 0)); // mtinst
     }
+  };
+  for (bool delay : {false, true}) {
+    check_group(Older::Nop, delay);
+    check_group(Older::LoadFault, delay);
   }
+  check_group(Older::Jump, false);
+  check_group(Older::LoadReplay, false);
+
+  // The youngest lane carries a VA through WB, then acquires a different
+  // faulting VA and GPA from the retained split service, not the MEM lookup.
+  dut.inputs = {};
+  reset = 1;
+  memory_in.pdrained = 1;
+  eval(); tick_model(); tick_model();
+  reset = 0;
+  instructions_in.pvalid = 1;
+  instructions_in.pbits.pcount = width;
+  for (unsigned i = 0; i < width; ++i) {
+    auto &entry = instructions_in.pbits.pentries[i];
+    entry.ppc = 0x800 + 4 * i;
+    entry.psequential_upc = entry.ppc + 4;
+    // ld x11,-3(x0) crosses the XLEN wrap boundary.
+    entry.pinstruction = entry.praw_uinstruction = i + 1 == width ? 0xffd03583 : 0x13;
+  }
+  unsigned stalled = 0, retired = 0;
+  for (unsigned cycle = 0;; ++cycle) {
+    CHECK(cycle < 30);
+    split_in.prequest.pready = stalled == 4;
+    eval();
+    CHECK(!redirect_out.pvalid && !memory_out.prequest.pvalid);
+    const bool accepted = instructions_in.pvalid && instructions_out.pready;
+    const bool offered = split_out.prequest.pvalid;
+    if (offered) CHECK(split_out.prequest.pbits.paddress == UINT64_MAX - 2);
+    retired += retired_count;
+    tick_model();
+    if (accepted) instructions_in = {};
+    if (offered && ++stalled == 5) break;
+  }
+  CHECK(retired == width - 1);
+  split_in.presponse.pvalid = 1;
+  split_in.presponse.pbits.pfault_uaddress = 0;
+  split_in.presponse.pbits.pguest = {1, {1, data_gpa, 1}};
+  eval();
+  CHECK(!retired_count);
+  tick_model();
+  split_in = {};
+  for (unsigned wait = 0;; ++wait) {
+    eval();
+    CHECK(wait < 10 && !retired_count);
+    if (redirect_out.pvalid) {
+      CHECK(redirect_out.pbits.ppc == 0x800 + 4 * (width - 1));
+      CHECK(redirect_out.pbits.ptrap_ucause == 21 && redirect_out.pbits.presolution.pvalue == 0);
+      tick_model();
+      break;
+    }
+    tick_model();
+  }
+  CHECK(read_csr(0x34b) == (data_gpa >> 2));
+  CHECK(read_csr(0x34a) == 0x3000);
   dut.inputs = {};
   reset = 1;
   eval(); tick_model();

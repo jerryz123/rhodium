@@ -1341,7 +1341,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       mispredicted: token.branch.mispredicted
       predicted_target: mem.fetched.prediction.target.expanded()
       taken: token.branch.taken
-    ) |> map_valid(token => token.updated(~right: Bits(xlen.width)(0))) |> wb_pipe[lane].ingress
+    ) |> map_valid(token => token.into(SuperscalarResult(xlen, hypervisor)).for_writeback()) |> wb_pipe[lane].ingress
 
     wb_pipe[lane].flush <== wb_squash
 
@@ -1561,7 +1561,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_live_group :: Vec(issue_width, SuperscalarResult(xlen, hypervisor)) = vec(
     for List (stage in wb_pipe):
       def token :: SuperscalarResult(xlen, hypervisor) = stage.egress.bits
-      token.updated(~right: wb_service_right)
+      token.live_writeback(wb_service_right)
   )
 
   def wb_scalar_lane = superscalar_service_lane(for List (stage in wb_pipe): stage.egress.valid)

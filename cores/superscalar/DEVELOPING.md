@@ -368,9 +368,12 @@ trap value. A fetch fault ends the admitted prefix. On H builds, RR samples
 the oldest visible fault's GPA into one group register, independently of
 admission. Only a valid faulting EX lane advances it to the shared MEM register.
 Cause, continuation and guest access flags remain lane-local. MEM restores the
-GPA only for the fetch-fault owner before observation and resolution. WB keeps
-independent resolved GPAs because an older data fault can coexist with a
-younger fetch fault. MEM and WB retain just the fetch-fault origin bit
+GPA only for the fetch-fault owner before observation and resolution. An older
+data fault can coexist with a younger fetch fault, so each H lane uses its
+own MEM→WB address/left word for the GPA on a final MEM fault. The disposition
+selects its meaning. WB restores the faulting memory VA from the trap value
+before admission; later service faults supply independent provenance.
+MEM and WB retain just the fetch-fault origin bit
 beside the resolved outcome. Preserve EX's fetch-fault priority
 and MEM's earlier-fault priority: the observed fetch fault is reconstructed
 from that resolution when the bit is set, otherwise it is all zero. Do not

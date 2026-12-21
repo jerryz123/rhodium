@@ -554,6 +554,30 @@ bundle SuperscalarResult(xlen :: XLen, hypervisor :: Boolean):
   vector_fast_eligible: Bool
   vector: SuperscalarVectorLane()
 
+  /* The resolved disposition tags the MEM→WB word. A fault cannot dispatch
+     an operand, and its virtual address already travels in the trap value. */
+  method for_writeback(result) :: SuperscalarResult(xlen, hypervisor):
+    def lane = result.updated(~right: Bits(xlen.width)(0))
+    if hypervisor
+    | block:
+        def outcome = result.resolution
+        def word = mux(outcome.disposition === SuperscalarDisposition.Fault, outcome.guest.guest_physical_address, result.address_or_left)
+        def flags = outcome.guest.updated(~guest_physical_address: Bits(64)(0))
+        lane.updated(~address_or_left: word, ~resolution: outcome.updated(~guest: flags))
+    | lane
+
+  /* Restore the faulting VA for memory observations before WB admission
+     can replace the outcome. Late faults supply their own provenance. */
+  method live_writeback(result, service_right :: Bits(xlen.width)) :: SuperscalarResult(xlen, hypervisor):
+    def lane = result.updated(~right: service_right)
+    if hypervisor
+    | block:
+        def outcome = result.resolution
+        def fault = outcome.disposition === SuperscalarDisposition.Fault
+        def guest = outcome.guest.updated(~guest_physical_address: mux(fault, result.address_or_left, Bits(64)(0)))
+        lane.updated(~address_or_left: mux(fault, outcome.value, result.address_or_left), ~resolution: outcome.updated(~guest: guest))
+    | lane
+
   /* Recovers fetch provenance only when the retained origin bit names a fetch fault. */
   method fetch_fault(token) :: FetchFault(xlen, hypervisor):
     def continuation = token.fetched.fault & (token.resolution.value[1] ^ token.fetched.pc[1]).into(Bool)
