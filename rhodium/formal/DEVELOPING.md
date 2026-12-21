@@ -142,14 +142,12 @@ An unused type descriptor or function never enters the model.
 Keep nondeterministic monitor choices separate from event properties. The
 implementation proof resolves every choice with a total, checked sampler on
 the actual cut. A child cut instead creates fresh choices per step; never
-store the resolver in a seal. The [readback trace theorem](../../chi/subordinate/ram.rspl)
-declares symbolic transactions, a terminal DAT predicate and a separate feasibility witness.
-The [trace checker](../../rspecl/trace-proof.rkt) discharges the requester premise and
-checks every admitted continuation on CHIRam's public pins without an RTL cut. The width sweep
-belongs in [the suite](../../chi/subordinate/formal.json); check cycle timing
-in the [rsim fixture](../../chi/tests/rsim/chi-ram.cpp).
-Exercise safety and feasibility separately in the
-[delivery trace regression](../../examples/formal/tests/broadcast-traces.rspl).
+store the resolver in a seal. The [trace checker](../../rspecl/trace-proof.rkt)
+discharges the requester premise and checks every admitted continuation
+on public pins. Check the symbolic terminal predicate and feasibility
+witness separately. Keep specialization sweeps and timing tests with
+the design.
+
 Refinement checks and covers read `event.<name>.present` or `event.<name>.data`
 in edge IR. Register these inputs on property access using the public monitor's
 projection, never a diagnostic sampler, private witness, or state-only relation.
@@ -207,9 +205,8 @@ from the actual child's public ports. The issuer compares it with the
 unconditional seal for that definition: compare the complete sampled batch
 and monitor snapshots, pin directions, and published events,
 excluding private refinement hints. Keep the ordinary spec-identity path
-separate. The [receipt regression](../../examples/formal/tests/broadcast-traces.rspl) exchanges
-physical seals and also proves a weaker monitor on the **correct** physical
-child; those are distinct admission failures.
+separate. Reject both a different physical definition and a weaker
+monitor proved for the correct definition.
 
 ### Symbolic specification step
 
@@ -227,9 +224,9 @@ next-state terms. Compare presence first and payload only when present.
 The separate `defined` predicate covers every executed partial operation,
 including reads in care predicates. Inactive operands of a conditional or
 short-circuit conjunction incur no obligations. Do not assume `defined`:
-ask whether any legal edge violates it before comparing values. The
-[FIFO table](../../examples/formal/tests/queue-traces.rspl) calls the concrete step for every legal row and
-the solver checks coverage, definedness and agreement over arbitrary padding.
+ask whether any legal edge violates it before comparing values. When
+checking a concrete table against symbolic execution, require coverage
+of every legal row and agreement over arbitrary inactive padding.
 
 ### Register-transition foundation
 
@@ -285,8 +282,6 @@ sound for safety: every full edge has a corresponding projected edge.
 Do not share storage or unspecified samples between occurrences. The
 ordinary stepper still enumerates all cells for concrete and differential use.
 
-The [CHI readback theorem](../../chi/subordinate/ram.rspl) checks byte masks,
-adjacent addresses and overlapping snapshots at the system boundary.
 For relational checks, `step_transition` accepts `#:unknowns` with one
 exact-width value per unspecified sample. Allocate these independently on the
 implementation side before coupling corresponding model choices; setting them
@@ -312,7 +307,7 @@ registers; never substitute concrete replay seeds for symbolic state.
 Keep the delay and pulse mutants in the [discovery tests](../../rspecl/tests/discovery.rkt)
 and the array matrix in the [example inventory](../../examples/formal/formal.json).
 
-### ShiftQueue refinement by depth
+### Refinement and solver queries
 
 The shared [run-local checker](refinement.rkt) takes a completed definition,
 its executable spec, the interface naming function, and an independent
@@ -395,16 +390,15 @@ other alternatives and negative occurrences exact. Limit speculation to
 byte-aligned words of 128 through 1024 bits and bound the number of
 projections. Retry the full goal on a satisfiable or unknown answer.
 
-[ShiftQueue's spec](../../examples/formal/shift-queue.rspl) owns the private RTL
-encoding. The `refinement:` in `cycle:` builds two stateless IR expressions.
-The state projection and its invariant read registers. The care predicates read
-physical pins. The [design runner](../../rspecl/runner.rkt) checks these at reset
-and preservation, separately samples actual event pins, and derives the transaction
-seal only after the cycle check succeeds. It has no knowledge of queue slots or depth.
-The [leaf replay](../../examples/formal/tests/queue-traces.rspl)
-checks a corrupt payload against the same reset prefix in RTL and rspecsim.
-The [negative cases](../../examples/formal/tests/queue-negatives.rspl) weaken the
-cycle payload care predicate and supply a bad history projection. Neither modification may certify the FIFO monitor.
+### Cycle and transaction evidence
+
+A leaf's private cycle refinement projects registers into spec state and
+defines care on physical pins. The [design runner](../../rspecl/runner.rkt)
+checks both at reset and preservation and samples actual event pins. It
+may derive transaction evidence only after the cycle check succeeds.
+For combinational leaves, `combinational_sample(snapshot, pins)` accepts
+exact-width bitvectors or fitting naturals. Prove partial-operation
+obligations throughout the hierarchy, including on idle samples.
 
 For a parent with both a cycle refinement and a child-based transaction refinement, the
 [language](../../rspecl/language.rhm) wraps the composition plan with the
@@ -434,8 +428,7 @@ For a parent with a temporal requirement, `check-rtl-exchange!` already
 steps a snapshot cut at the declared children. Reuse that step for the cycle
 check. Attach fresh child cycle states to the same connected inputs and
 constrain each open output only where the certified child cares. This
-handles the scheduler's local arbiter and registered return path without
-opening either completion queue. Prove definedness and cycle predictions
+checks parent-local logic without opening child RTL. Prove definedness and cycle predictions
 independently of all protocol verdicts. Keep assertions in the exchange
 proof under the declared requirement. A monitor-only seal cannot supply
 the child equations.
@@ -448,8 +441,7 @@ IR model when the issuer requests `~cycle_derivation`. Lower `relate` and
 `invariant` in the cycle's lexical scope; rebind state references, reject pins
 even in care predicates, and match source sorts to the **certified** cycle model.
 Never use a freshly constructed cycle model as proof evidence. Every monitor
-uses its bound dense sampler and typed projection, including ShiftQueue.
-Capacity and word width are parameters of its RSPECL monitor, not interpreted by the issuer.
+uses its bound dense sampler and typed projection.
 The four-argument low-level derivation still accepts explicit checked projections.
 When a general monitor is derived under input assumptions, retain the exact
 named predicate IR from the certified snapshot in the seal. Never evaluate a
@@ -467,12 +459,6 @@ the identical public monitor and fieldwise symbolic equivalence, so it needs
 neither a gate-state projection nor a new monitor induction at the parent.
 For a different parent monitor, `prove-transaction` passes the admitted
 combinational sites to the same pin check before using the dependent monitor.
-The one-bit capture regression relates only the child's public `previous` word
-to the parent's zero flag. Raw double grants must fail the named pin check;
-an inverted relation on good wiring must fail reset initialization instead.
-Keep the two-transaction version independent: its weak producer must pass
-admission and fail the parent's readback guarantee, while duplicated grant
-wiring fails admission and replays in rspecsim.
 
 For an adjacent-sample monitor, reuse the unconditional cycle evidence from
 the source declaration, including a composition with child proofs. Reject
@@ -496,10 +482,8 @@ external input batch to its child's actual input batch on unrestricted pins
 before admitting the child. Match the full requirement monitor (including
 initial state and updates), verify receipt forwarding separately, and seal the
 wrapper's sampler, not the child's. The [shared proof command](../../tools/rspecl-prove)
-gets the cycle proof source, input requirements, forwarding occurrence and supplier
-link from [RSPECL](../../examples/formal/stalled-offer.rspl). The [regression](../../examples/formal/tests/offer-negatives.rspl)
-substitutes a real FIFO-only contract on the same queue, checks that it cannot
-discharge stability, and replays stall-only payload faults in RTL and rspecsim.
+reads the cycle proof source, input requirements, forwarding occurrence
+and supplier link from the declaration.
 
 For conditional forwarding, take the named, input-only predicate snapshot
 from the bound parent declaration. Evaluate it on external pins only, check
@@ -507,9 +491,7 @@ reset and non-reset feasibility separately, and use that domain for wrapper
 definedness, child admission and forwarded batch equality. Seal exactly those
 predicates. For `forward` with declared input assumptions, the runner passes
 the wrapper declaration to the checker; a bare transaction view requests an
-unconditional proof. The [gate regression](../../examples/formal/tests/capture-derivation.rspl)
-checks the double-enable witness when the assumption is omitted and verifies
-that an additional child premise also applies on reset.
+unconditional proof.
 
 For general monitor induction, the runner passes the parent's own assumption-bearing
 declaration, or the monitor-only refinement's explicit `under` source, to
@@ -517,113 +499,21 @@ declaration, or the monitor-only refinement's explicit `under` source, to
 its checked input predicates. Seed the joint child-step domain with the
 allowed parent inputs returned by the pin check; reset, preservation, side checks
 and coverage must all use it. Seal the snapshot only after induction succeeds.
-The one-bit gate projection retains the exclusivity premise. The outer
-regression cannot recover an exact nonzero word from the zero bit.
 
 Cycle derivation and hierarchical monitor refinement pass their state projections
 to the [same induction](transaction-induction.rkt). Reset establishes the relation without a related-old
 premise. Active edges must preserve it; definedness and the sampler domain
-are goals, never premises. The [capture regressions](../../examples/formal/tests/formal.json)
-check an inverted initial relation and a sampler that substitutes the losing payload.
+are goals, never premises.
 For a public event theorem the [runner](../../rspecl/runner.rkt) uses
 only the contract's admitted transitions. A fresh choice can mark any
 arrival. The observer advances on public events; only its invariant can
 refer to public history. Never assume the guarantee or a cover condition.
 
-Run `moon run rhodium:formal-test` to reproduce the proof. A failed induction
-query alone is not a trace from reset. For the faulty leaf, the test obtains a
-SAT payload mismatch at a singleton, reaches that queue with a real enqueue,
-and replays the solver's final input through RTL and rspecsim. It checks the
-first differing observation and that the same trace passes on the correct leaf.
-
-### Two ShiftQueues in series
-
-[QueuePair](../../examples/formal/queue-pair.rhdl) instantiates the same verified leaf
-definition twice. Each occurrence gets independent public history,
-even when both reuse exactly the same seal. The shared clock, reset and
-handoff come from the elaborated parent. The live FIFO is downstream
-history followed by upstream history. Private storage is not visible.
-
-The [FIFO spec](../../examples/formal/contracts/fifo.rspl) owns the event semantics.
-It reads `.bits` and `.fire()` on sampled endpoints. The event boundary checks
-physical pin roles and returns `PinEvents(top, sampler)`; multi-lane exclusivity
-is a replay check and a proof obligation, not an environmental assumption. The proof engine does not interpret FIFO endpoints.
-
-Keep the correct [QueuePair refinement](../../examples/formal/queue-pair.rspl)
-with its RTL. The [shared proof command](../../tools/rspecl-prove) elaborates
-the requested specialization and supplies it and its spec to the runner.
-The [queue regressions](../../examples/formal/tests/queue-negatives.rspl) exercise
-the handoff, wrong specialization, history order and capacity.
-At each depth the runner uses the matching ShiftQueue seal twice, specializing the expected child view at each
-actual RTL occurrence. The two child histories are independent. QueuePair
-uses the extracted RTL graph without asserting exact drivers. Keep the ready
-and payload mutants as failed induction obligations, and the valid-gated ready
-variant as a passing transfer-preserving change. At depth two, the mask is the
-same width as the payload: driving `head` from `b.mask` must fail because the
-child contract does not expose that output, not because of a width mismatch.
-Extract the wiring and check the clock/reset of each clocked child on the
-top being proved, even if the caller supplies a view previously bound to good RTL. The
-[transaction induction](transaction-induction.rkt) opens all declared occurrences
-on one actual wire graph, interprets only parent-local RTL, and checks the same
-reset and preservation obligations for QueuePair and [two parallel monitors](../../rspecl/tests/parallel-monitors.rkt).
-The generic path samples the public batch and steps each child's sealed monitor.
-It evaluates the authored relation on the child histories and must establish an empty projected successor on reset and a defined, bounded
-projection and legal public transition on every admitted non-reset edge. Reversing
-the two histories must fail preservation even when every wire is correct. Run
-the [ordered_pair theorem](../../examples/formal/queue-pair.rspl) through the generic runner.
-
-[QueuePairSeries](../../examples/formal/queue-pair-series.rspl) uses two
-shared FIFO contracts. The [example matrix](../../examples/formal/formal.json)
-selects the actual child implementations at the front and back sites.
-Its ordering theorem uses the same observer with twice the sum of the two
-depths. The default six-word replay checks both early backpressure and
-a full drain; neither transfer-only contract promises immediate readiness.
-
-The [depth-one replay](../../examples/formal/tests/queue-pair-trace.rhm) steps rspecsim on the extracted
-wiring and sends the same eight input samples and cared pre-edge observations to
-the [native RTL driver](../../examples/formal/tests/queue-pair-replay.cpp). It checks refusal during
-an internal handoff, successful retry, and ordered drain. This replay runs in
-`moon run rhodium:formal-differential-test`. The QueuePair ordering proof
-uses only the children's public contracts.
-
-### Two-input fixed-priority arbiter
-
-The [standalone Arbiter proof](../../examples/formal/arbiter.rspl) compares the clockless Flow circuit
-`Arbiter(Bits(2), 2)` with its [stateless spec](../../examples/formal/arbiter.rspl).
-Use the same physical-pin observer as a clocked leaf, but call the combinational
-checker without a state relation. In the cycle refinement, inputs are available
-lexically and `pin` binds an actual output. An explicit `event` map must
-match every cycle event's name and payload sort; its values and presence are
-proof goals. Without such a map the runner samples the existing view as before.
-Only after this succeeds may the clockless cycle certificate establish the
-stateless public monitor. The [independent pin oracle and replay](../../examples/formal/tests/capture-derivation.rspl)
-check both lane orders. The [ArbitratedCapture proof](../../examples/formal/gated-capture.rspl)
-uses the arbiter and gate transaction seals for exact-word and one-bit readback.
-It also proves one-bit readback from a gate that exports only that bit.
-The [regression](../../examples/formal/tests/capture-derivation.rspl) rejects exact readback from this weaker
-child contract. It replays the raw-request witness at the gate pins.
-The `inverted-capture` case checks that reset cannot establish an inverted one-bit relation.
-`combinational_sample(snapshot, pins)` accepts exact-name, exact-width
-bitvectors or fitting naturals and returns outputs and partial-operation
-obligations, including those in child instances. Combinational preflight
-rejects state. Prove these obligations even on idle samples; the proof never
-assumes mutually exclusive requests or that the output is ready.
-
-Both input ready signals and output valid are always observed. Data and chosen
-index are observed whenever valid, including under backpressure. Events are
-actual handshakes; exactly one input supplies each output transfer, and stalls
-consume neither input. The negative fixture swaps the physical priority lanes
-and maps grants back to external lane identities. Replay the solver's actual input sample on both wirings. The exhaustive pin
-checks separately cover contested transfers with different payloads.
-The proof is part of `moon run rhodium:formal-test`.
+A failed induction query alone is not a trace from reset. To replay a
+failure, establish a reachable prefix, apply the solver's sample and
+compare the first differing observation with an independent reference.
 
 ### Discharging a conditional child's inputs
-
-The [selector contracts](../../examples/formal/granted-selector.rspl) use
-the same runner as the rest of the [example matrix](../../examples/formal/formal.json).
-The arbiter guarantees exclusive grants, which discharge the router's
-assumption. The router then supplies exclusive routes to the selector.
-Check each occurrence independently even when its definition is shared.
 
 For cycle proofs, `admit-cycle-inputs!` checks the union of the reset and
 preservation domains. Only preservation may use the old state relation.
@@ -637,27 +527,10 @@ The transaction checker independently discharges the same predicates
 using the immediate sources' public monitor verdicts. Both paths reject
 mutually dependent grants.
 
-The [selector regression](../../examples/formal/tests/capture-derivation.rspl)
-duplicates a routed grant to violate `lanes/exclusive`. Replay the cycle
-counterexample's external requests and swap value on both wirings. The
-transaction counterexample describes a local router output sample.
-
 For a clocked leaf, conjoin the same current-input predicates with both phase
 domains. Reset must be feasible and establish the relation without assuming
 it; preservation must be feasible from a related state with reset *deasserted*.
 Putting reset in the guard is an author decision, not an implicit exemption.
-The registered selector regression removes the guard to expose a bad successor
-and tries reset-only and non-reset-only guards to check phase non-vacuity.
-At the parent cut, the relation mentions the stored word in the child's spec,
-never its RTL register. The duplicated-grant witness replays after a sampled
-reset, and changing only its reset bit makes the same enables legal.
-
-The GatedCapture regression uses only registered-selector evidence inside the
-wrapper, then only arbiter and wrapper evidence outside it. Removing the
-wrapper premise fails the inner child check. The one-bit projection retains
-`capture_exclusive` and cannot justify exact nonzero readback. The raw-request
-fixture reports `gate/capture_exclusive` on the bad edge and replays the same
-two requests with capture disabled and with reset asserted.
 
 For an explicit public-view projection, `project-transaction` in
 [`rspecl/proof.rkt`](../../rspecl/proof.rkt) accepts only an issued seal on
@@ -677,12 +550,9 @@ sealed child. Ordinary `requires` may read only inputs. An explicit `requires
 exchange` also samples actual physical outputs; do not substitute the spec's
 predicted outputs into an assumption. At composition, prove batch equality
 on open wiring **before** using either child's verdict, and require an
-unconditional supplier. The [completion regression](../../flow/tests/formal/completion-traces.rspl)
-checks depths 1–3 in both pipe modes, a miswired supplier and an early
-reservation release. In the bridge induction, replace each sealed occurrence
-by unconstrained output pins and the actual RTL input drivers. Apply its
-public monitor there. The FIFO relation alone opens the register or RAM bank;
-it proves that the write pointer follows the live prefix from the read pointer.
+unconditional supplier. Replace each sealed occurrence by unconstrained
+output pins and its actual RTL input drivers. Apply its public monitor
+there; only a leaf's own refinement may inspect its storage.
 
 For a conditional parent with conditional children, keep occurrences independent.
 Resolve `child.requirement.field` against the premise schema of that occurrence.
@@ -698,70 +568,25 @@ may supply facts (for example, one-edge metadata retention). Never include
 any still-conditional child's same-edge verdict in that query. Then use the
 discharged contracts to check the parent and successor
 relation. Cut only the declared sites; evaluate stateless glue and its active
-assertions as RTL. The [scheduler configurations](../../chi/subordinate/formal.json)
-check unequal lane depths under reordered returns and independent response stalls.
+assertions as RTL.
 
-### Arbiter feeding a ShiftQueue
+### Wiring and event sampling
 
-The [example RTL](../../examples/formal/arbiter-queue.rhdl) owns the wiring and port
-signature. Payload width specializes both leaves. The parent's requested
-depth is retained automatically and forwarded to the FIFO. The
-spec reads that parent constant at construction, not child metadata or state.
-The proof binds the external contract to the same elaborated top used for substitution.
-The [bridge](wiring.rhm) reads the parent operations and child signatures,
-then substitutes models by exact child definition. The fixture identifies the
-arbiter and FIFO sites by their circuit declarations, not generated names. It follows direct scalar
-wires and directional interface records, including
-indexed lanes. Record creation and selection route individual members. The
-concrete wiring bridge stops there; proof cuts also support the local RTL
-fragment described below. A child clock must connect directly to
-the parent clock. The cut uses the same logical member names as the leaf spec.
-Unused unmodeled outputs (count/mask)
-are allowed; a parent consuming one is rejected. The bridge constructs a
-graph, not a proof certificate. In a symbolic parent proof, bind each seal
-to the actual child definition and its public monitor. Quantify over independent
-child histories, discharge any premises on the wired pins, then establish the
-parent relation at reset and preserve it on every legal step. No child registers
-are expanded.
+The [wiring bridge](wiring.rhm) substitutes models by exact child definition.
+Follow scalar wires, directional interface records and indexed lanes through
+record creation and selection. Require direct clock connections. Reject a
+parent that consumes an unmodeled output; an unused output is harmless.
+The graph itself is not proof evidence. For every proof, extract the wiring
+and check clock and reset on the actual parent. Each occurrence has an
+independent history even when the certificate is shared. Evaluate the
+parent's relation on those histories, never on private child registers.
 
-The [standalone transaction proof](../../examples/formal/arbiter-queue.rspl)
-uses the two declared child contracts on the elaborated parent wiring.
-The spec relates its pending words to the FIFO child's public history; feeding
-the FIFO a losing lane's payload must fail that relation on the next edge. Keep
-the transfer extension in the Arbiter spec: grant evidence alone does not
-constrain the outgoing word. The [regression inventory](../../examples/formal/tests/formal.json)
-checks the mutants against these same child contracts.
 The `events` clause captures a helper expression at its lexical site. Its
 stateless sampler is bound once per construction: cycle execution substitutes
 the model's observed outputs into the event expressions, while the passive
 view still reads external pins. A demanded but uncared output is undefined,
 and a sampler domain remains a proof obligation in both interpretations.
 Neither the physical view nor the helper callback enters the cycle snapshot.
-Its exclusivity predicate is a domain check in rspecsim and a **conclusion**
-of the reset/step solver queries, never a premise. Crossed payload bindings
-fail the FIFO relation; crossing an ingress ready with egress valid permits
-a double transfer and fails the sampler-domain obligation. A series parent
-can reuse this proved exclusivity only after checking each lane's wiring.
-
-Both [faulty parents](../../examples/formal/tests/queue-mutants.rhdl) have the same interface as
-the correct parent but are separate circuit declarations. Always build the reference
-contract from the correct parent at the requested depth. In the depth-two regression the wrong-lane
-fixture acknowledges the winning lane but routes lane one's payload to the FIFO;
-reset, contest, and drain expose the error. The undersized fixture instantiates
-a one-entry FIFO. After reset and two offers without a dequeue, its real RTL
-rejects the second word, while the depth-two contract and correct RTL accept. This replay does not substitute
-the depth-two certificate for the smaller child.
-
-[BufferedArbiterQueue](../../examples/formal/buffered-arbiter-queue.rspl)
-adds a depth-one tail. The tail holds the oldest word. Crossed ingress
-payloads and a bypassed handoff-ready driver must each fail on the actual
-wiring with the same child seals.
-The [example matrix](../../examples/formal/formal.json) checks exact admission
-and refill timing alongside each parent transaction proof. The front contributes
-its pending sequence and the tail contributes its single-entry sequence.
-Only [ShiftQueue](../../examples/formal/shift-queue.rspl) decodes physical slots.
-The [queue regressions](../../examples/formal/tests/formal.json) check that both
-proofs reject the miswired parents.
 
 ### Parent-local RTL with an opaque child
 
@@ -776,52 +601,6 @@ pins. The cycle path connects certified child models to those taps. The
 transaction path leaves child pins open under their contracts. Each real
 instance still requires matching refinement evidence.
 Unsupported operations or non-direct clock/reset domains are rejected.
-
-The [gate cycle proof](../../examples/formal/gated-arbiter-queue.rspl)
-relates the wrapper's `gate_open` register and `queue.pending` to the parent
-model. The transaction proof delegates to `prove-forwarded-transaction`.
-Local RTL drives the sampled pins on each side of the boundary. Equal
-batches cover reset, transfer presence, active payloads and ingress
-exclusivity. Identical monitors therefore produce identical histories.
-Keep both failure checks for the [leaky gate](../../examples/formal/tests/formal.json).
-An internal transfer while closed breaks the cycle successor and the
-independent forwarding obligation.
-
-The [ROB proof](../../examples/formal/two-tag-rob.rspl) uses
-`prove-design` to seal the actual `order` occurrence. The cycle relation reads
-`order.pending` and reconciles the RTL's retirement-driven generation with
-the model's issue-driven generation. The transaction relation reads the
-public `order.q`. Both prove that each live word is 0 or 1 before interpreting
-the queue as ordered tags. Check stale pulses against silence on the reference
-model alone. Separately check both physical bank inputs on every edge,
-including reset, even when the bank is absent from the live projection.
-A detached monitor keeps its public identity; when a child needs RTL parameters,
-its history schema is checked against the concrete occurrence before induction.
-The [ROB traces](../../examples/formal/tests/rob-traces.rspl) check
-younger-only completion, reversed completion order, stalled duplicates,
-generation reuse and swapped data banks on actual RTL. The
-`stable_retirement` proof covers arbitrary traffic on the edge after a stall. The reusable
-[ordering observer](../../examples/formal/ordered-retirement.rspl) tracks
-one arbitrary allocation and its first matching-generation completion.
-
-[LoggedTwoTagROB](../../examples/formal/logged-two-tag-rob.rspl) consumes
-only the sealed ROB. Resolve `use_cycle` projections against that occurrence's
-certified state schema. The recorder's own tag and payload registers are
-related only while occupied. Keep the negative reset proof that demands
-unconditional equality with the resetless payload bank.
-Its ordered commit theorem checks the next sample,
-including consecutive retirements. Keep the [recorder regression](../../examples/formal/tests/rob-traces.rspl)
-for wrong-site evidence, lost generation and the feasible stalled trace.
-The [regression inventory](../../examples/formal/tests/formal.json) checks the
-valid-only recorder and miswired logger against both proofs. An idle edge
-with a completed head is legal. Neither proof imposes a retirement deadline.
-
-The independent [rspecsim oracle](../../examples/formal/tests/two-tag-rob-test.rhm) records integer
-allocation serials on entries and compares their low bits only at the interface.
-It exercises all 61 tag/data states against 64 control samples with representative
-payloads and generations, plus an independent generation/echo matrix with both
-tags pending (4,928 concrete cases total). Induction uses unrestricted inputs.
-Run `moon run rhodium:formal-spec-test rhodium:formal-test`.
 
 ## Extend supported semantics
 
@@ -866,24 +645,11 @@ concrete differences at the paired outputs.
 
 ## Validation
 
-Keep positive parameter sweeps in the [example inventory](../../examples/formal/formal.json).
-Declare inductive observers alongside their public contracts, not in driver code.
-The [runner](../../rspecl/runner.rkt) checks initialization and preservation on
-the public transition relation. Covers check feasibility separately; they must
-never restrict the safety query. Keep alternate-policy seal fixtures, independent
-oracles, mutants and replays with the design under test. Reserve this package's
-`tests/` for engine behavior; [RSPECL tests](../../rspecl/tests/) own the
-language and runner regressions.
-The `examples-formal` target smoke-tests the command, while `formal-test`
-runs the specialization and regression suites.
-
-For changes to ordered distribution or receipt accounting, run
-`tools/rspecl-prove check --suite examples/formal/tests/formal.json`. The
-[inventory](../../examples/formal/tests/formal.json) names the expected
-cycle and transaction failures for both fanout implementations. The
-[broadcast regressions](../../examples/formal/tests/broadcast-traces.rspl) check
-supplied evidence, weaker seals and symbolic monitor behavior. Concrete traces
-compare RTL with rspecsim. The production matrix runs the ordinal observer.
+Reserve this package's `tests/` for engine behavior. [RSPECL tests](../../rspecl/tests/)
+own language and runner regressions. Keep design-specific observers,
+parameter sweeps, mutants, oracles and replays with their designs. See the
+[example proof guide](../../examples/formal/DEVELOPING.md) for the integration
+matrix. Run `moon run rhodium:check--formal-engine` for just the engine suite.
 
 For changes to rspecsim, run `moon run rhodium:formal-spec-test`.
 This host-only target enumerates all 21 legal contents and all 32 input samples
@@ -893,16 +659,6 @@ The [native replay tests](tests/native-replay-test.rhm) cover deep searches,
 partial operations, named failures, and byte layouts. The [driver test](tests/native-tick-test.rhm)
 compiles several emitted headers together and checks both tick methods,
 child rollback, initialized state, and retry behavior.
-
-The solver-backed suite includes [the leaf replay](../../examples/formal/tests/queue-traces.rspl).
-The binding instantiates a real two-bit, depth-two ShiftQueue, with pipe, flow
-and flush disabled. It samples the handshakes at the ports and independently
-relates the compact occupied prefix of payload registers to the spec list.
-Unused slots are ignored. Count and mask are additional replay diagnostics,
-outside the exported observation view. The traffic replay begins with reset.
-Separate register probes check reset from all 64 starting images and the
-assertion on a hole in the live prefix. These cases provide regression coverage
-alongside the induction proof.
 
 Run the solver-backed API and semantic suite:
 
@@ -922,7 +678,7 @@ aggregate layouts and projections, 256 hierarchical arithmetic inputs, eight
 decode selectors, and 12,288 valid one-hot selections against independent
 SystemVerilog oracles.
 
-The formal target performs a live Rosette/Z3 probe under an isolated compiled
+The formal target performs a live Rosette/Z3 probe in the managed worktree cache.
 root. State the actual solver and external-tool coverage run; an import-only
 probe is not equivalent to solving or differential replay.
 

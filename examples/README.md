@@ -354,7 +354,8 @@ hardware-preservation contracts.
 Use the [shared proof command](../rspecl/README.md#prove-one-specialization)
 with the RTL file, constructor, and arguments. For example,
 `tools/rspecl-prove examples/formal/queue-pair.rhdl QueuePair 2` from the
-repository root uses the sibling spec.
+repository root uses the sibling spec. The [formal walkthroughs](formal/README.md)
+explain what each proof guarantees and how to reuse a child contract.
 
 For the production CHI scheduler, response, and readback proofs, see the
 [CHI contracts](../chi/subordinate/README.md) and [proof matrix](../chi/subordinate/formal.json).

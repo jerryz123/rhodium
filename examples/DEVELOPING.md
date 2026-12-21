@@ -51,6 +51,9 @@ annotation is what the example demonstrates.
 
 ## Formal coverage
 
+See the [formal example guide](formal/DEVELOPING.md) for proof relations,
+regression scenarios and validation commands.
+
 Use [formal.json](formal/formal.json) for positive specialization sweeps.
 The runner checks the RTL, its contract, and any named observer. Do not
 maintain a parallel Racket proof or another representation of child evidence.

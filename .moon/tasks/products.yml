@@ -180,11 +180,8 @@ tasks:
     command: noop
     inputs:
       - "rhodium/formal/tests/**/*"
-      - "examples/formal/tests/queue-pair-trace.rhm"
-      - "examples/formal/tests/queue-pair-replay.cpp"
-      - "@group(formal-example-designs)"
       - "@group(formal-runtime)"
-      - "tools/testing/rsim/emit.rhm"
+      - "@group(backend--rsim)"
       - "@group(backend--circt)"
       - "@group(circt-tool)"
       - "@group(verilator)"
