@@ -77,15 +77,33 @@ fun quoted(name :: String):
 /* Only direct, immutable sequence references have reusable occupancy facts. */
 fun direct(e :: PairList): e[0] in ["input", "state"]
 
-/* Bound eager selects by branching depth. Sharing also permits longer total trees and slices. */
+// Snapshots intern equal subexpressions. Preserve that sharing within a leaf,
+// keeping the branch-specific occupancy facts separate during slot lowering.
+Parameter.def slot_cache = #false
+Parameter.def scalar_cache = #false
+
+/* Unbounded totality is a property of the node. A bounded eager-select
+   decision also depends on the depth still available at its use. */
 fun total_scalar(e :: PairList, budget :: maybe(Nat) = #false):
+  if budget
+  | check_scalar(e, budget)
+  | block:
+      def cache = scalar_cache()
+      unless cache.has_key(e) | cache[e] := check_scalar(e, #false)
+      cache[e]
+
+/* Slicing a validated wide pin is total, even when the whole pin cannot
+   be materialized as a native scalar. Keep partial sequence reads lazy. */
+fun check_scalar(e :: PairList, budget :: maybe(Nat)):
   def t = e[1]
   match e[0]
   | "input" || "state" || "literal" || "slot": t[0] == "bool" || (t[0] == "bits" && t[1] <= 64)
   | "at-least": direct(e[3])
   | "not": total_scalar(e[3], budget)
-  | "bits-slice": !budget && total_scalar(e[3])
-  | "and" || "bits-equal" || "if":
+  | "bits-slice": !budget && t[1] <= 64 && (direct(e[3]) || total_scalar(e[3]))
+  | "select-circular" || "mask-from-index" || "bits-and" || "bits-or" || "bits-xor" || "bits-concat":
+      !budget && t[1] <= 64 && (for all (arg in e.drop(3)): direct(arg) || total_scalar(arg))
+  | "and" || "bits-equal" || "bits-ule" || "if":
       budget != 0 && (for all (arg in e.drop(3)): total_scalar(arg, budget && budget - 1))
   | ~else: #false
 
@@ -98,9 +116,17 @@ fun counts_on(counts :: Map, test :: PairList, taken :: Boolean):
       if taken && direct(test[3]) | counts.set(test[3], r.max(test[2], counts.get(test[3], 0))) | counts
   | ~else: counts
 
+/* Share lowered nodes only under the same live-count bounds. */
+fun lower_slots(e :: PairList, counts :: Map = {}):
+  def contexts = slot_cache()
+  unless contexts.has_key(counts) | contexts[counts] := MutableMap.by(===){}
+  def cache = contexts[counts]
+  unless cache.has_key(e) | cache[e] := lower_slot_node(e, counts)
+  cache[e]
+
 /* A guarded front after k tails becomes a slot only when k+1 entries are live.
    Inactive storage is initialized, so the resulting scalar can be shared eagerly. */
-fun lower_slots(e :: PairList, counts :: Map = {}):
+fun lower_slot_node(e :: PairList, counts :: Map):
   let PairList[op, t, d, & args] = e
   match op
   | "front":
@@ -495,10 +521,10 @@ def inline_budget = 384
 /* Account for at least one word per scalar or aggregate. */
 fun words(t :: PairList): (field_width(t) + 7) div 8
 
-/* Use the scalar discovery pass to estimate the lowered work and return a
-   printer for that same transition. A shared use costs a reference, without
-   charging for its whole expression tree again. */
-fun plan_transition(inputs :: Map, states :: Map, assumptions :: Map, rings :: Set, body :: Function.of_arity(0)):
+/* Plan one occurrence in schedule order. A standalone call has just one
+   phase. A child settles all its offers before its final transition. */
+fun plan_expressions(body :: Function.of_arity(0), inputs :: Map = {}, states :: Map = {},
+                     assumptions :: Map = {}, rings :: Set = Set{}, ~offers: offers :: List = []):
   def mutable cost = 0
   for (t in inputs.values()): cost := cost + words(t)
   // A pending ring edit contains head, count, push and at most one payload.
@@ -508,41 +534,55 @@ fun plan_transition(inputs :: Map, states :: Map, assumptions :: Map, rings :: S
      ring does not materialize its full capacity. */
   fun expr_words(e :: PairList):
     if e[0] == "state" && e[2] in rings | 1 | words(e[1])
-  /* Assumptions run before shared locals and cannot reuse them. */
+  /* Assumptions run before transition locals. Charge their full cost up to
+     the largest budget that can include this occurrence. */
   fun charge(e :: PairList):
-    when cost <= inline_budget
+    when cost <= 2 * inline_budget
     | cost := cost + expr_words(e)
       for (arg in e.drop(3)): charge(arg)
   for (e in assumptions.values()): charge(e)
-  def repeated = MutableMap{}
-  def order = MutableList[]
+  def first = MutableMap.by(===){}
+  def repeated = MutableMap.by(===){}
+  def carried = MutableMap.by(===){}
+  def phases = offers ++ [body]
+  def order = for List (_ in phases): MutableList[]
+  def mutable phase = 0
   /* A repeated parent needs its dependencies only once. */
   fun discover(e :: PairList):
     cost := cost + expr_words(e)
     cond
-    | repeated.has_key(e):
+    | first.has_key(e):
         repeated[e] := #true
+        when first[e] != phase && !carried.has_key(e)
+        | carried[e] := fmt("saved_~a", carried.length())
         "shared"
-    | e[0] in ["and", "if", "bits-equal", "bits-slice"] && total_scalar(e):
-        repeated[e] := #false
+    | (e[0] in ["fold-active", "transpose"] && total_event(e, ~hoist: #true))
+        || (e[0] in ["and", "if", "bits-equal", "bits-ule", "bits-slice", "bits-concat",
+                     "bits-and", "bits-or", "bits-xor", "mask-from-index", "select-circular"] && total_scalar(e)):
+        first[e] := phase
         emit_expr(e)
-        order.add(e)
+        order[phase].add(e)
         "shared"
     | ~else: #false
   parameterize {local_name: discover, r.#{current-output-port}: port.#{open-output-nowhere}()}:
-    body()
-  /* Bind shared total scalars in dependency order before their uses. */
-  fun emit():
-    def names = MutableMap{}
-    parameterize {local_name: (fun (e): names.get(e, #false))}:
-      for (e in order):
-        when repeated[e]
-        |
-          def name = fmt("shared_~a", names.length())
-          r.printf("    const auto ~a = ~a;\n", name, emit_expr(e))
-          names[e] := name
-      body()
-  values(cost, emit)
+    for (step in phases, i in 0..):
+      phase := i
+      step()
+  /* The first use is the earliest point where all dependencies are settled.
+     Never move a partial read out of its original demand context. */
+  fun emit(i :: Nat = 0):
+    def names = MutableMap.by(===){}
+    parameterize {local_name: (fun (e): carried.get(e, #false) || names.get(e, #false))}:
+      for (e in order[i]):
+        cond
+        | carried.has_key(e): r.printf("    ~a = ~a;\n", carried[e], emit_expr(e))
+        | repeated.has_key(e):
+            def name = fmt("shared_~a", names.length())
+            r.printf("    const auto ~a = ~a;\n", name, emit_expr(e))
+            names[e] := name
+        | ~else: #void
+      phases[i]()
+  values(cost, emit, carried)
 
 /* Recover the payload types of observations independently of their presence. */
 fun view_types(view :: Map):
@@ -671,7 +711,8 @@ fun validate(t :: PairList, v :: String):
 
 /* Mark each small tick path as a unit. An unmarked intermediate
    wrapper can still force state and sample objects across a call boundary. */
-fun inline_hint(cost :: Nat): if cost <= inline_budget | "[[gnu::always_inline]] " | ""
+fun inline_hint(cost :: Nat, budget :: Nat = inline_budget):
+  if cost <= budget | "[[gnu::always_inline]] " | ""
 
 /* Each pending field holds either one FIFO edit or the complete next value.
    Construct all private fields from the same initial public state. */
@@ -711,17 +752,16 @@ fun leaf_storage(states :: Map, rings :: Set, guard :: maybe(PairList)):
   println("  }")
 
 /* Emit the public sampling methods before the private storage declarations. */
-fun tick_interface(cost :: Nat):
-  def hint = inline_hint(cost)
+fun tick_interface(hint :: String):
   println("  struct Edge { Outputs outputs; Events events; };\n  Inputs inputs{};")
   r.printf("  ~aEdge tick() { return advance<Edge>(); }\n", hint)
   r.printf("  ~aOutputs tick_outputs() { return advance<Outputs>(); }\nprivate:\n", hint)
 
 /* Both entry points validate inputs before staging any part of the edge. */
-fun begin_advance(inputs :: Map, cost :: Nat):
+fun begin_advance(inputs :: Map, hint :: String):
   println("  Owned state_{};")
   println("  static Outputs& output_fields(Outputs& outputs) { return outputs; }\n  static Outputs& output_fields(Edge& edge) { return edge.outputs; }")
-  r.printf("  template<class Sample> ~aSample advance() {\n", inline_hint(cost))
+  r.printf("  template<class Sample> ~aSample advance() {\n", hint)
   for ((k, t) in inputs): validate(t, "inputs." ++ cpp_id(k))
   println("    Pending next{};")
 
@@ -731,7 +771,7 @@ fun begin_sample():
 
 /* Emit one leaf transition, reused by native ticks, wired parents and replay.
    Offer functions may only read their own settled dependencies. */
-fun leaf(model :: Map, name :: String, ~child: child :: Boolean = #false):
+fun leaf(model :: Map, name :: String, ~schedule: schedule :: maybe(List) = #false):
   def shapes = model.get("shapes", {})
   // One independent group avoids any ordering between in-place commits.
   // Keep mixed queue layouts on the ordinary staged path.
@@ -747,11 +787,12 @@ fun leaf(model :: Map, name :: String, ~child: child :: Boolean = #false):
     if grid
     | for Map (k in grid.keys, i in 0..): values(k, fmt("~a[~a]", grid.id, i))
     | {}
-  parameterize {cell_paths: paths}: emit_leaf(model, name, child, grid)
+  parameterize {cell_paths: paths, slot_cache: MutableMap{}, scalar_cache: MutableMap.by(===){}}:
+    emit_leaf(model, name, schedule, grid)
 
 /* Scalar fields always stage into next. Dense cells are nonthrowing and
    independent, so only their shared control and old inputs must survive. */
-fun emit_leaf(model :: Map, name :: String, child :: Boolean, grid :: maybe(Grid)):
+fun emit_leaf(model :: Map, name :: String, schedule :: maybe(List), grid :: maybe(Grid)):
   def inputs = model["inputs"]
   /* Separate the compact array from staged scalars without rebuilding the
      schema or changing iteration order in ordinary leaves. */
@@ -789,20 +830,34 @@ fun emit_leaf(model :: Map, name :: String, child :: Boolean, grid :: maybe(Grid
     |
       // On rejection replay needs a full successor. An owned tick can skip
       // commit, but must still evaluate every demanded observation below.
-      if rings.length() > 0
-      | println("    } else if constexpr (std::is_same_v<Next, State>) { next = old; } else { next.skip = true; }")
-      | println("    } else {\n      next = old;\n    }")
-    for ((k, pair) in outputs):
-      if guard && pair == [yes, guard]
-      | r.printf("    outputs.~a = update_enabled;\n", cpp_id(k))
-      | r.printf("    if (~a) outputs.~a = ~a;\n", expr(pair[0]), cpp_id(k), expr(pair[1]))
+      cond
+      | schedule && rings.length() > 0: println("    } else { next.skip = true; }")
+      | rings.length() > 0: println("    } else if constexpr (std::is_same_v<Next, State>) { next = old; } else { next.skip = true; }")
+      | ~else: println("    } else {\n      next = old;\n    }")
+    unless schedule
+    |
+      for ((k, pair) in outputs):
+        if guard && pair == [yes, guard]
+        | r.printf("    outputs.~a = update_enabled;\n", cpp_id(k))
+        | r.printf("    if (~a) outputs.~a = ~a;\n", expr(pair[0]), cpp_id(k), expr(pair[1]))
     for ((k, pair) in events):
-      if total_event(pair[0]) && total_event(pair[1])
-      | r.printf("    if constexpr (std::is_same_v<Sample, Edge>) {\n      if (~a) sample.events.~a = ~a;\n    }\n",
-                 expr(pair[0]), cpp_id(k), expr(pair[1]))
-      | r.printf("    if (~a) {\n      [[maybe_unused]] auto value = ~a;\n      if constexpr (std::is_same_v<Sample, Edge>) sample.events.~a = value;\n    }\n",
-                 expr(pair[0]), expr(pair[1]), cpp_id(k))
-  def values(cost, emit) = plan_transition(inputs, model["state"], assumptions, rings, body)
+      def total = total_event(pair[0]) && total_event(pair[1])
+      cond
+      | schedule:
+          // Child events are private. Preserve any failure after sampling offers.
+          unless total | r.printf("    if (~a) (void)(~a);\n", expr(pair[0]), expr(pair[1]))
+      | total: r.printf("    if constexpr (std::is_same_v<Sample, Edge>) {\n      if (~a) sample.events.~a = ~a;\n    }\n",
+                        expr(pair[0]), cpp_id(k), expr(pair[1]))
+      | ~else: r.printf("    if (~a) {\n      [[maybe_unused]] auto value = ~a;\n      if constexpr (std::is_same_v<Sample, Edge>) sample.events.~a = value;\n    }\n",
+                        expr(pair[0]), expr(pair[1]), cpp_id(k))
+  /* An offer returns the physical wire and its care together. Its caller can
+     settle it before the remaining input pins have been bound. */
+  fun offer(k :: String):
+    def pair = outputs[k]
+    fun (): r.printf("    if (~a) return ~a;\n    return std::nullopt;\n", expr(pair[0]), expr(pair[1]))
+  def offers = (schedule || []).map(offer)
+  def values(cost, emit, carried) = plan_expressions(body, inputs, model["state"], assumptions, rings, ~offers: offers)
+  def hint = inline_hint(cost)
   r.printf("struct ~a {\n", name)
   cond
   | grid:
@@ -817,9 +872,10 @@ fun emit_leaf(model :: Map, name :: String, child :: Boolean, grid :: maybe(Grid
   | ~else: record("State", states, ~initial: model["initial"])
   record("Inputs", inputs)
   record("Outputs", view_types(outputs), ~optional: #true)
-  record("Events", view_types(model["events"]), ~optional: #true)
-  tick_interface(cost)
-  when child | println("  friend struct Model;")
+  unless schedule
+  |
+    record("Events", view_types(model["events"]), ~optional: #true)
+    tick_interface(hint)
   cond
   | grid:
       println("  using Owned = State;\n  using Pending = Scalars;")
@@ -827,27 +883,49 @@ fun emit_leaf(model :: Map, name :: String, child :: Boolean, grid :: maybe(Grid
       println("  static void commit(Owned& state, const Pending& next, const Inputs& in) noexcept {")
       println("    update_cells(state, state, in);\n    static_cast<Scalars&>(state) = next;\n  }")
   | ~else: leaf_storage(states, rings, guard)
-  begin_advance(inputs, cost)
-  println("    auto sample = transition_body<Sample>(state_, inputs, next);")
-  println("    commit(state_, next, inputs);\n    return sample;\n  }\npublic:")
-  // Only a child with private ring storage needs offers for a second layout.
-  def dual_layout = child && rings.length() > 0
-  for ((k, pair) in outputs):
-    when dual_layout | println("  template<class Old = State>")
-    r.printf("  static std::optional<~a> offer_~a(const ~a& old, const Inputs& in) {\n",
-             cpp_type(pair[1][1]), cpp_id(k), (if dual_layout | "Old" | "State"))
-    r.printf("    if (~a) return ~a;\n    return std::nullopt;\n  }\n", expr(pair[0]), expr(pair[1]))
-  println("  template<class Sample = Edge> static Sample transition(const State& old, const Inputs& in, State& next) {")
-  println("    return transition_body<Sample>(old, in, next);\n  }\nprivate:")
-  r.printf("  template<class Sample, class Old, class Next> ~astatic Sample transition_body(const Old& old, const Inputs& in, Next& next) {\n",
-           inline_hint(cost))
-  begin_sample()
-  for (k in assumptions.keys().sort(), i in 0..):
-    r.printf("    if (!(~a)) throw Assumption(~a, ~a);\n", expr(lower_slots(assumptions[k])), i,
-             quoted("violated spec input assumption: " ++ k))
-  emit()
-  when grid | println("    if constexpr (std::is_same_v<Next, State>) update_cells(next, old, in);")
-  println("    return sample;\n  }\n};")
+  /* Input assumptions apply to a complete binding, after all offers settle. */
+  fun check_assumptions():
+    for (k in assumptions.keys().sort(), i in 0..):
+      r.printf("    if (!(~a)) throw Assumption(~a, ~a);\n", expr(lower_slots(assumptions[k])), i,
+               quoted("violated spec input assumption: " ++ k))
+  if schedule
+  | block:
+      // The parent creates one of these per occurrence per tick. Only values
+      // used across phases need storage beyond the method computing them.
+      println("  struct Settled {\n    Outputs outputs{};")
+      for (e in carried.keys().sort(fun (a, b): carried[a] < carried[b])):
+        r.printf("    ~a ~a;\n", cpp_type(e[1]), carried[e])
+      // Let the compiler inline independent pin reads on its own. Keep small
+      // producers of shared locals together with their consumers.
+      def offer_hint = if carried.length() > 0 | hint | ""
+      for (k in schedule, i in 0..):
+        r.printf("    ~astd::optional<~a> offer_~a(const Owned& old, const Inputs& in) {\n",
+                 offer_hint, cpp_type(outputs[k][1][1]), cpp_id(k))
+        emit(i)
+        println("    }")
+      r.printf("    ~avoid stage(const Owned& old, const Inputs& in, Pending& next) const {\n", hint)
+      check_assumptions()
+      emit(schedule.length())
+      println("    }\n  };\n};")
+  | block:
+      begin_advance(inputs, hint)
+      println("    auto sample = transition_body<Sample>(state_, inputs, next);")
+      println("    commit(state_, next, inputs);\n    return sample;\n  }\npublic:")
+      for ((k, pair) in outputs):
+        r.printf("  static std::optional<~a> offer_~a(const State& old, const Inputs& in) {\n",
+                 cpp_type(pair[1][1]), cpp_id(k))
+        def values(_, emit_offer, _) = plan_expressions(offer(k))
+        emit_offer()
+        println("  }")
+      println("  template<class Sample = Edge> static Sample transition(const State& old, const Inputs& in, State& next) {")
+      println("    return transition_body<Sample>(old, in, next);\n  }\nprivate:")
+      r.printf("  template<class Sample, class Old, class Next> ~astatic Sample transition_body(const Old& old, const Inputs& in, Next& next) {\n",
+               hint)
+      begin_sample()
+      check_assumptions()
+      emit()
+      when grid | println("    if constexpr (std::is_same_v<Next, State>) update_cells(next, old, in);")
+      println("    return sample;\n  }\n};")
   cost
 
 /* Settle the checked offer schedule, then advance all children using old state.
@@ -859,39 +937,53 @@ fun composition(model :: Map):
   for (k in model["inputs"].keys()): nets[k] := ["in." ++ cpp_id(k), #false]
   // Bound the whole composition, including wiring and each occurrence's work.
   def mutable cost = model["order"].length() + wires.length()
-  for ((site, child) in children): cost := cost + leaf(child, "Child" ++ cpp_id(site), ~child: #true)
+  def schedules = for Map (site in children.keys()): values(site, MutableList[])
+  for (offer in model["order"]): schedules[offer[0]].add(offer[1])
+  for ((site, child) in children):
+    cost := cost + leaf(child, "Child" ++ cpp_id(site), ~schedule: List[& schedules[site]])
   /* A repeated definition still has distinct storage and edits at each site. */
   fun child_record(type :: String):
     r.printf("  struct ~a {\n", type)
     for (site in children.keys()): r.printf("    Child~a::~a ~a{};\n", cpp_id(site), type, cpp_id(site))
     println("  };")
+  // Allow one leaf budget each for settling the wires and staging the edge.
+  // The combined limit is independent of the number of child instances.
+  def hint = inline_hint(cost, 2 * inline_budget)
   println("struct Model {")
   child_record("State")
   record("Inputs", model["inputs"])
   record("Outputs", model["output-types"], ~optional: #true)
   record("Events", {})
-  tick_interface(cost)
+  tick_interface(hint)
   child_record("Owned")
   child_record("Pending")
-  begin_advance(model["inputs"], cost)
+  begin_advance(model["inputs"], hint)
   println("    [[maybe_unused]] const Owned& old = state_;\n    [[maybe_unused]] const Inputs& in = inputs;")
   begin_sample()
-  for (site in children.keys()): r.printf("    Child~a::Inputs in_~a{};\n", cpp_id(site), cpp_id(site))
-  /* A source is an external input or an optional result already settled. */
+  for (site in children.keys()):
+    def id = cpp_id(site)
+    r.printf("    Child~a::Inputs in_~a{};\n    Child~a::Settled edge_~a;\n", id, id, id, id)
+  def bound = MutableSet{}
+  /* Each driver is settled at first use and stays fixed for the edge.
+     Track destinations so fanout still binds every receiving pin. */
   fun bind_pin(site :: String, pin :: String):
-    def net = nets[wires[site ++ "." ++ pin]]
-    r.printf("    in_~a.~a = ~a~a;\n", cpp_id(site), cpp_id(pin), net[0],
-             (if net[1] | fmt(".value_or(~a{})", cpp_type(net[1])) | ""))
+    def sink = site ++ "." ++ pin
+    unless sink in bound
+    | bound.add(sink)
+      def net = nets[wires[sink]]
+      r.printf("    in_~a.~a = ~a~a;\n", cpp_id(site), cpp_id(pin), net[0],
+               (if net[1] | fmt(".value_or(~a{})", cpp_type(net[1])) | ""))
   for (offer in model["order"], i in 0..):
     let PairList[site, pin, deps] = offer
     for (dep in deps): bind_pin(site, dep)
     def id = cpp_id(site)
-    r.printf("    auto wire~a = Child~a::offer_~a(old.~a, in_~a);\n", i, id, cpp_id(pin), id, id)
+    r.printf("    const auto wire~a = edge_~a.offer_~a(old.~a, in_~a);\n", i, id, cpp_id(pin), id, id)
+    r.printf("    edge_~a.outputs.~a = wire~a;\n", id, cpp_id(pin), i)
     nets[site ++ "." ++ pin] := [fmt("wire~a", i), children[site]["outputs"][pin][1][1]]
   for ((site, child) in children):
     for (pin in child["inputs"].keys()): bind_pin(site, pin)
     def id = cpp_id(site)
-    r.printf("    Child~a::transition_body<Child~a::Outputs>(old.~a, in_~a, next.~a);\n", id, id, id, id, id)
+    r.printf("    edge_~a.stage(old.~a, in_~a, next.~a);\n", id, id, id, id)
   for (k in model["outputs"]): r.printf("    outputs.~a = ~a;\n", cpp_id(k), nets[wires[k]][0])
   // No child may mutate its queue while a later transition can still reject.
   for (site in children.keys()):

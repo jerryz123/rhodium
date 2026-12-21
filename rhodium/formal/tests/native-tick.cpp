@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Arbitration.hpp"
+#include "Feedback.hpp"
 #include "Folding.hpp"
 #include "Latch.hpp"
 #include "Broadcast.hpp"
+#include "Cascade.hpp"
 #include "Composed.hpp"
 #include "Dense.hpp"
 #include "Join.hpp"
@@ -297,9 +299,37 @@ static void check_folding() {
   }
 }
 
+static void check_feedback() {
+  rspecsim_pFeedback::Model model;
+  model.inputs.pmask[8] = 1;
+  auto hidden = model.tick_outputs();
+  assert(!hidden.poffer && !hidden.pchanged && hidden.pheld == 127);
+  model.inputs.pshow = true;
+  expect_error("undefined event sample: transfer", [&] { model.tick(); });
+  model.inputs.pmask[8] = 0;
+  model.inputs.pmask[0] = 4;
+  auto stalled = model.tick_outputs();
+  assert(stalled.poffer == 2 && !stalled.pchanged && stalled.pheld == 127);
+  model.inputs.pmask[8] = 1;
+  expect_error("undefined event sample: transfer", [&] { model.tick_outputs(); });
+  model.inputs.pok = true;
+  auto accepted = model.tick().outputs;
+  assert(accepted.poffer == 64 && accepted.pchanged == true && accepted.pheld == 127);
+  auto repeated = model.tick_outputs();
+  assert(repeated.pchanged == false && repeated.pheld == 64);
+}
+
 int main() {
+  check_feedback();
   check_folding();
   check_arbitration();
+  rspecsim_pCascade::Model cascade;
+  cascade.inputs.ppacked[15] = 0x65; // 31 nibbles at most five
+  assert(rspecsim_pCascade::Model::offer_presult({}, cascade.inputs).value());
+  assert(cascade.tick_outputs().presult.value());
+  assert(!cascade.tick_outputs().presult.value());
+  cascade.inputs.ppacked[0] = 0xf1;
+  assert(!cascade.tick_outputs().presult.value());
   check_dense();
   check_join();
   check_composed_edits();

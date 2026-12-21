@@ -42,11 +42,20 @@ independent of the RTL graph and Rosette.
 
 - [spec-cpp.rhm](spec-cpp.rhm) lowers a snapshot to a C++17 header. Standalone
   drivers and replay share the same generated leaf transition. In a composed
-  tick the parent settles offers in dependency order and binds physical pins.
+  tick the parent settles offers in dependency order. Bind each child input
+  once at first use, filling any remaining pins before staging that child.
+  Track the destination pin because one settled wire can drive several inputs.
   Each occurrence has separate owned storage and stages its own pending edits
   from old state. Run every child transition and sample the external outputs
   before calling any child’s nonthrowing commit. A failure in a later child
   must leave all earlier children ready to retry the same edge.
+  Preserve the snapshot's expression sharing when lowering slots. Cache
+  by node identity and the active count bounds. Plan each child's offers and
+  transition together in the checked wire order. Save a shared total expression
+  at its first use, when its inputs have settled. Keep the value local to that
+  occurrence and edge. Partial operations stay under their original guards.
+  Reuse sampled outputs for child event checks. Standalone replay offers
+  still need independent plans because callers can request them in isolation.
 - [spec-native.hpp](spec-native.hpp) supplies fixed-width arithmetic and
   bounded sequences. Initialize sequence constants as a single array prefix.
   Depth-one queues store a presence byte. For a simultaneous tail and append,
@@ -150,8 +159,10 @@ and the leaf transition. Estimate work during scalar discovery so repeated
 references do not charge for a shared expression's entire tree.
 Count input and state widths, assumptions and event expressions. Charge a
 ring for its pending metadata and one payload, independent of capacity.
-For compositions, include wiring and every child occurrence in the budget.
-Leave inlining above the budget to the host compiler.
+For compositions, include wiring and every child occurrence in a combined
+limit of two leaf budgets for offer settlement and staging. Keep each
+child's own limit unchanged. Leave inlining above the budget to the host
+compiler.
 
 [The RSPECL reader and language profile](../../rspecl/language.rhm) expose
 [spec-dsl.rhm](spec-dsl.rhm) to `.rspl` authors without loading Rosette.

@@ -137,6 +137,17 @@ def high = guard_sample(ok, input_ref("wide", SpecBits(65)), "high")
 def low = guard_sample(enable, data, "low")
 def joined = make_spec({"wide": high.type, "ok": flag, "enable": flag, "data": word, "show": flag},
                        {}, {}, {"out": Observed(bits_concat(high, bits_concat(word(7), low)), show)}, {}, {})
+// Both arms reuse the prior decision. Tree expansion makes even a single
+// offer exponential, while the shared graph is one comparison per nibble.
+def packed = input_ref("packed", SpecBits(128))
+def prior = state_ref("prior", flag)
+def mutable parity = prior
+for (i in 0..32):
+  def small = bits_ule(bits_slice(packed, 4 * i, 4), SpecBits(4)(5))
+  parity := choose_if(small, bool_not(parity), parity)
+def cascade = make_spec({"packed": packed.type}, {"prior": flag}, {"prior": #false},
+                        {"result": Observed(parity)}, {}, {"prior": parity})
+
 // Exercise both scalar and multi-byte grants, including unused cursor encodings.
 def requests = input_ref("requests", SpecMask(65))
 def cursor = input_ref("cursor", SpecBits(7))
@@ -157,13 +168,37 @@ def folding = make_spec({"rows": rectangle.type, "mask": requests.type, "enabled
                         {"columns": Observed(transpose(rectangle)), "last": Observed(visited),
                          "inverted": Observed(invert)}, {}, {})
 
+// The fold is used by the offer, a second observation, and the next state.
+// Acceptance is not settled until the consumer sees the first offer.
+def winner_type = visited.type
+def accept = input_ref("accept", flag)
+def held = state_ref("held", winner_type)
+def source = make_spec({"mask": requests.type, "accept": flag, "show": flag, "ok": flag},
+                       {"held": winner_type}, {"held": 127},
+                       {"offer": Observed(visited, show), "held": Observed(held),
+                        "changed": Observed(bool_not(bits_equal(visited, held)), accept)},
+                       {"check": Observed(guard_sample(ok, visited, "transfer"), accept)},
+                       {"held": choose_if(accept, visited, held)})
+// The same optional wire feeds an offer dependency and a stage-only pin.
+def offered_lane = input_ref("lane", winner_type)
+def sink = make_spec({"lane": winner_type, "copy": winner_type}, {}, {},
+                     {"accept": Observed(bits_equal(offered_lane, winner_type(64)))}, {}, {},
+                     ~assumptions: {"fanout": bits_equal(offered_lane, input_ref("copy", winner_type))})
+def feedback = make_composition({"mask": requests.type, "show": flag, "ok": flag},
+                                {"offer": winner_type, "held": winner_type, "changed": flag},
+                                {"source": source, "sink": sink},
+                                {"source.mask": "mask", "source.show": "show", "source.ok": "ok",
+                                 "source.accept": "sink.accept", "sink.lane": "source.offer", "sink.copy": "source.offer",
+                                 "offer": "source.offer", "held": "source.held", "changed": "source.changed"})
+
 runtime_path.def driver: "native-tick.cpp"
 def dir = f.#{make-temporary-file}("rspecsim-test~a", #'directory)
 try:
   for ([name, model] in [["Folding", folding], ["Arbitration", arbitration], ["Latch", latch], ["Pair", pair], ["Reader", reader], ["Seeded", seeded],
                          ["Rotating", rotating], ["Mixed", mixed], ["Pipeline", pipeline],
                          ["Products", products], ["Dense", dense], ["Composed", composed],
-                         ["Broadcast", broadcast], ["Join", joined]]):
+                         ["Broadcast", broadcast], ["Join", joined], ["Cascade", cascade],
+                         ["Feedback", feedback]]):
     f.#{display-to-file}(emit_spec_cpp(model, name), r.#{build-path}(dir, name ++ ".hpp"))
   def exe = r.#{build-path}(dir, "driver")
   def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")
