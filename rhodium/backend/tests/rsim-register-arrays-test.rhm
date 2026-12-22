@@ -61,6 +61,29 @@ def schedule = compact_array_updates(share_scalar_expressions(build_schedule(pre
 def planned = build_evaluation_plan(schedule)
 def assignments = planned.pre_edge.sinks.filter(~keep: fun (sink): sink.array != #false)
 check: assignments.length() >= 3 ~is #true
+// The two guarded writes were constructed lane by lane without an intermediate
+// vector. Both fallback references to the inner version belong to one sink.
+def ordered = assignments.find(fun (sink): schedule.registers[sink.index].name == "qordered")
+def outer_id = schedule.registers[ordered.index].next_value
+def outer = schedule.steps[outer_id]
+def inner_id = outer.operands[1]
+def inner = schedule.steps[inner_id]
+check:
+  ordered.array.steps ~is {inner_id, inner.operands[2], outer_id, outer.operands[2]}
+  schedule.steps[outer.operands[2]].operands[0] ~is inner_id
+  schedule.steps[inner.operands[2]].operands[0] ~is inner.operands[1]
+  inner_id in planned.pre_edge.steps ~is #false
+
+// Exposing that version requires materialization, even with both internal uses.
+def visible_inner = RsimSchedule(schedule.name, schedule.inputs, schedule.outputs ++ [RsimPort("inner", inner.type, inner_id)],
+                                 schedule.steps, schedule.registers, schedule.memories, schedule.writes,
+                                 schedule.reads, schedule.assertions, schedule.foreign_calls)
+def with_observer = build_evaluation_plan(visible_inner)
+check:
+  inner_id in with_observer.pre_edge.steps ~is #true
+  inner_id in with_observer.outputs.steps ~is #true
+  with_observer.pre_edge.sinks[ordered.index].array.steps ~is {outer_id, outer.operands[2]}
+
 for (body in [planned.pre_edge, planned.outputs]):
   def available = MutableSet{}
   for (step in body.steps):

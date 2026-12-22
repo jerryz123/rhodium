@@ -136,6 +136,18 @@ fun make_dynamic(length :: PosInt, aggregate :: Boolean):
   b.drive(b.output(top, "guarded", vector), guarded.current)
   b.drive(b.output(top, "guardedold", element_type), guarded_old.current)
   b.drive(b.output(top, "guardedlane", element_type), guarded_lanes[0])
+  // Two independent writes share only the per-lane fallback chain. The outer
+  // write wins collisions, even when the other port also has a valid index.
+  def ordered = b.register(top, "qordered", vector, clock, reset, zero_vector)
+  def ordered_lanes = for List (lane in 0..length):
+    def position = b.constant(top, Bits(index_width), lane)
+    def low = b.bit_and(top, enable_values[0], b.eq(top, index0, position))
+    def high = b.bit_and(top, b.eq(top, index1, position), enable_values[1])
+    def prior = b.mux_lookup(top, low, b.vector_get(top, ordered.current, lane), [[1, elements[0]]])
+    b.mux_lookup(top, high, prior, [[1, elements[1]]])
+
+  b.drive(ordered.next, b.vector_create(top, vector, ordered_lanes))
+  b.drive(b.output(top, "ordered", vector), ordered.current)
   // Raw reads qualify native zero-on-miss choices; the SV oracle ignores only
   // out-of-range partial results. Mixed widths must compare full indices.
   b.drive(b.output(top, "forwardread", element_type), b.vector_index(top, chained, selector))

@@ -205,7 +205,8 @@ lookup helper for constructor-run recognition.
 `backend/rsim/cache.rhm` imports local schedule/evaluation/region/layout
 descriptors for owned-result eligibility and resource invalidation.
 `backend/rsim/emit.rhm` imports core types, local schedule/evaluation/region,
-layout/array/conditional/cache modules, and `backend/rsim/types.rhm`. It also uses Rhombus runtime
+layout/array/conditional/cache modules, the guarded write matcher in
+`backend/rsim/register-arrays.rhm`, and `backend/rsim/types.rhm`. It also uses Rhombus runtime
 paths and Racket file/base primitives to read its local C++ support header at
 emission time. The type helper imports core types
 for C++ representation and packing. `backend/rsim/sv-binding.rhm` imports core

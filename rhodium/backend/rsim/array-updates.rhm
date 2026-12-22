@@ -227,9 +227,9 @@ fun compact_array_updates(schedule :: RsimSchedule) :: RsimSchedule:
 
     signatures[key]
 
-  /* Recover one indexed replacement, keeping the existing projection proof
-     for its base. Every lane must agree on the enable as well as the update. */
-  fun indexed(lane_values :: List.of(Nat), type :: HardwareType) :: maybe(List):
+  /* Peel one uniform replacement. Prefer an existing whole base, then try
+     proving the fallback lanes as an earlier update under the same budget. */
+  fun indexed(lane_values :: List.of(Nat), type :: HardwareType, recover :: Function.of_arity(1)) :: maybe(List):
     def lanes = for List (operand in lane_values, lane in 0..lane_values.length()): update_lane(operand, lane, schedule.steps)
     def update = lanes.length() > 0 && lanes[0]
     // Scalar CSE removes representation-preserving casts (for example Bits(1)
@@ -262,7 +262,10 @@ fun compact_array_updates(schedule :: RsimSchedule) :: RsimSchedule:
                       actual != #false && actual == signature(candidate, [index]))
           )
 
-    if base != #false | ["update", base, update[1], update[2], update[3]] | #false
+    if consistent
+    | def prior = (if base != #false | ["base", base] | recover(lanes.map(fun (lane): lane[0])))
+      prior && ["update", prior, update[1], update[2], update[3]]
+    | #false
 
   /* Resolve original values only when emitting an accepted recipe. Rejected
      candidates add no computations or changed dependencies to the schedule. */
@@ -280,7 +283,7 @@ fun compact_array_updates(schedule :: RsimSchedule) :: RsimSchedule:
       cond
       | remaining < 0: #false
       | ~else:
-          def update = indexed(lanes, step.type)
+          def update = indexed(lanes, step.type, recover)
           def first = schedule.steps[lanes[0]]
           cond
           | update: update
@@ -317,8 +320,9 @@ fun compact_array_updates(schedule :: RsimSchedule) :: RsimSchedule:
         id
 
       match recipe[0]
+      | "base": remap(recipe[1])
       | "update":
-          def base = remap(recipe[1])
+          def base = emit(recipe[1])
           def updated = add("rtl.vector_inject", [base, remap(recipe[2]), remap(recipe[3])], step.attributes)
           if recipe[4] == #false
           | updated

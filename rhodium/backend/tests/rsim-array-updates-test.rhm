@@ -322,33 +322,38 @@ fun guarded_fixture(width = 2, kind = "matching", scalar = #false):
     def old = add("rtl.vector_get", element, [0], {"index": lane})
     def constant = add("rtl.constant", Bits(width), [], {"value": lane mod (2 ** width)})
     def equal = add("rtl.eq", Bits(1), [1, constant])
-    def enable = if kind == "enable" && lane == 1 | 6 | 3
+    def enable = if kind in ["enable", "mixed_inner"] && lane == 1 | 6 | 3
     def guard = add("rtl.and", Bits(1), if lane mod 2 == 0 | [enable, equal] | [equal, enable])
     def updated = add("rtl.mux_lookup", element, [guard, old, replacement], {"keys": [1]})
     def choice = if kind == "choice" && lane == 1 | 7 | 4
     def keys = if kind == "keys" && lane == 1 | [1, 3] | [3, 1]
     def selected = add("rtl.mux_lookup", element, [choice, updated, 5, old], {"keys": keys})
     // Repeated common guards retain their order, even when they disagree.
-    if kind == "nested"
-    | add("rtl.mux_lookup", element, [7, selected, 2], {"keys": [2]})
-    | if kind == "budget"
-      | def mutable nested = selected
+    cond
+    | kind in ["ordered", "mixed_inner"]:
+        def hit = add("rtl.eq", Bits(1), [4, add("rtl.constant", Bits(2), [], {"value": lane})])
+        add("rtl.mux_lookup", element, [hit, updated, 5], {"keys": [1]})
+    | kind == "nested":
+        add("rtl.mux_lookup", element, [7, selected, 2], {"keys": [2]})
+    | kind == "budget":
+        def mutable nested = selected
         for (_ in 0..65): nested := add("rtl.mux_lookup", element, [7, nested, 5], {"keys": [2]})
         nested
-      | selected
+    | ~else: selected
 
   def result = add("rtl.vector_create", vector, lanes)
   RsimSchedule("GuardedUpdates", for List (type in types, name in names, index in 0..8): RsimPort(name, type, index),
                [RsimPort("result", vector, result), RsimPort("shared", element, lanes[1])],
                steps.snapshot(), [], [], [], [], [], [])
 
-for (kind in ["matching", "nested", "enable", "choice", "keys"]):
+for (kind in ["matching", "nested", "enable", "choice", "keys", "ordered", "mixed_inner"]):
   for (width in [1, 2, 64]):
     def original = guarded_fixture(width, kind)
     def optimized = compact_array_updates(original)
-    def recognized = width != 1 && kind in ["matching", "nested"]
+    def recognized = width != 1 && kind in ["matching", "nested", "ordered"]
+    def writes = optimized.steps.filter(~keep: fun (step): step.opcode == "rtl.vector_inject")
     check:
-      (for any (step in optimized.steps): step.opcode == "rtl.vector_inject") ~is recognized
+      writes.length() ~is (if recognized | (if kind == "ordered" | 2 | 1) | 0)
       optimized ~is compact_array_updates(optimized)
       optimized ~is compact_array_updates(original)
       original.steps[original.outputs[0].value].opcode ~is "rtl.vector_create"

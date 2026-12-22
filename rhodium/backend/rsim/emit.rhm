@@ -10,6 +10,7 @@ import:
   "conditional.rhm" open
   "layout.rhm" open
   "arrays.rhm" open
+  "register-arrays.rhm".guarded_injection
   "types.rhm" open
   rhombus/meta open
   rhombus/runtime_path
@@ -498,9 +499,14 @@ fun emit_array_assignment(value :: Nat, absorbed :: Set, target :: String,
   if !(value in absorbed)
   | source.add(indent ++ target ++ " = " ++ ref(value) ++ ";")
   | def step = steps[value]
-    if step.opcode == "rtl.vector_inject"
-    | emit_array_assignment(step.operands[0], absorbed, target, steps, types, source, indent)
-      source.add(indent ++ "if (" ++ ref(step.operands[1]) ++ " < " ++ to_string(step.type.length) ++ ") " ++ target ++ "[" ++ ref(step.operands[1]) ++ "] = " ++ ref(step.operands[2]) ++ ";")
+    def guarded = guarded_injection(step, steps)
+    if step.opcode == "rtl.vector_inject" || (guarded && guarded in absorbed)
+    | def write = (if guarded | steps[guarded] | step)
+      def enable = if guarded | ref(step.operands[0]) ++ " && " | ""
+      def index = ref(write.operands[1])
+      emit_array_assignment(write.operands[0], absorbed, target, steps, types, source, indent)
+      source.add(indent ++ "if (" ++ enable ++ index ++ " < " ++ to_string(step.type.length) ++ ") "
+                   ++ target ++ "[" ++ index ++ "] = " ++ ref(write.operands[2]) ++ ";")
     | def selector = step.operands[0]
       for (key in step.attributes["keys"], branch in 0..step.attributes["keys"].length()):
         source.add(indent ++ (if branch == 0 | "if (" | "else if (") ++ ref(selector) ++ " == " ++ types.constant(steps[selector].type, key) ++ ") {")

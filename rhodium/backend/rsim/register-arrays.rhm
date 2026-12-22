@@ -5,12 +5,21 @@ import:
   "../../core/types.rhm" open
   "plan.rhm" open
 
-export RsimArrayAssignment plan_array_assignments
+export RsimArrayAssignment plan_array_assignments guarded_injection
 
 /* Retain original schedule IDs for an assignment tree and its external leaves.
-   Absorbed steps have exactly one consumer and are emitted only at this sink;
+   Absorbed steps belong exclusively to this sink, including guarded writes;
    leaf values remain immutable, normally scheduled pre-edge computations. */
 class RsimArrayAssignment(steps :: Set, values :: List.of(Nat))
+
+/* A disabled write selects the exact base of the enabled injection. Both
+   references are internal to one write when the injection is private. */
+fun guarded_injection(step :: RsimStep, steps :~ List.of(RsimStep)) :: maybe(Nat):
+  step.opcode == "rtl.mux_lookup" && step.attributes["keys"] == [1]
+    && scalar_width(steps[step.operands[0]].type) == 1
+    && steps[step.operands[2]].opcode == "rtl.vector_inject"
+    && steps[step.operands[2]].operands[0] == step.operands[1]
+    && step.operands[2]
 
 /* Count all graph and interface/effect uses before recognizing exclusive trees.
    Roots include both evaluation phases and reset operands. Shared values stop
@@ -30,16 +39,22 @@ fun plan_array_assignments(schedule :: RsimSchedule, roots :: List.of(Nat)) :: M
       def mutable updated = #false
       /* Follow only same-array base/choice edges, retaining selectors, indices,
          replacement rows, and shared subtrees as sampled value dependencies. */
-      fun visit(value :: Nat):
+      fun visit(value :: Nat, internal_uses :: PosInt = 1):
         def step = schedule.steps[value]
+        def guarded = guarded_injection(step, schedule.steps)
         cond
-        | uses[value] != 1: leaves.add(value)
-        | step.opcode == "rtl.vector_inject":
+        | uses[value] != internal_uses: leaves.add(value)
+        | step.opcode == "rtl.vector_inject" || (guarded && uses[guarded] == 1):
+            def write = if guarded | schedule.steps[guarded] | step
             updated := #true
             absorbed.add(value)
-            visit(step.operands[0])
-            leaves.add(step.operands[1])
-            leaves.add(step.operands[2])
+            when guarded
+            | absorbed.add(guarded)
+              leaves.add(step.operands[0])
+
+            visit(write.operands[0], if guarded | 2 | 1)
+            leaves.add(write.operands[1])
+            leaves.add(write.operands[2])
         | step.opcode == "rtl.mux_lookup":
             absorbed.add(value)
             leaves.add(step.operands[0])

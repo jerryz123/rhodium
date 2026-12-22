@@ -164,7 +164,10 @@ buckets and recursion depth are bounded; an unproven match retains its ordinary
 computation. This does not create new whole-value dependencies during scheduling.
 
 Lane comparisons may be conjoined with the same one-bit enable, in either
-operand order. A bounded query also transposes common lookup selectors around
+operand order. If the fallback lanes have no proven whole base, recursively
+match earlier writes on those lanes under the same query budget. Apply the
+innermost write first so the outermost matching lane wins a collision.
+The query also transposes common lookup selectors around
 recognized updates, preserving ordered keys, defaults, and clear/write priority.
 Every lane must agree on the selector and enable identities; unmatched sibling
 branches retain their original elements. Accept a transposition only when it
@@ -203,7 +206,10 @@ base to outermost update. Reset takes precedence; out-of-range indices retain
 the base. Current state and constants remain immutable.
 
 Use counts include every step operand, pre-edge sink, reset operand, and output.
-A shared value stops folding and keeps its ordinary materialization. Selectors,
+For a private injection selected over its exact base by a one-bit enable, both
+base references belong to one guarded write. Visit that base once and guard
+only the indexed store. Any additional consumer stops folding at the shared
+value and keeps its ordinary materialization. Selectors,
 indices, and replacement values remain precomputed against current storage;
 they never read a partially updated destination. Only absorbed steps disappear
 from pre-edge evaluation, leaving original schedule IDs and output evaluation
