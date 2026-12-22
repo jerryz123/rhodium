@@ -12,7 +12,7 @@ import:
   lib("hardfloat/main.rhdl").RoundingMode
   lib("cores/common/mmu/vector.rhdl") open
   lib("cores/common/vector/bundles.rhdl").VectorDescriptor
-  lib("cores/common/vector/decode.rhdl").VectorControl
+  lib("cores/common/vector/decode.rhdl") open
   "decode/core-ctrl.rhdl" open
   "pairing.rhdl" open
   "bundles.rhdl" open
@@ -52,53 +52,109 @@ fun compact_fast_range(span :: VectorRange(), ~at_wb: at_wb :: Boolean) :: Super
     crosses: (span.first[VectorPageOffsetBits] =/= span.last[VectorPageOffsetBits])
     store: span.store
 
-/* Preserve both mappings independently: consecutive virtual pages need not be
-   physically adjacent. Only the virtual range is compressed in the pipeline. */
-bundle SuperscalarFastCertificate():
-  range: SuperscalarFastRange()
-  ppn: VectorPageNumber
-  last_ppn: VectorPageNumber
-  virtualized: Bool
+/* The range and its validation context share the compute bits. Physical
+   mappings come directly from the MMU at WB, outside the variant mux. */
+bundle SuperscalarFastProof():
   context: RiscvGuestTranslationContext()
   invalidation_epoch: Bits(2)
+  virtualized: Bool
+  range: SuperscalarFastRange()
 
 /* Capture the MEM response with the last VPN ready for the WB probe. */
-fun compact_fast_certificate(xlen :: XLen, proof :: VectorFastCertificate(xlen)) :: SuperscalarFastCertificate():
-  SuperscalarFastCertificate():
-    range: compact_fast_range(proof.range, ~at_wb: #true)
-    ppn: proof.ppn
-    last_ppn: proof.last_ppn
-    virtualized: proof.virtualized
+fun compact_fast_proof(xlen :: XLen, proof :: VectorFastCertificate(xlen)) :: SuperscalarFastProof():
+  SuperscalarFastProof():
     context: proof.context
     invalidation_epoch: proof.invalidation_epoch
+    virtualized: proof.virtualized
+    range: compact_fast_range(proof.range, ~at_wb: #true)
+
+/* Memory keeps its decoded shape independently of proof success. A rejected
+   response may have arbitrary range bits, including the store permission bit. */
+bundle SuperscalarVectorMemory():
+  proof: SuperscalarFastProof()
+  precertified: Bool
+  store: Bool
+  mode: VectorMemoryMode
+  data_eew: Bits(2)
+  index_eew: Bits(2)
+  nf: Bits(3)
+  addressing: VectorMemoryAddressing
+  operand: VectorOperandMode
+
+  /* Restore the memory columns and disable compute consumers without decoding again. */
+  method control(memory) :: VectorControl():
+    def inactive :: VectorControl() = literal(VectorControl(), 0)
+    inactive.updated(
+      ~dispatch_kind: mux(memory.store, VectorDispatchKind.Store, VectorDispatchKind.Load),
+      ~memory: Bool(#true), ~store: memory.store, ~memory_mode: memory.mode,
+      ~memory_data_eew: memory.data_eew, ~memory_index_eew: memory.index_eew,
+      ~memory_nf: memory.nf, ~memory_addressing: memory.addressing, ~operand: memory.operand
+    )
+
+/* A compute operation never probes the DTLB. A memory operation never needs
+   the arithmetic, permutation or fold controls. */
+tagged_union SuperscalarVectorWork():
+  Compute(VectorControl())
+  Memory(SuperscalarVectorMemory())
+
+namespace SuperscalarVectorWork:
+  /* EX supplies only the first-anchored span. MEM supplies the proof on handoff. */
+  export fun capture(control :: VectorControl(), span :: VectorRange()) :: SuperscalarVectorWork():
+    def Work = SuperscalarVectorWork()
+    def pending :: SuperscalarFastProof() = dont_care(SuperscalarFastProof())
+    def memory = SuperscalarVectorMemory():
+      proof: pending.updated(~range: compact_fast_range(span, ~at_wb: #false))
+      precertified: Bool(#false)
+      store: control.store
+      mode: control.memory_mode
+      data_eew: control.memory_data_eew
+      index_eew: control.memory_index_eew
+      nf: control.memory_nf
+      addressing: control.memory_addressing
+      operand: control.operand
+
+    mux(control.memory, Work.Memory(memory), Work.Compute(control))
 
 /* One continuing vector owns the MEM/WB snapshot. The owning lane supplies
    instruction identity and operands until the backend takes its descriptor. */
 bundle SuperscalarVectorPayload(xlen :: XLen):
-  precertified: Bool
-  certificate: SuperscalarFastCertificate()
+  work: SuperscalarVectorWork()
   state: RiscvVectorState(xlen)
-  control: VectorControl()
   rounding_mode: RoundingMode
   pointer_masking: PointerMaskControl()
 
+  /* The lane's memory enable qualifies the raw range wires, not a payload mux. */
+  method memory(vector) :: SuperscalarVectorMemory():
+    vector.work.view(SuperscalarVectorWork().Memory).payload
+
+  /* Only memory takes the probe response. Compute retains its complete decode. */
+  method for_writeback(vector, proof :: VectorFastCertificate(xlen), certified :: Bool) :: SuperscalarVectorPayload(xlen):
+    def Work = SuperscalarVectorWork()
+    def memory = vector.memory().updated(~proof: compact_fast_proof(xlen, proof), ~precertified: certified)
+    def compute = vector.work.view(Work.Compute)
+    vector.updated(~work: mux(compute.valid, Work.Compute(compute.payload), Work.Memory(memory)))
+
   /* Join group metadata with the tagged lane's instruction and operand words. */
   method descriptor(vector, pc :: Bits(xlen.width), instruction :: Bits(32),
-                    scalar :: Bits(xlen.width), stride_or_fpr :: Bits(xlen.width), span :: VectorRange()) :: VectorDescriptor(xlen):
+                    scalar :: Bits(xlen.width), stride_or_fpr :: Bits(xlen.width),
+                    span :: VectorRange(), pages :: Vec(2, Bits(VectorPageNumber.packed_width()))) :: VectorDescriptor(xlen):
+    def Work = SuperscalarVectorWork()
+    def compute = vector.work.view(Work.Compute)
+    def memory = vector.memory()
     VectorDescriptor(xlen):
       pc: pc
-      precertified: vector.precertified
+      precertified: !compute.valid & memory.precertified
       certificate:
         VectorFastCertificate(xlen):
           range: span
-          ppn: vector.certificate.ppn
-          last_ppn: vector.certificate.last_ppn
-          virtualized: vector.certificate.virtualized
-          context: vector.certificate.context
-          invalidation_epoch: vector.certificate.invalidation_epoch
+          ppn: pages[0]
+          last_ppn: pages[1]
+          virtualized: memory.proof.virtualized
+          context: memory.proof.context
+          invalidation_epoch: memory.proof.invalidation_epoch
       instruction: instruction
       state: vector.state
-      control: vector.control
+      control: mux(compute.valid, compute.payload, memory.control())
       scalar: scalar
       stride_or_fpr: stride_or_fpr
       masked: !instruction[25].into(Bool)
@@ -202,10 +258,7 @@ sync_circuit SuperscalarResultPipe(xlen :: XLen, ~hypervisor: hypervisor :: Bool
   sequential_pc <== retained.fetched.sequential_pc.apply(pc)
 
 export:
-  SuperscalarFastRange
-  SuperscalarFastCertificate
-  compact_fast_certificate
-  compact_fast_range
+  SuperscalarVectorWork
   SuperscalarExecute
   SuperscalarVectorPayload
   SuperscalarExecutePipe

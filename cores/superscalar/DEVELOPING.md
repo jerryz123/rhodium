@@ -255,8 +255,18 @@ and WB, so scalar hazards and same-group vset forwarding are independent of
 the shared decode. A younger fetch fault can carry a second vector encoding
 but cannot replace the older execution owner.
 
-MEM and WB each retain one `SuperscalarVectorPayload` for the group. Its lane
-tag advances with the surviving scalar token. Use that stage's tagged lane
+MEM and WB each retain one `SuperscalarVectorPayload` for the group. Its
+`SuperscalarVectorWork` union holds either the compute decode or the memory
+shape and page proof. Overlay the range and context with compute controls;
+capture both PPNs directly from the MMU in WB so unused high bits stay
+constant through the vector backend and replay queue. The memory lane
+qualifies the direct range wires; do not add a tag mux before the DTLB
+probe. Keep load/store direction and the other memory decode columns
+independent of the MMU response: precise execution needs them even when
+the proof fails. When extending memory decode, update the projection and
+reconstruction in [lane-pipe.rhdl](lane-pipe.rhdl).
+
+The lane tag advances with the surviving scalar token. Use that stage's tagged lane
 for the PC, instruction (including vm), and scalar or base in `address_or_left`.
 MEM uses the lane's `right` word for the stride or scalar FPR. On a surviving
 handoff, capture this word separately for WB: a paired scalar service can own
@@ -1625,9 +1635,10 @@ EX forms a conservative byte range from the forwarded vector state,
 scalar base/stride, and vstart using shared vector footprint geometry. Its
 `vector_fast_eligible` flag qualifies only that proposed range; the descriptor's
 `precertified` remains false until the full range has been checked.
-Only `certificate.range` is meaningful before that capture. For eligible
-footprints, MEM and WB each retain both byte offsets, a crossing bit, and one
-full VPN. MEM anchors the first page and WB anchors the last so neither DTLB
+Only the memory variant has a certificate, and only its `range` is meaningful
+before the MEM probe. For eligible footprints, MEM and WB each retain both
+byte offsets, a crossing bit, and one full VPN. MEM anchors the first
+page and WB anchors the last so neither DTLB
 probe waits for page arithmetic. Reconstruct the opposite endpoint only for
 same-page or adjacent-page spans; never truncate high Bare address bits or
 infer physical adjacency from virtual adjacency. MEM uses the DTLB's

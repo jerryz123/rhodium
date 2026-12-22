@@ -1063,12 +1063,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       ex_late: ex_rhs
       ex.operands.rewrite.store_data: ex_alu_older.result
 
-    def ex_unproven :: SuperscalarFastCertificate() = dont_care(SuperscalarFastCertificate())
     ex_vector_payloads[lane] <== SuperscalarVectorPayload(xlen):
-      precertified: Bool(#false)
-      certificate: ex_unproven.updated(~range: compact_fast_range(ex_vector_footprint.range, ~at_wb: #false))
+      work: SuperscalarVectorWork.capture(ex_vector_control, ex_vector_footprint.range)
       state: ex_vector_state
-      control: ex_vector_control
       rounding_mode: ex_vector_rounding
       pointer_masking: ex_vector_masking
 
@@ -1253,10 +1250,11 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   // This read-only lookup must not depend on WB service readiness through squash.
   // The normal MEM/WB transfer filter discards certificates of killed instructions.
   vector_fast.request.valid <== mem_valid[service_index(mem_vector_lane)] & mem_vector.vector.memory & mem_vector.vector_fast_eligible & (mem_vector.resolution.disposition === SuperscalarDisposition.Continue)
-  def mem_span = mem_vector_payload.certificate.range.from_first()
+  def mem_span = mem_vector_payload.memory().proof.range.from_first()
   vector_fast.request.bits <== mem_span
   when (vector_fast.request.valid):
     assert(mem_descriptor_lane === mem_vector_lane, "superscalar_mem_vector_descriptor_owner")
+    assert(mem_vector_payload.work.is(SuperscalarVectorWork().Memory), "superscalar_probe_requires_memory_payload")
   inst mem_load(LoadGen(xlen, xlen.width / 8))
   mem_load.address <== mem_memory.address_or_left
   mem_load.width <== mem_memory.memory.width
@@ -1491,14 +1489,16 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def mem_vector_index = service_index(mem_descriptor_lane)
   def mem_descriptor_owner :: SuperscalarResult(xlen, hypervisor) = mem_tokens[mem_vector_index]
   reg wb_stride_or_fpr(Bits(xlen.width))
+  // Only the MMU produces page numbers. Keep its zero extension visible
+  // through the descriptor queue, including when a compute owner passes.
+  reg wb_vector_pages(VectorWindowPages)
+  def mem_proof :: VectorFastCertificate(xlen) = vector_fast.response.bits
   when mem_vector_handoff:
     assert(mem_descriptor_lane === superscalar_service_lane(mem_vector_claims), "superscalar_mem_vector_handoff")
     wb_stride_or_fpr <== mem_descriptor_owner.right
     wb_descriptor_lane <== mem_descriptor_lane
-    wb_vector_payload <== mem_vector_payload.updated(
-      ~precertified: mem_certified & !vector_fast.needs_last,
-      ~certificate: compact_fast_certificate(xlen, vector_fast.response.bits)
-    )
+    wb_vector_pages <== mem_proof.pages()
+    wb_vector_payload <== mem_vector_payload.for_writeback(mem_proof, mem_certified & !vector_fast.needs_last)
 
   def mem_pcs = vec(for List (stage in mem_pipe): stage.pc)
   /* MEM classifies the descriptor assuming a valid physical proof. Capture
@@ -1508,7 +1508,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
       reg direct(Bool)
       def proposed = mem_vector_payload.descriptor(
         mem_pcs[mem_vector_index], mem_descriptor_owner.fetched.instruction,
-        mem_descriptor_owner.address_or_left, mem_descriptor_owner.right, mem_span
+        mem_descriptor_owner.address_or_left, mem_descriptor_owner.right, mem_span, dont_care(VectorWindowPages)
       )
       def proven = proposed.updated(~precertified: Bool(#true))
       when mem_vector_handoff:
@@ -1699,7 +1699,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   def wb_descriptor_owner :: SuperscalarResult(xlen, hypervisor) = wb_live_group[wb_vector_index]
   def wb_descriptor = wb_vector_payload.descriptor(
     wb_live_pcs[wb_vector_index], wb_descriptor_owner.fetched.instruction,
-    wb_descriptor_owner.address_or_left, wb_stride_or_fpr, wb_vector_payload.certificate.range.from_last()
+    wb_descriptor_owner.address_or_left, wb_stride_or_fpr, wb_vector_payload.memory().proof.range.from_last(), wb_vector_pages
   )
   vector_fast.candidate <== wb_descriptor.certificate
   vector_fast.finish <== wb_vector_offer & wb_needs_last
@@ -1746,6 +1746,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
   vector.request.bits <== wb_descriptor.updated(~precertified: wb_vector_certified, ~certificate: wb_certificate)
   when (vector.request.valid):
     assert(wb_descriptor_lane === wb_vector_lane, "superscalar_wb_vector_descriptor_owner")
+    assert(wb_vector_payload.work.is(SuperscalarVectorWork().Memory) === wb_vector.vector.memory, "superscalar_wb_vector_payload_kind")
   def wb_vector_accepted = vector.request.fire()
   def wb_vector_capture = wb_vector_accepted & wb_vector.vector.memory & !wb_vector_certified
   def wb_vector_replay = wb_vector_offer & !wb_vector_accepted

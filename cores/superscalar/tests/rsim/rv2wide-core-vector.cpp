@@ -274,6 +274,9 @@ void settle() {
   vector_fast_in.presponse.pvalid = fast_enabled && vector_fast_out.prequest.pvalid &&
       !translation_flush && (!local_epoch || fast_current);
   vector_fast_in.presponse.pbits.prange = vector_fast_out.prequest.pbits;
+  // An absent certificate must not supply the precise path's load/store direction.
+  if (!vector_fast_in.presponse.pvalid)
+    vector_fast_in.presponse.pbits.prange.pstore = !vector_fast_out.prequest.pbits.pstore;
   vector_fast_in.presponse.pbits.pppn = (vector_fast_out.prequest.pbits.pfirst >> 12) + 1;
   vector_fast_in.presponse.pbits.plast_uppn = vector_fast_in.presponse.pbits.pppn;
   vector_fast_in.pneeds_ulast = (vector_fast_out.prequest.pbits.pfirst >> 12) !=
@@ -662,22 +665,33 @@ void vector_configuration_overlap() {
 }
 void vector_memory_fast_path() {
   run(120);
-  setvl(1, 4);
+  setvl(0, 2);
   send(addi(1, 0, 0x400));
   send(addi(2, 0, 0x123));
-  send(vi(23, 0, 2, 4, 8));
-  run();
   fast_enabled = true;
   const auto proofs_before = proof_count;
-  const auto store_pc = next_pc;
   const auto store = 0x02005027 | (1 << 15) | (8 << 7);
-  stream({store, addi(3, 0, 42), addi(4, 3, 1)});
-  CHECK(retirement_cycles.at(store_pc) == memory_cycles.at(store_pc) + 1);
+  // Forward e16 into a paired splat, then change payload variants on both
+  // following edges. Only the store may consume a translation certificate.
+  const auto first = next_pc;
+  const auto checks_at_start = fast_checks;
+  stream({vsetivli(10, 4, 8), vi(23, 0, 2, 4, 8),
+          store, addi(3, 0, 42), vi(0, 8, 5, 3, 10), addi(4, 3, 1)});
+  CHECK(memory_cycles.at(first) == memory_cycles.at(first + 4));
+  auto expected_mem = memory_cycles.at(first);
+  for (auto pc : {first + 4, first + 8, first + 16}) {
+    CHECK(memory_cycles.at(pc) == expected_mem);
+    CHECK(retirement_cycles.at(pc) == expected_mem + 1);
+    CHECK(vector_trace::admission_counts.at(pc) == 1);
+    ++expected_mem;
+  }
+  CHECK(fast_checks == checks_at_start + 1 && gprs[10] == 4);
   CHECK(gprs[3] == 42 && gprs[4] == 43 && proof_count == proofs_before);
   run(60);
   CHECK(words[0x1400] == (bytes == 8 ? UINT64_C(0x0123012301230123) : UINT64_C(0x01230123)));
   CHECK(words[0x400] != words[0x1400]); // certificate, not live VA, selects memory
   if constexpr (bytes == 4) CHECK(words[0x1404] == words[0x1400]);
+  extract(10, 7, 0x128);
 
   slow = true;
   response_delay = 80;

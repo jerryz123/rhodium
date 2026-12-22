@@ -7,6 +7,7 @@ using Request = std::remove_cvref_t<decltype(pipeline_out.prequest.pbits.pmemory
 Request lookup{}, commit_owner{};
 bool lookup_valid = false, slow = false, accepting = true, proof = false;
 bool replay_lookup = false;
+bool certify_store = false;
 bool split_active = false, split_fault = false;
 unsigned split_due = 0;
 std::remove_cvref_t<decltype(split_in.presponse.pbits)> split_reply{};
@@ -61,7 +62,15 @@ void step() {
   vector_precheck_in.presponse.pvalid = proof;
   vector_precheck_in.presponse.pbits = 1;
   for (unsigned lane = 0; lane < 3; ++lane) resolution(lane) = {};
+  vector_fast_in.presponse.pvalid = 0;
   eval();
+  if (certify_store && vector_fast_out.prequest.pvalid) {
+    const auto &span = vector_fast_out.prequest.pbits;
+    CHECK(span.pstore && span.pfirst == 0x100 && span.plast == 0x107);
+    vector_fast_in.presponse.pvalid = 1;
+    vector_fast_in.presponse.pbits.prange = span;
+    vector_fast_in.presponse.pbits.pppn = vector_fast_in.presponse.pbits.plast_uppn = 1;
+  }
   for (unsigned lane = 0; lane < 3; ++lane)
     if (fault_pc && memory_stage(lane).pvalid && memory_stage(lane).pbits.ppc == fault_pc) {
       resolution(lane).pvalid = 1;
@@ -369,10 +378,19 @@ int main() {
     drain(); CHECK(lanes.at(configured + 8) == 2);
     third(vi(16, 2, 0, 2, 15)); drain(); CHECK(gprs[15] == 7);
     // Switching e8 -> e16 must preserve x1's high byte in the lane-two splat.
-    // The following group moves vector ownership to lane zero and changes operation.
+    // Change from compute to a translated store to compute on adjacent edges.
+    // Only the store owns the proof; it must see v3 before the in-place add.
+    certify_store = true;
+    vector_fast_in.pcandidate_ucurrent = 1;
     const auto wide = send({addi(16, 0, 91), 0xc0007057 | (1u << 23) | (2u << 15), vi(23, 0, 1, 4, 3)});
+    const auto store = send({0x13, 0x0200d1a7}); // vse16.v v3,(x1)
     const auto vector_sum = send({vi(0, 3, 3, 3, 3), addi(17, 0, 92), 0x13});
     drain();
+    certify_store = false;
+    vector_fast_in.pcandidate_ucurrent = 0;
+    CHECK(mem_cycle.at(store + 4) == mem_cycle.at(wide + 8) + 1);
+    CHECK(mem_cycle.at(vector_sum) == mem_cycle.at(store + 4) + 1);
+    CHECK(lanes.at(store + 4) == 1 && words[0x1100] == 0x01000100);
     CHECK(lanes.at(wide + 4) == 1 && lanes.at(wide + 8) == 2 && gprs[16] == 91);
     CHECK(lanes.at(vector_sum) == 0 && lanes.at(vector_sum + 4) == 1 && gprs[17] == 92);
     third(vi(16, 3, 0, 2, 15)); drain(); CHECK(gprs[15] == 0x103);
