@@ -281,6 +281,15 @@ example is work *within* a milestone, not a milestone of its own.
     fixed latency with flush, and per-lane credits with distinct return
     policies. Reject crossed lanes and unjustified projections.
 
+17. **Prove the production single-beat routers compositionally.** Check
+    [SimpleRouter](../../noc/rtl/router.rspl) on the request, response,
+    snoop and data planes of all three [SimpleSoCs](../../socs/configs/formal.json).
+    Discharge crossbar matching from allocator grants on the actual wires.
+    Under legal offered routes, conserve accepted packets in the ingress
+    Queue histories and prove eligible destinations, per-origin order and
+    full payload integrity through transfer. This does not prove liveness
+    or cover transit plans with ambiguous route ownership.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

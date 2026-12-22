@@ -9,6 +9,7 @@ import "selector-binding.rhm" as fixture
 import lib("examples/formal/granted-selector.rspl") as selectors
 import lib("flow/arbiter.rhdl") as flow
 import "capture-mutants.rhdl" as raw
+import lib("examples/formal/capture-history.rspl") open
 // Share the intended sampler and monitor, without importing the correct parent's private relation.
 def parent_events = public.ArbitratedCapture(raw.arbitrated_capture, ~transaction_view: #true) with (hints = #false)
 fun check_winner(producer, invert):
@@ -196,6 +197,38 @@ fun weak_grants(top, ~proof_plan: plan):
   let PairList["leaf", name, model, _, projection, hints] = grants.Arbiter(top, ~proof_plan: plan)
   PairList["leaf", name, model, Arbiter(top, ~transaction_view: #true), projection, hints]
 
+// A temporal input premise cannot stand in for the gate's same-edge
+// exclusivity requirement. Only the producer on the actual grant pins can.
+fun spaced(reset, capture):
+  monitor:
+    disable when reset
+    guarantee spacing = capture implies next_cycle(!capture)
+
+def spaced_capture:
+  spec for rtl.ArbitratedCapture:
+    child arb: grants.Arbiter
+    child gate: public.GatedCapture
+    transactions:
+      requires monitor spaced(reset, capture)
+      events samples:
+        include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
+      monitor = capture_monitor(samples)
+      refinement:
+        relate previous = gate.previous
+  ArbitratedCapture
+
+def spaced_bypass:
+  spec for raw.RawCapture:
+    child gate: public.GatedCapture
+    transactions:
+      requires monitor spaced(reset, capture)
+      events samples:
+        include capture_sample(reset, capture, request_a, request_b, word_a, word_b, selected)
+      monitor = capture_monitor(samples)
+      refinement:
+        relate previous = gate.previous
+  RawCapture
+
 fun projection_checks():
   def arb = raw.arbiter_definition
   def gate = evidence(raw.capture_gate, public.GatedCapture)
@@ -205,7 +238,9 @@ fun projection_checks():
   def combined = evidence(arb, grants.arbitrated_transfers)
   def transfers = evidence(arb, grants.queue_transfers, ~from: combined)
   def top = raw.arbitrated_capture
-  [proof_case("projected premise", bit, ~conditions: ["capture_exclusive"]),
+  [proof_case("conditional capture", evidence(top, spaced_capture), ~conditions: ["requirement:spacing"]),
+   proof_case("conditional bypass", evidence(raw.raw_capture, spaced_bypass), ~reject: "child-input/gate/capture_exclusive"),
+   proof_case("projected premise", bit, ~conditions: ["capture_exclusive"]),
    proof_case("lossy reconstruction", evidence(top, exact_from_bit, ~children: exact), ~reject: "step/previous-on-capture"),
    proof_case("different view", evidence(top, public.arbitrated_capture_zero, ~children: weak),
               ~reject: diagnostic("transaction: expected certified evidence for this transaction view")),

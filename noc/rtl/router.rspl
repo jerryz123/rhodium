@@ -1,0 +1,100 @@
+#lang rspecl
+/* Proves single-beat routing and per-origin FIFO safety against the validated local plan. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "router.rhdl" as rtl
+import "allocator.rspl".RouterAllocator
+import lib("flow/queue.rspl").Queue
+import lib("flow/crossbar.rspl").GrantCrossbar
+
+/* Decode the validated plan, not the hardware decoder. A route key can only
+   enter through a physical origin that owns a row for it. */
+fun permitted(rows :: List, key :: SpecExpr):
+  def mutable found = #false
+  for (row in rows): found := found || (key === row.route)
+  found
+
+/* Even a blocked input must present a legal route, just as the RTL asserts. */
+fun legal_offers(reset :: SpecExpr, ingress :: List.of(Endpoint), routes :: List):
+  monitor:
+    def mutable legal = #true
+    for (port in ingress, rows in routes):
+      legal := legal && (!port.valid || permitted(rows, port.bits.route_key))
+    guarantee valid-route = reset || legal
+
+/* Select the certified fallback set only when no adaptive target is available.
+   Availability is a routing hint, not the handshake that removes a packet. */
+fun destinations(rows :: List, key :: SpecExpr, available :: SpecExpr):
+  def targets = Mask(available.type.width)
+  def mutable selected = targets(0)
+  for (row in rows):
+    def fallback = targets(row.fallback)
+    def adaptive = targets(row.targets) & (!fallback) & available
+    selected := mux(key === row.route, mux(adaptive.any(), adaptive, fallback), selected)
+  selected
+
+spec for rtl.SimpleRouter:
+  def n = config.input_count
+  def m = config.target_count
+  def word = ingress[0].bits.type
+  def entries = for List (index in 0..config.row_count): config.rows[index]
+  // A single-router plan identifies the original ingress from the key alone.
+  // A transit plan with several possible origins would require an ownership witness.
+  def keys = for Set (row in entries): row.route
+  unless keys.length() == entries.length()
+  | error("SimpleRouter requires a unique local origin for each route key")
+  def routes = for List (i in 0..n):
+    entries.filter(~keep: fun (row): row.origin == i)
+  def sites = for List (i in 0..n):
+    if i == 0 | "queue_stage" | "queue_stage_" ++ to_string(i)
+
+  children (sites): Queue
+  child allocator: RouterAllocator
+  child crossbar_stage: GrantCrossbar
+
+  transactions:
+    requires monitor legal_offers(reset, ingress, routes)
+    monitor:
+      state pending[n]: Seq(word, 2) initially []
+      def vacant = Seq(word, 2)([])
+      def available = Mask(m)(for List (out in target): out.available)
+      def outputs = for List (out in target): out.egress
+      def data = for List (port in outputs): port.bits
+      def seen = Mask(m)(for List (port in outputs): port.valid)
+      def ready = Mask(m)(for List (port in outputs): port.ready)
+      def mutable accounted = Mask(m)(0)
+      for (i in 0..n):
+        let q = pending[i]
+        let take = ingress[i].fire()
+        def offers = Mask(m)(for List (port in outputs):
+                               port.valid && permitted(routes[i], port.bits.route_key))
+        let retire = (offers & ready).any()
+        let allowed = mux(q.empty(), Mask(m)(0), destinations(routes[i], q.front().route_key, available))
+        when (!reset):
+          guarantee capacity(i) = ingress[i].ready === !q.full()
+          guarantee unique(i) = !(offers & Mask(m)(offers - 1)).any()
+          guarantee owns(i) = !q.empty() when offers.any()
+          guarantee routed(i) = !(offers & (!allowed)).any()
+          guarantee oldest(i) = priority_encoder_oh(offers).mux(data, ~default: q.front()) === q.front() when offers.any()
+        accounted := accounted ||| offers
+        next pending[i] = mux(reset, vacant, q.updated(~pop: retire, ~push: take, ~item: ingress[i].bits))
+      guarantee no-phantoms = accounted === seen when !reset
+
+    refinement:
+      // A decoder that suppresses every request would satisfy output safety
+      // vacuously. Check both request matrices for every occupied head.
+      input (reset): Bool
+      def mutable decoded = #true
+      for (site in sites, i in 0..n):
+        history contents from (site).q: Seq(word, 2)
+        relate pending[i] = contents
+        invariant legal(i) = contents.all(fun (beat): permitted(routes[i], beat.route_key))
+        def requests = Mask(m)(allocator.requests[i])
+        def fallback = Mask(m)(allocator.fallback_requests[i])
+        def mutable matches = #false
+        for (row in routes[i]):
+          def exact = (requests === row.targets) && (fallback === row.fallback)
+          matches := matches || ((contents.front().route_key === row.route) && exact)
+        decoded := decoded && mux(contents.empty(), !(requests ||| fallback).any(), matches)
+      check decode = reset || decoded
+      check advancement = Mask(m)(allocator.accepts) === Mask(m)(for List (out in crossbar_stage.egress): out.fire())

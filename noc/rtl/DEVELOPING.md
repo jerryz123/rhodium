@@ -63,6 +63,17 @@ on the full offered matrix, including stalled targets. The Simple SoCs use
 tools/rspecl-prove prove --design noc/rtl/allocator.rhdl --entry RouterAllocator 5 7
 ```
 
+Keep [the router proof](router.rspl) independent of the compiled decoder:
+expose the validated plan rows through `SimpleRouterConfig`. Relate each
+pending sequence to its Queue contract. Check the complete request and
+fallback masks against the oldest packet, including the zero masks for
+empty inputs. Check cursor advance inputs against crossbar handshakes,
+not merely offers. The allocator must discharge the
+crossbar's matching premise on the wired pins; the only external premise
+permitted by the [SimpleSoC inventory](../../socs/configs/formal.json) is
+`requirement:valid-route`. Run all three SimpleSoC configurations after
+changing the route relation, child contracts or wiring.
+
 Run the pure-model, proof, and hardware-plan NoC suite from the repository root:
 
 ```sh

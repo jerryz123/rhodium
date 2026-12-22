@@ -63,5 +63,9 @@ spec for rtl.RouterAllocator:
     monitor:
       // Prove the crossbar's entire input condition, including stalled offers.
       guarantee "one-to-one-grants" = matching(grants)
+      // Every selected target must be eligible, including when its ready is low.
+      for (i in 0..input_count):
+        def allowed = route_choices(requests[i], fallback_requests[i], target_available)
+        guarantee eligible(i) = !(Mask(target_count)(grants[i]) & !allowed).any()
     refinement:
       invariant legal = legal_positions(priority, input_count)

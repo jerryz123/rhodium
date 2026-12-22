@@ -51,3 +51,13 @@ spec for rtl.GrantCrossbar:
         def sent = (targets(grants[i]) & delivered).any()
         conserved := conserved && (ingress[i].fire() === sent)
       guarantee "matched-transfers" = conserved
+      // No phantom offer, even on a stalled output. Include every payload bit
+      // but leave an invalid output unconstrained at the transaction boundary.
+      def rows = for List (i in 0..input_count): targets(grants[i])
+      def columns = transpose(vector_from_cells(Vec(input_count, targets), rows))
+      def valid = Mask(input_count)(for List (port in ingress): port.valid)
+      def data = for List (port in ingress): port.bits
+      for (j in 0..output_count):
+        def column = columns[j]
+        guarantee offered(j) = egress[j].valid === (column & valid).any()
+        guarantee payload(j) = egress[j].bits === priority_encoder_oh(column).mux(data, ~default: data[0]) when egress[j].valid

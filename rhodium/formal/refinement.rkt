@@ -453,9 +453,7 @@
 (define (check-rtl-exchange! definition layout signature monitor sample relation checks environment sites signature-of
                              #:discharge [requirements (hash)] #:timing [timing #f])
   (match-define (list root input-types output-types) signature)
-  (define defs (for/hash ([(k s) sites])
-                 (when (guarded-site? s) (error 'exchange "a child with current-edge premises requires a combinational supplier"))
-                 (values k (monitor-site-definition s))))
+  (define defs (for/hash ([(k s) sites]) (values k (monitor-site-definition s))))
   ;; Only a private register path can opt a stateful subtree into the local
   ;; transition. It cannot also be an opaque occurrence in this proof.
   (define local-sites
@@ -495,6 +493,13 @@
       (define path (format "@~a.~a" k pin))
       (when (hash-has-key? all path) (error 'exchange "ambiguous witness: ~a" path))
       (hash-set all path v)))
+  ;; The cut transition exposes the actual child drivers, including any local
+  ;; logic. Check current-input premises before releasing conditional verdicts,
+  ;; independently of the parent's history, assertions and exchange assumptions.
+  (when (ormap guarded-site? (hash-values sites))
+    (define pins-by-site
+      (for/hash ([k (hash-keys sites)]) (values k (list (hash-ref connected k) (hash-ref opened k)))))
+    (admit-monitor-inputs! sites pins-by-site inputs public-outputs #t check-phase #:pending requirements))
   #| Resolve only the private register hints declared by this implementation's own spec. |#
   (define (regs state)
     (for*/hash ([model (list relation checks)] [(k sort) (hash-ref model "inputs")]

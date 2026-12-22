@@ -58,7 +58,10 @@ export:
     rename: Group as PhysicalEndpoint
 
 /* A read-only group in a detached parameter snapshot; keep its path for binding diagnostics. */
-class ConfigFields(path :: String, fields :: Map)
+class ConfigFields(path :: String, fields :: Map):
+  implements Indexable
+  /* A detached table uses decimal field names; indices are elaboration constants. */
+  override method get(index :: Nat): config_field(this, to_string(index))
 
 /* Select an explicitly exported member, preserving nested groups and native scalar values. */
 fun config_field(group :: ConfigFields, name :: String):

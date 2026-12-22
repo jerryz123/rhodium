@@ -102,6 +102,18 @@ first targets and every local ejection terminal follows. The router contains
 no singular ejection convention, so a linkless plan with several terminals is
 an ordinary many-input, many-output crossbar instance.
 
+[SimpleRouter's contract](router.rspl) covers the single-beat SimpleSoC
+planes. Every valid input must offer a key legal at that origin, even while
+stalled. Each accepted beat enters that origin's two-entry FIFO. Every valid
+output must offer the oldest pending beat, unchanged, on an eligible target.
+Only a transfer removes it, at most once per edge. Reset discards pending
+beats. Ordering is per origin, not across independent inputs. The proof
+does not promise eventual delivery or stable arbitration under stall.
+
+The monitor recovers the origin from the public route key. Specialization
+therefore requires a unique origin per key; transit plans that reuse a key
+at multiple inputs need additional evidence.
+
 ### Uniform router families
 
 `compile_simple_router_family` and `SimpleRouterFamily` provide the uniform

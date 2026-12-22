@@ -37,6 +37,7 @@
       "required": [
         "flow/queue.rspl:Queue",
         "flow/rr-arbiter.rspl:RRArbiter",
+        "noc/rtl/router.rspl:SimpleRouter",
         "noc/rtl/allocator.rspl:RouterAllocator",
         "flow/crossbar.rspl:GrantCrossbar",
         "rhodium/std/sync-ram.rspl:SyncRam1RW"
@@ -52,6 +53,7 @@
       "required": [
         "flow/queue.rspl:Queue",
         "flow/rr-arbiter.rspl:RRArbiter",
+        "noc/rtl/router.rspl:SimpleRouter",
         "noc/rtl/allocator.rspl:RouterAllocator",
         "flow/crossbar.rspl:GrantCrossbar",
         "flow/completion-queue.rspl:CompletionQueue",
@@ -68,6 +70,7 @@
       "required": [
         "flow/queue.rspl:Queue",
         "flow/rr-arbiter.rspl:RRArbiter",
+        "noc/rtl/router.rspl:SimpleRouter",
         "noc/rtl/allocator.rspl:RouterAllocator",
         "flow/crossbar.rspl:GrantCrossbar",
         "flow/completion-queue.rspl:CompletionQueue",
@@ -107,6 +110,9 @@
       "requirement:control",
       "requirement:dirty-packet",
       "requirement:granted-packet"
+    ],
+    "noc/rtl/router.rspl:SimpleRouter": [
+      "requirement:valid-route"
     ],
     "flow/crossbar.rspl:GrantCrossbar": [
       "one_to_one"

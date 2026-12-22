@@ -606,8 +606,12 @@ round with no progress. Neither settled-edge definedness nor a child's own
 premises may narrow the query. Check definedness on the final connected edge.
 
 The transaction checker independently discharges the same predicates
-using the immediate sources' public monitor verdicts. Both paths reject
-mutually dependent grants.
+using the immediate sources' public monitor verdicts. For an RTL cut, use
+the child inputs computed by the local transition and the same fresh
+outputs that drive it. Run `admit-monitor-inputs!` before assuming any
+parent relation, local assertions or exchange conditions. A sibling with
+a pending temporal requirement cannot supply a verdict at this point;
+its outputs remain arbitrary. Both paths reject mutually dependent grants.
 
 For a clocked leaf, conjoin the same current-input predicates with both phase
 domains. Reset must be feasible and establish the relation without assuming

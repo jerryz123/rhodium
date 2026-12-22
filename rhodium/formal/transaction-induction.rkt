@@ -5,7 +5,7 @@
 (require racket/match (only-in racket/base [equal? same-schema?] [eq? same?])
          "spec-engine.rkt" (only-in "wiring.rhm" wrapper_wiring leaf_protocol))
 (provide (struct-out monitor-site) (struct-out guarded-site) (struct-out successor-part)
-         open-monitor-sites check-monitor-refinement! check-monitor-edge! check-monitor-covers! monitor-allowed? monitor-goals equivalent-value?
+         open-monitor-sites admit-monitor-inputs! check-monitor-refinement! check-monitor-edge! check-monitor-covers! monitor-allowed? monitor-goals equivalent-value?
          hint-edge (rename-out [related? projection-related?]))
 
 ;; A private proof strategy supplies these adapters from already checked evidence.
@@ -58,9 +58,11 @@
 
 #| Each open child output is a fresh physical net. Follow the actual output symbols in a
    wired premise (including through local logic); only an admitted source can constrain it. |#
-(define (admit-monitor-inputs! sites pins inputs outputs allowed check!)
+(define (admit-monitor-inputs! sites pins inputs outputs allowed check! #:pending [pending (hash)])
   (define owners (make-hasheq))
-  (for ([(k pair) pins])
+  ;; Until an exchange has been discharged, its pins are arbitrary. Do not
+  ;; allow its verdict to justify a premise needed to discharge that exchange.
+  (for ([(k pair) pins] #:unless (hash-has-key? pending k))
     (for ([net (in-hash-values (second pair))]) (hash-set! owners net k)))
   (define status (make-hash))
   (define verdicts (make-hash))
