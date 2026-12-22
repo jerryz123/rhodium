@@ -1077,6 +1077,10 @@ which supplies the updated baseline.
 The Simple Spike Bringup and Embench baselines use all 127 functionally passing
 measurements from [CI run 50249729107](https://github.com/jerryz123/rhodium/actions/runs/50249729107).
 The ELFs match the previous baseline run.
+The Simple RV2Wide and RV5Stage benchmark baselines use all 28 functionally
+passing measurements from [CI run 50653305432](https://github.com/jerryz123/rhodium/actions/runs/50653305432).
+The Simple RV3Wide CoreMark, scalar CoreMark, and SKL baselines use all 30
+functionally passing measurements from [CI run 50735326791](https://github.com/jerryz123/rhodium/actions/runs/50735326791).
 Files map workload names directly to counter-name/value maps, matching the
 runtime measurement without additional wrappers. Sort workload and counter names
 deterministically. Missing expectations are collected and reported without a
