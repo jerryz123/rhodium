@@ -1,0 +1,37 @@
+Parallelizes mt-memcpy verification without changing the copy or its stats.
+SPDX-License-Identifier: Apache-2.0
+
+Each hart verifies its predecessor's slice so every copied byte is checked
+through another hart. Rendezvous even on mismatch so collective exit can
+report the failure instead of stranding other harts at the final barrier.
+Keep the source and destination bases on 16-byte boundaries so the changed
+verifier's code size does not leave the buffers underaligned for RVV.
+
+diff --git a/benchmarks/mt-memcpy/mt-memcpy.c b/benchmarks/mt-memcpy/mt-memcpy.c
+--- a/benchmarks/mt-memcpy/mt-memcpy.c
++++ b/benchmarks/mt-memcpy/mt-memcpy.c
+@@ -27,1 +27,3 @@
++// Align the source base to the same 16-byte boundary as the result buffer.
++extern long input_data[] __attribute__((aligned(16)));
+ #include "dataset1.h"
+@@ -46,3 +48,3 @@ void thread_entry(int cid, int nc)
+    // static allocates data in the binary, which is visible to both threads
+-   static long results_data[DATA_SIZE];
++   static long results_data[DATA_SIZE] __attribute__((aligned(16)));
+    barrier_local_data_t lbar = {nc};
+@@ -64,7 +66,10 @@ void thread_entry(int cid, int nc)
+-   if (cid == 0) {
+-     int res = verify(DATA_SIZE * sizeof(long) / sizeof(int), (int*) results_data, (int*) input_data);
+-     if (res) exit(res);
+-   }
++   // Check another hart's slice to observe cross-hart visibility.
++   size_t peer = cid == 0 ? nc - 1 : cid - 1;
++   size_t peer_start = peer * block;
++   size_t peer_count = peer == nc - 1 ? DATA_SIZE - peer_start : block;
++   int res = verify(peer_count * sizeof(long) / sizeof(int),
++                    (const int*)(results_data + peer_start),
++                    (const int*)(input_data + peer_start));
+    barrier(&bar, &lbar);
+-   exit(0);
++   exit(res != 0);
+ }

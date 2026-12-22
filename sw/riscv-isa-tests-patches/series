@@ -3,3 +3,4 @@
 0001-multihart-benchmark-runtime.patch
 0002-batch-multihart-stats.patch
 0003-ordinary-verifier-loads.patch
+0004-parallel-mt-memcpy-verification.patch

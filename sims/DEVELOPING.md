@@ -1079,8 +1079,11 @@ measurements from [CI run 50249729107](https://github.com/jerryz123/rhodium/acti
 The ELFs match the previous baseline run.
 The Simple RV2Wide and RV5Stage benchmark baselines use all 28 functionally
 passing measurements from [CI run 50653305432](https://github.com/jerryz123/rhodium/actions/runs/50653305432).
-The Simple RV3Wide CoreMark, scalar CoreMark, and SKL baselines use all 30
-functionally passing measurements from [CI run 50735326791](https://github.com/jerryz123/rhodium/actions/runs/50735326791).
+The Simple RV3Wide scalar CoreMark baseline uses the functionally passing
+measurement from [CI run 50735326791](https://github.com/jerryz123/rhodium/actions/runs/50735326791).
+The Simple RV3Wide CoreMark and SKL baselines use all 29 functionally passing
+measurements after store-to-load forwarding from
+[CI run 50967240791](https://github.com/jerryz123/rhodium/actions/runs/50967240791).
 Files map workload names directly to counter-name/value maps, matching the
 runtime measurement without additional wrappers. Sort workload and counter names
 deterministically. Missing expectations are collected and reported without a
