@@ -908,6 +908,46 @@ An ordinary helper can return the observer: see [FIFO ordering](../examples/form
 `prove-design` with `#:from` to reuse a matching seal. Without it the runner
 certifies the source automatically.
 
+## Prove a region of a larger design
+
+Use a region theorem when the hardware already connects sibling instances,
+but the subsystem has no module boundary of its own. For example, the
+[SingleCoreSoC transport theorems](../socs/single-core-soc/main.rspl)
+select the injection adapters, router, ejection queues and ejection adapters
+of one plane. You can run one theorem on the production elaboration:
+
+```sh
+tools/rspecl-prove prove --design socs/configs/formal.rhm --entry configured_soc \
+  --module SingleCoreSoC --theorem req_transport String:simple-rv5stage-rva23
+```
+
+The command reports the external target requirement. A region result is a
+theorem, not a transaction seal for the enclosing SoC. In
+`theorem name for rtl.Parent:`, introduce `region graph:` and use ordinary
+Rhombus helpers to declare the following:
+
+- `graph.child(name, Spec)` selects one direct instance. `graph.children(Spec)`
+  selects all direct occurrences of that circuit family. `graph.driver(site,
+  endpoint, Spec)` follows a directly connected input to one sibling through
+  record wiring. Each occurrence has independent state, even with shared evidence.
+- `site.port(name)` samples the physical endpoint, `site.parameter(name)`
+  reads a detached configuration, and `site.history(field, ~index: i)`
+  reads public history. Omit the index for a scalar field. Add
+  `~after: #true` to read the successor.
+- `graph.invariant(label, p)` takes old histories only. The proof establishes
+  it at reset and checks preservation. `graph.ensure(label, p)` checks an
+  active edge; `graph.equal(label, a, b)` also handles ordered sequences
+  without comparing inactive storage. `graph.cover(label, p)` checks
+  feasibility on the inductive domain, not reachability from reset.
+
+The checker opens unrelated sibling outputs as arbitrary inputs and uses
+the parent's actual wiring. Selected children must have clocked contracts
+with at most stateless input requirements. By default, every such premise
+must be proved internally. Use `~external: #true` on a child selection to
+retain its input requirements explicitly; they cannot depend on selected
+outputs. Reset must satisfy them unconditionally and restore the children's
+initial public histories.
+
 ## Prove a synchronous cycle model
 
 Use `refinement:` inside `cycle:` when the contract is a clock-by-clock function of

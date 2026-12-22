@@ -28,6 +28,14 @@ ejection each have two registered slots. With one source and a ready sink,
 a plane can transfer one beat per cycle after startup. Injection adds no queue
 ahead of router ingress.
 
+The [fixed-site contracts](noc-adapter.rspl) check each legal offered target
+against the validated terminal table, including while stalled. REQ, RSP and
+DAT ejection require the local target NodeID. SNP ejection has no such
+premise: its routing key carries the dispatch choice. The [SingleCoreSoC
+theorems](../../socs/single-core-soc/main.rspl) discharge internal requirements
+on actual sibling connections and retain the CHI source's legal-target
+obligation.
+
 [`noc-router.rhdl`](noc-router.rhdl) composes three planes for non-coherent
 traffic or four when SNP is required. HN requester and subordinate sides may
 be attached together or on separate fabrics. Generic router slots, topology,

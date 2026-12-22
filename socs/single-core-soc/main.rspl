@@ -1,0 +1,102 @@
+#lang rspecl
+/* Checks the four CHI planes in the elaborated single-core fabric. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "main.rhdl" as rtl
+import lib("chi/noc/noc-adapter.rspl") as chi
+import lib("noc/rtl/router.rspl").SimpleRouter
+import lib("flow/queue.rspl").Queue
+import lib("rspecl/region.rhm").Region
+import lib("rspecl/region.rhm").Site
+import lib("rspecl/rtl-boundary.rhm").indexed_key
+
+/* Order by validated terminal ordinal, not the generated occurrence name. */
+fun ordered(sites :: List, count :: PosInt):
+  def table = for Map (site in sites): values(site.parameter("config").index, site)
+  unless table.length() == count && sites.length() == count
+  | error("expected exactly one adapter per terminal")
+  for List (i in 0..count): table[i]
+
+/* Each stored envelope must still identify its original CHI destination.
+   Snoop packets retain that information only in the route key. */
+fun legal(beat :: SpecExpr, routes :: List, snoop :: Boolean):
+  def mutable ok = #false
+  for (route in routes):
+    def addressed = if snoop | #true | beat.payload.tgt_id === route.destination
+    ok := ok || ((beat.route_key === route.key) && addressed)
+  ok
+
+/* Count live flits from both storage stages, oldest first. Internal handoffs
+   do not count as either a new external acceptance or a delivery. */
+fun outstanding(router :: Site, i :: Nat, buffer :: Site, key :: Nat, after :: Boolean):
+  def pending = router.history("pending", ~index: i, ~after: after)
+  def queued = buffer.history("q", ~after: after)
+  def owns = fun (beat): beat.route_key === key
+  queued.filter(owns).concat(pending.filter(owns)).map(fun (beat): beat.payload)
+
+/* Each route has one source and one terminal. On an external delivery, use
+   the oldest queued envelope to recover provenance after the key is stripped. */
+fun transport(scope :: Region, name :: String, inject :: Function, eject :: Function,
+              ~snoop: snoop :: Boolean = #false):
+  def router = scope.child(name, SimpleRouter)
+  def config = router.parameter("config")
+  def sources = ordered(scope.children(inject, ~external: #true), config.input_count)
+  def sinks = ordered(scope.children(eject), config.target_count)
+  def buffers = for List (sink in sinks): scope.driver(sink, "ingress", Queue)
+  def paths = for List (source in sources):
+    def c = source.parameter("config")
+    for List (i in 0..c.count): c.routes[i]
+  def routes = for List:
+    each choices in paths
+    each route in choices
+    route
+  def keys = for Set (route in routes): route.key
+  unless keys.length() == routes.length() && keys.length() == config.row_count
+  | error("expected one route per physical source and destination pair")
+
+  for (sink in sinks, buffer in buffers, j in 0..sinks.length()):
+    def forward = routes.filter(~keep: fun (route): route.target == j)
+    def node = sink.parameter("config").node
+    unless forward.length() > 0 && !forward.find(fun (route): route.destination != node)
+    | error("wrong CHI ejection terminal")
+    def queued = buffer.history("q")
+    def out :: Endpoint = sink.port("egress")
+    scope.invariant(indexed_key("destination", j), queued.all(fun (beat): legal(beat, forward, snoop)))
+    scope.ensure(indexed_key("offer", j), out.valid === !queued.empty())
+    scope.ensure(indexed_key("payload", j), !out.valid || (out.bits === queued.front().payload))
+
+  for (source in sources, choices in paths, i in 0..sources.length()):
+    def pending = router.history("pending", ~index: i)
+    scope.invariant(indexed_key("origin", i), pending.all(fun (beat): legal(beat, choices, snoop)))
+    def port :: Endpoint = source.port("ingress")
+    def target = if snoop | port.bits.target_id | port.bits.tgt_id
+    def payload = if snoop | port.bits.flit | port.bits
+    for (route in choices):
+      def j = route.target
+      def sink :: Endpoint = sinks[j].port("egress")
+      def queued = buffers[j].history("q")
+      def accepted = port.fire() && (target === route.destination)
+      def delivered = sink.fire() && (queued.front().route_key === route.key)
+      def before = outstanding(router, i, buffers[j], route.key, #false)
+      def after = outstanding(router, i, buffers[j], route.key, #true)
+      scope.ensure(indexed_key("oldest", route.key), !delivered || (!before.empty() && (before.front() === sink.bits)))
+      scope.equal(indexed_key("conservation", route.key),
+                  after, before.updated(~pop: delivered, ~push: accepted, ~item: payload))
+      scope.cover(indexed_key("accept", route.key), accepted)
+      scope.cover(indexed_key("receive", route.key), delivered)
+
+theorem req_transport for rtl.SingleCoreSoC:
+  region plane:
+    transport(plane, "req_router", chi.CHIReqNoCInjector, chi.CHIReqNoCEjector)
+
+theorem rsp_transport for rtl.SingleCoreSoC:
+  region plane:
+    transport(plane, "rsp_router", chi.CHIRspNoCInjector, chi.CHIRspNoCEjector)
+
+theorem snp_transport for rtl.SingleCoreSoC:
+  region plane:
+    transport(plane, "snp_router", chi.CHISnpNoCInjector, chi.CHISnpNoCEjector, ~snoop: #true)
+
+theorem dat_transport for rtl.SingleCoreSoC:
+  region plane:
+    transport(plane, "dat_router", chi.CHIDatNoCInjector, chi.CHIDatNoCEjector)

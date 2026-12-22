@@ -17,6 +17,17 @@ spec for rtl.StickyMark:
       local (seen): Bool
       relate seen = seen
 
+export retention_region
+fun retention_region(wrong):
+  theorem candidate for rtl.ParallelMarks:
+    region graph:
+      def a = graph.child("a", StickyMark)
+      def old = a.history("seen")
+      def later = a.history("seen", ~after: #true)
+      graph.ensure("retained", !old || (if wrong | !later | later))
+      graph.cover("marked", old)
+  candidate
+
 fun clocked_mark(wrong_state, wrong_care):
   spec for rtl.StickyMark:
     cycle:

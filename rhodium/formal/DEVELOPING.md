@@ -661,6 +661,25 @@ substitute an unconstrained register for its next state. A sealed occurrence
 cannot also supply private registers. Check this per occurrence even when
 multiple sites share one module definition.
 
+### Region theorems
+
+[Region declarations](../../rspecl/region.rhm) compile only data: occurrence
+bindings, external requirement sites, state predicates, edge predicates and
+paired typed expressions. Restrict the invariant schema to old public
+histories. The [checker](../../rspecl/region.rkt) cuts every direct sibling
+and steps the actual parent with fresh inputs, including unselected child
+outputs. Never assume the verdict of an unselected child, turn a local RTL
+assertion into a premise or issue a seal for the enclosing module.
+
+Check nominal binding and the certified layout before using each selected
+child. Admit stateless child requirements in dependency order on both phases.
+External requirements must not depend on selected outputs. Start with
+arbitrary old histories on reset, prove initial histories, and assume only
+the established state predicates on active edges. Keep sequence comparisons
+independent so opaque payload reduction sees a single comparison at a time.
+The [parallel monitor tests](../../rspecl/tests/parallel-monitors.rkt)
+exercise partial selection and a false successor claim.
+
 ### Wiring and event sampling
 
 The [wiring bridge](wiring.rhm) substitutes models by exact child definition.

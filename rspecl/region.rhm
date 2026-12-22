@@ -1,0 +1,115 @@
+#lang rhombus
+/* Builds scoped induction obligations on physical sibling connections and public child histories. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/core/ir.rhm").Module
+  lib("rhodium/core/ir.rhm").Value
+  lib("rhodium/frontend/kernel.rhm").CircuitIdentity
+  lib("rhodium/frontend/kernel.rhm").circuit_family
+  lib("rhodium/formal/spec.rhm") open
+  "rtl-boundary.rhm" open
+
+export build_region
+export Region Site
+
+/* A site exposes only its specialized parameters, sampled wires and sealed history. */
+class Site(name :: String, bound :: Boundary, view :: TransactionView, reads :: MutableMap):
+  /* Select a detached public parameter. */
+  method parameter(key :: String): bound.parameter(key)
+  /* Read both directions on the same physical occurrence. */
+  method port(key :: String):
+    /* Bind a sampled leaf to its exact direction and type. */
+    fun read(pin :: String):
+      def sort = (bound.ports.inputs ++ bound.ports.outputs)[pin]
+      def path = "pin." ++ name ++ "." ++ pin
+      reads[path] := sort
+      input_ref(path, sort)
+    sampling_endpoint(bound.endpoints[key], read)
+  /* The proof engine substitutes the sealed successor, never a fresh next value. */
+  method history(field :: String, ~after: after :: Boolean = #false, ~index: index :: maybe(Nat) = #false):
+    def key = if index | indexed_key(field, index) | field
+    def sort = view.monitor.state[key]
+    def path = (if after | "after." | "history.") ++ name ++ "." ++ key
+    reads[path] := sort
+    input_ref(path, sort)
+
+/* Build checked IR for a family of obligations over a selected sibling graph. */
+class Region(top :: Module):
+  field bindings = MutableMap{}
+  field reads = MutableMap{}
+  field assumptions = MutableSet{}
+  field invariants = MutableMap{}
+  field assertions = MutableMap{}
+  field actual = MutableMap{}
+  field expected = MutableMap{}
+  field covers = MutableMap{}
+
+  /* Bind the nominal contract to the actual direct child. */
+  method child(name :: String, spec :: Function, ~external: external :: Boolean = #false):
+    when bindings.has_key(name) | error("duplicate region occurrence: " ++ name)
+    def m = child_definition(top, name)
+    let PairList[family, _, _] = declaration_info(spec)
+    def bound = declared_ports(m, family, #true)
+    def view = spec(m, ~transaction_view: #true)
+    bindings[name] := PairList[m, spec]
+    when external | assumptions.add(name)
+    Site(name, bound, view, reads)
+
+  /* Resolve every occurrence by lexical circuit identity, never by generated suffixes. */
+  method children(spec :: Function, ~external: external :: Boolean = #false):
+    let PairList[family, _, _] = declaration_info(spec)
+    for List (op in top.operations):
+      keep_when op.opcode == "rtl.instance" && circuit_family(op.attribute("module")) === family
+      child(op.attribute("name"), spec, ~external: external)
+
+  /* Follow the actual driver through record regrouping; ambiguous or computed links fail closed. */
+  method driver(sink :: Site, endpoint :: String, spec :: Function):
+    def instance = top.find_instance(sink.name)
+    def m = instance.attribute("module")
+    def prefixes = interface_prefixes(m)
+    def ops = for Map (op in top.operations): values(op.id, op)
+    def sources = MutableSet{}
+    /* Stop at the first driving sibling; do not traverse its implementation. */
+    fun visit(v :: Value):
+      def op = ops[v.defining_op_id]
+      match op.opcode
+      | "rtl.instance": sources.add(op.attribute("name"))
+      | "rtl.record_create" || "rtl.record_get": for (x in op.operands): visit(x)
+      | ~else: error("expected a direct sibling connection: " ++ sink.name)
+    for (p in m.inputs, place in instance.places):
+      when prefixes.get(p.name, #false) == endpoint | visit(place.driver)
+    unless sources.length() == 1 | error("expected one driving occurrence: " ++ sink.name)
+    child(sources.snapshot().to_list()[0], spec)
+
+  /* Reject name reuse so generated obligations cannot replace each other. */
+  method record(fields :: MutableMap, key :: String, value :: SpecExpr):
+    when fields.has_key(key) | error("duplicate region obligation: " ++ key)
+    fields[key] := Observed(value)
+  /* An invariant must hold initially and survive every step. */
+  method invariant(key :: String, predicate :: SpecExpr): record(invariants, key, predicate)
+  /* A check is a conclusion on a non-reset edge, never an assumption. */
+  method ensure(key :: String, predicate :: SpecExpr): record(assertions, key, predicate)
+  /* A cover establishes feasibility separately from induction. */
+  method cover(key :: String, predicate :: SpecExpr): record(covers, key, predicate)
+  /* Compare typed results, including variable-length sequences without padding. */
+  method equal(key :: String, left :: SpecExpr, right :: SpecExpr):
+    unless spec_type_equal(left.type, right.type) | error("region result type mismatch: " ++ key)
+    record(actual, key, left)
+    record(expected, key, right)
+
+/* The state-only schema rules out using a current pin or successor in an induction hypothesis. */
+fun build_region(top :: Module, family :: CircuitIdentity, build :: Function.of_arity(1)):
+  unless circuit_family(top) === family | error("region theorem bound to wrong RTL")
+  def scope = Region(top)
+  build(scope)
+  def inputs = scope.reads.snapshot()
+  def prior = for Map ((k, v) in inputs):
+    keep_when k.starts_with("history.")
+    values(k, v)
+  /* Only detached data, never a callable verifier, crosses the proof boundary. */
+  fun model(fields :: Map, outputs :: MutableMap, events :: Map = {}):
+    spec_snapshot(make_spec(fields, {}, {}, outputs.snapshot(), events, {}))
+  PairList["region", scope.bindings.snapshot(), PairList[& scope.assumptions.snapshot().to_list().sort()],
+           model(prior, scope.invariants), model(inputs, scope.assertions, scope.covers.snapshot()),
+           model(inputs, scope.actual), model(inputs, scope.expected)]

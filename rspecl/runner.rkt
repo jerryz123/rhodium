@@ -2,7 +2,7 @@
 #| Proves specialized RSPECL leaves against RTL and composes their seals at direct child occurrences. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/match racket/string "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt" "cycle-proof.rkt"
+(require racket/match racket/string "proof.rkt" "rtl-boundary.rhm" "trace-proof.rkt" "region.rkt" "cycle-proof.rkt"
          (submod "proof.rkt" cycle-evidence)
          (only-in "../rhodium/frontend/layers/bool.rhm" Bool)
          (only-in "../rhodium/formal/refinement.rkt" prove-leaf prove-composition check-refinement-phase! view-agrees?
@@ -248,6 +248,13 @@
             (error 'prove-design "#:from requires a projected monitor or sealed theorem and cannot be combined with #:children"))
           (certify-protocols
            (match plan
+            [(list* "region" bindings external models)
+             (check-sites (hash-keys bindings))
+             (define seals
+               (for/hash ([(site binding) bindings])
+                 (match-define (list child constructor) binding)
+                 (values site (child-seal site child constructor))))
+             (apply prove-region definition bindings seals external models)]
             [(list "transition" model bindings (list mapping invariants history interval))
              (check-sites (hash-keys bindings))
              (unless (hash-empty? choices) (error 'prove-design "transition children require nominal proofs"))

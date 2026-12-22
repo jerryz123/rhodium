@@ -290,6 +290,15 @@ example is work *within* a milestone, not a milestone of its own.
     full payload integrity through transfer. This does not prove liveness
     or cover transit plans with ambiguous route ownership.
 
+18. **Close the fixed-site CHI fabric.** Prove [injection and ejection](../../chi/noc/noc-adapter.rspl)
+    against the validated CHI terminals. Use [region theorems](../../socs/single-core-soc/main.rspl)
+    over actual sibling connections to discharge router and ejection premises.
+    For each source–destination pair, the live ordered sequence consists of
+    ejection-queue entries followed by router entries. Check its complete
+    transition, including accepted and delivered flits on the same edge,
+    on all four planes of each production SimpleSoC. Leave legal CHI targets
+    explicit. This is a transport guarantee, not a coherence or progress proof.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

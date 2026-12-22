@@ -60,6 +60,14 @@ owns the forwarding Home, on-chip RAM and their private connection. Keep
 their identities and service base inside that boundary. Its [refinement](mini-soc/main.rspl)
 executes the Home RTL against the RAM contract. Run
 `moon run rhodium:check--formal-mini-rv5stage-rva23` after changing this link.
+
+The [SingleCoreSoC transport proofs](single-core-soc/main.rspl) select actual
+fixed-site adapters and follow their ejection queue drivers. Keep the CHI
+terminal index distinct from the NodeID (the device Home has two roles).
+Retain all four plane goals in the [production inventory](configs/formal.json)
+and check the `simple-rv5stage-rva23`, `simple-rv2wide-rva23` and
+`simple-rv3wide-rva23` formal targets after changing attachment logic.
+
 `SoCBootConfig` contains no XLEN specialization: the common reset program
 detects XLEN at runtime and selects its entry load. Image finalization validates
 boot addresses against the hart description and embeds its device tree.

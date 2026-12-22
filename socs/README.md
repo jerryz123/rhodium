@@ -363,9 +363,16 @@ flowchart LR
 The RN-I, three RN-F, and five subordinate relationships reuse one physical
 single-router topology but independently compile validation, route keys,
 buffering, and allocation for the four CHI channel planes. REQ is 5-to-7, RSP
-is 11-to-7, DAT is 12-to-12, and SNP is 1-to-3 because all three RN-Fs receive
-snoops. Router arity therefore follows the permitted protocol paths instead of
-an all-node cross product.
+is 11-to-7, DAT is 12-to-12, and SNP is 1-to-2 (host and data cache).
+Router arity follows the permitted protocol paths.
+
+The [fabric theorems](single-core-soc/main.rspl) check transfers from each
+injection adapter's CHI input to the corresponding ejection adapter's CHI
+output. With legal destination offers, each source–destination path preserves
+flit order and payload across both queues. A reset discards outstanding work.
+Independent paths may stall or drain in different orders. This contract does
+not assert eventual delivery, correctness of an endpoint's target choice, or
+coherence of the participating agents.
 
 RV5Stage exposes ready-valid `CHIRNChannels` bundles directly at its hierarchy
 boundary, so the SoC connects both cache endpoints to the NoC without internal

@@ -13,7 +13,7 @@
 (provide exn:fail:counterexample? exn:fail:counterexample-obligation)
 (provide exn:fail:counterexample-inputs)
 (provide check-batch-total! check-cycle-monitor! (rename-out [check-phase check-refinement-phase!]))
-(provide check-rtl-exchange! call-with-refinement-solver)
+(provide admit-exchanges! check-rtl-exchange! call-with-refinement-solver)
 (provide symbolic-wrapper-cut)
 
 ;; Private constructors. These are live elaboration identities, not transferable certificates.

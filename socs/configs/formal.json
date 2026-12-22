@@ -40,7 +40,19 @@
         "noc/rtl/router.rspl:SimpleRouter",
         "noc/rtl/allocator.rspl:RouterAllocator",
         "flow/crossbar.rspl:GrantCrossbar",
-        "rhodium/std/sync-ram.rspl:SyncRam1RW"
+        "rhodium/std/sync-ram.rspl:SyncRam1RW",
+        "chi/noc/noc-adapter.rspl:CHIReqNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIReqNoCEjector",
+        "socs/single-core-soc/main.rspl:req_transport",
+        "chi/noc/noc-adapter.rspl:CHIRspNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIRspNoCEjector",
+        "socs/single-core-soc/main.rspl:rsp_transport",
+        "chi/noc/noc-adapter.rspl:CHISnpNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHISnpNoCEjector",
+        "socs/single-core-soc/main.rspl:snp_transport",
+        "chi/noc/noc-adapter.rspl:CHIDatNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIDatNoCEjector",
+        "socs/single-core-soc/main.rspl:dat_transport"
       ]
     },
     {
@@ -57,7 +69,19 @@
         "noc/rtl/allocator.rspl:RouterAllocator",
         "flow/crossbar.rspl:GrantCrossbar",
         "flow/completion-queue.rspl:CompletionQueue",
-        "rhodium/std/sync-ram.rspl:SyncRam1RW"
+        "rhodium/std/sync-ram.rspl:SyncRam1RW",
+        "chi/noc/noc-adapter.rspl:CHIReqNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIReqNoCEjector",
+        "socs/single-core-soc/main.rspl:req_transport",
+        "chi/noc/noc-adapter.rspl:CHIRspNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIRspNoCEjector",
+        "socs/single-core-soc/main.rspl:rsp_transport",
+        "chi/noc/noc-adapter.rspl:CHISnpNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHISnpNoCEjector",
+        "socs/single-core-soc/main.rspl:snp_transport",
+        "chi/noc/noc-adapter.rspl:CHIDatNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIDatNoCEjector",
+        "socs/single-core-soc/main.rspl:dat_transport"
       ]
     },
     {
@@ -74,7 +98,19 @@
         "noc/rtl/allocator.rspl:RouterAllocator",
         "flow/crossbar.rspl:GrantCrossbar",
         "flow/completion-queue.rspl:CompletionQueue",
-        "rhodium/std/sync-ram.rspl:SyncRam1RW"
+        "rhodium/std/sync-ram.rspl:SyncRam1RW",
+        "chi/noc/noc-adapter.rspl:CHIReqNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIReqNoCEjector",
+        "socs/single-core-soc/main.rspl:req_transport",
+        "chi/noc/noc-adapter.rspl:CHIRspNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIRspNoCEjector",
+        "socs/single-core-soc/main.rspl:rsp_transport",
+        "chi/noc/noc-adapter.rspl:CHISnpNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHISnpNoCEjector",
+        "socs/single-core-soc/main.rspl:snp_transport",
+        "chi/noc/noc-adapter.rspl:CHIDatNoCInjector",
+        "chi/noc/noc-adapter.rspl:CHIDatNoCEjector",
+        "socs/single-core-soc/main.rspl:dat_transport"
       ]
     },
     {
@@ -155,6 +191,39 @@
       "requirement:legal-dbids",
       "requirement:legal-read-release",
       "requirement:legal-write-release"
+    ],
+    "chi/noc/noc-adapter.rspl:CHIReqNoCInjector": [
+      "requirement:legal-target"
+    ],
+    "chi/noc/noc-adapter.rspl:CHIReqNoCEjector": [
+      "requirement:addressed"
+    ],
+    "socs/single-core-soc/main.rspl:req_transport": [
+      "requirement:legal-target"
+    ],
+    "chi/noc/noc-adapter.rspl:CHIRspNoCInjector": [
+      "requirement:legal-target"
+    ],
+    "chi/noc/noc-adapter.rspl:CHIRspNoCEjector": [
+      "requirement:addressed"
+    ],
+    "socs/single-core-soc/main.rspl:rsp_transport": [
+      "requirement:legal-target"
+    ],
+    "chi/noc/noc-adapter.rspl:CHISnpNoCInjector": [
+      "requirement:legal-target"
+    ],
+    "socs/single-core-soc/main.rspl:snp_transport": [
+      "requirement:legal-target"
+    ],
+    "chi/noc/noc-adapter.rspl:CHIDatNoCInjector": [
+      "requirement:legal-target"
+    ],
+    "chi/noc/noc-adapter.rspl:CHIDatNoCEjector": [
+      "requirement:addressed"
+    ],
+    "socs/single-core-soc/main.rspl:dat_transport": [
+      "requirement:legal-target"
     ]
   }
 }

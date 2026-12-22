@@ -35,6 +35,9 @@
   (define leaf (prove-transaction mark_leaf (StickyMark mark_leaf #:transaction_view #t) (hash)))
   (define toggle (prove-transaction toggle_leaf (ToggleMark toggle_leaf #:transaction_view #t) (hash)))
   (define children (hash "a" leaf "b" toggle))
+  (test-case "a region checks one occurrence without requiring evidence for its sibling"
+    (check-equal? (proof-conditions (prove-design mark_pair (retention_region #f))) '())
+    (check-exn #rx"region-step/retained" (lambda () (prove-design mark_pair (retention_region #t)))))
   (define view (ParallelMarks mark_pair #:transaction_view #t))
   (define result (prove-transaction mark_pair view children))
   ;; A supplied cut can expose the public contract without a private proof recipe.

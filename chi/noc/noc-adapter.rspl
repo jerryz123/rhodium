@@ -1,0 +1,109 @@
+#lang rspecl
+/* Specifies fixed-site CHI injection and ejection at the flit boundary. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "noc-adapter.rhdl" as rtl
+
+/* Select only the destination field defined by this CHI plane. */
+fun destination(bits :: SpecExpr, snoop :: Boolean):
+  if snoop | bits.target_id | bits.tgt_id
+
+/* Every valid offer, including a stalled one, must have a route at this source. */
+fun routable(reset :: SpecExpr, ingress :: Endpoint, routes :: List, snoop :: Boolean):
+  monitor:
+    def target = destination(ingress.bits, snoop)
+    def mutable legal = #false
+    for (route in routes): legal := legal || (target === route.destination)
+    guarantee legal-target = reset || !ingress.valid || legal
+
+/* Check the generated lookup against the validated terminal table, not the decoder. */
+fun inject(reset :: SpecExpr, ingress :: Endpoint, egress :: Endpoint, routes :: List, snoop :: Boolean):
+  monitor:
+    def target = destination(ingress.bits, snoop)
+    def payload = if snoop | ingress.bits.flit | ingress.bits
+    when (!reset):
+      guarantee offered = egress.valid === ingress.valid
+      guarantee backpressure = ingress.ready === egress.ready when ingress.valid
+      guarantee payload = egress.bits.payload === payload when ingress.valid
+      for (route in routes, i in 0..routes.length()):
+        guarantee selected(i) = egress.bits.route_key === route.key when ingress.valid && (target === route.destination)
+
+/* A snoop has already consumed its dispatch target by this point. */
+fun addressed(reset :: SpecExpr, ingress :: Endpoint, node :: Nat):
+  monitor:
+    guarantee addressed = reset || !ingress.valid || (ingress.bits.payload.tgt_id === node)
+
+/* Ejection strips only the envelope and must never consume a stalled output. */
+fun eject(reset :: SpecExpr, ingress :: Endpoint, egress :: Endpoint):
+  monitor:
+    when (!reset):
+      guarantee offered = egress.valid === ingress.valid
+      guarantee backpressure = ingress.ready === egress.ready
+      guarantee payload = egress.bits === ingress.bits.payload when ingress.valid
+
+spec for rtl.CHIReqNoCInjector:
+  def routes = for List (i in 0..config.count): config.routes[i]
+  transactions:
+    requires monitor routable(reset, ingress, routes, #false)
+    monitor inject(reset, ingress, egress, routes, #false)
+    refinement:
+      input (reset): Bool
+      cover active = !reset
+
+spec for rtl.CHIReqNoCEjector:
+  transactions:
+    requires monitor addressed(reset, ingress, config.node)
+    monitor eject(reset, ingress, egress)
+    refinement:
+      input (reset): Bool
+      cover active = !reset
+
+spec for rtl.CHIRspNoCInjector:
+  def routes = for List (i in 0..config.count): config.routes[i]
+  transactions:
+    requires monitor routable(reset, ingress, routes, #false)
+    monitor inject(reset, ingress, egress, routes, #false)
+    refinement:
+      input (reset): Bool
+      cover active = !reset
+
+spec for rtl.CHIRspNoCEjector:
+  transactions:
+    requires monitor addressed(reset, ingress, config.node)
+    monitor eject(reset, ingress, egress)
+    refinement:
+      input (reset): Bool
+      cover active = !reset
+
+spec for rtl.CHISnpNoCInjector:
+  def routes = for List (i in 0..config.count): config.routes[i]
+  transactions:
+    requires monitor routable(reset, ingress, routes, #true)
+    monitor inject(reset, ingress, egress, routes, #true)
+    refinement:
+      input (reset): Bool
+      cover active = !reset
+
+spec for rtl.CHISnpNoCEjector:
+  transactions:
+    monitor eject(reset, ingress, egress)
+    refinement:
+      input (reset): Bool
+      cover active = !reset
+
+spec for rtl.CHIDatNoCInjector:
+  def routes = for List (i in 0..config.count): config.routes[i]
+  transactions:
+    requires monitor routable(reset, ingress, routes, #false)
+    monitor inject(reset, ingress, egress, routes, #false)
+    refinement:
+      input (reset): Bool
+      cover active = !reset
+
+spec for rtl.CHIDatNoCEjector:
+  transactions:
+    requires monitor addressed(reset, ingress, config.node)
+    monitor eject(reset, ingress, egress)
+    refinement:
+      input (reset): Bool
+      cover active = !reset

@@ -31,7 +31,17 @@
 ;; Only the design runner pairs the two independent proofs. A monitor projection or
 ;; a transaction proof alone carries no evidence about the timing of output pins.
 (module+ cycle-evidence
-  (provide with-cycle certify-protocols child-cycle prove-paired-transaction)
+  (provide with-cycle certify-protocols child-cycle prove-paired-transaction region-site region-result)
+  #| Regions bind only exact public views with stateless input requirements. |#
+  (define (region-site site definition spec proof)
+    (unless (and (seal? proof) (same? definition (seal-top proof)) (hash-empty? (seal-premises proof)))
+      (error 'region "expected a matching seal without cycle assumptions at ~a" site))
+    (define req (seal-requirement proof))
+    (when (and req (or (pair? (input-requirement-outs req))
+                       (not (hash-empty? (hash-ref (input-requirement-monitor req) "state")))))
+      (error 'region "expected a stateless input-only requirement at ~a" site))
+    (values (sealed-site site (spec definition #:transaction_view #t) proof #f #t)
+            (and req (input-history-at req #f))))
   #| Return a fresh seal after both independent proof obligations have succeeded. |#
   (define (with-cycle evidence proof)
     (struct-copy seal evidence [cycle proof])))
@@ -53,19 +63,22 @@
    (define (hash2-proc a recur) (recur (cons (pin-cursor-requirement a) (pin-cursor-state a))))])
 (provide transaction-pin-machine proof-conditions)
 
-#| Report outstanding input obligations without exporting a seal's private fields or its constructor.
-   A trace theorem is a checked conclusion, not reusable transaction evidence. |#
+;; Theorems report their obligations but cannot be passed as child seals.
+(struct region-result (conditions))
+
+#| Report outstanding input obligations without exporting a seal's private fields or its constructor. |#
 (define (proof-conditions evidence)
-  (if (seal? evidence)
-      (append (sort (hash-keys (seal-premises evidence)) string<?)
-              (cond
-                [(seal-requirement evidence)
-                 (define monitor (input-requirement-monitor (seal-requirement evidence)))
-                 (define labels (remove "allowed" (hash-keys (hash-ref monitor "outputs"))))
-                 (if (null? labels) '("requirement:allowed")
-                     (for/list ([label (sort labels string<?)]) (string-append "requirement:" label)))]
-                [else '()]))
-      '()))
+  (cond
+    [(region-result? evidence) (region-result-conditions evidence)]
+    [(seal? evidence)
+     (define req (seal-requirement evidence))
+     (define labels
+       (and req (remove "allowed" (hash-keys (hash-ref (input-requirement-monitor req) "outputs")))))
+     (append (sort (hash-keys (seal-premises evidence)) string<?)
+             (cond [(not labels) '()]
+                   [(null? labels) '("requirement:allowed")]
+                   [else (for/list ([label (sort labels string<?)]) (string-append "requirement:" label))]))]
+    [else '()]))
 
 #| Open a sealed trace at reset for this exact implementation and view. Return the premise
    separately from all possible transitions; a client must establish it before relying on any
