@@ -88,10 +88,10 @@ for (site in [1, 2, 16]):
         specialized.steps.length() ~is 2
         decoded.operands ~is [0]
         decoded.attributes["cases"].length() ~is 16
-        planned.steps[planned.outputs[0].value].attributes["rsim_table"].length() ~is 256
+        planned.steps[planned.outputs[0].value].attributes["rsim_table"].entries.length() ~is 256
 
       for (route in 0..256):
-        check: planned.steps[planned.outputs[0].value].attributes["rsim_table"][route] ~is evaluate(raw, route)
+        check: planned.steps[planned.outputs[0].value].attributes["rsim_table"].entries[route] ~is evaluate(raw, route)
 
   when current_command_line().length() == 1
   | block:
@@ -261,7 +261,7 @@ def dense_steps = [RsimStep("input", Bits(9), [], {"name": "x"}),
 def dense = plan_decode_tables(RsimSchedule("Dense", [RsimPort("x", Bits(9), 0)], [RsimPort("y", Bits(16), 1), RsimPort("z", Bits(16), 2)], dense_steps, [], [], [], [], [], []))
 check: dense.steps[1].attributes["rsim_table"] === dense.steps[2].attributes["rsim_table"] ~is #true
 for (x in 0..512):
-  check: dense.steps[1].attributes["rsim_table"][x] ~is x * 17
+  check: dense.steps[1].attributes["rsim_table"].entries[x] ~is x * 17
 
 when current_command_line().length() == 1
 | block:
@@ -270,9 +270,43 @@ when current_command_line().length() == 1
     write_file(output[1], build_path(current_command_line()[0], "Dense.cpp"), ~exists: #'#{truncate/replace})
 
 // Even a bounded selector can exceed the planning-work budget.
-def costly_rows = for List (x in 0..65): [x, 4095, x, 255]
+def costly_rows = for List (x in 0..129): [x mod 2, 1, x, 255]
 def costly_steps = [RsimStep("input", Bits(12), [], {"name": "x"}),
                     RsimStep("rtl.decode", Bits(8), [0], {"cases": costly_rows, "default_value": 77, "default_care": 255})]
 
 def costly = RsimSchedule("Costly", [RsimPort("x", Bits(12), 0)], [RsimPort("y", Bits(8), 1)], costly_steps, [], [], [], [], [], [])
 check: plan_decode_tables(costly) ~is costly
+
+// The first row deliberately wins with the default result. The next priority
+// row overlaps a repeated low-bit pattern and masks two output bits.
+def paged_rows = [[65535, 65535, 7, 5], [65280, 65280, 511, 506]]
+                 ++ (for List (i in 0..32): [i, 63, 256 + i, 509])
+def sparse_rows = for List (i in 0..300): [i * 32, 65535, i + 1, 65535]
+def paged_steps = [RsimStep("input", Bits(16), [], {"name": "key"}),
+                   RsimStep("rtl.decode", result_type, [0], {"cases": paged_rows, "default_value": 7, "default_care": 5}),
+                   RsimStep("rtl.decode", Bits(16), [0], {"cases": sparse_rows, "default_value": 0, "default_care": 65535})]
+def paged = plan_decode_tables(RsimSchedule("Paged", [RsimPort("key", Bits(16), 0)],
+                                            [RsimPort("record", result_type, 1), RsimPort("number", Bits(16), 2)],
+                                            paged_steps, [], [], [], [], [], []))
+def narrow = paged.steps[1].attributes["rsim_table"]
+def wide = paged.steps[2].attributes["rsim_table"]
+check:
+  narrow.low_bits > 0 ~is #true
+  narrow.bytes < 4096 ~is #true
+  wide.entries.length() > 256 * 2 ** wide.low_bits ~is #true
+  wide.bytes <= 65536 ~is #true
+
+when current_command_line().length() == 1
+| block:
+    def output = emit_rsim(paged, ~region_budget: 4)
+    write_file(output[0], build_path(current_command_line()[0], "Paged.hpp"), ~exists: #'#{truncate/replace})
+    write_file(output[1], build_path(current_command_line()[0], "Paged.cpp"), ~exists: #'#{truncate/replace})
+
+// The pointers alone exhaust 64 KiB. No directory can make the entire
+// relation fit, even though enumeration needs just one write per input.
+def oversized_rows = for List (x in 0..8192): [x, 8191, x, 8191]
+def oversized_steps = [RsimStep("input", Bits(13), [], {"name": "x"}),
+                       RsimStep("rtl.decode", Bits(13), [0], {"cases": oversized_rows, "default_value": 0, "default_care": 8191})]
+def oversized = RsimSchedule("Oversized", [RsimPort("x", Bits(13), 0)], [RsimPort("y", Bits(13), 1)],
+                             oversized_steps, [], [], [], [], [], [])
+check: plan_decode_tables(oversized) ~is oversized

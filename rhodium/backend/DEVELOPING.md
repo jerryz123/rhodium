@@ -254,18 +254,22 @@ retaining public inputs and every state/effect operand. Resource slots, occurren
 identities, reset sampling, assertion/DPI order and failed-edge retry semantics
 remain unchanged. Regions and dependencies are rebuilt from that live schedule.
 
-`plan_decode_tables` selects dense lookup tables for residual scalar selectors of
-at most 12 bits with at least four rows and non-Boolean results. It bounds planning
-work to 262,144 row probes per candidate, each table to 64 KiB and the schedule's
-table budget to 1 MiB. These byte estimates cover row IDs and 64-bit row pointers;
-typed result constants continue to use the existing constant pool. Equivalent
-plans share a budget charge. Rendering interns tables by physical result type and
-contents, with 8- or 16-bit row IDs indexing pointers to immutable typed constants.
-Aggregate results retain static backing without copying a row or borrowing a
-model's scratch. Regions charge lookup cost rather than the original row count.
-Small relations, Boolean membership, and unsuitable sparse/wide domains retain
-their existing renderers. This is bounded backend representation selection; it
-introduces no frontend API, semantic annotation, Boolean minimizer or scheduler.
+`plan_decode_tables` runs on the live schedule, including RTL that remains
+around certified rspecsim models. It considers non-Boolean results with at
+least four cases for selectors up to 12 bits and at least 32 cases for
+13–16 bits. It visits masked rows in reverse order, writing only matching
+keys so the first match wins. It falls back to ordinary comparisons above
+262,144 writes per candidate, 64 KiB per table or 1 MiB per schedule.
+
+Small selectors index row IDs directly. For larger selectors the planner
+also compares every high/low split. Interning pairs of adjacent IDs at each
+level identifies equal pages without rescanning their contents. The smallest
+layout wins, with ties favoring direct lookup. A directory maps high bits to
+a shared page and low bits select a row ID within it. Page and row IDs use
+independent 8- or 16-bit carriers. The byte budget includes both arrays and
+64-bit pointers into the immutable typed constant pool. Identical relations
+share one plan and budget charge. Region cost includes the directory read
+when present. All of this is private to native simulation.
 
 The emitter renders evaluation/assignment plans derived from its supplied
 schedule. The forced-region fixture target
@@ -1145,7 +1149,9 @@ partial outputs and defaults. Sparse wide relations retain bounded fallback;
 state remains unknown despite reset values. Effect-root checks cover registers,
 memory, assertions and ordered foreign calls after pruning. `tests/rsim/decode.py`
 executes generated aggregate-table models with AddressSanitizer and UBSan,
-including model copying, dirty input padding, shared tables, and 16-bit row IDs.
+including model copying, dirty input padding and shared tables. It checks
+every 16-bit input to masked and sparse paged decoders, covering overlapping
+rows, partial output care, default values, and 16-bit page and row IDs.
 The native runner includes this fixture, and forced
 region fixtures use the production target's optimized schedule.
 `tests/rsim-cse-test.rhm` checks transitive expression sharing, operand order,

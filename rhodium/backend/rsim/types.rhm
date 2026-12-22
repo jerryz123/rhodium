@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import:
   "../../core/types.rhm" open
+  "decode.rhm".DecodeTable
 
 export CppTypes cpp_name literal mask scalar_carrier_width
 
@@ -58,23 +59,28 @@ class CppTypes(names :: MutableMap = MutableMap{}, declarations :: MutableList =
 
   /* Intern bounded tables as compact row IDs and pointers to pooled typed
      constants. Selected aggregates remain immutable lvalues with static lifetime. */
-  method decode_reference(type :: HardwareType, entries :: List) :: String:
-    def key = [this.name(type), entries]
+  method decode_reference(type :: HardwareType, table :: DecodeTable) :: String:
+    def key = [this.name(type), table]
     unless decode_names.has_key(key)
     | block:
         def name = "decode_table" ++ to_string(decode_names.length())
         def rows = MutableMap{}
         def pointers = MutableList[]
-        def ids = for List (value in entries):
+        def ids = for List (value in table.entries):
           unless rows.has_key(value)
           | rows[value] := rows.length()
             pointers.add("&" ++ this.constant_reference(type, value))
 
           to_string(rows[value])
 
-        def carrier = if rows.length() <= 256 | "std::uint8_t" | "std::uint16_t"
+        /* Page numbers and row IDs have independent ranges. */
+        fun indices(suffix :: String, count :: Nat, data :: List):
+          def carrier = if count <= 256 | "std::uint8_t" | "std::uint16_t"
+          constant_declarations.add("static constexpr std::array<" ++ carrier ++ ", " ++ to_string(data.length()) ++ "> " ++ name ++ suffix ++ "{{" ++ String.join(data, ", ") ++ "}};")
         constant_declarations.add("static constexpr std::array<const " ++ this.name(type) ++ "*, " ++ to_string(rows.length()) ++ "> " ++ name ++ "_rows{{" ++ String.join(pointers.snapshot(), ", ") ++ "}};")
-        constant_declarations.add("static constexpr std::array<" ++ carrier ++ ", " ++ to_string(entries.length()) ++ "> " ++ name ++ "{{" ++ String.join(ids, ", ") ++ "}};")
+        indices("", rows.length(), ids)
+        when table.pages.length() > 0
+        | indices("_pages", ids.length() bits.(>>) table.low_bits, table.pages.map(to_string))
         decode_names[key] := name
 
     decode_names[key]

@@ -123,8 +123,15 @@ fun expression(step :: RsimStep, steps :~ List.of(RsimStep), types :: CppTypes) 
 
       String.join(cases, "") ++ (if record_type(step.type) || vector_type(step.type) | types.constant_reference(step.type, 0) | types.name(step.type) ++ "{}")
   | step.opcode == "rtl.decode" && step.attributes.has_key("rsim_table"):
-      def table = types.decode_reference(step.type, step.attributes["rsim_table"])
-      "*" ++ table ++ "_rows[" ++ table ++ "[" ++ args[0] ++ "]]"
+      def layout = step.attributes["rsim_table"]
+      def table = types.decode_reference(step.type, layout)
+      def index = if layout.low_bits == 0
+      | args[0]
+      | block:
+          def shift = to_string(layout.low_bits)
+          def page = table ++ "_pages[(" ++ args[0] ++ ") >> " ++ shift ++ "]"
+          "(" ++ page ++ " << " ++ shift ++ ") | ((" ++ args[0] ++ ") & " ++ mask(layout.low_bits) ++ ")"
+      "*" ++ table ++ "_rows[" ++ table ++ "[" ++ index ++ "]]"
   | step.opcode == "rtl.decode" && membership_decode(step, steps[step.operands[0]].type):
       def keys = step.attributes["cases"].map(fun (row): "case " ++ literal(row[0]) ++ ":")
       "([&]() -> std::uint64_t { switch (" ++ args[0] ++ ") { " ++ String.join(keys, " ") ++ " return UINT64_C(1); default: return UINT64_C(0); } }())"

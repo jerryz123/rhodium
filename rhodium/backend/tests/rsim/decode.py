@@ -17,6 +17,7 @@ def run_suite(work, run):
 #include "Decode2.hpp"
 #include "Decode16.hpp"
 #include "Dense.hpp"
+#include "Paged.hpp"
 #include <cassert>
 #include <iostream>
 int main() {
@@ -45,10 +46,20 @@ int main() {
     assert(dense.outputs().py == x * 17);
     assert(dense.outputs().pz == x * 17);
   }
-  std::cout << "1280 specialized decode observations passed\\n";
+  rsim_pPaged::Model paged;
+  for (unsigned x = 0; x != 65536; ++x) {
+    paged.inputs.pkey = x | (UINT64_C(1) << 40);
+    paged.eval();
+    const auto record = paged.outputs().precord;
+    const unsigned expected = x == 65535 ? 5 : x >= 65280 ? 506 :
+        (x & 63) < 32 ? ((256 + (x & 63)) & 509) : 5;
+    assert((unsigned(record.pvalid) << 8 | record.pmask) == expected);
+    assert(paged.outputs().pnumber == (x % 32 == 0 && x < 9600 ? x / 32 + 1 : 0));
+  }
+  std::cout << "66816 specialized decode observations passed\\n";
 }
 ''')
-    sources = [work / f'Decode{site}.cpp' for site in (1, 2, 16)] + [work / 'Dense.cpp']
+    sources = [work / f'Decode{site}.cpp' for site in (1, 2, 16)] + [work / 'Dense.cpp', work / 'Paged.cpp']
     if 'decode_table1' in (work / 'Dense.cpp').read_text():
         raise AssertionError('identical table storage was not shared')
     run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
@@ -56,9 +67,9 @@ int main() {
          *(str(path) for path in sources), str(driver), '-o', str(work / 'decode-test')],
         work, 'decode-build')
     output = run([str(work / 'decode-test')], work, 'decode-run')
-    if '1280 specialized decode observations passed' not in output:
+    if '66816 specialized decode observations passed' not in output:
         raise AssertionError(output)
-    return 1280
+    return 66816
 
 
 if __name__ == '__main__':

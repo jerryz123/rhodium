@@ -5,7 +5,7 @@ import:
   "../../core/types.rhm" open
   "plan.rhm" open
 
-export specialize_values plan_decode_tables
+export specialize_values plan_decode_tables DecodeTable
 
 /* Restrict host bit operations to the hardware width, including wide aggregates. */
 fun bit_mask(width :: Nat) :: Nat: 2 ** width - 1
@@ -243,40 +243,98 @@ fun specialize_values(schedule :: RsimSchedule) :: RsimSchedule:
 
   if changed | remap_schedule(schedule, steps.snapshot(), remap) | schedule
 
-/* Select tables only for small scalar residual domains. Bound enumeration work,
-   per-table bytes and total bytes; equivalent tables reuse one immutable plan.
-   Result care bits are concretized to zero exactly as the existing simulator.
-   Small chains and exact Boolean membership keep their existing renderers. */
+/* A flat table has no directory. Otherwise high key bits select a shared
+   page, and the low bits select a result in that page. Entries are canonical
+   packed values, independent of the selector's producer and C++ result type. */
+class DecodeTable(entries :: List, pages :: List, low_bits :: Nat, bytes :: Nat)
+
+/* Intern adjacent pairs bottom up. At each level, equal IDs mean identical
+   contiguous pages of twice the previous size. This costs fewer than one
+   pair per input across all splits. Materialize only the winning layout. */
+fun compact_table(entries :: List, width :: PosInt, budget :: Nat):
+  def unique = (for Set (value in entries): value).length()
+  def row_bytes = if unique <= 256 | 1 | 2
+  def pointers = unique * 8
+  def mutable best = pointers + entries.length() * row_bytes
+  def mutable pages = []
+  def mutable starts = []
+  def mutable low = 0
+  // A small selector can index its row ID directly without another load.
+  when width > 12
+  | def mutable layer = entries
+    for (shift in 1..width):
+      def ids = MutableMap{}
+      def offsets = MutableList[]
+      def size = 2 ** shift
+      layer := for List (i in 0..(layer.length() / 2)):
+        def pair = [layer[2 * i], layer[2 * i + 1]]
+        unless ids.has_key(pair)
+        | ids[pair] := ids.length()
+          offsets.add(i * size)
+        ids[pair]
+      def cost = pointers + ids.length() * size * row_bytes + layer.length() * (if ids.length() <= 256 | 1 | 2)
+      when cost < best
+      | best := cost
+        pages := layer
+        starts := offsets.snapshot()
+        low := shift
+
+  cond
+  | best > budget: #false
+  | low == 0: DecodeTable(entries, [], 0, best)
+  | ~else:
+      def size = 2 ** low
+      def pooled = for List (i in 0..(starts.length() * size)):
+        entries[starts[i bits.(>>) low] + (i mod size)]
+      DecodeTable(pooled, pages, low, best)
+
+/* Expand only assignments to a row's free bits. Visit rows in reverse so
+   earlier matches win, including when an earlier result equals the default.
+   Bound the work even for overlapping cubes that cover the whole domain. */
+fun lookup_table(width :: PosInt, rows :: List, fallback :: Nat, budget :: Nat):
+  def full = bit_mask(width)
+  def entries = for Array (_ in 0..(2 ** width)): fallback
+  def mutable remaining = 262144
+  def complete = for all (row in rows.reverse()):
+    def fixed = row[0] bits.and row[1]
+    def free = full bits.xor row[1]
+    def output = row[2] bits.and row[3]
+    // Subtract and remask to enumerate every submask, including zero.
+    def mutable subset = free
+    while subset != #false && remaining > 0:
+      entries[fixed bits.or subset] := output
+      remaining := remaining - 1
+      subset := if subset == 0 | #false | (subset - 1) bits.and free
+    subset == #false
+
+  complete && compact_table(List[& entries], width, budget)
+
+/* Plan once per normalized relation after specialization. Keep short chains,
+   Boolean membership and unprofitable or oversized tables on their existing
+   paths. Repeated occurrences share the same immutable plan and byte charge. */
 fun plan_decode_tables(schedule :: RsimSchedule) :: RsimSchedule:
   def tables = MutableMap{}
   def mutable remaining_bytes = 1024 * 1024
   def steps = for List (step in schedule.steps):
-    if step.opcode != "rtl.decode" || step.attributes["cases"].length() < 4 || step.type.packed_width() == 1
+    if step.opcode != "rtl.decode" || step.type.packed_width() == 1
     | step
     | block:
         def width = scalar_width(schedule.steps[step.operands[0]].type)
         def rows = step.attributes["cases"]
-        if width == #false || width > 12 || (2 ** width) * rows.length() > 262144
-        | step
-        | block:
-            def default = step.attributes["default_value"] bits.and step.attributes["default_care"]
-            def key = [step.type, width, rows, default]
+        cond
+        | !width || width > 16 || rows.length() < (if width > 12 | 32 | 4): step
+        | ~else:
+            def fallback = step.attributes["default_value"] bits.and step.attributes["default_care"]
+            def key = [step.type, width, rows, fallback]
             unless tables.has_key(key)
-            | block:
-                def entries = for List (input in 0..(2 ** width)):
-                  def found = rows.find(fun (row): (input bits.and row[1]) == (row[0] bits.and row[1]))
-                  if found == #false | default | found[2] bits.and found[3]
-
-                def unique = (for Set (value in entries): value).length()
-                def bytes = entries.length() * (if unique <= 256 | 1 | 2) + unique * 8
-                if bytes <= 65536 && bytes <= remaining_bytes
-                | tables[key] := entries
-                  remaining_bytes := remaining_bytes - bytes
-                | tables[key] := #false
+            | def budget = math.min(remaining_bytes, 65536)
+              def table = budget > 0 && lookup_table(width, rows, fallback, budget)
+              tables[key] := table
+              when table | remaining_bytes := remaining_bytes - table.bytes
 
             def table = tables[key]
-            if table == #false
-            | step
+            if table
             | RsimStep(step.opcode, step.type, step.operands, step.attributes ++ {"rsim_table": table}, step.occurrence)
+            | step
 
   remap_schedule(schedule, steps, fun (value): value)
