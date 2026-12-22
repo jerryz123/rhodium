@@ -1,5 +1,4 @@
-// Checks the shared committed-store FIFO, physical hazards, bounded age, and
-// full replacement.
+// Checks the committed-store FIFO, youngest-store forwarding, hazards and drain order.
 // SPDX-License-Identifier: Apache-2.0
 #include "test.hpp"
 using store_t = std::remove_cvref_t<decltype(enqueue_in.pbits)>;
@@ -17,6 +16,53 @@ void enqueue(store_t store) {
   tick_model();
   enqueue_in = {};
 }
+
+void check_forwarding(unsigned start) {
+  reset = 1; tick_model(); reset = 0;
+  drain_in.pready = 0;
+  query_address = probe_address = address(0);
+  query_mask = 0x0f;
+  const store_t old{.prow_unumber = row(0), .pdata = 0x12345678, .pmask = 0xff};
+  const store_t newer{.prow_unumber = row(0), .pdata = 0xdeadbeef, .pmask = 0x0f};
+  const store_t partial{.prow_unumber = row(0), .pdata = 0xab00, .pmask = 0x02};
+  for (unsigned i = 0; i < start; ++i) {
+    enqueue(old);
+    drain_in.pready = 1; tick_model(); drain_in.pready = 0;
+  }
+  enqueue(old);
+  enqueue(newer);
+  enqueue({.prow_unumber = row(0), .pdata = UINT64_C(0x5500000000), .pmask = 0x10});
+  enqueue({.prow_unumber = row(1), .pdata = 0x9876, .pmask = 0xff});
+  enqueue_in = {.pvalid = 1, .pbits = partial};
+  eval();
+  CHECK(full && !enqueue_out.pready && forward_out.pvalid && forward_out.pbits == newer.pdata);
+  // Replacement takes precedence immediately. Never fall through a younger
+  // partial overlap to older complete data, even while the head drains.
+  drain_in.pready = full_drain = 1;
+  eval();
+  CHECK(enqueue_out.pready && word_hazard && !forward_out.pvalid);
+  query_mask = 0x02; eval();
+  CHECK(forward_out.pvalid && forward_out.pbits == partial.pdata);
+  tick_model();
+  enqueue_in = {};
+  drain_in.pready = full_drain = 0;
+  query_mask = 0x0f; eval();
+  CHECK(word_hazard && !forward_out.pvalid && queued_line_hazard);
+  query_mask = 0x01; eval();
+  CHECK(forward_out.pvalid && forward_out.pbits == newer.pdata);
+  enqueue_in = {.pvalid = 1, .pbits = old};
+  drain_in.pready = full_drain = 1;
+  query_mask = 0xff; eval();
+  CHECK(forward_out.pvalid && forward_out.pbits == old.pdata);
+  tick_model();
+  enqueue_in = {};
+  drain_in.pready = full_drain = 0;
+  eval();
+  CHECK(forward_out.pvalid && forward_out.pbits == old.pdata);
+  query_address |= UINT64_C(1) << 33; eval();
+  CHECK(!forward_out.pvalid && !word_hazard);
+}
+
 void run_case() {
   reset = 1;
   tick_model();
@@ -130,6 +176,7 @@ void run_case() {
   CHECK(drain_out.pbits.prow_unumber == row(4));
   tick_model();
   CHECK(empty && !full && count == 0 && !drain_out.pvalid);
+  for (unsigned start = 0; start < 4; ++start) check_forwarding(start);
 }
 
 int main() { return run_test(run_case); }

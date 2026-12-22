@@ -34,6 +34,14 @@ owns nothing. The synchronous SRAM result is Valid one cycle later; the
 client must have space for that result before it issues. The scheduler does
 not hold request payloads or coherence permissions.
 
+For speculative loads, use the [store buffer](../l1d/store-buffer.rhdl)
+forwarding result only after the normal tag, permission and snoop checks.
+Select the youngest overlap before checking coverage, with a transferring
+enqueue ahead of every queued entry. Pass the row to scalar extraction;
+raw reads require full-row coverage. Keep the hazard outputs independent
+of forwarding for the simple L1D and for probes. Run `cache-store-buffer`
+for wraparound and `cache-banked-l1d` for WB commit and partial overlaps.
+
 Size the resident tag banks from the highest cacheable data address, not the
 CHI port width. Only admitted fills may write a shortened tag. Speculative
 lookups, snoops and predictor probes compare against a zero-extended bank

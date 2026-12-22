@@ -1,5 +1,5 @@
 #lang rhodium
-/* Buffers committed owned-line stores with FIFO drain and physical-address hazards. */
+/* Buffers committed owned-line stores with FIFO drain, physical hazards and youngest-store forwarding. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -20,9 +20,9 @@ bundle CacheStoreBufferEntry(row_width :: PosInt, way_width :: PosInt, beat_byte
   method line_number(store) :: Bits(row_width - (alignment_bits(CacheLineBytes) - alignment_bits(beat_bytes))):
     store.row_number[(alignment_bits(CacheLineBytes) - alignment_bits(beat_bytes))..row_width]
 
-/* Drains committed stores in FIFO order, exposing byte-overlap and same-line probe hazards.
-   Current enqueue participates in hazards; bounded head age requests a drain without changing
-   FIFO order. */
+/* Drains committed stores in FIFO order. The youngest byte overlap,
+   including a transferring enqueue, can supply a fully covered query.
+   Forwarding never releases a queued store or clears a probe hazard. */
 sync_circuit CacheStoreBuffer(physical_width :: PosInt,
                               way_width :: PosInt,
                               depth :: Pow2Int = 4,
@@ -43,6 +43,7 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
   input full_drain: Bool
   input query_address: Bits(query_width)
   input query_mask: Bits(beat_bytes)
+  interface forward(Valid(Bits(8 * beat_bytes)), ~role: producer)
   input probe_address: Bits(query_width)
   output(word_hazard, line_hazard, queued_word_hazard, queued_line_hazard, empty, full, urgent): Bool
   output count: Bits(count_width)
@@ -79,7 +80,24 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
   fun same_line(store :: CacheStoreBufferEntry(row_width, way_width, beat_bytes)):
     store.line_number().zext(query_width - line_offset) === probe_address[line_offset..query_width]
 
-  queued_word_hazard <== vec(for List (index in 0..depth): occupied[index] & overlaps(entries[index])).as_bits().any()
+  def matches = vec(for List (index in 0..depth): occupied[index] & overlaps(entries[index]))
+  def incoming = enqueue.fire() & overlaps(enqueue.bits)
+  queued_word_hazard <== matches.any()
+  word_hazard <== queued_word_hazard ||| incoming
+
+  /* Newest first: the committing store, then descending slots below
+     tail, then descending slots across wrap. Check coverage only after
+     selection so a newer partial store shadows any older full store. */
+
+  def below_tail = vec(for List (i in 0..depth): matches[i] & (Bits(pointer_width)(i) < tail))
+  def eligible = mux(below_tail.any(), below_tail, matches)
+  def descending = (for List (i in 0..depth): i).reverse()
+  def youngest = priority_encoder_oh(vec([incoming] ++ (for List (i in descending): eligible[i])))
+  def sources :: List.of(CacheStoreBufferEntry(row_width, way_width, beat_bytes)) = [enqueue.bits] ++ (for List (i in descending): entries[i])
+  def covered = for List (store in sources): (store.mask & query_mask) === query_mask
+  forward.valid <== youngest.mux(covered, ~default: Bool(#false))
+  forward.bits <== youngest.mux(for List (store in sources): store.data, ~default: Bits(8 * beat_bytes)(0))
+
   queued_line_hazard <== vec(for List (index in 0..depth): occupied[index] & same_line(entries[index])).as_bits().any()
   // A speculatively selected victim must not strand a committed store behind
   // its old way. This independent comparison never takes the snoop query port.
@@ -89,7 +107,6 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
       output replacement_pending: Bool
       replacement_pending <== vec(for List (i in 0..depth): occupied[i] & (entries[i].line_number() === replacement_line)).any()
   | #void
-  word_hazard <== queued_word_hazard ||| (enqueue.fire() & overlaps(enqueue.bits))
   line_hazard <== queued_line_hazard ||| (enqueue.fire() & same_line(enqueue.bits))
 
   for (index in 0..depth):

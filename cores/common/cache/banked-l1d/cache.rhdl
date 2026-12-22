@@ -358,7 +358,11 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def spec_address_fits = cache_chi_address_fits(pipeline.request.bits.address, p)
   def spec_tag_matches = vec(for List (way in 0..ways): valid_lines[spec_phys_set][way] & (scheduler.spec_result.bits.tags[way].zext(width - tag_start) === spec_tag))
   def spec_hit_way = priority_encoder_oh(spec_tag_matches)
-  def spec_row = spec_hit_way.mux(for List (way in 0..ways): spec_array_words[way], ~default: Bits(beat_width)(0))
+  def spec_array_row = spec_hit_way.mux(for List (way in 0..ways): spec_array_words[way], ~default: Bits(beat_width)(0))
+  // Forward row-aligned bytes before scalar extraction. Raw loads query
+  // the whole row. Neither path bypasses the normal hit/permission checks.
+  def spec_forward = (spec_access === CacheOperation.Load) & stores.forward.valid
+  def spec_row = mux(spec_forward, stores.forward.bits, spec_array_row)
   spec_load_gen.data <== spec_row
   spec_load_gen.address <== pipeline.request.bits.address
   spec_load_gen.width <== pipeline.request.bits.width
@@ -403,7 +407,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
     // A second miss cannot allocate or enter the authorized request queue.
     spec_outcome <== mux(miss_active, CachePipelineOutcome.Replay, CachePipelineOutcome.Slow)
     spec_reason <== CachePipelineReason.Miss
-  elsewhen (!spec_store & stores.word_hazard):
+  elsewhen (!spec_store & stores.word_hazard & !spec_forward):
     spec_outcome <== CachePipelineOutcome.Replay
     spec_reason <== CachePipelineReason.StoreDependency
   elsewhen (spec_store & !stores.enqueue.ready):

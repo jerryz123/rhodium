@@ -37,6 +37,11 @@ granted victim can drain even if the older miss is still waiting for its grant.
 Their writeback engines share one victim reader and one outgoing CHI data port;
 refills can finish out of order.
 
+On a speculative scalar load hit, the youngest committed store overlapping
+any requested byte can supply the data, including a store committing that
+cycle. It must cover the entire load. A partial overlap causes a replay;
+the cache does not merge bytes from multiple stores or from SRAM.
+
 An ordinary load looks up tags and its data row on admission, even behind
 older disjoint loads. A bank conflict holds the accepted read at ingress.
 A safe hit captures its bytes in a 24-entry return queue; delivery waits

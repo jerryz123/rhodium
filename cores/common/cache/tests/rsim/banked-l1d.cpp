@@ -6,6 +6,64 @@
 constexpr unsigned replay_slots = 24;
 constexpr unsigned write_slots = 16;
 
+void check_scalar_forwarding(const Line &line) {
+  request(base, store, line[0]); refill(base, 7, line); response({});
+  until([] { return core_out.pdrained; });
+  Row expected = line[0];
+  auto &lookup = pipeline_lookup_in;
+  auto &physical = pipeline_in.prequest;
+  for (unsigned mode = 0; mode < 4; ++mode) {
+    const bool commit = mode != 0, queued = mode == 2, partial = mode == 3;
+    lookup.pbits = {};
+    lookup.pbits.paddress = base + 8;
+    lookup.pbits.paccess = store;
+    lookup.pbits.pwidth = partial ? word : doubleword;
+    lookup.pbits.pbyte_umask = partial ? 0x0f00 : 0xff00;
+    lookup.pbits.pdata = Row{{0x76543210u + mode, 0x89abcdefu + mode, 0, 0}};
+    lookup.pvalid = 1; tick_model();
+    physical = lookup;
+    lookup.pbits.paccess = load;
+    lookup.pbits.pdata = {};
+    lookup.pbits.pwidth = doubleword;
+    lookup.pbits.pbyte_umask = 0xff00;
+    if (queued) {
+      // Signed word extraction from the upper end of the queued SD.
+      lookup.pbits.paddress = base + 12;
+      lookup.pbits.pwidth = word;
+      lookup.pbits.pbyte_umask = 0xf000;
+    }
+    lookup.pvalid = !queued;
+    eval(); CHECK(pipeline_out.presponse.pvalid && pipeline_out.presponse.pbits.poutcome == 2);
+    tick_model();
+    pipeline_in.pcommit = commit;
+    if (queued) {
+      physical.pvalid = 0; lookup.pvalid = 1;
+      eval(); CHECK(pipeline_out.pcommit_uready);
+      tick_model(); pipeline_in.pcommit = 0;
+    }
+    physical = lookup; lookup.pvalid = 0;
+    eval();
+    CHECK(queued || pipeline_out.pcommit_uready);
+    CHECK(pipeline_out.presponse.pvalid);
+    const auto &result = pipeline_out.presponse.pbits;
+    if (commit) {
+      expected.words[2] = 0x76543210u + mode;
+      if (!partial) expected.words[3] = 0x89abcdefu + mode;
+    }
+    if (partial) {
+      CHECK(result.poutcome == 3 && result.preason == 2); // Replay: StoreDependency
+    } else {
+      CHECK(result.poutcome == 1 && result.preason == 0);
+      const Row value = queued ? Row{{expected.words[3], 0xffffffff, 0, 0}}
+                               : Row{{expected.words[2], expected.words[3], 0, 0}};
+      CHECK(result.pdata == value);
+    }
+    tick_model(); physical.pvalid = 0; pipeline_in.pcommit = 0;
+    until([] { return core_out.pdrained; });
+    hit(base, load, expected);
+  }
+}
+
 std::vector<std::uint64_t> samples(unsigned site, const char* field) {
   std::vector<std::uint64_t> values;
   const auto &graph = rheg::graph();
@@ -2513,6 +2571,8 @@ int main() {
   // Foreground-only CHI scripts neither issue nor service background cleans.
   quiesce_prefetch = 1;
   return run_wide_l1d([](const Line& a, const Line& b) {
+    reset = 1; tick_model(); reset = 0;
+    check_scalar_forwarding(a);
     for (bool store_miss : {false, true}) {
       reset = 1; tick_model(); reset = 0;
       check_way_under_miss(a, b, store_miss);
