@@ -6,7 +6,7 @@ import:
   "../../core/dependencies.rhm".identity_index
 
 export:
-  RsimStep
+  RsimStep RsimKernel RsimPin RsimCall
   RsimPort
   RsimRegister
   RsimMemory
@@ -22,6 +22,16 @@ export:
    refer only to earlier steps. Input and state steps are evaluation roots.
    Occurrence is a deterministic locality hint, not part of expression identity. */
 class RsimStep(opcode :: String, type :: HardwareType, operands :: List.of(Nat), attributes :: Map, occurrence :: Nat = 0)
+
+/* Identify a physical input to a certified packed transition. */
+class RsimPin(name :: String)
+
+/* Each call argument names a physical pin or the occurrence's current
+   register (represented by false). */
+class RsimCall(width :: PosInt, arguments :: List.of(maybe(RsimPin)))
+
+/* The provider owns the C++ definitions and the proof of equivalence. */
+class RsimKernel(register_path :: String, calls :: Map, symbol :: String, support :: String, source :: String)
 
 /* Maps an authored port to its scheduled value and hardware type. */
 class RsimPort(name :: String, type :: HardwareType, value :: Nat)
@@ -178,8 +188,10 @@ fun check_foreign(import_decl :: DpiImport, path :: List.of(String), operation :
 /* Resolve hierarchy and wire aliases into a flat, deterministic value schedule.
    The supplied RTL is already verified; this pass checks target capabilities
    and keeps all state and memoized traversal results local to this compilation. */
-fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
+fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: RsimSchedule:
   def occurrences = MutableList[]
+  def cuts = MutableMap{}
+  def successors = MutableMap{}
   def state_sites = MutableList[]
   def state_slots = MutableMap{}
   def memories = MutableList[]
@@ -197,6 +209,7 @@ fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
     def index = occurrences.length()
     def children = MutableMap{}
     occurrences.add(Occurrence(module_def, path, bindings, children))
+    def start = state_sites.length()
     for (op in module_def.operations):
       unless op.opcode in supported | fail(path, op, "unsupported operation")
       // Verified crossing evidence has no runtime effect. Its ordinary register
@@ -252,6 +265,19 @@ fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
 
         children[op.id] := collect(child, path ++ [op.attribute("name")], inputs)
 
+    // Retain the real register, clock checks and every assertion. Only the
+    // output and D-input cones are replaced, so incidental consumers survive.
+    when kernels.has_key(module_def)
+    | def kernel :: RsimKernel = kernels[module_def]
+      unless state_sites.length() == start + 1 && module_def.outputs.length() == 1
+      | error(~who: #'rsim, "expected one register and one output for a packed kernel")
+      def site = state_sites[start]
+      def relative = occurrences[site[0]].path.drop(path.length()) ++ [site[1].attribute("name")]
+      unless String.join(relative, ".") == kernel.register_path && !successors.has_key(start)
+      | error(~who: #'rsim, "invalid or overlapping packed register projection")
+      cuts[index] := [kernel, site]
+      successors[start] := index
+
     index
 
   collect(rtl.top, [], {})
@@ -293,7 +319,9 @@ fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
     | op.opcode == "rtl.instance":
         def output_index = identity_index(op.results, value)
         def child_index = occurrence.children[op.id]
-        resolve(child_index, occurrences[child_index].module_def.outputs[output_index].place.driver, path)
+        if cuts.has_key(child_index)
+        | [index, value, path]
+        | resolve(child_index, occurrences[child_index].module_def.outputs[output_index].place.driver, path)
     | op.opcode == "rtl.record_get": resolve(index, op.operands[0], [op.attribute("field")] ++ path)
     | op.opcode == "rtl.vector_get": resolve(index, op.operands[0], [op.attribute("index")] ++ path)
     | path.length() > 0 && op.opcode == "rtl.record_create":
@@ -315,6 +343,51 @@ fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
 
   def steps = MutableList[]
   def refs = MutableMap{}
+  def packed = MutableMap{}
+  /* A packed argument has the same low-lane-first representation as rtl.cast.
+     Reuse it across offers and updates even if they land in separate regions. */
+  fun argument(index :: Nat, pin :: RsimPin) :: Nat:
+    def value = occurrences[index].module_def.find_input(pin.name).value
+    pack(index, schedule(index, value))
+
+  /* Reuse the canonical hardware packing across call sites. */
+  fun pack(index :: Nat, ref :: Nat) :: Nat:
+    unless packed.has_key(ref)
+    | packed[ref] := steps.length()
+      steps.add(RsimStep("rtl.cast", Bits(steps[ref].type.packed_width()), [ref], {}, index))
+    packed[ref]
+
+  def calls = MutableMap{}
+  /* Intern pure calls per occurrence before partitioning. A shared value is
+     a normal schedule edge, including when its users land in separate regions. */
+  fun call(index :: Nat, entry :: String) :: Nat:
+    def key = [index, entry]
+    unless calls.has_key(key)
+    | def cut = cuts[index]
+      def kernel :: RsimKernel = cut[0]
+      def recipe :: RsimCall = kernel.calls[entry]
+      def operands = for List (arg in recipe.arguments):
+        cond
+        | arg is_a RsimPin: argument(index, arg)
+        | ~else:
+            def site = cut[1]
+            pack(index, schedule(site[0], site[1].results[0]))
+      calls[key] := steps.length()
+      steps.add(RsimStep("kernel", Bits(recipe.width), operands, {"kernel": kernel, "entry": entry}, index))
+    calls[key]
+
+  /* Restore the physical type only at an RTL use. */
+  fun invoke(index :: Nat, update :: Boolean, type :: HardwareType) :: RsimStep:
+    def ref = call(index, if update | "advance" | "offer")
+    RsimStep("rtl.cast", type, [ref], {}, index)
+
+  /* The root and register sinks do not have an enclosing instance operation. */
+  fun invoke_sink(index :: Nat, update :: Boolean, type :: HardwareType) :: Nat:
+    def cast = invoke(index, update, type)
+    def ref = steps.length()
+    steps.add(cast)
+    ref
+
   def active = MutableSet{}
   /* Memoize typed computations by occurrence, value, and requested projection.
      Muxes schedule the selector and only that projection of every data branch,
@@ -360,6 +433,7 @@ fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
             if part is_a String
             | RsimStep("rtl.record_get", type, [parent], {"field": part})
             | RsimStep("rtl.vector_get", type, [parent], {"index": part})
+        | op.opcode == "rtl.instance": invoke(occurrence.children[op.id], #false, type)
         | op.opcode in ["rtl.any", "rtl.all"]:
             def all = op.opcode == "rtl.all"
             /* Append dependency-ordered private steps with this occurrence's locality. */
@@ -411,14 +485,18 @@ fun build_schedule(rtl :: DesignElaboration) :: RsimSchedule:
     RsimPort(port.name, port.type, ref)
 
   def outputs = for List (port in rtl.top.outputs):
-    def ref = schedule(0, port.place.driver)
+    def ref = if cuts.has_key(0) | invoke_sink(0, #false, port.type) | schedule(0, port.place.driver)
     RsimPort(port.name, port.type, ref)
 
-  def registers = for List (site in state_sites):
+  def registers = for List (site in state_sites, slot in 0..):
     def index = site[0]
     def op = site[1]
-    def next_value = schedule(index, op.places[0].driver)
-    def has_reset = op.opcode == "rtl.register_reset"
+    def replaced = successors.has_key(slot)
+    def next_value = if replaced
+    | invoke_sink(successors[slot], #true, op.results[0].type)
+    | schedule(index, op.places[0].driver)
+    // A kernel computes the complete transition, including synchronous reset.
+    def has_reset = !replaced && op.opcode == "rtl.register_reset"
     RsimRegister(occurrences[index].path, op.attribute("name"), op.results[0].type,
                  next_value, has_reset && schedule(index, op.operands[1]),
                  has_reset && schedule(index, op.operands[2]))

@@ -93,6 +93,11 @@ Verified `cdc.sync_level` metadata has no separate simulation action: keep its
 ordinary register stages and apply the same root-clock checks to them.
 Steps, ports, and state descriptors retain hardware types; only scalar operations
 query a scalar width.
+An optional `RsimKernel` binds pure calls to an exact module identity.
+Intern calls by occurrence and entry before partitioning. Only the successor may depend on acceptance feedback. Preserve each
+register slot, clock check, assertion and simultaneous commit. The
+successor already includes reset.
+
 `plan.rhm` owns the explicit pure-computation inventory used by capability
 admission and conditional placement. Opcode namespaces do not imply purity.
 Inputs and current-storage observations remain roots; ordered effects remain

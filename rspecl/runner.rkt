@@ -150,6 +150,39 @@
   (define-values (observe project checks) (cycle-adapters cycle view hints root))
   (prove-leaf top cycle interface_prefixes observe #:projection project #:checks checks))
 
+#| Issue just the exact leaf transition for simulation. The register mapping
+   must be an unconditional identity, not a derived relation or history.
+   Reuse the same constructed model for the proof and the returned snapshot. |#
+(module+ simulation
+  (provide certified-packed-leaf)
+  #| Only admit a single identity-mapped register and fully observed outputs. |#
+  (define (certified-packed-leaf top plan)
+    (match plan
+      [(list "leaf" root cycle view _ (and hints (list relation physical)))
+       (define model (spec_snapshot cycle))
+       (define cells (hash-keys (hash-ref model "state")))
+       (define projection
+         (cond
+           [(and relation (= 1 (length cells))
+                 (zero? (hash-count (hash-ref model "assumptions")))
+                 (equal? 0 (hash-ref (hash-ref model "initial") (car cells))))
+            (match (hash-ref (hash-ref relation "outputs") (car cells))
+              [(list (list "literal" _ #t) (list "input" sort path))
+               (and (equal? sort (hash-ref (hash-ref model "state") (car cells))) path)]
+              [_ #f])]
+           [else #f]))
+       (and projection
+            (zero? (hash-count (hash-ref model "events")))
+            (for/and ([(key observation) (hash-ref model "outputs")])
+              (and (equal? (first observation) '("literal" ("bool") #t))
+                   (equal? (second (hash-ref (hash-ref physical "outputs") key))
+                           '("literal" ("bool") #t))))
+            (call-with-refinement-solver
+             (lambda ()
+               (prove-rtl-cycle top root cycle view hints)))
+            (list model projection))]
+      [_ #f])))
+
 ;; Keep the failing occurrence with a counterexample so a child failure cannot
 ;; accidentally satisfy an expected parent obligation with the same label.
 (define proof-subject (make-continuation-mark-key))

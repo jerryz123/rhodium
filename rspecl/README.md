@@ -74,7 +74,7 @@ for (row in result.report.definitions):
   println([row.instances, row.contract, row.status, row.execution])
 ```
 
-The target emits the same native C++ and port manifest as rsim. Every row
+With no contracts selected, this emits the same C++ and port manifest as rsim. Every row
 has `execution == "rtl"`. Discovery neither proves nor substitutes a spec.
 The same RTL support limits as rsim apply.
 
@@ -86,6 +86,40 @@ model, inspect `assumptions`, `conditional_outputs` and `missing_outputs` before
 interpreting coverage. Any care expression other than literal true counts
 as conditional. A discovery failure supplies a `message` and a warning.
 In every case the target continues inspecting descendants.
+
+### Execute a certified cycle model inside rsim
+
+Pass the exported spec constructors to `RspecsimTarget`. Each selected
+specialization is proved against its prepared RTL during compilation.
+This opt-in path requires Rosette and Z3. The resulting simulator runs
+entirely in C++.
+
+```rhombus
+#lang rhombus
+import:
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rspecl/rspecsim-target.rhm").RspecsimTarget
+  lib("noc/rtl/allocator.rhdl") as rtl
+  lib("noc/rtl/allocator.rspl") as spec
+
+def target = RspecsimTarget([spec.RouterAllocator])
+def result = compile_program(elaborate(rtl.RouterAllocator(5, 7)), target)
+println(result.report.definitions[0].execution)
+```
+
+A row with `execution == "spec"` uses the certified model at every occurrence.
+Select `~bind_sv: #true` for the [SV-hosted model](../sims/README.md).
+The default coverage target never loads a solver.
+
+A clocked producer must have one fully observed packed output, one
+zero-initialized packed state field mapped directly to a reset register,
+and plain packed inputs. Each occurrence keeps its own rsim register.
+The producer must be unconditional.
+
+Selected models require complete, unconditional output observations and
+exclude cycle events. Unsupported models keep `execution == "rtl"`.
+Check `result.diagnostics` for discovery or proof failures.
 
 ### Check an elaborated design
 

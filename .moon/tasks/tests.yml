@@ -30,6 +30,7 @@ fileGroups:
   test-formal:
     - "rhodium/formal/tests/engine-suite.rkt"
     - "rspecl/tests/suite.rkt"
+    - "noc/tests/allocator-mixed.rhm"
   test-formal-spec:
     - "rhodium/formal/tests/concrete-plan-test.rhm"
     - "rhodium/formal/tests/native-tick-test.rhm"

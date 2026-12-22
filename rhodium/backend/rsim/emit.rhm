@@ -99,6 +99,8 @@ fun expression(step :: RsimStep, steps :~ List.of(RsimStep), types :: CppTypes) 
                 "rtl.sub": "-", "rtl.mul": "*", "rtl.eq": "==", "rtl.ult": "<"}
 
   cond
+  | step.opcode == "kernel":
+      step.attributes["kernel"].symbol ++ "::" ++ step.attributes["entry"] ++ "(" ++ String.join(args, ", ") ++ ")"
   | step.opcode == "input": "inputs." ++ cpp_name(step.attributes["name"])
   | step.opcode == "state": "current.s" ++ to_string(step.attributes["slot"])
   | step.opcode == "foreign_result": "current." ++ foreign_slot(step.attributes["slot"], step.attributes["result"])
@@ -828,6 +830,15 @@ fun emit_rsim(plan :: RsimSchedule, ~region_budget: region_budget :: PosInt = 40
   when plan.foreign_calls.length() > 0
   | source.add("#include <climits>\n#include <cstring>\n#include <type_traits>")
 
+  // Share support and function bodies across occurrences of a specialization.
+  def included = MutableSet{}
+  for (step in plan.steps):
+    when step.opcode == "kernel"
+    | def kernel :: RsimKernel = step.attributes["kernel"]
+      for (fragment in [kernel.support, kernel.source]):
+        unless fragment in included
+        | included.add(fragment)
+          source.add(fragment)
   source.add("namespace " ++ namespace ++ " {")
   for (line in types.equality_declarations): source.add(line)
   when input_checks.length() > 0

@@ -5,44 +5,169 @@
 import:
   lib("rhodium/compile/contracts.rhm") open
   lib("rhodium/compile/rtl.rhm") open
-  lib("rhodium/backend/rsim-target.rhm").rsim_target
+  lib("rhodium/backend/rsim-target.rhm") open
+  lib("rhodium/formal/spec-cpp.rhm") as cpp
+  lib("racket/base.rkt") as r
+  lib("racket/port.rkt") as port
   lib("rhodium/formal/spec.rhm").LeafModel
-  lib("rhodium/core/ir.rhm").Module
+  lib("rhodium/core/ir.rhm") open
   "rtl-boundary.rhm".clocked_pin_schema
   "catalog.rkt" as catalog
 
-export rspecsim_target RspecsimReport RspecsimDefinition
+export RspecsimTarget rspecsim_target RspecsimReport RspecsimDefinition
 
 /* One specialization may have many occurrences. Keep only detached facts,
    never a live definition, a spec constructor, or a claim of proof. */
 class RspecsimDefinition(definition :: String, family :: String, instances :: List.of(String),
                          contract :: maybe(String), status :: String,
                          assumptions :: List.of(String) = [], conditional_outputs :: List.of(String) = [],
-                         missing_outputs :: List.of(String) = [], ~message: message :: maybe(String) = #false):
-  property execution: "rtl"
+                         missing_outputs :: List.of(String) = [], ~message: message :: maybe(String) = #false,
+                         ~execution: execution :: String = "rtl")
 
 /* The inventory covers the entire reachable hierarchy, including descendants
-   of a possible future cut. Discovery alone cannot remove any RTL work. */
+   of a selected model. Only certified definitions can change execution. */
 class RspecsimReport(definitions :: List.of(RspecsimDefinition)):
   implements CompilationReport
 
+/* Restrict this adapter to a single reset register and plain packed pins.
+   All original assertions and their dependencies stay in the rsim schedule. */
+fun storage(top :: Module):
+  def cells = MutableList[]
+  /* Include nested registers, even below an intermediate structural module. */
+  fun visit(m :: Module, prefix :: String):
+    for (op in m.operations):
+      cond
+      | op.opcode == "rtl.instance": visit(op.attribute("module"), prefix ++ op.attribute("name") ++ ".")
+      | op.opcode == "rtl.register_reset": cells.add([prefix ++ op.attribute("name"), op.results[0].type])
+      | op.opcode in ["rtl.register", "rtl.memory", "rtl.sync_memory", "sim.dpi_call", "sim.dpi_register"]: cells.add(#false)
+      | ~else: #void
+  visit(top, "")
+  cells.length() == 1 && cells[0]
+
+/* Keep generated identifiers and fragments immutable for plan reuse. */
+fun fmt(template_text :: String, & args :: List):
+  r.#{string->immutable-string}(r.format(template_text, & args))
+
+/* Bind the offer and the state transition to the same packed pins. */
+fun packed_kernel(model :: Map, name :: String, path :: String, state :: String, output :: String):
+  def offer = model["outputs"][output][1]
+  def update = model["updates"][state]
+  def inputs = model["inputs"]
+  def pins = for Map (k in inputs.keys()): values(k, RsimPin(k))
+  emit_kernel(model, name, path, state, pins, {"offer": offer, "advance": update})
+
+/* Emit pure packed calls with explicit dependencies. Only the successor can
+   depend on acceptance feedback from the offer. */
+fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: maybe(String), bindings :: Map, expressions :: Map):
+  def symbol = "rspecsim_" ++ cpp.cpp_id(name)
+  def inputs = model["inputs"]
+  def calls = MutableMap{}
+  /* Traverse shared input subgraphs once, preserving deterministic pin order. */
+  fun pins(root :: PairList):
+    def names = MutableSet{}
+    def seen = MutableSet.by(===){}
+    def mutable old = #false
+    /* Both conditional arms and the body of a fold can read inputs. */
+    fun visit(e :: PairList):
+      unless e in seen
+      | seen.add(e)
+        when e[0] == "state" | old := #true
+        when e[0] == "input" | names.add(e[2])
+        for (child in e.drop(3)): visit(child)
+    visit(root)
+    values(old, inputs.keys().sort().filter(~keep: fun (k): k in names))
+  /* The external carrier has low 32-bit words first. The native runtime
+     uses low bytes first. Convert by value, never by host object layout. */
+  fun wide(t :: PairList): t[0] == "bits" && t[1] > 64
+  /* Use native scalars for the common small case. */
+  fun carrier(t :: PairList):
+    if wide(t) | fmt("rhodium_rsim::WideBits<~a>", t[1]) | cpp.cpp_type(t)
+  /* Bind only normalized hardware bits, ignoring padding in the carrier. */
+  fun bind(t :: PairList, dest :: String, source :: String):
+    if wide(t)
+    | r.printf("  for (std::size_t i=0; i<~a; ++i) ~a[i] = static_cast<unsigned char>(~a.words[i/4] >> (8*(i%4)));\n",
+               cpp.field_width(t), dest, source)
+    | r.printf("  ~a = ~a;\n", dest, source)
+  /* Use the same expression planner and fold lowering as the standalone model. */
+  fun function(label :: String, e :: PairList):
+    def values(old, args) = pins(e)
+    def cell = old && model["state"][state]
+    def prefix = if old | [fmt("const ~a& current", carrier(cell))] | []
+    def width = if e[1][0] == "bool" | 1 | e[1][1]
+    calls[label] := RsimCall(width, (if old | [#false] | []) ++ args.map(fun (k): bindings[k]))
+    def parameters = for List (k in args): fmt("const ~a& ~a", carrier(inputs[k]), cpp.cpp_id(k))
+    r.printf("inline ~a ~a(~a) {\n", carrier(e[1]), label,
+             String.join(prefix ++ parameters, ", "))
+    println("  State old{}; Inputs in{};")
+    when old | bind(cell, "old." ++ cpp.cpp_id(state), "current")
+    for (k in args): bind(inputs[k], "in." ++ cpp.cpp_id(k), cpp.cpp_id(k))
+    cpp.packed_expression(e)
+    if wide(e[1])
+    | r.printf("  ~a packed{};\n  for (std::size_t i=0; i<result.size(); ++i) packed.words[i/4] |= std::uint32_t(result[i]) << (8*(i%4));\n  return packed;\n", carrier(e[1]))
+    | println("  return result;")
+    println("}")
+  def source = port.#{with-output-to-string}(
+    fun ():
+      r.printf("namespace ~a {\nusing namespace rspecsim;\n", symbol)
+      cpp.packed_bindings(model)
+      for (label in expressions.keys().sort()): function(label, expressions[label])
+      println("}"))
+  RsimKernel(path, calls.snapshot(), symbol, cpp.runtime_source(), r.#{string->immutable-string}(source))
+
+/* A clocked producer exposes one complete packed projection. */
+fun replacement(top :: Module, proof :: PairList):
+  def cell = storage(top)
+  def evidence = cell && top.outputs.length() == 1 && catalog.#{certify-packed-leaf}(top, proof)
+  cond
+  | !evidence || evidence[1] != cell[0]: #false
+  | ~else:
+      def snapshot = evidence[0]
+      def inputs = snapshot["inputs"]
+      def out = top.outputs[0]
+      def state = snapshot["state"].keys()[0]
+      /* Check the packed width before emitting an adapter for the physical pin. */
+      fun matches(t :: PairList, type :: HardwareType):
+        (t[0] == "bits" && t[1] == type.packed_width()) || (t[0] == "bool" && type.packed_width() == 1)
+      cond
+      | !snapshot["outputs"].has_key(out.name) || snapshot["outputs"].length() != 1
+          || !matches(snapshot["outputs"][out.name][1][1], out.type)
+          || !matches(snapshot["state"][state], cell[1])
+          || inputs.length() + 1 != top.inputs.length()
+          || !(for all ((k, t) in inputs): top.find_input(k) && matches(t, top.find_input(k).type)):
+          #false
+      | ~else:
+          packed_kernel(snapshot, top.name, cell[0], state, out.name)
+
 /* Use the actual specialized pins to identify omitted outputs. A nonliteral
    care condition is conservatively conditional, even if logically tautological. */
-fun inspect(top :: Module, name :: String, family :: String, paths :: PairList, decl :~ matching(_)):
+fun inspect(contracts :: List, kernels :: MutableMap,
+            top :: Module, name :: String, family :: String, paths :: PairList, decl :~ matching(_)):
   def instances = List[& paths]
   cond
   | !decl: RspecsimDefinition(name, family, instances, #false, "unspecified")
   | !catalog.#{declaration-cycle?}(decl):
       RspecsimDefinition(name, family, instances, catalog.#{declaration-name}(decl), "transaction-only")
   | ~else:
-      def model :: LeafModel = catalog.#{declaration-value}(decl)(top)
+      def build_spec = catalog.#{declaration-value}(decl)
+      def requested = for any (contract in contracts): contract === build_spec
+      def proof = requested && catalog.#{proof-capable?}(decl) && build_spec(top, ~proof_plan: #true)
+      def leaf = proof && proof[0] == "leaf"
+      def model :: LeafModel = if leaf | proof[2] | build_spec(top)
       def outputs = clocked_pin_schema(top)[2]
       def missing = outputs.keys().filter(~keep: fun (k): !model.outputs.has_key(k))
       def conditional = for List ((k, observation) in model.outputs):
         keep_when observation.care.op != "literal" || observation.care.datum != #true
         k
-      RspecsimDefinition(name, family, instances, catalog.#{declaration-name}(decl), "cycle",
-                         model.assumptions.keys().sort(), conditional.sort(), missing.sort())
+      /* Publish a replacement only after the proof and lowering both succeeded. */
+      fun finish(kernel :: maybe(RsimKernel)):
+        when kernel | kernels[top] := kernel
+        RspecsimDefinition(name, family, instances, catalog.#{declaration-name}(decl), "cycle",
+                           model.assumptions.keys().sort(), conditional.sort(), missing.sort(),
+                           ~execution: (if kernel | "spec" | "rtl"))
+      cond
+      | !leaf || missing.length() > 0 || conditional.length() > 0: finish(#false)
+      | model.assumptions.length() == 0: finish(replacement(top, proof))
+      | ~else: finish(#false)
 
 /* Preserve discovery failures in the report and surface a diagnostic even
    when a driver consumes only the emitted C++ artifacts. */
@@ -67,8 +192,20 @@ class RspecsimPlan(rtl :: TargetPlan, coverage :: RspecsimReport):
     rtl.diagnostics() ++ warnings
 
 /* Match adjacent declarations by nominal identity before rsim flattens the hierarchy. */
-fun plan(prepared :: PreparedRTL):
-  def rows = catalog.#{map-contracts}(prepared.rtl.top, inspect, failed)
-  RspecsimPlan(rsim_target.plan(prepared), RspecsimReport(List[& rows]))
+fun plan(prepared :: PreparedRTL, contracts :: List, bind_sv :: Boolean):
+  def kernels = MutableMap.by(===){}
+  def rows = catalog.#{map-contracts}(
+    prepared.rtl.top,
+    fun (m, name, family, paths, decl): inspect(contracts, kernels, m, name, family, paths, decl),
+    failed)
+  RspecsimPlan(plan_rsim(prepared, ~kernels: kernels.snapshot(), ~bind_sv: bind_sv), RspecsimReport(List[& rows]))
 
-def rspecsim_target = RTLTarget("rspecsim", plan)
+/* Selection uses the actual companion declarations. Empty selection keeps
+   the solver-free coverage path, including when hosting under TestDriver. */
+class RspecsimTarget(contracts :: List.of(Function), bind_sv :: Boolean):
+  extends RTLTarget
+  constructor (contracts :: List.of(Function) = [], ~bind_sv: bind_sv :: Boolean = #false):
+    super((if bind_sv | "rspecsim-sv" | "rspecsim"),
+          fun (prepared): plan(prepared, contracts, bind_sv))(contracts, bind_sv)
+
+def rspecsim_target = RspecsimTarget()

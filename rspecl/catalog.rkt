@@ -3,7 +3,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/dict racket/list racket/match racket/path racket/string "rtl-boundary.rhm")
-(provide select-definitions choose (struct-out declaration) proof-capable? map-contracts)
+(provide select-definitions choose (struct-out declaration) proof-capable? map-contracts certify-packed-leaf)
 
 (struct declaration (family kind name value cycle?))
 
@@ -89,3 +89,8 @@
     (with-handlers ([exn:fail? (lambda (e) (failed name (or family name) instances (string->immutable-string (exn-message e))))])
       (define d (choose (candidates m (companion m)) #f))
       (inspect m name (or family name) instances d))))
+
+#| Only an explicit execution request needs Rosette. Ordinary coverage and
+   RTL compilation must work without loading the solver or proof runner. |#
+(define (certify-packed-leaf top plan)
+  ((dynamic-require '(submod (lib "rspecl/runner.rkt") simulation) 'certified-packed-leaf) top plan))

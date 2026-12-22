@@ -12,7 +12,7 @@ import:
   "rsim/emit.rhm".emit_rsim
   "rsim/sv-binding.rhm" open
 
-export RsimTarget rsim_target rsim_sv_target
+export RsimTarget rsim_target rsim_sv_target RsimKernel RsimPin RsimCall plan_rsim
 
 /* Keep only the detached compilation boundary and executable schedule, so model
    emission does not depend on the graph used to produce them. Partitioning is
@@ -32,12 +32,13 @@ class RsimPlan(compiled_manifest :: CompileManifest, schedule :: RsimSchedule, p
 
 /* Lower already-verified RTL without copying or repeating certification; retain the
    selected partition policy for emission through either preparation path. */
-fun plan_rtl(prepared :: PreparedRTL, partitioning :: String) :: RsimPlan:
-  def original = build_schedule(prepared.rtl)
+fun plan_rsim(prepared :: PreparedRTL, ~partitioning: partitioning :: String = "cost",
+              ~bind_sv: bind_sv :: Boolean = #false, ~kernels: kernels :: Map = {}) :: TargetPlan:
+  def original = build_schedule(prepared.rtl, ~kernels: kernels)
   def specialized = specialize_values(original)
   def optimized = compact_array_updates(share_scalar_expressions(specialized))
   def live = if specialized === original | optimized | prune_schedule(optimized)
-  RsimPlan(prepared.manifest, plan_decode_tables(live), partitioning)
+  finish_plan(RsimPlan(prepared.manifest, plan_decode_tables(live), partitioning), bind_sv)
 
 /* Add simulator-host bindings to the same model plan without preparing or
    scheduling the circuit a second time. The manifest remains the logical RTL boundary. */
@@ -69,7 +70,7 @@ class RsimTarget(bind_sv :: Boolean, partitioning :: String):
     | error(~who: #'RsimTarget, "partitioning must be cost or module")
 
     def name = (if bind_sv | "rsim-sv" | "rsim") ++ (if partitioning == "module" | "-module" | "")
-    super(name, fun (prepared): finish_plan(plan_rtl(prepared, partitioning), bind_sv))(bind_sv, partitioning)
+    super(name, fun (prepared): plan_rsim(prepared, ~partitioning: partitioning, ~bind_sv: bind_sv))(bind_sv, partitioning)
 
 def rsim_target = RsimTarget()
 def rsim_sv_target = RsimTarget(~bind_sv: #true)

@@ -10,7 +10,7 @@ import:
   lib("racket/format.rkt").#{~r} as digits
   lib("racket/port.rkt") as port
 
-export model_header model_source runtime_source field_width cpp_id current_watched_address
+export packed_bindings packed_expression cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
 
 // Replay specializes the generated model to one word. Symbolic execution never reads this parameter.
 Parameter.def current_watched_address = 0
@@ -1124,6 +1124,19 @@ fun composition(model :: Map):
     def id = cpp_id(site)
     r.printf("    Child~a::commit(state_.~a, next.~a, in_~a);\n", id, id, id, id)
   println("    return sample;\n  }\n};")
+
+/* Expose the same scalar expression lowering for callers which supply
+   their own packed calling convention. The caller binds old and in. */
+fun packed_expression(e :: PairList):
+  parameterize {next_chunk: 0, slot_cache: MutableMap{}, scalar_cache: MutableMap.by(===){}}:
+    def values(_, emit, _) = plan_expressions(fun (): r.printf("  const auto result = ~a;\n", expr(e)))
+    emit()
+
+/* Give external expression callers the exact field types and escaped names
+   used by the ordinary native model. */
+fun packed_bindings(model :: Map):
+  record("State", model["state"])
+  record("Inputs", model["inputs"])
 
 /* Each translation unit needs one copy of the checked arithmetic and sequence runtime. */
 fun runtime_source(): r.#{string->immutable-string}(file.#{file->string}(runtime_header))

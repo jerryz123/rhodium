@@ -101,6 +101,13 @@ The [target tests](../../rspecl/tests/rspecsim-target-test.rhm) compare artifact
 and manifests to plain rsim and check specialization, shared occurrences and
 fallback diagnostics. Run them with `moon run rhodium:formal-spec-test`.
 
+For selected constructors, the simulation submodule in the runner proves
+each exact cycle leaf. A clocked producer requires a direct register
+projection. Reuse the proven snapshots for native emission.
+The RSPECL target owns conversion between rsim words and spec bytes.
+Run `tools/run-racket-tests.sh noc/tests/allocator-mixed.rhm` for the
+solver-backed mixed-path checks, including wide grants.
+
 Resolve each formal module output through its input drivers on demand. Forward
 data and backward readiness can cross the same boundary without forming a
 value cycle. Check partial operations separately even when no output uses them.
