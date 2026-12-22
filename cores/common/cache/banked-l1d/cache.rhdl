@@ -1159,7 +1159,9 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def service_order_clear = !ingress_busy & (!service_requests.egress.valid ||| parked_same_line_waiter) & !read_tag.egress.valid & !resolution_slot.egress.valid & !virtual_lookup.valid
   hit_path_available <== engines_idle & service_order_clear
   hit_under_miss <== miss_active & miss_allows_hits & arrays_available & service_order_clear & !snoop_pending & !misses.install_pending
-  def drain_urgent = stores.urgent ||| service_requests.egress.valid ||| management_waiting ||| (snoop_pending & stores.queued_line_hazard) ||| (pipeline.request.valid & !spec_store & stores.queued_word_hazard)
+  // A forwarded load needs no drain. Leave the row available to the next lookup.
+  def dependency_drain = pipeline.request.valid & !spec_store & stores.queued_word_hazard & !spec_forward
+  def drain_urgent = stores.urgent ||| service_requests.egress.valid ||| management_waiting ||| (snoop_pending & stores.queued_line_hazard) ||| dependency_drain
   def drain_turn = stores.full ||| drain_urgent ||| !spec_load_offer
   scheduler.drain.valid <== stores.drain.valid & drain_turn
   stores.drain.ready <== drain_turn & scheduler.drain.ready

@@ -12,8 +12,11 @@ void check_scalar_forwarding(const Line &line) {
   Row expected = line[0];
   auto &lookup = pipeline_lookup_in;
   auto &physical = pipeline_in.prequest;
-  for (unsigned mode = 0; mode < 4; ++mode) {
-    const bool commit = mode != 0, queued = mode == 2, partial = mode == 3;
+  enum Mode { Squash, Enqueue, Queued, PartialEnqueue, PartialQueued };
+  for (auto mode : {Squash, Enqueue, Queued, PartialEnqueue, PartialQueued}) {
+    const bool commit = mode != Squash;
+    const bool queued = mode == Queued || mode == PartialQueued;
+    const bool partial = mode == PartialEnqueue || mode == PartialQueued;
     lookup.pbits = {};
     lookup.pbits.paddress = base + 8;
     lookup.pbits.paccess = store;
@@ -26,7 +29,7 @@ void check_scalar_forwarding(const Line &line) {
     lookup.pbits.pdata = {};
     lookup.pbits.pwidth = doubleword;
     lookup.pbits.pbyte_umask = 0xff00;
-    if (queued) {
+    if (mode == Queued) {
       // Signed word extraction from the upper end of the queued SD.
       lookup.pbits.paddress = base + 12;
       lookup.pbits.pwidth = word;
@@ -41,7 +44,12 @@ void check_scalar_forwarding(const Line &line) {
       eval(); CHECK(pipeline_out.pcommit_uready);
       tick_model(); pipeline_in.pcommit = 0;
     }
-    physical = lookup; lookup.pvalid = 0;
+    physical = lookup;
+    // Offer a load of the other half of the same row as the first load resolves.
+    lookup.pvalid = queued;
+    lookup.pbits.paddress = base;
+    lookup.pbits.pwidth = doubleword;
+    lookup.pbits.pbyte_umask = 0x00ff;
     eval();
     CHECK(queued || pipeline_out.pcommit_uready);
     CHECK(pipeline_out.presponse.pvalid);
@@ -59,6 +67,18 @@ void check_scalar_forwarding(const Line &line) {
       CHECK(result.pdata == value);
     }
     tick_model(); physical.pvalid = 0; pipeline_in.pcommit = 0;
+    if (queued) {
+      // Partial overlap must force a drain even with another lookup offered.
+      // A forwarded load instead leaves the read port for its successor.
+      physical = lookup; physical.pvalid = !partial; lookup.pvalid = 0;
+      eval();
+      CHECK(core_out.pdrained == partial);
+      if (!partial) {
+        const Row low{{expected.words[0], expected.words[1], 0, 0}};
+        CHECK(pipeline_out.presponse.pvalid && result.poutcome == 1 && result.pdata == low);
+      }
+      tick_model(); physical.pvalid = 0;
+    }
     until([] { return core_out.pdrained; });
     hit(base, load, expected);
   }
