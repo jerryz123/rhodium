@@ -2,42 +2,11 @@
 /* Separates the queue's pin-level stability promise from its consumer's first-stalled-word receipt. */
 // SPDX-License-Identifier: Apache-2.0
 
-import lib("flow/shift-queue.rhdl") as queues
+import lib("rhodium/std/ready-valid.rspl") open
 import "shift-queue.rspl" as cycle
 import "stalled-offer.rhdl" as rtl
 
-/* Payload is observable whenever valid, not just on retirement; reset starts a new epoch. */
-fun offer_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr):
-  events:
-    event reset when rst
-    event offer = word when !rst && valid
-    event ready when !rst && ready
-
-/* A stalled offer remains visible and unchanged on the very next non-reset edge, even if accepted. */
-fun stable_offer(sampler :: Function.of_arity(2)):
-  monitor:
-    sample sampler as ev
-    publish []
-    let rst = ev.reset.present
-    let offered = ev.offer.present
-    let ready = ev.ready.present
-    let word = ev.offer.data
-    let stalled = offered && !ready
-    history pending = past(stalled)
-    history last = past(mux(stalled, word, 0))
-    guarantee stable-valid = !rst && pending implies offered
-    guarantee stable-payload = !rst && pending implies last === word
-
-export stable_offer receipt offer_events
-
-spec for queues.ShiftQueue:
-  transactions:
-    events offers:
-      include offer_events(reset, egress.valid, egress.ready, egress.bits)
-    monitor = stable_offer(offers)
-    refinement:
-      // Transfers alone skip stalled cycles; use consecutive samples of the queue's cycle spec to prove stability.
-      adjacent_samples from cycle.ShiftQueue
+export receipt
 
 /* The recorder output is meaningful for this theorem only when the sink actually transfers. */
 fun receipt_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr, saved :: SpecExpr):
@@ -120,7 +89,7 @@ spec for rtl.StallConsumerWrapper:
 
 spec for rtl.BufferedStallConsumer:
   def w = data.type.width
-  child fifo: ShiftQueue
+  child fifo: cycle.ShiftQueue
   child sink: StallConsumerWrapper
 
   cycle:
@@ -151,5 +120,4 @@ spec for rtl.BufferedStallConsumer:
     monitor = receipt(transfers)
     refinement:
       // The wrapper must prove the queue supplies stable valid and data at the sink's pins; its caller need not assume it.
-      supply sink from fifo
       relate pending = sink.pending

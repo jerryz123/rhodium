@@ -5,7 +5,7 @@
 (require racket/match (only-in racket/base [eq? same?] [equal? same-schema?])
          "rtl-boundary.rhm" "../rhodium/formal/spec-engine.rkt"
          (only-in "../rhodium/formal/refinement.rkt" check-cycle-monitor! check-refinement-phase! check-rtl-exchange!
-                  check-batch-total! symbolic-wrapper-cut)
+                  check-batch-total! symbolic-wrapper-cut exn:fail:counterexample?)
          "../rhodium/formal/transaction-induction.rkt"
          (only-in "../rhodium/formal/spec.rhm" spec_snapshot input_premise_snapshot monitor_projection)
          (only-in "../rhodium/formal/wiring.rhm" leaf_protocol)
@@ -25,13 +25,13 @@
 
 ;; Run-local evidence, constructed only at the end of the induction. Identity includes the
 ;; exact contract, not merely a family name or an equivalent-looking physical interface.
-(struct seal (top layout view sampler monitor ins outs premises requirement shared? cycle))
-(struct input-requirement (monitor sampler ins outs))
+(struct seal (top layout view sampler monitor ins outs premises requirement shared? cycle protocols))
+(struct input-requirement (monitor sampler ins outs parts))
 
 ;; Only the design runner pairs the two independent proofs. A monitor projection or
 ;; a transaction proof alone carries no evidence about the timing of output pins.
 (module+ cycle-evidence
-  (provide with-cycle child-cycle prove-paired-transaction)
+  (provide with-cycle certify-protocols child-cycle prove-paired-transaction)
   #| Return a fresh seal after both independent proof obligations have succeeded. |#
   (define (with-cycle evidence proof)
     (struct-copy seal evidence [cycle proof])))
@@ -196,7 +196,7 @@
     (define-values (domain next) (advance-monitor child old inside))
     (values domain (history-fields site old) #t (history-fields site next) #t
             (history-fields site (spec-initial-state model))))
-  (define visible (remove-duplicates (append (seal-outs child)
+  (define visible (remove-duplicates (append (seal-outs child) (append-map seal-outs (seal-protocols child))
                         (if (seal-requirement child) (input-requirement-outs (seal-requirement child)) '()))))
   (if (zero? (hash-count (seal-premises child)))
       (monitor-site (seal-top child) (seal-layout child) visible advance)
@@ -216,7 +216,22 @@
     (error 'transaction "public transaction samplers may not depend on private witnesses"))
   (unless (or resolved? (hash-empty? (choice-sorts monitor))) (error 'transaction "abstract choices require a checked resolution"))
   (define premises (prove! model monitor layout ins outs (lambda (i o) (values (sample sampler ins outs i o) #t))))
-  (seal top layout view sampler monitor ins outs premises req (and req (shared_history view)) #f))
+  (seal top layout view sampler monitor ins outs premises req (and req (shared_history view)) #f '()))
+
+#| Attach only proved consequences, never the frontend's proposed monitors. An explicit
+   projection is checked on the public seal; otherwise use independent certified cycle pins. |#
+(define (certify-protocols evidence)
+  (cond
+    [(or (not (seal? evidence)) (null? (protocol_views (seal-view evidence)))) evidence]
+    [else
+     (define top (seal-top evidence))
+     (define proofs
+       (for/list ([request (protocol_views (seal-view evidence))])
+         (match-define (list target history) request)
+         (if history
+             (project-transaction top evidence target history)
+             (derive-transaction (child-cycle evidence "protocol guarantee") top target 'adjacent-samples))))
+     (struct-copy seal evidence [protocols proofs])]))
 
 #| Derive a monitor from certified cycle behavior without opening RTL or dropping input premises. |#
 (define derive-transaction
@@ -340,7 +355,8 @@
     (error 'transaction "environment requirements cannot choose a history"))
   (unless (zero? (hash-count (hash-ref monitor "assumptions"))) (error 'transaction "conditional input monitor"))
   (check-batch-total! sampler)
-  (input-requirement monitor sampler ins outs))
+  (input-requirement monitor sampler ins outs
+                     (map input-history-requirement (requirement_parts view))))
 
 #| Sample a requirement using its certified pin directions, including exchange outputs if declared. |#
 (define (sample-required req inputs [outputs (hash)])
@@ -374,24 +390,38 @@
           [else prior]))
   (values (spec-edge-at monitor old batch) (spec-initial-state monitor)))
 
-#| Match proof identities first. The returned checker proves equal batches on open pins,
-   before either verdict is available. Identical monitors then have identical trace histories. |#
+#| Match each independent requirement to one proved, unconditional protocol.
+   Match on complete executable behavior first. A wire proof must then work for
+   every assignment, not merely pick some supplier on each particular edge. |#
 (define (temporal-link-checker links evidence)
-  (for ([(sink source) links])
-    (define s (hash-ref evidence sink #f))
-    (define p (hash-ref evidence source #f))
-    (unless (and (seal? s) (seal-requirement s) (seal? p) (unrestricted? p)
-                 (same-schema? (seal-monitor p) (input-requirement-monitor (seal-requirement s))))
-      (binding-error 'supplier sink "expected unconditional matching temporal supplier")))
-  (lambda (_external pins)
-    (for ([(sink source) links])
-      (define r (seal-requirement (hash-ref evidence sink)))
-      (define p (hash-ref evidence source))
-      (match-define (list pi po) (hash-ref pins source))
-      (match-define (list ci co) (hash-ref pins sink))
-      (check-refinement-phase! 'history-link #t
-        (batch-goals (sample-required r ci co)
-                     (sample (seal-sampler p) (seal-ins p) (seal-outs p) pi po))))))
+  (define checks
+    (for*/list ([(sink preferred) links]
+                [req (in-value (seal-requirement (hash-ref evidence sink)))]
+                [part (if (null? (input-requirement-parts req)) (list req) (input-requirement-parts req))])
+      (define candidates
+        (for*/list ([site (if preferred (list preferred) (sort (hash-keys evidence) string<?))]
+                    #:unless (same-schema? sink site)
+                    [producer (in-value (hash-ref evidence site))]
+                    #:when (unrestricted? producer)
+                    [p (cons producer (seal-protocols producer))]
+                    #:when (and (unrestricted? p)
+                                (same-schema? (seal-monitor p) (input-requirement-monitor part))))
+          (cons site p)))
+      (when (null? candidates)
+        (binding-error 'supplier sink "expected unconditional matching temporal supplier"))
+      (lambda (pins)
+        (match-define (list ci co) (hash-ref pins sink))
+        (define expected (sample-required part ci co))
+        (let try ([remaining candidates])
+          (match-define (cons site p) (car remaining))
+          (match-define (list pi po) (hash-ref pins site))
+          ;; Only a concrete wiring mismatch permits trying the next compatible
+          ;; certificate. Never turn unknown, an ill-typed sample or a missing pin into success.
+          (with-handlers ([exn:fail:counterexample?
+                           (lambda (e) (if (pair? (cdr remaining)) (try (cdr remaining)) (raise e)))])
+            (check-refinement-phase! 'history-link #t
+              (batch-goals expected (sample (seal-sampler p) (seal-ins p) (seal-outs p) pi po))))))))
+  (lambda (_external pins) (for ([check checks]) (check pins))))
 
 #| Bind each sealed child monitor at its exact RTL occurrence and prove the parent projection
    by induction over independent child histories and the actual wiring. |#
@@ -420,7 +450,17 @@
     (error 'transaction "cannot combine a local temporal requirement with supplier links or current-edge premises"))
   (define req (and required-view (input-history-requirement required-view)))
   (when (and implementation-site (positive? (hash-count links))) (error 'transaction "history links require named occurrences"))
-  (define check-links (temporal-link-checker links evidence))
+  (for ([(sink source) links])
+    (unless (and (hash-has-key? evidence sink) (seal-requirement (hash-ref evidence sink))
+                 (hash-has-key? evidence source))
+      (binding-error 'supplier sink "invalid supplier declaration")))
+  ;; Conditional parents still discharge child premises by induction, using the
+  ;; declared environment. Independent sibling links need no parent assumptions.
+  (define suppliers
+    (if req links
+        (for/hash ([(site child) evidence] #:when (and (seal? child) (seal-requirement child)))
+          (values site (hash-ref links site #f)))))
+  (define check-links (temporal-link-checker suppliers evidence))
   ;; A conditional parent may prove a child's premise directly instead of forwarding
   ;; an identical sibling monitor. The exchange checker must discharge it on open pins.
   (define obligations
@@ -431,7 +471,7 @@
       (values (or implementation-site site)
               (sealed-site site (hash-ref cuts site) (hash-ref evidence site)
                            (or single-evidence? (member site forwarded))
-                           (or (hash-has-key? links site) (hash-has-key? obligations (or implementation-site site)))))))
+                           (or (hash-has-key? suppliers site) (hash-has-key? obligations (or implementation-site site)))))))
   (define cut-timing
     (and timing
          (begin

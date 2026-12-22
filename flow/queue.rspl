@@ -2,6 +2,7 @@
 /* Certifies Queue's public pins and oldest-first FIFO history. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("rhodium/std/ready-valid.rspl") open
 import lib("flow/queue.rhdl") as rtl
 import rhombus.bits as bits
 
@@ -61,6 +62,7 @@ spec for rtl.Queue:
       care count = !rst
 
   transactions:
+    guarantees irrevocable(egress, reset)
     monitor:
       state q: Seq(word, depth) initially [] as cleared
       // A live empty-queue bypass consumes no capacity. A stalled offer must still be saved.

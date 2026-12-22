@@ -7,7 +7,18 @@ import lib("chi/protocol/flits.rhdl").CHIDatOpcode as Dat
 import lib("chi/protocol/flits.rhdl").CHIRspOpcode as Rsp
 import "memory-controller.rhdl" as rtl
 import lib("flow/completion-queue.rspl").CompletionQueue
+import lib("flow/completion-queue.rspl").reservation
 import lib("flow/rr-arbiter.rspl").arbitrated_offers
+
+/* Route each direction into an independent reservation monitor. The SRAM cannot
+   complete a new issue combinationally, but a return can free a credit for reuse. */
+fun lane_reservation(reset :: SpecExpr, issue :: Endpoint, completion :: Endpoint,
+                     write :: Boolean, depth :: PosInt):
+  def transfers = events:
+    event reset when reset
+    event issue when issue.valid && (issue.bits.write === write)
+    event completion when completion.valid && (completion.bits.memory_operation.write === write)
+  reservation(protocol_events(transfers), depth, ~same_edge: #false)
 
 /* Check the whole offered head even when stalled; an empty history must not offer a response. */
 fun oldest(words :: SpecExpr, word :: SpecExpr, valid :: SpecExpr):
@@ -86,25 +97,9 @@ spec for rtl.CHIRamOperationScheduler:
 
   transactions:
     // Returns spend a prior credit of their own direction; latency and payload are unconstrained.
-    monitor backend():
-      publish []
-      state read_due: Count(rd) initially 0 as rz
-      state write_due: Count(wd) initially 0 as wz
-      let write_return = completion.valid && completion.bits.memory_operation.write
-      let read_return = completion.valid && !write_return
-      let write_issue = issue.valid && issue.bits.write
-      let read_issue = issue.valid && !write_issue
-      when (!reset):
-        guarantee read-tag = !read_request.bits.write when read_request.valid
-        guarantee write-tag = write_request.bits.write when write_request.valid
-        guarantee read-return-credit = read_due =/= rz when read_return
-        guarantee write-return-credit = write_due =/= wz when write_return
-      // At capacity a return can replace one debt on the same edge.
-      let grow_read = read_issue && (read_return || (read_due =/= rd))
-      let grow_write = write_issue && (write_return || (write_due =/= wd))
-      next read_due = mux(reset, rz, read_due.count_updated(~push: grow_read, ~pop: read_return))
-      next write_due = mux(reset, wz, write_due.count_updated(~push: grow_write, ~pop: write_return))
-    requires exchange backend()
+    requires monitor tags = request_tags(reset, read_request, write_request)
+    requires exchange read = lane_reservation(reset, issue, completion, #false, rd)
+    requires exchange write = lane_reservation(reset, issue, completion, #true, wd)
     monitor:
       publish []
       state reads: Count(rd) initially 0 as rz
@@ -136,8 +131,8 @@ spec for rtl.CHIRamOperationScheduler:
       let nw = write_completions.reserved
       // The public reservation counts both unpaid operations and arrived-but-unretired records.
       // The inequalities exclude wraparound in the finite-width accounting identities.
-      invariant read_debt = ru === requirement.read_due
-      invariant write_debt = wu === requirement.write_due
+      invariant read_debt = ru === requirement.read.unpaid
+      invariant write_debt = wu === requirement.write.unpaid
       invariant read_bound = nr <= rd
       invariant write_bound = nw <= wd
       invariant read_accounted = (ru <= nr) && (nr === (ru + read_completions.responses.count()))
@@ -279,8 +274,8 @@ spec for rtl.CHIRamScheduledBackend:
       next writes = mux(reset, we, writes.updated(~pop: write_response.fire(), ~push: write_return, ~item: Completion(~memory_operation: flight.front(), ~data: 0)))
     refinement:
       let pipe = feedback.flight
-      let ru = scheduler.requirement.read_due
-      let wu = scheduler.requirement.write_due
+      let ru = scheduler.requirement.read.unpaid
+      let wu = scheduler.requirement.write.unpaid
       def read_pipe = lane_flight(pipe, #false)
       def write_pipe = lane_flight(pipe, #true)
       invariant read_credit = ru === mux(read_pipe.empty(), Count(rd)(0), 1)

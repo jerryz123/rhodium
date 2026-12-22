@@ -360,3 +360,64 @@ fun quiet_claim(mode):
   Qualified
 
 export quiet_claim
+
+fun delayed(reset, sent, received):
+  def samples = events:
+    event rst when reset
+    event request when sent
+    event response when received
+  monitor:
+    sample protocol_events(samples) as ev
+    publish []
+    disable when ev.rst.present
+    history prior = past(ev.request.present)
+    guarantee echo = ev.response.present === prior
+
+spec for rtl.EchoPair:
+  cycle:
+    state first: Bool initially #false
+    state second: Bool initially #false
+    observe x = first when !reset
+    observe y = second when !reset
+    next first = !reset && a
+    next second = !reset && b
+    refinement:
+      register r1("first"): Bool
+      register r2("second"): Bool
+      relate first = r1
+      relate second = r2
+      pin rst from reset
+      care x = !rst
+      care y = !rst
+  transactions:
+    monitor:
+      state both: Bool initially #false
+      next both = !reset && a && b
+      guarantee simultaneous = (x && y) === both when !reset
+    refinement:
+      relate both = first && second
+    guarantees delayed(reset, a, x)
+    guarantees delayed(reset, b, y)
+
+spec for rtl.CheckPair:
+  transactions:
+    requires left = delayed(reset, a, x)
+    requires right = delayed(reset, b, y)
+    monitor:
+      guarantee received = ok when !reset
+    refinement:
+      local (first): Bool
+      local (second): Bool
+      invariant left_ok = first === requirement.left.prior
+      invariant right_ok = second === requirement.right.prior
+
+spec for rtl.EchoLink:
+  child producer: EchoPair
+  child sink: CheckPair
+  transactions:
+    monitor:
+      state both: Bool initially #false
+      next both = !reset && a && b
+      guarantee received = ok when !reset && both
+    refinement:
+      relate both = producer.both

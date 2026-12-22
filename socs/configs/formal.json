@@ -118,10 +118,10 @@
       "requirement:in-range"
     ],
     "chi/subordinate/memory-controller.rspl:CHIRamOperationScheduler": [
-      "requirement:read-return-credit",
-      "requirement:read-tag",
-      "requirement:write-return-credit",
-      "requirement:write-tag"
+      "requirement:read/reserved-completion",
+      "requirement:tags/read-tag",
+      "requirement:tags/write-tag",
+      "requirement:write/reserved-completion"
     ],
     "chi/subordinate/memory-controller.rspl:CHIRamScheduledBackend": [
       "requirement:read-tag",

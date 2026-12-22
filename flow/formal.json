@@ -1,5 +1,5 @@
 {
-  "_purpose": "Exercise stored queues, completion reservations, arbitration and grant traversal.",
+  "_purpose": "Exercise elastic and fixed-latency pipelines, queues, completion reservations, arbitration and grant traversal.",
   "_license": "SPDX-License-Identifier: Apache-2.0",
   "cases": [
     {
@@ -99,6 +99,71 @@
           "requirement:reserved-completion"
         ]
       }
+    },
+    {
+      "id": "pipe",
+      "design": "flow/pipe.rhdl",
+      "entry": "Pipe",
+      "args": [
+        [
+          "Bits:1",
+          "Bits:8"
+        ],
+        [
+          "1",
+          "2",
+          "3"
+        ]
+      ],
+      "required": [
+        "flow/pipe.rspl:Pipe"
+      ]
+    },
+    {
+      "id": "valid-pipe",
+      "design": "flow/pipe.rhdl",
+      "entry": "ValidPipe",
+      "args": [
+        [
+          "Bits:1",
+          "Bits:8"
+        ],
+        [
+          "1",
+          "2",
+          "3"
+        ],
+        [
+          "flushable=true",
+          "flushable=false"
+        ]
+      ],
+      "required": [
+        "flow/pipe.rspl:ValidPipe"
+      ]
+    },
+    {
+      "id": "always-capture",
+      "design": "flow/pipe.rhdl",
+      "entry": "ValidPipeAlwaysCapture",
+      "args": [
+        [
+          "Bits:1",
+          "Bits:8"
+        ],
+        [
+          "1",
+          "2",
+          "3"
+        ],
+        [
+          "flushable=true",
+          "flushable=false"
+        ]
+      ],
+      "required": [
+        "flow/pipe.rspl:ValidPipeAlwaysCapture"
+      ]
     }
   ]
 }

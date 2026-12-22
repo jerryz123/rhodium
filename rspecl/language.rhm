@@ -29,6 +29,7 @@ export:
   rename: traces.trace_case as trace_case
   Record
   sample_pin
+  rename: boundary.protocol_events as protocol_events
   only_space expr:
     rename: record_dot as .
   rename: boundary.payload_type as payload_type
@@ -1389,6 +1390,8 @@ expr.macro '$left record_dot $(field :: Identifier) $tail ...':
                       boundary.config_field(receiver, $(field.to_source_string()))
                   | receiver is_a boundary.SignatureEndpoint && $(field.unwrap() != #'fire):
                       boundary.group_member(receiver, $(field.to_source_string()))
+                  | $field_access && receiver is_a boundary.MonitorHistory:
+                      boundary.history_member(receiver, $(field.to_source_string()))
                   | $field_access && receiver is_a ir.SpecExpr:
                       ir.record_field(receiver, $(field.to_source_string()))
                   | ~else: receiver . $field', '$tail ...')
@@ -1453,13 +1456,15 @@ expr.macro 'cycle_hints: $line; ...':
               $(history) . snapshot(), $interval]'
 
 /* Compile a circuit-bound body to typed IR; evaluate each clause at its original lexical site. */
-defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($original_ep, ...) ($arr, ...) ($out, ...): $line; ...':
+defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($original_ep, ...) ($arr, ...) ($out, ...): $line; ...':
   def private_sites = MutableMap{}
   def private_names = MutableList[]
   def resolutions = MutableList[]
   def extra_groups = MutableList[]
+  def optional_inputs = MutableList[]
   for (clause in [line, ...]):
     match clause
+    | 'optional input $(p :: Identifier)': optional_inputs.add(p)
     | 'directional ($(incoming :: Identifier), $(outgoing :: Identifier)) from $(g :: Identifier)':
         unless field_name(incoming) == (field_name(g) ++ "_in") && field_name(outgoing) == (field_name(g) ++ "_out")
         | syntax_meta.error("expected the two elaborated directional port names", clause)
@@ -1467,7 +1472,10 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
         extra_groups.add(outgoing)
     | ~else: #void
   let [ep, ...] = [original_ep, ..., & extra_groups]
-  let [pin_key, ...] = [pin.to_source_string(), ...]
+  let [extra, ...] = [& optional_inputs]
+  let [pin, ...] = [ordinary, ..., extra, ...]
+  let [pin_key, ...] = [ordinary.to_source_string(), ...]
+  let [extra_key, ...] = [extra.to_source_string(), ...]
   let [key, ...] = [cfg.to_source_string(), ...]
   let [ep_key, ...] = [ep.to_source_string(), ...]
   let [arr_key, ...] = [arr.to_source_string(), ...]
@@ -1489,6 +1497,9 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   def mutable requirement = #false
   def mutable shared_exchange = #false
   def suppliers = MutableMap{}
+  def protocols = MutableList[]
+  def mutable projected_protocol = #false
+  def requirements = MutableMap{}
   def mutable projection = #false
   def mutable rtl_hint = #false
   def mutable transition_hint = #false
@@ -1511,7 +1522,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
     model_clause('def $reader = label_reader($(if shared_observations | 'boundary.SharedObservations($source)' | source), ($label, ...))')
   /* Pin-only monitors do not have a named event set to publish. */
   fun implicit_publication(entries :: List):
-    if !primary_reader && !entries.find(fun (c): has_head(c, {"publish"})) | ['publish []'] | []
+    if (!primary_reader || shared_observations) && !entries.find(fun (c): has_head(c, {"publish"})) | ['publish []'] | []
   /* Bind pin-only monitors to this occurrence without inventing a named transaction. */
   fun ensure_reader(site :: Syntax):
     unless primary_reader
@@ -1522,6 +1533,10 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   fun sampled_rhs(rhs :: Syntax):
     'bound.pin_events(fun (get):
                         with_sampled_ports(bound, get) ($pin, ..., $out, ...) ($ep, ...) ($arr, ...): $rhs)'
+  /* A protocol helper constructs its own local sampler from the actual endpoint arguments. */
+  fun protocol(rhs :: Syntax):
+    'boundary.with_pin_sample(bound, fun (get, _reads):
+                                       with_sampled_ports(bound, get) ($pin, ..., $out, ...) ($ep, ...) ($arr, ...): $rhs)'
   /* Evaluate factory arguments in the passive pin scope, not in the input-only cycle scope. */
   fun factory(expr :: Syntax):
     def scope = Syntax.make_temp_id("factory_scope")
@@ -1575,6 +1590,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
         def site = Syntax.make_temp_id("site")
         model_clause('for ($site in ($keys ...)):
                         $(add_child(site, 'PairList[boundary.child_definition(top, $site), ($s ...)]'))')
+    | 'optional input $p': #void
     | 'directional $rest ...': #void
     | ~else:
         unless has_head(clause, {"def", "fun", "let", "when", "unless"})
@@ -1718,6 +1734,20 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
             ensure_reader(clause)
             def keyword = Syntax.make_id("sample", original.unwrap_group()[0])
             transaction := 'monitor_view: $keyword $primary_reader; monitor_ports bound ($pin, ..., $out, ...) ($ep, ...) ($arr, ...); $p; ...; $entry; ...'
+    | 'guarantees $rhs ... ~history: $rel ...':
+        projected_protocol := clause
+        protocols.add('PairList[boundary.check_transaction_ports($(protocol('($rhs ...)')), bound.ports), (($rel ...) :: Function.of_arity(1))]')
+    | 'guarantees $rhs ...':
+        protocols.add('PairList[boundary.check_transaction_ports($(protocol('($rhs ...)')), bound.ports), #false]')
+    | 'requires monitor $(id :: Identifier) = $rhs ...':
+        ensure_reader(clause)
+        record(requirements, field_name(id), 'boundary.check_transaction_ports($(factory('($rhs ...)')), bound.ports)', clause)
+    | 'requires exchange $(id :: Identifier) = $rhs ...':
+        ensure_reader(clause)
+        record(requirements, field_name(id), 'PairList["exchange", boundary.check_transaction_ports($(protocol('($rhs ...)')), bound.ports)]', clause)
+    | 'requires $(id :: Identifier) = $rhs ...':
+        ensure_reader(clause)
+        record(requirements, field_name(id), 'boundary.check_transaction_ports($(protocol('($rhs ...)')), bound.ports)', clause)
     | 'requires monitor $(id :: Identifier)($(arg :: Group), ...)':
         when requirement | syntax_meta.error("duplicate temporal requirement", clause)
         requirement := Syntax.make_temp_id("input_requirement")
@@ -1780,7 +1810,20 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
         | syntax_meta.error("expected a transaction sampler, monitor or refinement", clause)
         model_clause(clause)
 
+  when projected_protocol && !transaction | syntax_meta.error("a projected guarantee requires a functional monitor", projected_protocol)
+  when !transaction && protocols.length() == 1 | ensure_reader(name)
+  when requirements.length() > 0
+  | block:
+      when requirement | syntax_meta.error("name every independent requirement", name)
+      requirement := Syntax.make_temp_id("requirements")
+      model_clause('def $requirement = boundary.group_requirements($(map_expr(requirements)))')
   let [decl, ...] = declarations()
+  def primary_protocol = !transaction && protocols.length() == 1
+  when primary_protocol
+  | block:
+      unless has_cycle && rtl_hint && !composes && !requirement | syntax_meta.error("a sole guarantee requires a certified cycle leaf", name)
+      transaction := '$(protocols[0])[0]'
+  when protocols.length() > 0 && !transaction | syntax_meta.error("expected a functional monitor with multiple guarantees", name)
   def specialized = transaction && bound_events
   when dimension && (!transaction || event_source)
   | syntax_meta.error("specialize needs a monitor without a bound event reader", name)
@@ -1803,6 +1846,10 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
   when has_projection && !transaction && !event_source | syntax_meta.error("cycle refinement requires a transaction view", name)
   when specialized
   | transaction := 'check_event_domains($transaction, $(bound_events) . sampler, bound.ports)'
+  when protocols.length() > 0 && !primary_protocol
+  | block:
+      let [entry, ...] = [& protocols]
+      transaction := '(($transaction) with (promises = PairList[$entry, ...]))'
   when requirement | transaction := 'boundary.bind_requirement($transaction, $requirement, $shared_exchange)'
   when (refinement || composes) && !transition_hint && !forward_args && !adjacent_source && !has_projection
   | block:
@@ -1855,6 +1902,7 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
     | ~else: 'PairList["parent", view, $(all_children(child_bindings)), $need, $(map_expr(suppliers)), $domain]'
   def project:
     cond
+    | primary_protocol: 'Symbol.from_string("adjacent-samples")'
     | identity_leaf: 'identity_projection(checked, view)'
     | projection: '$projection(checked)'
     | ~else: 'Map{}'
@@ -1946,7 +1994,11 @@ defn.macro 'declared_spec $name($family, $sync) ($pin, ...) ($cfg, ...) ($origin
     | ~else: full_cycle
   def cycle_body = '«
      def bound = boundary.declared_ports(top, $family, $sync)
-     def $pin = ir.input_ref($pin_key, bound.ports.inputs[$pin_key])
+     def $ordinary = ir.input_ref($pin_key, bound.ports.inputs[$pin_key])
+     ...
+     when bound.ports.outputs.has_key($extra_key) | error("optional input names an output: " ++ $extra_key)
+     ...
+     bind_sampled_scalar $extra((fun (key): ir.input_ref(key, bound.ports.inputs[key])), $extra_key)
      ...
      bind_parameter $cfg(bound, $key)
      ...

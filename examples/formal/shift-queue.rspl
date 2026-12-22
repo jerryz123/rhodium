@@ -2,6 +2,7 @@
 /* Describes a non-bypassing FIFO as a bounded sequence with cycle observations and transfer events. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("rhodium/std/ready-valid.rspl") open
 import lib("examples/formal/contracts/fifo.rspl").fifo_events
 import lib("flow/shift-queue.rhdl") as rtl
 import lib("examples/formal/contracts/fifo.rspl").fifo_monitor
@@ -62,6 +63,7 @@ spec for rtl.ShiftQueue:
 
   transactions:
     events transfers = fifo_events(reset, ingress, egress)
+    guarantees irrevocable(egress, reset)
     monitor = fifo_monitor(depth, ingress.bits.type.width, transfers)
 
 theorem ordered_shift from ShiftQueue:

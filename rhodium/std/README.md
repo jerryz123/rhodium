@@ -368,8 +368,11 @@ each cycle is a separate event, with no edge detection or required gap.
 `Valid(T)` refines `Pulse()`. `Decoupled` refines `DecoupledCtrl`; `Irrevocable` refines
 `IrrevocableCtrl`, which transitively refines `DecoupledCtrl`.
 `Irrevocable(T)` also declares support for the weaker `Decoupled(T)` contract.
-The temporal difference is currently documentation rather than generated
-protocol assertions.
+To prove the temporal difference, import [ready-valid.rspl](ready-valid.rspl)
+in a spec and declare `guarantees irrevocable(egress, reset)`. The monitor
+checks valid and payload through the accepting edge, with reset canceling a
+stall. The type alone never supplies proof evidence, nor does RTL elaboration
+instantiate an assertion. See [protocol contracts](../../rspecl/README.md#reusable-protocol-contracts).
 
 `endpoint.fire()` accepts any endpoint supporting `DecoupledCtrl` and returns
 `endpoint.valid and endpoint.ready`. The exported receiver-first `fire`

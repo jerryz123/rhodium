@@ -556,8 +556,16 @@ external input batch to its child's actual input batch on unrestricted pins
 before admitting the child. Match the full requirement monitor (including
 initial state and updates), verify receipt forwarding separately, and seal the
 wrapper's sampler, not the child's. The [shared proof command](../../tools/rspecl-prove)
-reads the cycle proof source, input requirements, forwarding occurrence
-and supplier link from the declaration.
+reads the cycle proof source, requirements and forwarding occurrence
+from the declaration. For each premise, try matching unconditional sibling
+monitors in deterministic order. An explicit supplier restricts the search.
+Only a concrete wiring counterexample permits trying the next candidate.
+
+Keep protocol rules in the owning library. Check each attached promise
+against the certified cycle or by induction from the primary public monitor;
+never copy promises through a weaker projection. Reconstruct named requirement
+products before using their components independently. Qualify logical fields
+and history, not physical pin paths. A rejected edge holds the whole product.
 
 For conditional forwarding, take the named, input-only predicate snapshot
 from the bound parent declaration. Evaluate it on external pins only, check

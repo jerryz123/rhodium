@@ -246,7 +246,8 @@
           (unless (or (eq? from automatic-children)
                       (and (or direct-trace? (member (car plan) '("project" "induction"))) (eq? children automatic-children)))
             (error 'prove-design "#:from requires a projected monitor or sealed theorem and cannot be combined with #:children"))
-          (match plan
+          (certify-protocols
+           (match plan
             [(list "transition" model bindings (list mapping invariants history interval))
              (check-sites (hash-keys bindings))
              (unless (hash-empty? choices) (error 'prove-design "transition children require nominal proofs"))
@@ -299,7 +300,7 @@
                (lambda ()
                  (prove-paired-transaction definition view seals
                    #:requires requirement #:suppliers suppliers #:under domain
-                   #:timing exchange-timing #:resolve (match resolvers ['() #f] [(list r) r]))))])))))
+                   #:timing exchange-timing #:resolve (match resolvers ['() #f] [(list r) r]))))]))))))
   ;; Match the immutable occurrence maps built by child-seal. A caller's mutable
   ;; options table must not become a cache key or miss an identical child proof.
   (call-with-refinement-solver

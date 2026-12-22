@@ -295,12 +295,13 @@ guarantee, not a behavior claimed for the RTL.
 
 ## Stalls and replacement
 
-A [stalled-offer monitor](stalled-offer.rspl) samples
+The [shared ready/valid monitor](../../rhodium/std/ready-valid.rspl) samples
 **valid and payload before transfer**. After any non-reset edge with valid high
 and ready low, the next sample must still be valid with the same word, including
 on a handshake. Reset cancels the obligation; nothing requires ready to rise.
-The supplier spec declares `adjacent_samples from cycle.ShiftQueue`: the
-runner proves that RTL-to-cycle refinement, then checks adjacent samples.
+The [ShiftQueue spec](shift-queue.rspl) declares `guarantees irrevocable(egress, reset)`
+alongside its FIFO monitor. The runner proves the RTL-to-cycle refinement,
+then checks adjacent samples.
 FIFO transaction ordering alone
 cannot supply it: two traces can retire the same words but differ while stalled.
 
@@ -316,7 +317,8 @@ parent. A thin wrapper can forward the same receipt, but must retain the
 stable-offer requirement on its **own** input pins. Its spec declares
 `child recorder: StallConsumer`, repeats `requires stable_offer(offers)` on
 its local sampler and uses `forward recorder` in the transaction refinement.
-The outer spec connects that requirement to a supplier.
+At the outer cut the runner finds the matching guarantee and checks equality
+of the samples on the actual wires. No supplier path is needed.
 
 The separate cycle proof tracks the first saved word even if the offered
 payload later changes. Readback is observable when the pre-edge stall flag

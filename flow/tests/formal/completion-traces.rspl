@@ -94,6 +94,15 @@ fun wrong_care(top, ~proof_plan: plan):
     PairList[relation, physical.set("outputs", cares.set("response.valid", cares["response.bits"]))]
   PairList["cycle-parent", cycle, view, wrong, parent]
 
+// Flip only the attached credit projection, leaving the stronger producer and its RTL proof intact.
+fun wrong_credit(top, ~proof_plan: plan):
+  let PairList["leaf", root, cycle, view, relation, physical] = CompletionProducer(top, ~proof_plan: plan)
+  let PairList[PairList[credit, _]] = view.promises
+  def inverted = history_projection(pending):
+    relate unpaid = mux(!pending, Count(1)(1), 0)
+  def changed = view with (promises = PairList[PairList[credit, inverted]])
+  PairList["leaf", root, cycle, changed, relation, physical]
+
 fun completion_cuts(pipe):
   def top = rtl.system(pipe)
   def bridge = child_definition(top, "bridge")
@@ -102,8 +111,8 @@ fun completion_cuts(pipe):
   [proof_case("bad physical care", evidence(bridge, wrong_care), ~reject: "preservation/outputs"),
    proof_case("reservation premise", cut, ~conditions: ["requirement:reserved-completion"]),
    proof_case("producer supplies reservation", evidence(top, CompletionSystem, ~children: children)),
-   proof_case("unlinked producer", evidence(top, without_suppliers(CompletionSystem), ~children: children),
-              ~reject: diagnostic("transaction: missing temporal supplier for bridge"))]
+   proof_case("inverted credit", child_evidence(top, "producer", wrong_credit),
+              ~reject: "project-reset/initial")]
 
 export queue_samples
 fun queue_samples():

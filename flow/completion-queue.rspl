@@ -2,13 +2,14 @@
 /* Accounts for reserved response slots independently of FIFO storage and producer timing. */
 // SPDX-License-Identifier: Apache-2.0
 
+import lib("rhodium/std/ready-valid.rspl") open
 import lib("flow/completion-queue.rhdl") as rtl
 import lib("flow/queue.rspl").Queue
 
 export reservation bridge_monitor
 
-/* A completion spends a prior issue, or the issue on this edge. This is safety, not eventual return. */
-fun reservation(samples :: Function, depth :: PosInt):
+/* A completion spends a prior issue, or a concurrent issue only if the channel allows it. This is safety, not eventual return. */
+fun reservation(samples :: Function, depth :: PosInt, ~same_edge: same_edge :: Boolean = #true):
   monitor:
     sample samples as ev
     publish []
@@ -16,7 +17,7 @@ fun reservation(samples :: Function, depth :: PosInt):
     let start = ev.issue.present
     let finish = ev.completion.present
     state unpaid: Count(depth) initially 0 as zero
-    guarantee reserved-completion = (unpaid =/= zero) || start when !rst && finish
+    guarantee reserved-completion = (unpaid =/= zero) || (same_edge && start) when !rst && finish
     // Saturation never grants an extra credit and does not constrain the bridge's own issue output.
     let grow = start && (finish || (unpaid =/= depth))
     next unpaid = mux(rst, zero, unpaid.count_updated(~push: grow, ~pop: finish))
@@ -73,6 +74,7 @@ spec for rtl.CompletionQueue:
       care response.bits = !rst && offered
 
   transactions:
+    guarantees irrevocable(response, reset)
     sampler exchange:
       event reset when reset
       event issue when issue.valid

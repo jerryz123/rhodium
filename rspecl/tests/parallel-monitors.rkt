@@ -2,15 +2,36 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match rackunit "../proof.rkt" "../runner.rkt" "parallel-monitors.rspl"
-         (only-in "../rtl-boundary.rhm" refinement_parts)
+         (only-in "../rtl-boundary.rhm" refinement_parts child_definition)
          (only-in "../replay.rhm" replay_histories)
-         (only-in "parallel-monitors.rhdl" mark_leaf toggle_leaf mark_pair crossed_marks))
+         (only-in "parallel-monitors.rhdl" mark_leaf toggle_leaf mark_pair crossed_marks linked wrong_link))
 
 (module+ test
+  (test-case "same-schema guarantees discharge independently on the actual pins"
+    (check-not-exn (lambda () (prove-design linked EchoLink)))
+    (check-exn #rx"history-link" (lambda () (prove-design wrong_link EchoLink))))
   (test-case "bounded safety uses the certified cycle, discharge at deadline, independent feasibility"
     (check-not-exn (lambda () (prove-design mark_leaf (timed_mark 0))))
     (check-exn #rx"adjacent-window-3.*fault" (lambda () (prove-design mark_leaf (timed_mark 1))))
     (check-exn #rx"cover/changed.*infeasible" (lambda () (prove-design mark_leaf (timed_mark 2)))))
+  (test-case "either rejected requirement holds both private histories"
+    (define top (child_definition linked "sink"))
+    (define contract (CheckPair top #:transaction_view #t))
+    (define checked (prove-design top CheckPair))
+    (check-equal? (proof-conditions checked) '("requirement:left/echo" "requirement:right/echo"))
+    (define-values (init step) (transaction-pin-machine checked top contract))
+    (define (advance old x y)
+      (define-values (allowed edges)
+        (step old (hash "reset" #f "a" #t "b" #t "x" x "y" y) (hash "ok" #t)))
+      (values allowed (cdar edges)))
+    (for ([x '(#t #f)])
+      (define-values (allowed held) (advance init x (not x)))
+      (check-false allowed)
+      (check-equal? held init))
+    (define-values (allowed saved) (advance init #f #f))
+    (check-true allowed)
+    (define-values (both _) (advance saved #t #t))
+    (check-true both))
   (define leaf (prove-transaction mark_leaf (StickyMark mark_leaf #:transaction_view #t) (hash)))
   (define toggle (prove-transaction toggle_leaf (ToggleMark toggle_leaf #:transaction_view #t) (hash)))
   (define children (hash "a" leaf "b" toggle))

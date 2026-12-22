@@ -1,0 +1,31 @@
+#lang rspecl
+/* Defines executable ready/valid obligations independently of any particular producer or sink. */
+// SPDX-License-Identifier: Apache-2.0
+
+export irrevocable stable_offer offer_events
+
+/* Payload is observable whenever valid, not just on retirement; reset starts a new epoch. */
+fun offer_events(rst :: SpecExpr, valid :: SpecExpr, ready :: SpecExpr, word :: SpecExpr):
+  events:
+    event reset when rst
+    event offer = word when !rst && valid
+    event ready when !rst && ready
+
+/* A stalled offer remains visible and unchanged on the very next non-reset edge, even if accepted. */
+fun stable_offer(sampler :: Function.of_arity(2)):
+  monitor:
+    sample sampler as ev
+    publish []
+    let rst = ev.reset.present
+    let offered = ev.offer.present
+    let ready = ev.ready.present
+    let word = ev.offer.data
+    let stalled = offered && !ready
+    history pending = past(stalled)
+    history last = past(mux(stalled, word, (if word.type is_a Bits | 0 | #false)))
+    guarantee stable-valid = !rst && pending implies offered
+    guarantee stable-payload = !rst && pending implies last === word
+
+/* Use the same canonical observations even when the endpoint has a different physical name. */
+fun irrevocable(port :: SampledReadyValid, reset :: SpecExpr):
+  stable_offer(protocol_events(offer_events(reset, port.valid, port.ready, port.bits)))

@@ -780,6 +780,42 @@ An observer can reuse `broadcast_events(reset, ingress, outputs)` to sample the 
 reset-qualified transfers alongside its own pins, as in
 [BroadcastReceipt](../examples/formal/broadcast-receipt.rspl).
 
+## Reusable protocol contracts
+
+Keep a protocol rule next to the interface it describes. Import the helper in
+a spec and attach it alongside the functional monitor. For example,
+[ShiftQueue](../examples/formal/shift-queue.rspl) promises FIFO order and
+stability before retirement:
+
+```rhombus
+  transactions:
+    events transfers = fifo_events(reset, ingress, egress)
+    guarantees irrevocable(egress, reset)
+    monitor = fifo_monitor(depth, ingress.bits.type.width, transfers)
+```
+
+- `guarantees rule(...)` checks a sampled safety monitor against the certified
+  cycle model. A clocked leaf can use one such rule alone, as in [Pipe](../flow/pipe.rspl).
+  With `~history: mapping`, the checker instead proves the weaker rule from
+  the functional monitor's public pins and history, as in
+  [CompletionProducer](../examples/formal/completion-system.rspl).
+- A rule is an ordinary RSPECL function returning a monitor. Use
+  `protocol_events(fields)` to bind an `events:` value to the sampled pins
+  at this occurrence. Producer and consumer need not spell their ports alike.
+  Declare a conditional RTL input with `optional input flush` and read it
+  only in configurations where it exists, as in ValidPipe.
+- Name independent requirements with `requires left = rule(...)` for inputs
+  or `requires exchange read = rule(...)` for a bidirectional observation.
+  For a pin-only monitor factory, use `requires monitor tags = rule(...)`.
+  Names scope diagnostics and history (`requirement.read.unpaid`).
+  Every part must admit the same edge. If any part rejects it, none advances.
+- At an unconditional parent, the runner searches sibling seals for each
+  required monitor, then proves that **all sampled fields** agree on the
+  actual wiring. A matching name, shape or interface type is not evidence.
+  `supply sink from source` restricts the search to one sibling. A conditional
+  parent can instead prove child premises from its own environment.
+  These rules do not assume eventual progress.
+
 ## Temporal safety
 
 For a pin-level safety claim, name the cycle specification that predicts the
@@ -800,7 +836,7 @@ same occurrence. It then checks the properties for arbitrary sampled inputs,
 including the handshake ending a stall. The cover asks for **one possible**
 release, not a guarantee of eventual release. For a reusable contract with
 its own sampler, use the same expressions in a `monitor:` or `properties:`
-block. The [stalled-offer supplier](../examples/formal/stalled-offer.rspl)
+block. The [ready/valid contract](../rhodium/std/ready-valid.rspl)
 names the sampled word so the consumer can relate it to a register.
 
 | Expression | Meaning on the current edge |
@@ -1104,14 +1140,14 @@ Proof hints describe how to check the contract.
   of a clocked boundary. In [CompletionQueue](../flow/completion-queue.rspl)
   a completion may spend an earlier issue or one on the same edge. The issue
   is an actual RTL output, not an input assumption or the spec's prediction.
-  The seal remains conditional until `supply bridge from producer` proves the
+  The seal remains conditional until the runner proves the
   same batches on the actual connected pins from an unconditional producer seal,
   or a conditional parent proves the child's premise from its own exchange contract.
   A conditional bridge may use unconditional child seals: its relation reads its
   own registers, private requirement history, and declared public child histories.
   Input-only `requires` and exact forwarding retain their original restrictions.
   In the [CHI scheduler](../chi/subordinate/memory-controller.rspl),
-  `requirement.read_due` reads the scheduler's own premise history and
+  `requirement.read.unpaid` reads the scheduler's own premise history and
   `read_completions.requirement.unpaid` reads the read queue's premise history.
   Both take their types from the corresponding monitor. Neither is a register
   or an unconditional guarantee. Reset and the old

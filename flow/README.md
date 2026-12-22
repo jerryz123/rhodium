@@ -36,7 +36,10 @@ or protocol can be inferred.
 For formal clients, [Queue](queue.rspl) specifies the oldest-first contents
 with or without empty-queue bypass, [CompletionQueue](completion-queue.rspl) specifies
 reservation and response accounting, and [RRArbiter](rr-arbiter.rspl)
-specifies rotating-priority transfers. Clients that need only one winner and
+specifies rotating-priority transfers. Queue, CompletionQueue and
+[Pipe](pipe.rspl) prove the same stalled-output guarantee. ValidPipe and
+ValidPipeAlwaysCapture share an exact-latency monitor: a flush discards
+in-flight words at the edge without hiding a delivery on that edge. Clients that need only one winner and
 payload conservation can use the [policy-independent arbitration contract](arbitration.rspl).
 These optional RSPECL contracts are
 separate imports; normal RTL elaboration does not load them.

@@ -5,7 +5,7 @@ import "rtl-boundary.rhm".child_definition
 import lib("rhodium/core/ir.rhm").Module
 import lib("rhodium/formal/spec.rhm") as ir
 import lib("rhodium/formal/spec-dsl.rhm").operand
-export without_suppliers monitor_trace event_step
+export monitor_trace event_step
 export evidence child_evidence proof_case diagnostic binding_failure
 
 /* Reuse a request object to supply the same certificate at multiple cuts. Omission
@@ -32,12 +32,6 @@ fun proof_case(name :: String, request :: PairList, ~reject: reject :: maybe(Str
   when witness && !(reject is_a String) | error("expected a counterexample obligation for witness replay")
   when reject && conditions.length() > 0 | error("a rejected proof cannot have conditions")
   PairList["proof", name, request, reject, PairList[& conditions], witness]
-
-/* Test the public guarantee in isolation, without the parent's temporal links. */
-fun without_suppliers(spec :: Function):
-  fun (top, ~proof_plan: plan):
-    let PairList["cycle-parent", _, _, _, PairList["parent", view, bindings, _, _, _]] = spec(top, ~proof_plan: plan)
-    PairList["parent", view, bindings, #false, {}, #false]
 
 /* Compare a public event batch with an independently authored acceptance predicate.
    History expectations apply only when the monitor accepts the edge. */

@@ -39,9 +39,22 @@ spec for rtl.CompletionProducer:
       event reset when reset
       event issue when issued.valid
       event completion = completed.bits when completed.valid
-    monitor = reservation(exchange, depth)
+    // The producer additionally promises a deferred issue completes on the very next edge.
+    monitor as ev:
+      publish []
+      let start = ev.issue.present
+      let finish = ev.completion.present
+      state pending: Bool initially #false
+      when (!ev.reset.present):
+        guarantee timely = finish when pending
+        guarantee justified = pending || start when finish
+      next pending = !ev.reset.present && start && (pending || !finish)
+    // The bridge only needs credit safety. Prove that weaker view from the public history.
+    def credit = history_projection(pending):
+      relate unpaid = mux(pending, Count(depth)(1), 0)
+    guarantees reservation(exchange, depth) ~history: credit
     refinement:
-      relate unpaid = mux(!saved.empty(), Count(depth)(1), 0)
+      relate pending = !saved.empty()
 
 spec for rtl.CompletionSystem:
   child bridge: CompletionQueue
@@ -87,6 +100,5 @@ spec for rtl.CompletionSystem:
   transactions:
     monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)
     refinement:
-      supply bridge from producer
       relate reserved = bridge.reserved
       relate responses = bridge.responses

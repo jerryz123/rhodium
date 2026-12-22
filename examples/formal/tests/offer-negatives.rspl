@@ -4,6 +4,8 @@
 import lib("examples/formal/stalled-offer.rhdl") as rtl
 import lib("examples/formal/stalled-offer.rspl") as public
 import lib("examples/formal/shift-queue.rspl") as ordering
+import lib("rhodium/std/ready-valid.rspl") open
+import lib("examples/formal/contracts/fifo.rspl").fifo_contract
 import "offer-mutants.rhdl".stall_parent
 import lib("flow/offer-register.rhdl") as offers
 import lib("rhodium/frontend/foundation.rhm") as hw
@@ -14,8 +16,8 @@ spec for rtl.StallConsumer:
   transactions:
     events transfers = (fun (top): public.StallConsumer(top, ~event_view: #true))
     sampler offers:
-      include public.offer_events(reset, valid, ready, word)
-    requires public.stable_offer(offers)
+      include offer_events(reset, valid, ready, word)
+    requires stable_offer(offers)
     monitor = public.receipt(transfers)
     refinement:
       local (tracking): Bool
@@ -27,22 +29,23 @@ spec for rtl.StallConsumer:
       relate pending = tracking
 
 // Same parent, receipt, and RTL occurrence. The only substitution is the weaker queue contract.
+def transfers_only = project_transactions(ordering.ShiftQueue, fifo_contract(1, 2),
+                                          ~history: history_projection(q): relate q = q)
 spec for rtl.BufferedStallConsumer:
-  child fifo: ordering.ShiftQueue
+  child fifo: transfers_only
   child sink: public.StallConsumerWrapper
 
   transactions:
     monitor = (public.BufferedStallConsumer(stall_parent, ~transaction_view: #true) with (hints = #false))
     refinement:
-      supply sink from fifo
       relate pending = sink.pending
 
 // Challenge the same certified cycle model with the same egress guarantee that ShiftQueue meets.
 spec for offers.OfferRegister:
   transactions:
     events samples:
-      include public.offer_events(reset, egress.valid, egress.ready, egress.bits)
-    monitor = public.stable_offer(samples)
+      include offer_events(reset, egress.valid, egress.ready, egress.bits)
+    monitor = stable_offer(samples)
     refinement:
       adjacent_samples from correct.OfferRegister
 
@@ -58,8 +61,8 @@ def at_boundary:
   spec for rtl.BufferedStallConsumer:
     transactions:
       events offers:
-        include public.offer_events(reset, valid, consume, word)
-      monitor = public.stable_offer(offers)
+        include offer_events(reset, valid, consume, word)
+      monitor = stable_offer(offers)
   BufferedStallConsumer(stall_parent, ~transaction_view: #true)
 
 fun stalls():

@@ -35,7 +35,7 @@ fun declaration_info(value :~ matching(_)):
   declarations.get(value, #false)
 
 export declared_ports interface_prefixes Endpoint sampling_endpoint sampler_from_signature SampledPorts
-export check_pin_roles
+export check_pin_roles protocol_events with_pin_sample protocol_views requirement_parts group_requirements
 export PinEvents endpoint_name bind_event_source event_reader read_physical
 export indexed_key
 export capture_events attach_monitor event_value RefinementEventScope SharedObservations
@@ -45,7 +45,7 @@ export:
 export step_events event_successors transaction_view check_transaction_ports transaction_parts event_projection_model
 export attach_refinement refinement_parts child_transaction child_definition checked_cycle_hints
 export deferred_refinement monitor_history cycle_history history_relations group_member local_memory
-export bind_requirement requirement_history shared_history sample_depth
+export history_member bind_requirement requirement_history shared_history sample_depth
 export:
   only_space annot: MonitorHistory RefinementChild SignatureEndpoint SampledReadyValid
 export combine_transactions shared_contract shared_expectation matches_shared_contract
@@ -462,9 +462,33 @@ class PendingRefinement(lower :: Function.of_arity(3))
 /* An unproved view retains the canonical projection alongside its sampler and independent history monitor. */
 class TransactionView(sampler :: LeafModel, monitor :: LeafModel, cycle_names :: List.of(String), inputs :: Map,
                       outputs :: Map, hints :: maybe(PairList || PendingRefinement) = #false,
-                      requirement_state :: Map = {}, shared :: Boolean = #false, ~depth: depth :: PosInt = 1):
+                      requirement_state :: Map = {}, shared :: Boolean = #false, ~depth: depth :: PosInt = 1,
+                      ~promises: promises :: PairList = PairList[], ~parts: parts :: PairList = PairList[]):
   field bindings = event_bindings(sampler, monitor.inputs)
   field projection = project_batch(sampler, monitor.inputs, bindings)
+
+/* Keep protocol requests separate from the functional sampler and projected event vocabulary. */
+fun protocol_views(view :: TransactionView): view.promises
+
+/* Return the independent components of a conjunctive premise for wiring checks. */
+fun requirement_parts(view :: TransactionView):
+  if view.parts == PairList[]
+  | PairList[]
+  | block:
+      let PairList[parts] = view.parts
+      def rebuilt = group_requirements(parts)
+      def joint = if rebuilt is_a PairList | rebuilt[1] | rebuilt
+      unless spec_snapshot(view.monitor) == spec_snapshot(joint.monitor)
+             && spec_snapshot(view.projection) == spec_snapshot(joint.projection)
+             && view.inputs == joint.inputs && view.outputs == joint.outputs
+      | error("independent requirements differ from the checked conjunction")
+      PairList[& (for List (key in parts.keys().sort()): parts[key])]
+
+/* Bind a protocol's canonical events to this occurrence's sampled pins. */
+fun protocol_events(fields :: Map):
+  def scope = current_pin_sample()
+  unless scope | error("expected a sampled protocol boundary")
+  fields_reader(fields, scope.bound.ports)
 
 /* A requested public behavior on one elaboration, not a proof or a recipe for proving the RTL. */
 class SharedExpectation(top :: Module, view :: TransactionView)
@@ -522,6 +546,46 @@ class OccurrenceSpec(build :: Function)
 fun deferred_refinement(view :: TransactionView, lower :: Function.of_arity(3)):
   when view.hints | error("refinement requires one bound transaction monitor")
   view with (hints = PendingRefinement(lower))
+
+/* Prefix only logical names. Physical input/output pins remain shared, with their actual directions. */
+fun scoped_requirement(name :: String, view :: TransactionView):
+  def prefix = name ++ "/"
+  def model = view.monitor
+  unless model.events.length() == 0 && model.assumptions.length() == 0
+  | error("a requirement cannot impose coverage or assumptions")
+  def memo = MutableMap.by(===){}
+  /* Rewrite a shared expression once, including references in guards and held-state branches. */
+  fun bind(x :: SpecExpr):
+    unless memo.has_key(x)
+    | memo[x] := (if x.op == "input" || x.op == "state"
+                  | x with (datum = prefix ++ x.datum)
+                  | x with (args = x.args.map(bind)))
+    memo[x]
+  /* Give each occurrence a disjoint copy even when the producer and consumer use different pin names. */
+  fun qualify(table :: Map):
+    for Map ((k, v) in table): values(prefix ++ k, v)
+  def goals = for Map ((k, v) in model.outputs):
+    values((if k == "allowed" | k | prefix ++ k), Observed(bind(v.value), bind(v.care)))
+  def changes = for Map ((k, v) in model.updates): values(prefix ++ k, bind(v))
+  def monitor = make_spec(qualify(model.inputs), qualify(model.state), qualify(model.initial), goals, {}, changes)
+  TransactionView(view.sampler with (events = qualify(view.sampler.events)), monitor, [], view.inputs, view.outputs)
+
+/* Conjoin named premises for one atomic step. Retain the originals so each supplier
+   must justify its own verdict on exactly the pins used by that part. */
+fun group_requirements(parts :: Map):
+  def mutable joint = #false
+  def mutable exchange = #false
+  for (name in parts.keys().sort()):
+    def part = parts[name]
+    def ext = part is_a PairList
+    def view :: TransactionView = if ext | part[1] | part
+    unless view.parts == PairList[] | error("nested protocol groups are not supported")
+    unless ext == (view.outputs.length() > 0) | error("requirement direction mismatch: " ++ name)
+    exchange := exchange || ext
+    def piece = scoped_requirement(name, view)
+    joint := if joint | combine_transactions(joint, piece) | piece
+  def grouped = joint with (parts = PairList[parts])
+  if exchange | PairList["exchange", grouped] | grouped
 
 /* Carry only the declared premise schema for type inference. Evidence must still discharge the premise. */
 fun bind_requirement(view :: TransactionView, declaration :: PairList || TransactionView, shared :: Boolean):
@@ -609,9 +673,15 @@ fun history_relations(scope :: HistoryScope, explicit :: Map):
 
 /* Scalar histories keep their expression sort; an indexed history resolves its sort at the chosen lane. */
 fun history_member(scope :: HistoryScope, key :: String):
-  if !scope.state.has_key(key) && scope.state.keys().find(fun (k): k.starts_with(key ++ "["))
-  | HistoryFamily(scope, key)
-  | scope.read(key)
+  if !scope.state.has_key(key) && scope.state.keys().find(fun (k): k.starts_with(key ++ "/"))
+  | block:
+      def nested = for Map ((k, t) in scope.state):
+        keep_when k.starts_with(key ++ "/")
+        values(k.split("/").last, t)
+      HistoryScope(scope.prefix ++ key ++ "/", nested, scope.reads)
+  | if !scope.state.has_key(key) && scope.state.keys().find(fun (k): k.starts_with(key ++ "["))
+    | HistoryFamily(scope, key)
+    | scope.read(key)
 
 annot.macro 'MonitorHistory':
   annot_meta.pack_predicate('fun (v): v is_a HistoryScope', '(($(statinfo_meta.dot_provider_key), history_dot))')

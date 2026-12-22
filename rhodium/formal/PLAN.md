@@ -272,6 +272,15 @@ example is work *within* a milestone, not a milestone of its own.
     stall, capture, retirement, memory and Home contracts and event-order
     observers. No liveness, unbounded temporal search or new solver path.
 
+16. **Compose reusable protocol contracts on actual endpoints.** Attach
+    [protocol guarantees and requirements](../../rspecl/README.md#reusable-protocol-contracts)
+    alongside the functional monitor. Prove each promise from certified cycle
+    behavior or a checked public projection. Match independent premises to
+    unconditional sibling evidence by monitor semantics and actual samples,
+    never by type alone. Exercise stalled offers, replaceable offers,
+    fixed latency with flush, and per-lane credits with distinct return
+    policies. Reject crossed lanes and unjustified projections.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

@@ -1,0 +1,86 @@
+#lang rspecl
+/* Check elastic storage under backpressure and exact delay for nonstallable pipelines. */
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("flow/pipe.rhdl") as rtl
+import lib("rhodium/std/ready-valid.rspl").irrevocable
+
+/* A Boolean occupies one physical bit but is a predicate, not a packed integer. */
+fun lane_width(port :: Endpoint): if port.bits.type is_a Bits | port.bits.type.width | 1
+
+/* Only valid entries have meaningful data; invalid registers may be resetless. */
+fun stored(port :: Endpoint, valid :: SpecExpr, bits :: SpecExpr, i :: Nat):
+  def word = port.bits.type
+  def width = lane_width(port)
+  def lo = i * width
+  def value = if word is_a Bits | bits[lo..(lo + width)] | bits.test(i)
+  def vacant = Seq(word, 1)([])
+  mux(valid.test(i), vacant.append(value), vacant)
+
+/* Each stage either holds the old packet or accepts the preceding stage on this edge. */
+spec for rtl.Pipe:
+  def word = ingress.bits.type
+  cycle:
+    state slots[stages]: Seq(word, 1) initially []
+    def vacant = Seq(word, 1)([])
+    def mutable ready = egress.ready
+    for (offset in 0..stages):
+      def i = stages - offset - 1
+      def incoming = if i == 0 | mux(ingress.valid, vacant.append(ingress.bits), vacant) | slots[i - 1]
+      ready := slots[i].empty() || ready
+      next slots[i] = mux(reset, vacant, mux(ready, incoming, slots[i]))
+    let head = slots[stages - 1]
+    observe ingress.ready = ready when !reset
+    observe egress.valid = !head.empty() when !reset
+    observe egress.bits = head.front() when !reset && !head.empty()
+    refinement:
+      register stage_valid: Bits(stages)
+      register stage_bits: Bits(stages * lane_width(ingress))
+      for (i in 0..stages):
+        relate slots[i] = stored(ingress, stage_valid, stage_bits, i)
+      pin rst from reset
+      pin offered from egress.valid
+      care ingress.ready = !rst
+      care egress.valid = !rst
+      care egress.bits = !rst && offered
+  transactions:
+    guarantees irrevocable(egress, reset)
+
+export fixed_latency
+
+/* A flush discards the next contents, not a delivery visible on the flush edge.
+   Invalid data is deliberately unconstrained in both capture implementations. */
+fun fixed_latency(reset :: SpecExpr, ingress :: Endpoint, egress :: Endpoint, stages :: PosInt, flush :: SpecExpr || Boolean):
+  def word = ingress.bits.type
+  def vacant = Seq(word, 1)([])
+  monitor:
+    state slots[stages]: Seq(word, 1) initially []
+    let due = slots[stages - 1]
+    when (!reset):
+      guarantee exact-valid = egress.valid === !due.empty()
+      guarantee delayed-word = egress.bits === due.front() when !due.empty()
+    for (i in 0..stages):
+      def incoming = if i == 0 | mux(ingress.valid, vacant.append(ingress.bits), vacant) | slots[i - 1]
+      next slots[i] = mux(reset || flush, vacant, incoming)
+
+spec for rtl.ValidPipe:
+  optional input flush
+  def word = ingress.bits.type
+  transactions:
+    monitor fixed_latency(reset, ingress, egress, stages, (if flushable | flush | #false))
+    refinement:
+      local (stage_valid): Bits(stages)
+      local (stage_bits): Bits(stages * lane_width(ingress))
+      for (i in 0..stages):
+        relate slots[i] = stored(ingress, stage_valid, stage_bits, i)
+
+spec for rtl.ValidPipeAlwaysCapture:
+  optional input flush
+  def word = ingress.bits.type
+  transactions:
+    monitor fixed_latency(reset, ingress, egress, stages, (if flushable | flush | #false))
+    refinement:
+      local (stage_valid): Bits(stages)
+      local (stage_bits): Bits(stages * lane_width(ingress))
+      for (i in 0..stages):
+        relate slots[i] = stored(ingress, stage_valid, stage_bits, i)
