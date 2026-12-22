@@ -504,10 +504,14 @@ Every next-state and frame field is assigned on every attempt, including
 register holds, disabled-call holds, and inactive read/write/check controls.
 `Frame frame;` omits redundant clearing; persistent banks are zeroed once.
 When checks exist, evaluation initializes one failure index to the assertion
-count. Enabled failing checks reduce it to the lowest original assertion index;
-disabled checks leave it alone. All predicates retain their ordinary evaluation
-and guards. After evaluation, `tick()` checks this index once and selects the
-original diagnostic only on failure, before any foreign calls or commits.
+count. Within a helper or inline region, up to 64 consecutive assertion sinks
+share a local failure mask. Checks with the same guard and reset share a branch.
+Private predicates stay inside that branch. Each bit uses the original assertion
+index relative to the batch start, so the lowest set bit selects the earliest
+failure even across interleaved guards. A shared producer group ends a batch
+and samples its own checks individually. Only failures update the frame's
+minimum index. After evaluation, `tick()` selects the original diagnostic
+before any foreign calls or commits.
 Never use the inactive bank's old contents as a hold value. A failed assertion
 can dirty that bank and scratch, but changes neither active storage nor cached
 outputs. Retry recomputes all pending fields. After assertions and foreign calls,
@@ -561,8 +565,8 @@ Disabled granules preserve their old bits. All merging happens
 before the shared commit phase; mask zero never changes shared-port read/write mode.
 Collect assertions independently of value reachability and include their clocks
 in root-clock validation. `RsimAssertion` retains condition/reset/guard references,
-the occurrence path, label, and source location. Evaluation stores failed-check
-flags in the private frame without throwing. `tick()` reports a failed sampled
+the occurrence path, label, and source location. Evaluation records the first
+failure in the private frame without throwing. `tick()` reports a failed sampled
 check with `std::runtime_error` before committing any state or refreshing outputs.
 Keep reporting separate from evaluation so retries and ordinary `eval()` remain
 side-effect free. Do not implement hardware checks with the C++ `assert` macro.
@@ -933,7 +937,9 @@ still checked. The native family uses address/undefined-behavior sanitizers.
 `tests/rsim/assertions.py` runs three passing and eight expected-failure scenarios
 on native C++ and assertion-enabled direct SV. It checks reset/guard suppression,
 pre-edge state and reset sampling, repeated instances, outputless verification
-children, top-level/unlabeled checks, and repeated `eval()` calls. Native failures
+children, top-level/unlabeled checks, and repeated `eval()` calls. Native cases
+move the first simultaneous failure across 65 interleaved checks and retry
+with reset asserted to verify priority across batches and regions. Native failures
 also exercise repeated rejection and retry at both bank parities, verifying
 unchanged cached outputs, registers, asynchronous/synchronous memory, and
 read-result state. Native builds use `NDEBUG` plus

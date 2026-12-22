@@ -349,6 +349,52 @@ fun emit_conditional_step(value :: Nat, conditional :: RsimConditional, destinat
   emit_branch_assignment(value, conditional.steps, destination || ref(value), plan.steps, types, constants, source, "  ", MutableSet{})
   when destination | source.add(backing_declaration(value, plan.steps[value].type, destination, types))
 
+/* Batch pure checks within a single helper. Equal enable/reset pairs share a
+   scope, but bit positions follow original assertion order, even when checks
+   in different scopes fail together. Only the failure path scans the mask. */
+fun emit_assertions(checks :: List.of(RsimSink), plan :: RsimSchedule, types :: CppTypes, constants :: Map, source :: MutableList):
+  def base = checks[0].index
+  def batch = checks.length() > 1
+  def groups = MutableMap{}
+  def order = MutableList[]
+  for (sink in checks):
+    def check = plan.assertions[sink.index]
+    def key = [check.guard, check.reset]
+    unless groups.has_key(key)
+    | groups[key] := MutableList[]
+      order.add(key)
+    groups[key].add(sink)
+
+  when batch | source.add("  {\n  std::uint64_t failures = 0;")
+  for (key in order):
+    source.add("  if (" ++ ref(key[0]) ++ " != 0 && " ++ ref(key[1]) ++ " == 0) {")
+    for (sink in groups[key]):
+      def condition = plan.assertions[sink.index].condition
+      when sink.conditional
+      | emit_branch_producer(condition, sink.conditional.steps, plan.steps, types, constants, source, "    ", MutableSet{})
+      if batch
+      | source.add("    failures |= std::uint64_t(" ++ ref(condition) ++ " == 0) << " ++ to_string(sink.index - base) ++ ";")
+      | source.add("    if (" ++ ref(condition) ++ " == 0 && frame.failed_assertion > " ++ to_string(base) ++ ") frame.failed_assertion = " ++ to_string(base) ++ ";")
+
+    source.add("  }")
+  when batch
+  | source.add("  if (failures != 0) {\n    std::size_t first = " ++ to_string(base) ++ ";\n    while ((failures & 1u) == 0) { failures >>= 1; ++first; }\n    if (frame.failed_assertion > first) frame.failed_assertion = first;\n  }\n  }")
+
+/* Stop batches at index gaps, helper boundaries and shared producer groups.
+   Their enclosing scopes own the lifetime of any private predicate values. */
+fun emit_sinks(sinks :: List.of(RsimSink), plan :: RsimSchedule, types :: CppTypes, constants :: Map, source :: MutableList):
+  def mutable start = 0
+  while start < sinks.length():
+    def first = sinks[start]
+    def mutable end = start + 1
+    if first.kind == "assertion"
+    | while end < sinks.length() && end - start < 64
+            && sinks[end].kind == "assertion" && sinks[end].index == first.index + (end - start):
+        end := end + 1
+      emit_assertions(sinks.drop(start).take(end - start), plan, types, constants, source)
+    | emit_sink(first, plan, types, constants, source)
+    start := end
+
 /* Render one planned final consumer without executing effects or publishing
    staged state. The planner owns its value/storage uses and sampling order; this
    renderer owns C++ expressions and the frame/output representation. */
@@ -388,18 +434,7 @@ fun emit_sink(sink :: RsimSink, plan :: RsimSchedule, types :: CppTypes, constan
       for (result_index in 0..call.import_decl.results.length()):
         def name = foreign_slot(index, result_index)
         source.add("  next." ++ name ++ " = current." ++ name ++ ";")
-  | "assertion":
-      // Evaluate every predicate normally. Record the lowest original index,
-      // independent of helper/group placement; tick reports it before effects.
-      def assertion = plan.assertions[index]
-      def active = ref(assertion.guard) ++ " != 0 && " ++ ref(assertion.reset) ++ " == 0"
-      def failed = ref(assertion.condition) ++ " == 0 && frame.failed_assertion > " ++ to_string(index)
-      def record = "frame.failed_assertion = " ++ to_string(index) ++ ";"
-      if sink.conditional
-      | source.add("  if (" ++ active ++ ") {")
-        emit_branch_producer(assertion.condition, sink.conditional.steps, plan.steps, types, constants, source, "    ", emitted)
-        source.add("    if (" ++ failed ++ ") " ++ record ++ "\n  }")
-      | source.add("  if (" ++ active ++ " && " ++ failed ++ ") " ++ record)
+  | "assertion": emit_assertions([sink], plan, types, constants, source)
   | "register":
       def reg = plan.registers[index]
       def target = "next.s" ++ to_string(index)
@@ -610,7 +645,7 @@ fun emit_regions(regions :: List.of(RsimRegion), layout :: BoundaryStorage, phas
               def destination = if slot | scratch_reference(slot) | #false
               source.add(step_declaration(step, plan.steps, types, constants, ~destination: destination, ~bindings: layout.bindings))
 
-      for (sink in region.sinks): emit_sink(sink, plan, types, constants, source)
+      emit_sinks(region.sinks, plan, types, constants, source)
       source.add("}")
 
 /* Small bodies stay inline in their coordinator. Larger bodies call eager
@@ -631,7 +666,7 @@ fun emit_region_calls(regions :: List.of(RsimRegion), phase :: String, destinati
         | emit_conditional_step(index, region.conditionals[index], #false, plan, types, constants, source)
         | source.add(step_declaration(index, plan.steps, types, constants))
 
-      for (sink in region.sinks): emit_sink(sink, plan, types, constants, source)
+      emit_sinks(region.sinks, plan, types, constants, source)
 
 /* Produce model sources and optional wide support, with private state per model object.
    The evaluator writes only inactive state; tick publishes it only after every

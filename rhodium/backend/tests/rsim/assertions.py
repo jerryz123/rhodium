@@ -29,6 +29,7 @@ PRIORITY_SCENARIOS = {
     11: ('first', 'named_check', 'assert-fixture.rhdl:30:2'),
     12: ('first', None, 'dir/"quoted"\\checks\nline.rhdl:41:7'),
     13: ('second', 'named_check', 'assert-fixture.rhdl:30:2'),
+    14: None,
 }
 
 
@@ -117,6 +118,23 @@ def driver(native):
         body += r'''
   const auto before = snapshot();
   const auto calls_before = observed_calls;
+  if (scenario == 14) {
+    I(even_guard) = I(odd_guard) = I(last_guard) = 1;
+    for (unsigned first = 0; first <= 64; ++first) {
+      // Every later check also fails, including one in a subsequent batch.
+      I(faults) = first == 64 ? 0 : UINT64_MAX << first;
+      const std::string label = first == 64 ? "last" : "lane" + std::to_string(first);
+      const auto expected = "assertion failed: " + label + " [RsimAssertions] batch.rhdl:" +
+                            std::to_string(first + 1) + ":0";
+      try { step(); throw std::logic_error("missed batch failure"); }
+      catch (const std::runtime_error& error) {
+        require(error.what() == expected, "wrong batch priority");
+      }
+      require(observed_calls == calls_before && snapshot() == before, "failed batch published effects");
+    }
+    I(faults) = UINT64_MAX;
+    I(batch_reset) = 1;
+  }
   try { step(); }
   catch (const std::runtime_error& error) {
     require(observed_calls == calls_before, "failed tick invoked DPI");

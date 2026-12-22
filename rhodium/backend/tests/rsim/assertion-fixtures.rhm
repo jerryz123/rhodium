@@ -92,5 +92,17 @@ fun make_assertions():
   b.drive(child.input("guard"), b.input(top, "monitor_guard", Bits(1)))
   b.assert(top, b.constant(top, Bits(1), 0), tc, b.cast(top, b.constant(top, Bits(1), 0), Reset), b.input(top, "top_guard", Bits(1)),
            #false, Location("top.rhdl", 70, 3))
+  // Interleaved guards make execution order differ from diagnostic priority.
+  // Include a full word of checks plus a final failure beyond that word.
+  def faults = b.input(top, "faults", Bits(64))
+  def even = b.input(top, "even_guard", Bits(1))
+  def odd = b.input(top, "odd_guard", Bits(1))
+  def batch_reset = b.input(top, "batch_reset", Reset)
+  for (i in 0..64):
+    def ok = b.bit_not(top, b.extract(top, faults, i, i))
+    b.assert(top, ok, tc, batch_reset, if i mod 2 == 0 | even | odd,
+             "lane" ++ to_string(i), Location("batch.rhdl", i + 1, 0))
+  b.assert(top, b.constant(top, Bits(1), 0), tc, batch_reset, b.input(top, "last_guard", Bits(1)),
+           "last", Location("batch.rhdl", 65, 0))
   b.finish(top)
   DesignElaboration(design, top)
