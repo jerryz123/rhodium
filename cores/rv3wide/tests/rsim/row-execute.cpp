@@ -1310,6 +1310,72 @@ static void pipelined_double_row(const Request &request, Reply &reply, bool wide
   eval(); CHECK(!chain_out.pfp_upending.pvalid && read_out.pvalid && issued_out.pbits==1);
 }
 
+// Hold writeback through four rows of continuous requests, then check claims
+// and ordered retirement across a masked row and ring wrap.
+static void shared_fp_stream(bool masked) {
+  reset=1; launch_in={}; operands_in={}; fp_result_in={}; chain_in={}; tick_model(); reset=0;
+  auto &d=launch_in.pbits.pdescriptor; auto &c=d.pcontrol;
+  d.pinstruction=8u<<20 | 12u<<15 | 16u<<7;
+  d.pstate.pvtype=26; d.pstate.pvl=16; d.pmasked=masked; // e64,m4
+  c.pcompute_ufamily=FpArithmetic; c.pfloating_upoint=c.pfp_uservice=1;
+  c.pfp.pexecution.punit=1; c.preads.pvs1=c.preads.pvs2=c.preads.pold_uvd=1;
+  fixed_write_credit=reserve_in.pready=shared_write_in.pready=0;
+  read_credit=read_in.pready=1; launch_in.pbits.pcontext=2; launch_in.pvalid=1;
+  tick_model(); launch_in.pvalid=0;
+  unsigned reads=0, sent=0, received=0, writes=0;
+  bool capture=false;
+  for(unsigned t=0;t<60 && writes<8;++t) {
+    operands_in.pvalid=capture;
+    if(capture) {
+      auto &o=operands_in.pbits;
+      const std::uint16_t mask=masked?0xfff3:0xffff;
+      std::memcpy(&o.ppredicate,&mask,sizeof mask);
+      for(unsigned src=0;src<3;++src) {
+        const std::uint64_t base=100*(src+1)+2*(reads-1);
+        const std::uint64_t data[]={base,base+1};
+        std::memcpy(&o.pdata[src],data,sizeof data);
+      }
+    }
+    fp_request_in.pready=t>=4;
+    fp_result_in.pvalid=t>=7 && received<sent;
+    const unsigned lane=received+(masked && received>=2?2:0);
+    fp_result_in.pbits.ptag=2; fp_result_in.pbits.pvalue=400+lane;
+    fp_result_in.pbits.pexception_uflags_uvalid=1;
+    fp_result_in.pbits.pexception_uflags=1u<<(lane%5);
+    shared_write_in.pready=t>=15;
+    eval();
+    const auto claims=((UINT64_C(1)<<reads)-(UINT64_C(1)<<writes))<<32;
+    CHECK(chain_out.pfp_urows==claims);
+    capture=read_out.pvalid; reads+=capture;
+    if(t==15) CHECK(reads==4 && sent==(masked?6:8) && received==sent);
+    if(!masked && t>=4 && t<12) CHECK(fp_request_out.pvalid);
+    if(fp_request_out.pvalid) {
+      const auto &r=fp_request_out.pbits;
+      const unsigned n=sent+(masked && sent>=2?2:0);
+      CHECK(r.pleft==100+n && r.pright==200+n && r.pthird==300+n && r.ptag==2);
+      sent+=fp_request_in.pready;
+    }
+    if(fp_result_in.pvalid) { CHECK(fp_result_out.pready); ++received; }
+    const bool publish=shared_write_out.pvalid && shared_write_in.pready;
+    const bool empty=masked && writes==1;
+    CHECK(bool(finished_out.pvalid)==(publish && writes==7));
+    CHECK(bool(fp_update_out.pvalid)==(publish && !empty));
+    if(shared_write_out.pvalid) {
+      const auto &w=shared_write_out.pbits;
+      CHECK(w.paddress==32+writes);
+      const std::uint64_t data[]={400+2*writes,401+2*writes};
+      if(!empty) CHECK(!std::memcmp(&w.pdata,data,sizeof data));
+      for(unsigned i=0;i<bytes;++i)
+        CHECK(reinterpret_cast<const unsigned char*>(&w.pmask)[i]==(empty?0:255));
+      if(publish && !empty) CHECK(fp_update_out.pbits==((1u<<(2*writes%5))|(1u<<((2*writes+1)%5))));
+      writes+=publish;
+    }
+    tick_model();
+  }
+  eval(); CHECK(writes==8 && reads==8 && sent==(masked?14:16) && received==sent);
+  CHECK(!chain_out.pfp_upending.pvalid && !chain_out.pfp_urows);
+}
+
 // Two FP64 source rows target opposite halves of one FP32 destination row.
 static void held_narrow_double() {
   reset=1; launch_in={}; operands_in={}; fp_result_in={}; chain_in={}; tick_model(); reset=0;
@@ -1321,7 +1387,9 @@ static void held_narrow_double() {
   read_credit=read_in.pready=fp_request_in.pready=1;
   launch_in.pbits.pcontext=2; launch_in.pvalid=1; tick_model(); launch_in.pvalid=0;
   for(unsigned half=0;half<2;++half) {
+    read_credit=read_in.pready=1;
     eval(); CHECK(read_out.pvalid && !reserve_out.pvalid); tick_model();
+    read_credit=read_in.pready=0;
     operands_in.pvalid=1; operands_in.pbits={};
     reinterpret_cast<unsigned char*>(&operands_in.pbits.ppredicate)[0]=9;
     const std::uint64_t src[]={UINT64_C(0x4000000000000000),UINT64_C(0x4008000000000000)};
@@ -1403,6 +1471,7 @@ static void held_mask_fragment(bool truth) {
 int main() {
   return run_test([] {
     compare_handoff();
+    if constexpr(bytes==16) { shared_fp_stream(false); shared_fp_stream(true); }
     if constexpr(bytes==16) { held_narrow_double(); held_mask_fragment(false); held_mask_fragment(true); }
     if constexpr(bytes==16) for(bool widen:{false,true}) for(bool early:{false,true})
       pipelined_double_row(fp_request_out,fp_result_in,widen,early);

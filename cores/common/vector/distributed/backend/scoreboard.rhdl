@@ -62,9 +62,11 @@ sync_circuit DistributedVectorScoreboard(xlen :: XLen, vlen :: VectorLength, vec
       def d = alu_chain.destinations[i]
       row_event(alu_chain.reserved[i].into(Bool) & older_than(d.owner, owner), d.row)
     def special = if writing | mux(older_than(special_reads.owner, owner), special_reads.unread, RowSet(0)) | RowSet(0)
-    def returning = for List (p in [alu_chain.integer_pending, alu_chain.fp_pending]):
-      row_event(p.valid & older_than(p.bits.owner, owner), p.bits.row)
-    tree_reduce([load, store, special, unissued] ++ returning ++ writes, fun (a, b): a ||| b)
+    def integer = alu_chain.integer_pending
+    def integer_rows = row_event(integer.valid & older_than(integer.bits.owner, owner), integer.bits.row)
+    def fp = alu_chain.fp_pending
+    def fp_rows = mux(fp.valid & older_than(fp.bits.owner, owner), alu_chain.fp_rows, RowSet(0))
+    tree_reduce([load, store, special, unissued, integer_rows, fp_rows] ++ writes, fun (a, b): a ||| b)
 
   /* Memory operand capture precedes address admission. Include older checked
      destinations as whole-register hazards when VLSeq or VSSeq reads the VRF. */

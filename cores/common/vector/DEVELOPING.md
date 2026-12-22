@@ -324,6 +324,14 @@ On each granted VXSeq read, retain inclusive first/last bit positions and
 eligible bytes with that row's control. VXU refines the boundary bytes and
 applies the returning predicate; neither mask may come from a successor
 accepted on the same edge.
+
+The shared FP adapter reserves four rows for one instruction. Fixed-latency
+lanes issue in row order and return in that order, so they need no extra tag
+besides the owner. Divide and square root allow only one outstanding lane.
+Keep every reserved destination in `fp_rows` through its VRF write, including
+fully masked rows and multiple fragments of the same destination. Only the
+head can publish its flags or finish the instruction.
+
 A checked macro waits for precision at the VXDQ head; its resolved address
 commands use VMDQ. A queued launch and a same-page continuation share one
 pre-issue slot. The last physical fragment frees that slot, including for

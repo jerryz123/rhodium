@@ -78,6 +78,7 @@ interface VectorExecuteChain(Owner :: DataType):
     unissued: NativeRowClaims()
     integer_pending: Valid(ExecuteDestination(Owner))
     fp_pending: Valid(ExecuteDestination(Owner))
+    fp_rows: RowSet
     reserved: Bits(ProductWriteDelay)
     destinations: Vec(ProductWriteDelay, ExecuteDestination(Owner))
   scoreboard -> engine:

@@ -49,6 +49,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
   interface fold_book(Valid(ExecuteDestination(Owner)), ~role: consumer)
   interface integer_pending(Valid(ExecuteDestination(Owner)), ~role: producer)
   interface fp_pending(Valid(ExecuteDestination(Owner)), ~role: producer)
+  output fp_rows: RowSet
   interface published(Valid(ExecuteDestination(Owner)), ~role: producer)
   output reserved: Bits(ProductWriteDelay)
   output destinations: Vec(ProductWriteDelay, ExecuteDestination(Owner))
@@ -247,7 +248,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
       shared_fp.allocate.valid <== issue.grant.valid & shared_fp_route
       shared_fp.allocate.bits <== issue.grant.bits
       shared_fp.capture <== operands.valid & !fold_return & (return_policy === RowWriteback.FpAdapter)
-      shared_fp.wait_for_reply <== control.route === RowUnit.SharedFpIterative
+      shared_fp.wait_for_reply <== route === RowUnit.SharedFpIterative
       shared_fp.left <== a
       shared_fp.right <== b
       shared_fp.third <== third
@@ -308,6 +309,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
       fp_flags_valid <== shared_fp.flags.valid
       Array(scalar_integer.write, shared_fp.write) |> arbiter() |> shared_write
       shared_fp.pending |> fp_pending
+      fp_rows <== shared_fp.pending_rows
       selected_destination <== mux(scalar_integer.write.valid, scalar_integer.pending.bits, shared_fp.pending.bits)
   | block:
       double_step_ready <== Bool(#false)
@@ -317,6 +319,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
       scalar_integer.write |> shared_write
       fp_pending.valid <== Bool(#false)
       fp_pending.bits <== dont_care(ExecuteDestination(Owner))
+      fp_rows <== RowSet(0)
       selected_destination <== scalar_integer.pending.bits
       fp_request.valid <== Bool(#false)
       fp_request.bits <== dont_care(fp_request.bits.type)

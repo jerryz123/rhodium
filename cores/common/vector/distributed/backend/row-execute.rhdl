@@ -109,6 +109,7 @@ sync_circuit VectorRowExecute(xlen :: XLen, vlen :: VectorLength, slots :: Pow2I
   fp_result |> vxu.fp_result
   vxu.integer_pending |> chain.integer_pending
   vxu.fp_pending |> chain.fp_pending
+  chain.fp_rows <== vxu.fp_rows
   chain.reserved <== vxu.reserved
   chain.destinations <== vxu.destinations
   sequencer.read_credit <== read_credit
