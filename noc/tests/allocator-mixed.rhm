@@ -10,8 +10,31 @@ import:
   lib("rhodium/compile/program.rhm").compile_program
   lib("rhodium/frontend/foundation.rhm").elaborate
   lib("rspecl/rspecsim-target.rhm").RspecsimTarget
+  lib("flow/crossbar.rspl") as traversal
   "../rtl/allocator.rhdl" as rtl
   "../rtl/allocator.rspl" as spec
+  "../rtl/tests/router-family-fixture.rhdl" as family
+
+// A shared definition has two independent state slots. Reverse readiness
+// feeds the allocator after grants settle. The allocator discharges both input contracts.
+def result = compile_program(family.program, RspecsimTarget([spec.RouterAllocator, traversal.GrantCrossbar]))
+def rows = result.report.definitions
+def allocators = rows.filter(~keep: fun (row): row.execution == "spec" && row.family == "RouterAllocator")
+def crossbar = rows.find(fun (row): row.family == "GrantCrossbar")
+check:
+  result.diagnostics ~is []
+  allocators.length() ~is 1
+  allocators[0].family ~is "RouterAllocator"
+  allocators[0].instances.length() ~is 2
+  crossbar.assumptions ~is ["one_to_one"]
+  crossbar.execution ~is "spec"
+  crossbar.instances.length() ~is 2
+
+// Without a certified source the same physical connection is insufficient.
+def fallback = compile_program(family.program, RspecsimTarget([traversal.GrantCrossbar]))
+check:
+  fallback.diagnostics ~is []
+  fallback.report.definitions.find(fun (row): row.family == "GrantCrossbar").execution ~is "rtl"
 
 fun run(compiled, driver):
   def dir = f.#{make-temporary-file}("mixed~a", #'directory)
@@ -27,6 +50,15 @@ fun run(compiled, driver):
       fun ():
         unless proc.#{system*}(exe) | error("mixed simulation mismatch"))
     ~finally: f.#{delete-directory/files}(dir)
+
+// The fallback is the ordinary RTL schedule. Use identical stimulus on the
+// two repeated router sites, including contention, stalls and mid-run resets.
+runtime_path.def router_driver: "router-mixed.cpp"
+def expected = run(fallback, router_driver)
+def actual = run(result, router_driver)
+check:
+  // The captured strings are mutable. Compare their contents.
+  r.#{string=?}(actual, expected) ~is #true
 
 // Exercise standalone eval and post-edge output refresh on both sides of
 // the wide packed boundary, including non-power-of-two and singleton sizes.

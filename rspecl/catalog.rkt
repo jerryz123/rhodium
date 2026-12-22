@@ -83,14 +83,25 @@
    prevent an RTL fallback or hide declarations below that occurrence. |#
 (define (map-contracts top inspect failed)
   (define-values (selected describe paths companion candidates) (select-definitions top))
-  (for/list ([m selected])
-    (match-define (list name _ family _ _) (describe m))
-    (define instances (paths m))
-    (with-handlers ([exn:fail? (lambda (e) (failed name (or family name) instances (string->immutable-string (exn-message e))))])
-      (define d (choose (candidates m (companion m)) #f))
-      (inspect m name (or family name) instances d))))
+  ;; Finish conditional leaves after all producers have been inspected.
+  ;; Keep both stages under the same per-definition error policy.
+  (define pending
+    (for/list ([m selected])
+      (match-define (list name _ family _ _) (describe m))
+      (define instances (paths m))
+      #| Retain the exact specialization for a failed discovery or proof. |#
+      (define (failure e)
+        (failed name (or family name) instances (string->immutable-string (exn-message e))))
+      (define result
+        (with-handlers ([exn:fail? failure])
+          (define d (choose (candidates m (companion m)) #f))
+          (inspect m name (or family name) instances d)))
+      (lambda ()
+        (with-handlers ([exn:fail? failure])
+          (if (procedure? result) (result) result)))))
+  (for/list ([finish pending]) (finish)))
 
 #| Only an explicit execution request needs Rosette. Ordinary coverage and
    RTL compilation must work without loading the solver or proof runner. |#
-(define (certify-packed-leaf top plan)
-  ((dynamic-require '(submod (lib "rspecl/runner.rkt") simulation) 'certified-packed-leaf) top plan))
+(define (certify-packed-leaf top plan [producer #f] [pin #f])
+  ((dynamic-require '(submod (lib "rspecl/runner.rkt") simulation) 'certified-packed-leaf) top plan producer pin))

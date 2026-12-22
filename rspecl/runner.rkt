@@ -155,14 +155,29 @@
    Reuse the same constructed model for the proof and the returned snapshot. |#
 (module+ simulation
   (provide certified-packed-leaf)
-  #| Only admit a single identity-mapped register and fully observed outputs. |#
-  (define (certified-packed-leaf top plan)
+  #| A consumer may depend on a single proven producer. Leave every other
+     input free and prove all assumptions, including their definedness, for
+     arbitrary old producer state. Never assume an accepting transfer. |#
+  (define (check-link producer pin model)
+    (define port (car (hash-keys (hash-ref producer "outputs"))))
+    (define-values (value defined)
+      (spec-pin-at producer port (symbolic-spec-state producer)
+                   (fresh-fields (hash-ref producer "inputs"))))
+    (define inputs (hash-set (fresh-fields (hash-ref model "inputs")) pin value))
+    (check-refinement-phase! 'simulation-link #t
+      (cons (cons "producer-defined" defined)
+            (hash->list (spec-input-assumptions model inputs)))))
+
+  #| Check a direct storage projection or a combinational leaf with a
+     certified driver. Physical care must cover every bit on every edge. |#
+  (define (certified-packed-leaf top plan producer pin)
     (match plan
       [(list "leaf" root cycle view _ (and hints (list relation physical)))
        (define model (spec_snapshot cycle))
        (define cells (hash-keys (hash-ref model "state")))
        (define projection
          (cond
+           [producer (and (not relation) (null? cells) pin)]
            [(and relation (= 1 (length cells))
                  (zero? (hash-count (hash-ref model "assumptions")))
                  (equal? 0 (hash-ref (hash-ref model "initial") (car cells))))
@@ -179,6 +194,7 @@
                            '("literal" ("bool") #t))))
             (call-with-refinement-solver
              (lambda ()
+               (when producer (check-link producer pin model))
                (prove-rtl-cycle top root cycle view hints)))
             (list model projection))]
       [_ #f])))

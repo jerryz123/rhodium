@@ -11,6 +11,8 @@ import:
   lib("racket/port.rkt") as port
   lib("rhodium/formal/spec.rhm").LeafModel
   lib("rhodium/core/ir.rhm") open
+  lib("rhodium/formal/wiring.rhm").leaf_layout
+  "rtl-boundary.rhm".interface_prefixes
   "rtl-boundary.rhm".clocked_pin_schema
   "catalog.rkt" as catalog
 
@@ -115,7 +117,7 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
   RsimKernel(path, calls.snapshot(), symbol, cpp.runtime_source(), r.#{string->immutable-string}(source))
 
 /* A clocked producer exposes one complete packed projection. */
-fun replacement(top :: Module, proof :: PairList):
+fun replacement(top :: Module, proof :: PairList, sources :: MutableMap):
   def cell = storage(top)
   def evidence = cell && top.outputs.length() == 1 && catalog.#{certify-packed-leaf}(top, proof)
   cond
@@ -136,11 +138,57 @@ fun replacement(top :: Module, proof :: PairList):
           || !(for all ((k, t) in inputs): top.find_input(k) && matches(t, top.find_input(k).type)):
           #false
       | ~else:
-          packed_kernel(snapshot, top.name, cell[0], state, out.name)
+          def kernel = packed_kernel(snapshot, top.name, cell[0], state, out.name)
+          sources[top] := snapshot
+          kernel
+
+/* Recover the same member-to-pin order used by the physical cycle proof. */
+fun pin_map(ports :: List, layout :: Map, prefixes :: Map):
+  def pins = MutableMap{}
+  for (p in ports):
+    for (leaf in layout[p.name], i in 0..):
+      def path = if prefixes.has_key(p.name) | [p.type.fields[i].name] | []
+      pins[leaf[0]] := RsimPin(p.name, path)
+  pins.snapshot()
+
+/* Link a combinational model to the exact packed producer used by its proof.
+   Leave indexed payloads in their physical representation across the cut. */
+fun linked_kernel(top :: Module, model :: Map, driver :: RsimPin):
+  def prefixes = interface_prefixes(top)
+  def layout = leaf_layout(top, prefixes)
+  def bindings = pin_map(top.inputs, layout[0], prefixes).set(driver.name, driver)
+  def outputs = pin_map(top.outputs, layout[1], prefixes)
+  def expressions = MutableMap{}
+  def results = MutableMap{}
+  for (name in outputs.keys().sort()):
+    def output = outputs[name]
+    def e = model["outputs"][name][1]
+    def label = cpp.cpp_id(name)
+    def select = e[0] == "select-lane" && (for all (arg in e.drop(4)): arg[0] == "input")
+    def lanes = if select | (for List (arg in e.drop(4)): bindings[arg[2]]) | []
+    expressions[label] := if select | e[3] | e
+    results[[output.name, output.path]] := RsimResult(label, lanes)
+  def kernel = emit_kernel(model, top.name, #false, #false, bindings, expressions.snapshot())
+  kernel with (outputs = results.snapshot())
+
+/* Definition-wide substitution is safe only when every occurrence has the
+   same direct whole-port driver specialization. A wrapper, unrelated source
+   or an exposed root input conservatively leaves this definition in RTL. */
+fun link(top :: Module, proof :: PairList, sites :: List, sources :: MutableMap):
+  for any (port in top.inputs, i in 0..):
+    /* Resolve one enclosing connection, without guessing through aliases. */
+    fun driver(site :: List):
+      def op = site[0].find_operation(site[1].places[i].driver.defining_op_id)
+      op.opcode == "rtl.instance" && op.attribute("module")
+    def source = driver(sites[0])
+    proof[2].inputs.has_key(port.name) && source && sources.has_key(source) && (for all (site in sites): driver(site) === source)
+      && block:
+           def evidence = catalog.#{certify-packed-leaf}(top, proof, sources[source], port.name)
+           evidence && linked_kernel(top, evidence[0], RsimPin(port.name, ~producer: "offer"))
 
 /* Use the actual specialized pins to identify omitted outputs. A nonliteral
    care condition is conservatively conditional, even if logically tautological. */
-fun inspect(contracts :: List, kernels :: MutableMap,
+fun inspect(contracts :: List, kernels :: MutableMap, sources :: MutableMap, sites :: MutableMap,
             top :: Module, name :: String, family :: String, paths :: PairList, decl :~ matching(_)):
   def instances = List[& paths]
   cond
@@ -166,7 +214,9 @@ fun inspect(contracts :: List, kernels :: MutableMap,
                            ~execution: (if kernel | "spec" | "rtl"))
       cond
       | !leaf || missing.length() > 0 || conditional.length() > 0: finish(#false)
-      | model.assumptions.length() == 0: finish(replacement(top, proof))
+      | model.assumptions.length() == 0: finish(replacement(top, proof, sources))
+      | model.state.length() == 0 && sites.has_key(top):
+          fun (): finish(link(top, proof, sites[top].snapshot(), sources))
       | ~else: finish(#false)
 
 /* Preserve discovery failures in the report and surface a diagnostic even
@@ -194,9 +244,20 @@ class RspecsimPlan(rtl :: TargetPlan, coverage :: RspecsimReport):
 /* Match adjacent declarations by nominal identity before rsim flattens the hierarchy. */
 fun plan(prepared :: PreparedRTL, contracts :: List, bind_sv :: Boolean):
   def kernels = MutableMap.by(===){}
+  def sources = MutableMap.by(===){}
+  def sites = MutableMap.by(===){}
+  // Index connections independently of discovery. A broken companion on a
+  // parent must never hide an unproven occurrence of a selected child.
+  when contracts.length() > 0
+  | for (parent in prepared.rtl.top.design.modules):
+      for (op in parent.operations):
+        when op.opcode == "rtl.instance"
+        | def child = op.attribute("module")
+          unless sites.has_key(child) | sites[child] := MutableList[]
+          sites[child].add([parent, op])
   def rows = catalog.#{map-contracts}(
     prepared.rtl.top,
-    fun (m, name, family, paths, decl): inspect(contracts, kernels, m, name, family, paths, decl),
+    fun (m, name, family, paths, decl): inspect(contracts, kernels, sources, sites, m, name, family, paths, decl),
     failed)
   RspecsimPlan(plan_rsim(prepared, ~kernels: kernels.snapshot(), ~bind_sv: bind_sv), RspecsimReport(List[& rows]))
 

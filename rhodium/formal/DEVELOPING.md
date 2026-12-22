@@ -103,10 +103,12 @@ fallback diagnostics. Run them with `moon run rhodium:formal-spec-test`.
 
 For selected constructors, the simulation submodule in the runner proves
 each exact cycle leaf. A clocked producer requires a direct register
-projection. Reuse the proven snapshots for native emission.
+projection. For a combinational consumer, also prove all input assumptions
+with the producer output bound to the connected pin and every other input
+free. Reuse the proven snapshots for native emission.
 The RSPECL target owns conversion between rsim words and spec bytes.
 Run `tools/run-racket-tests.sh noc/tests/allocator-mixed.rhm` for the
-solver-backed mixed-path checks, including wide grants.
+solver-backed mixed-path checks, including feedback and wide grants.
 
 Resolve each formal module output through its input drivers on demand. Forward
 data and backward readiness can cross the same boundary without forming a

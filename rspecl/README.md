@@ -117,7 +117,16 @@ zero-initialized packed state field mapped directly to a reset register,
 and plain packed inputs. Each occurrence keeps its own rsim register.
 The producer must be unconditional.
 
-Selected models require complete, unconditional output observations and
+You can also select a combinational consumer with input assumptions.
+For example, pass both `RouterAllocator` and
+[`GrantCrossbar`](../flow/crossbar.rspl) to execute a router pair. Each
+instance of the consumer must have a direct whole-port connection to the
+same certified producer specialization. The target proves the assumptions
+on that connection for arbitrary producer state and inputs, including
+stalls. The crossbar alone stays in RTL because its grants could violate
+the one-to-one constraint.
+
+Both adapters require complete, unconditional output observations and
 exclude cycle events. Unsupported models keep `execution == "rtl"`.
 Check `result.diagnostics` for discovery or proof failures.
 

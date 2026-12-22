@@ -12,7 +12,7 @@ import:
   "rsim/emit.rhm".emit_rsim
   "rsim/sv-binding.rhm" open
 
-export RsimTarget rsim_target rsim_sv_target RsimKernel RsimPin RsimCall plan_rsim
+export RsimTarget rsim_target rsim_sv_target RsimKernel RsimPin RsimCall RsimResult plan_rsim
 
 /* Keep only the detached compilation boundary and executable schedule, so model
    emission does not depend on the graph used to produce them. Partitioning is

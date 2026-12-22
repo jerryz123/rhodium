@@ -98,6 +98,12 @@ Intern calls by occurrence and entry before partitioning. Only the successor may
 register slot, clock check, assertion and simultaneous commit. The
 successor already includes reset.
 
+Schedule linked combinational outputs by member so reverse readiness
+can settle independently of forward data. A selected payload stays in
+its original hardware type through an indexed mux. The caller owns the
+packing adapter and proof of each direct connection. The backend never
+imports the spec language.
+
 `plan.rhm` owns the explicit pure-computation inventory used by capability
 admission and conditional placement. Opcode namespaces do not imply purity.
 Inputs and current-storage observations remain roots; ordered effects remain

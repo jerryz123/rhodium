@@ -6,7 +6,7 @@ import:
   "../../core/dependencies.rhm".identity_index
 
 export:
-  RsimStep RsimKernel RsimPin RsimCall
+  RsimStep RsimKernel RsimPin RsimCall RsimResult
   RsimPort
   RsimRegister
   RsimMemory
@@ -23,15 +23,18 @@ export:
    Occurrence is a deterministic locality hint, not part of expression identity. */
 class RsimStep(opcode :: String, type :: HardwareType, operands :: List.of(Nat), attributes :: Map, occurrence :: Nat = 0)
 
-/* Identify a physical input to a certified packed transition. */
-class RsimPin(name :: String)
+/* A physical pin, optionally supplied by a named view of its direct driver. */
+class RsimPin(name :: String, path :: List = [], ~producer: producer :: maybe(String) = #false)
+
+/* Return a packed value, or use its index to select a typed physical lane. */
+class RsimResult(entry :: String, lanes :: List.of(RsimPin) = [])
 
 /* Each call argument names a physical pin or the occurrence's current
    register (represented by false). */
 class RsimCall(width :: PosInt, arguments :: List.of(maybe(RsimPin)))
 
 /* The provider owns the C++ definitions and the proof of equivalence. */
-class RsimKernel(register_path :: String, calls :: Map, symbol :: String, support :: String, source :: String)
+class RsimKernel(register_path :: maybe(String), calls :: Map, symbol :: String, support :: String, source :: String, outputs :: Map = {})
 
 /* Maps an authored port to its scheduled value and hardware type. */
 class RsimPort(name :: String, type :: HardwareType, value :: Nat)
@@ -269,14 +272,20 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
     // output and D-input cones are replaced, so incidental consumers survive.
     when kernels.has_key(module_def)
     | def kernel :: RsimKernel = kernels[module_def]
-      unless state_sites.length() == start + 1 && module_def.outputs.length() == 1
-      | error(~who: #'rsim, "expected one register and one output for a packed kernel")
-      def site = state_sites[start]
-      def relative = occurrences[site[0]].path.drop(path.length()) ++ [site[1].attribute("name")]
-      unless String.join(relative, ".") == kernel.register_path && !successors.has_key(start)
-      | error(~who: #'rsim, "invalid or overlapping packed register projection")
-      cuts[index] := [kernel, site]
-      successors[start] := index
+      cond
+      | kernel.register_path:
+          unless state_sites.length() == start + 1 && module_def.outputs.length() == 1
+          | error(~who: #'rsim, "expected one register and one output for a packed kernel")
+          def site = state_sites[start]
+          def relative = occurrences[site[0]].path.drop(path.length()) ++ [site[1].attribute("name")]
+          unless String.join(relative, ".") == kernel.register_path && !successors.has_key(start)
+          | error(~who: #'rsim, "invalid or overlapping packed register projection")
+          cuts[index] := [kernel, site]
+          successors[start] := index
+      | ~else:
+          unless index != 0 && state_sites.length() == start
+          | error(~who: #'rsim, "expected a stateless child for a linked kernel")
+          cuts[index] := [kernel, #false]
 
     index
 
@@ -348,7 +357,14 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
      Reuse it across offers and updates even if they land in separate regions. */
   fun argument(index :: Nat, pin :: RsimPin) :: Nat:
     def value = occurrences[index].module_def.find_input(pin.name).value
-    pack(index, schedule(index, value))
+    cond
+    | pin.producer:
+        // Only a certified whole-pin connection can reuse a producer view.
+        def binding = occurrences[index].bindings[value.id]
+        def parent = occurrences[binding[0]]
+        def child = parent.children[binding[1].defining_op_id]
+        call(child, pin.producer)
+    | ~else: pack(index, schedule(index, value, pin.path))
 
   /* Reuse the canonical hardware packing across call sites. */
   fun pack(index :: Nat, ref :: Nat) :: Nat:
@@ -388,6 +404,23 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
     steps.add(cast)
     ref
 
+  /* Demand one port member at a time. A payload selector stays in the
+     typed RTL schedule, avoiding a round trip through packed byte arrays. */
+  fun member(index :: Nat, result :: RsimResult, type :: HardwareType) :: RsimStep:
+    def ref = call(index, result.entry)
+    cond
+    | result.lanes.length() == 0:
+        unless steps[ref].type.packed_width() == type.packed_width()
+        | error(~who: #'rsim, "packed result width mismatch")
+        RsimStep("rtl.cast", type, [ref], {}, index)
+    | ~else:
+        def lanes = for List (pin in result.lanes):
+          def lane = schedule(index, occurrences[index].module_def.find_input(pin.name).value, pin.path)
+          unless type_equal(steps[lane].type, type) | error(~who: #'rsim, "mismatched selection lane")
+          lane
+        def keys = for List (i in 1..lanes.length()): i
+        RsimStep("rtl.mux_lookup", type, [ref] ++ lanes, {"keys": keys}, index)
+
   def active = MutableSet{}
   /* Memoize typed computations by occurrence, value, and requested projection.
      Muxes schedule the selector and only that projection of every data branch,
@@ -408,8 +441,17 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
       active.add(key)
       def type = projection_type(source.type, projection)
       check_type(type, occurrence.path, op)
+      def child = op.opcode == "rtl.instance" && occurrence.children[op.id]
+      def linked = child && !cuts[child][1]
+      def output = linked && occurrences[child].module_def.outputs[identity_index(op.results, source)].name
       def step:
         cond
+        | linked && cuts[child][0].outputs.has_key([output, projection]):
+            member(child, cuts[child][0].outputs[[output, projection]], type)
+        | linked && projection.length() == 0:
+            def fields = type.fields.map(fun (field): field.name)
+            def members = fields.map(fun (field): schedule(owner, source, [field]))
+            RsimStep("rtl.record_create", type, members, {"fields": fields}, child)
         | projection.length() > 0 && op.opcode in ["rtl.mux_lookup", "rtl.onehot_mux"]:
             RsimStep(op.opcode, type,
                      [schedule(owner, op.operands[0])] ++ op.operands.drop(1).map(fun (operand): schedule(owner, operand, projection)), op.attributes)
