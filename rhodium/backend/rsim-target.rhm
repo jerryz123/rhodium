@@ -34,7 +34,7 @@ class RsimPlan(compiled_manifest :: CompileManifest, schedule :: RsimSchedule, p
    selected partition policy for emission through either preparation path. */
 fun plan_rtl(prepared :: PreparedRTL, partitioning :: String) :: RsimPlan:
   def original = build_schedule(prepared.rtl)
-  def specialized = specialize_decodes(original)
+  def specialized = specialize_values(original)
   def optimized = compact_array_updates(share_scalar_expressions(specialized))
   def live = if specialized === original | optimized | prune_schedule(optimized)
   RsimPlan(prepared.manifest, plan_decode_tables(live), partitioning)

@@ -43,7 +43,7 @@ a shared semantic responsibility actually belongs in core.
 | `verilog.rhm` | Opcode inventory, packed types, names, nets, state, and SV rendering |
 | `rsim-target.rhm` | Rsim configuration and scheduling over shared RTL preparation, with optional SV binding |
 | `rsim/plan.rhm` | Reduction lowering to predicates/Boolean chains before conditional planning, recursive type capability checks, occurrence bindings, dependency schedule, register/memory sinks, per-occurrence assertions, and scalar foreign calls |
-| `rsim/decode.rhm` | Proven selector-bit specialization and bounded native decode table planning |
+| `rsim/decode.rhm` | Scalar constant and range folding, decode specialization and bounded native lookup tables |
 | `rsim/array-updates.rhm` | Exact array-update recovery and read forwarding, using shared liveness pruning |
 | `rsim/cse.rhm` | Scalar cast aliasing, exact expression sharing, and complete schedule-value remapping |
 | `rsim/evaluation.rhm` | Pre-edge/output evaluation bodies, materialized constants, value/storage dependencies, shared schedule pruning, and ordered final consumers |
@@ -122,10 +122,22 @@ and imported scalar backing explicitly widen to uint64_t before operations;
 functional DPI and the SV bridge retain their existing ABI.
 
 Both rsim targets specialize `rtl.decode` selectors immediately after scheduling.
-`specialize_decodes` propagates conservative known bits through constants,
+`specialize_values` propagates conservative known bits through constants,
 canonical aggregate construction/projection, casts, slices, extensions, and
 bitwise operations. Mutable state, memory, foreign results, and unsupported
-operations remain unknown. It rejects impossible rows, folds constant results,
+operations remain unknown. A fully known scalar becomes a constant of its
+original hardware type. Constant arithmetic wraps at the result width and
+shifts saturate at that width. A known scalar mux selector forwards the chosen
+arm or default. The pass leaves zero-divisor remainder behavior to the renderer.
+
+For equality, disagreeing known bits prove inequality. For less-than, setting
+unknown bits to zero or one gives inclusive bounds. Signed comparison flips
+the sign bit where known before comparing those bounds. This can prove that a
+register fits a range from its RTL width alone. Assertion entries and effect
+order survive folding. Ordinary liveness removes unused expression producers
+after sharing and array rewrites.
+
+For decodes, the pass rejects impossible rows, folds constant results,
 and gathers only residual care bits into a compact scalar selector. Record
 fields pack high-first and vector elements low-first; native C++ layout never
 defines this analysis. Input cubes remain disjoint after restriction. Uncared

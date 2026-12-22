@@ -71,14 +71,14 @@ fun evaluate(schedule :: RsimSchedule, input :: Nat) :: Nat:
 
 for (site in [1, 2, 16]):
   def raw = fixture(site)
-  def specialized = prune_schedule(specialize_decodes(raw))
+  def specialized = prune_schedule(specialize_values(raw))
   def planned = plan_decode_tables(specialized)
   for (route in 0..256):
     check: evaluate(planned, route) ~is evaluate(raw, route)
 
   check:
     raw ~is fixture(site)
-    specialize_decodes(specialized) ~is specialized
+    specialize_values(specialized) ~is specialized
 
   if site == 16
   | check: specialized.steps[specialized.outputs[0].value].opcode ~is "rtl.constant"
@@ -113,7 +113,7 @@ for (op in ["rtl.and", "rtl.or", "rtl.xor"]):
                RsimStep("rtl.decode", Bits(9), [7], {"cases": for List (x in [0, 1, 4, 5]): [0xa500 + x, 2 ** 128 + 0xff05, x + 256, 509], "default_value": 17, "default_care": 511})]
 
   def raw = RsimSchedule("Transfer", [RsimPort("x", Bits(8), 0)], [RsimPort("result", Bits(9), 8)], steps, [], [], [], [], [], [])
-  def optimized = prune_schedule(specialize_decodes(raw))
+  def optimized = prune_schedule(specialize_values(raw))
   for (x in 0..256):
     check: evaluate(optimized, x) ~is evaluate(raw, x)
 
@@ -130,7 +130,7 @@ for (sign in [0, 128]):
                RsimStep("rtl.decode", Bits(8), [7], {"cases": [[0, 2 ** 128 + 0x55, 17, 255], [1, 2 ** 128 + 0x55, 19, 255]], "default_value": 42, "default_care": 255})]
 
   def raw = RsimSchedule("Signed", [RsimPort("x", Bits(8), 0)], [RsimPort("y", Bits(8), 8)], steps, [], [], [], [], [], [])
-  def optimized = prune_schedule(specialize_decodes(raw))
+  def optimized = prune_schedule(specialize_values(raw))
   for (x in 0..256):
     check: evaluate(optimized, x) ~is evaluate(raw, x)
 
@@ -141,7 +141,7 @@ for (width in [13, 64, 129]):
                RsimStep("rtl.decode", Bits(8), [0], {"cases": rows, "default_value": 77, "default_care": 255})]
 
   def raw = RsimSchedule("Wide", [RsimPort("x", Bits(width), 0)], [RsimPort("y", Bits(8), 1)], steps, [], [], [], [], [], [])
-  def optimized = plan_decode_tables(specialize_decodes(raw))
+  def optimized = plan_decode_tables(specialize_values(raw))
   check: optimized ~is raw
   for (x in [0, 1, 2, 3, 2 ** (width - 1), 2 ** width - 1]):
     check: evaluate(optimized, x) ~is evaluate(raw, x)
@@ -150,7 +150,7 @@ for (width in [13, 64, 129]):
 def raw_state = fixture(1)
 def state_steps = [RsimStep("state", Bits(8), [], {"slot": 0})] ++ raw_state.steps.drop(1) ++ [RsimStep("rtl.constant", Bits(1), [], {"value": 1}), RsimStep("rtl.constant", Bits(8), [], {"value": 0})]
 def state_schedule = RsimSchedule("State", [], raw_state.outputs, state_steps, [RsimRegister(["q"], "q", Bits(8), 0, 5, 6)], [], [], [], [], [])
-def specialized_state = prune_schedule(specialize_decodes(state_schedule))
+def specialized_state = prune_schedule(specialize_values(state_schedule))
 check: specialized_state.steps[specialized_state.outputs[0].value].opcode ~is "rtl.decode"
 for (x in 0..256):
   check: evaluate(specialized_state, x) ~is evaluate(state_schedule, x)
@@ -165,7 +165,7 @@ def effects = RsimSchedule("Effects", raw.inputs, raw.outputs, effect_steps,
                            [RsimWrite(0, 0, 0, 5, #false, 5, 8)], [RsimRead(0, 0, 5, #false)],
                            [RsimAssertion(["one"], "a", "a:1", 5, 5, 5), RsimAssertion(["two"], "b", "b:2", 5, 5, 5)],
                            [RsimForeign(imp, 5, [0]), RsimForeign(imp, 5, [6])])
-def optimized_effects = prune_schedule(specialize_decodes(effects))
+def optimized_effects = prune_schedule(specialize_values(effects))
 check:
   optimized_effects.steps.length() ~is 4
   optimized_effects.registers ~is [RsimRegister(["q"], "q", Bits(8), 0, 2, 3)]
@@ -174,6 +174,82 @@ check:
   optimized_effects.reads ~is [RsimRead(0, 0, 2, #false)]
   optimized_effects.assertions ~is [RsimAssertion(["one"], "a", "a:1", 2, 2, 2), RsimAssertion(["two"], "b", "b:2", 2, 2, 2)]
   optimized_effects.foreign_calls ~is [RsimForeign(imp, 2, [0]), RsimForeign(imp, 2, [3])]
+
+// Enumerate every pair of three-bit patterns with independently unknown bits.
+// A comparison may become constant exactly when every concrete pair agrees.
+def patterns = MutableList[]
+for (variable in 0..8):
+  for (ones in 0..8):
+    when (variable bits.and ones) == 0
+    | def concrete = for Set (x in 0..8): (x bits.and variable) bits.or ones
+      patterns.add([variable, ones, concrete])
+
+fun literal(width, value): RsimStep("rtl.constant", Bits(width), [], {"value": value})
+
+fun masked(name, start, choice):
+  [RsimStep("input", Bits(3), [], {"name": name}), literal(3, choice[0]),
+   RsimStep("rtl.and", Bits(3), [start, start + 1], {}), literal(3, choice[1]),
+   RsimStep("rtl.or", Bits(3), [start + 2, start + 3], {})]
+
+fun signed(x): if x >= 4 | x - 8 | x
+
+for (a in patterns):
+  for (b in patterns):
+    def operands = masked("x", 0, a) ++ masked("y", 5, b)
+    for (op in ["rtl.eq", "rtl.ult", "rtl.slt"]):
+      def results = MutableSet{}
+      for (x in a[2]):
+        for (y in b[2]):
+          def result = match op
+          | "rtl.eq": x == y
+          | "rtl.ult": x < y
+          | "rtl.slt": signed(x) < signed(y)
+          results.add(if result | 1 | 0)
+
+      def comparison = RsimStep(op, Bits(1), [4, 9], {}, 17)
+      def model = RsimSchedule("Compare", [RsimPort("x", Bits(3), 0), RsimPort("y", Bits(3), 5)],
+                               [RsimPort("result", Bits(1), 10)], operands ++ [comparison], [], [], [], [], [], [])
+      def folded = specialize_values(model)
+      def result = folded.steps[folded.outputs[0].value]
+      if results.length() == 1
+      | check: result ~is RsimStep("rtl.constant", Bits(1), [], {"value": if 1 in results | 1 | 0}, 17)
+      | check: result ~is comparison
+
+// Wrap at the hardware width even when the integer exceeds a host word. Very
+// large shift amounts must saturate before any host shift is attempted.
+for (width in [1, 5, 64, 65, 129]):
+  def max_value = 2 ** width - 1
+  def sign = 2 ** (width - 1)
+  for (example in [["rtl.add", max_value, 1, 0], ["rtl.sub", 0, 1, max_value],
+                   ["rtl.mul", max_value, max_value, 1], ["rtl.urem", max_value, 1, 0],
+                   ["rtl.urem", 1, 0, #false], ["rtl.shl", 1, max_value, 0],
+                   ["rtl.shru", sign, max_value, 0], ["rtl.shrs", sign, max_value, max_value],
+                   ["rtl.shrs", sign, 0, sign], ["rtl.shl", 1, width - 1, sign],
+                   ["rtl.shru", sign, width - 1, 1]]):
+    def [op, a, b, expected] = example
+    def operation = RsimStep(op, Bits(width), [0, 1], {})
+    def model = RsimSchedule("Arithmetic", [], [RsimPort("result", Bits(width), 2)],
+                             [literal(width, a), literal(width, b), operation], [], [], [], [], [], [])
+    def optimized = prune_schedule(specialize_values(model))
+    check: optimized.steps[optimized.outputs[0].value] ~is (if expected == #false | operation | literal(width, expected))
+
+// A register can have any value of its width. Its maximum bound folds while
+// a real range check survives. A constant selector may alias input index zero.
+for (limit in [5, 7]):
+  def steps = [RsimStep("state", Bits(3), [], {"slot": 0}), literal(3, limit),
+               RsimStep("rtl.ult", Bits(1), [1, 0], {}), RsimStep("rtl.not", Bits(1), [2], {}),
+               literal(1, 0), literal(1, 1), literal(3, 2),
+               RsimStep("rtl.mux_lookup", Bits(3), [3, 6, 0], {"keys": [1]}),
+               RsimStep("rtl.mux_lookup", Bits(3), [3, 0, 6], {"keys": [0]})]
+  def model = RsimSchedule("Counter", [], [RsimPort("hit", Bits(3), 7), RsimPort("miss", Bits(3), 8)],
+                           steps, [RsimRegister([], "value", Bits(3), 0, #false, #false)], [], [], [],
+                           [RsimAssertion([], "bound", "limit", 3, 4, 5)], [])
+  def folded = prune_schedule(specialize_values(model))
+  def predicate = folded.steps[folded.assertions[0].condition]
+  check:
+    predicate ~is (if limit == 7 | literal(1, 1) | steps[3])
+    folded.outputs.map(fun (port): port.value) ~is (if limit == 7 | [0, 0] | [7, 8])
+    folded.assertions[0].label ~is "bound"
 
 // More than 256 distinct rows exercises the 16-bit row-ID representation and
 // repeated tables share one plan and one emitted constant-pool declaration.

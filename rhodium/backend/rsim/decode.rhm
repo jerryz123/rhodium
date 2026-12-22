@@ -1,11 +1,11 @@
 #lang rhombus
-/* Specializes decode selectors using proven packed bits and plans bounded native lookup tables. */
+/* Folds proven scalar values, specializes decode selectors and plans bounded native lookup tables. */
 // SPDX-License-Identifier: Apache-2.0
 import:
   "../../core/types.rhm" open
   "plan.rhm" open
 
-export specialize_decodes plan_decode_tables
+export specialize_values plan_decode_tables
 
 /* Restrict host bit operations to the hardware width, including wide aggregates. */
 fun bit_mask(width :: Nat) :: Nat: 2 ** width - 1
@@ -51,6 +51,43 @@ fun pieces(step :: RsimStep, steps :: MutableList) :: List.of(PackedPiece):
     offset := offset - width
     PackedPiece(operand, offset, width)
 
+/* Unknown bits may independently take either value. Flip a known sign bit
+   to order signed values as unsigned; an unknown sign still spans both halves.
+   Overlapping intervals cannot establish a strict ordering. */
+fun comparison(op :: String, width :: PosInt, a :: KnownBits, b :: KnownBits) :: KnownBits:
+  def full = bit_mask(width)
+  if op == "rtl.eq"
+  | cond
+    | ((a.value bits.xor b.value) bits.and a.care bits.and b.care) != 0: KnownBits(1, 0)
+    | a.care == full && b.care == full: KnownBits(1, 1)
+    | ~else: KnownBits(0, 0)
+  | block:
+      def bias = if op == "rtl.slt" | 2 ** (width - 1) | 0
+      def left = a.value bits.xor (bias bits.and a.care)
+      def right = b.value bits.xor (bias bits.and b.care)
+      cond
+      | (left bits.or (full bits.xor a.care)) < right: KnownBits(1, 1)
+      | left >= (right bits.or (full bits.xor b.care)): KnownBits(1, 0)
+      | ~else: KnownBits(0, 0)
+
+/* Evaluate constant operands as exact integers and truncate to the result
+   width. Saturate shift distances before shifting on the host. Leave the
+   unspecified zero-divisor case to the existing renderer. */
+fun arithmetic(op :: String, width :: PosInt, left :: Nat, right :: Nat) :: KnownBits:
+  def full = bit_mask(width)
+  def value = match op
+  | "rtl.add": left + right
+  | "rtl.sub": left - right
+  | "rtl.mul": left * right
+  | "rtl.urem": (if right == 0 | #false | left mod right)
+  | "rtl.shl": (if right >= width | 0 | left bits.(<<) right)
+  | "rtl.shru": (if right >= width | 0 | left bits.(>>) right)
+  | "rtl.shrs":
+      def sign = 2 ** (width - 1)
+      ((left bits.xor sign) - sign) bits.(>>) (if right >= width | width | right)
+
+  if value == #false | KnownBits(0, 0) | KnownBits(full, value bits.and full)
+
 /* Transfer only proven bits. Mutable roots and unsupported operations remain
    unknown; this never infers a register's value from reset or observed traffic. */
 fun known_bits(step :: RsimStep, steps :: MutableList, known :: MutableList) :: KnownBits:
@@ -78,6 +115,12 @@ fun known_bits(step :: RsimStep, steps :: MutableList, known :: MutableList) :: 
       | if (args[0].care bits.and sign) == 0
         | args[0]
         | KnownBits(args[0].care bits.or extension, args[0].value bits.or (if (args[0].value bits.and sign) == 0 | 0 | extension))
+  | "rtl.eq" || "rtl.ult" || "rtl.slt":
+      comparison(step.opcode, steps[step.operands[0]].type.packed_width(), args[0], args[1])
+  | "rtl.add" || "rtl.sub" || "rtl.mul" || "rtl.urem" || "rtl.shl" || "rtl.shru" || "rtl.shrs":
+      if args[0].care == full && args[1].care == bit_mask(steps[step.operands[1]].type.packed_width())
+      | arithmetic(step.opcode, width, args[0].value, args[1].value)
+      | KnownBits(0, 0)
   | "rtl.not": KnownBits(args[0].care, args[0].care bits.xor args[0].value)
   | "rtl.and" || "rtl.or" || "rtl.xor":
       def a = args[0]
@@ -101,10 +144,10 @@ fun compress_bits(value :: Nat, positions :: List) :: Nat:
 
   result
 
-/* Rewrite each decode after its producers, then remap every state/effect sink.
+/* Specialize values in dependency order, then remap every state/effect sink.
    Newly extracted selectors refer directly to constructor leaves, so unused
    fields and impossible tables can disappear in the ordinary liveness pass. */
-fun specialize_decodes(schedule :: RsimSchedule) :: RsimSchedule:
+fun specialize_values(schedule :: RsimSchedule) :: RsimSchedule:
   def steps = MutableList[]
   def known = MutableList[]
   def refs = MutableMap{}
@@ -113,7 +156,13 @@ fun specialize_decodes(schedule :: RsimSchedule) :: RsimSchedule:
   fun add(step :: RsimStep) :: Nat:
     def index = steps.length()
     def fact = known_bits(step, steps, known)
-    steps.add(step)
+    // Keep aggregate structure available for projection and array rewrites.
+    // The target prunes newly dead producers after expression sharing.
+    if step.opcode != "rtl.constant" && fact.care != 0 && scalar_width(step.type)
+        && fact.care == bit_mask(step.type.packed_width())
+    | steps.add(RsimStep("rtl.constant", step.type, [], {"value": fact.value}, step.occurrence))
+      changed := #true
+    | steps.add(step)
     known.add(fact)
     index
 
@@ -143,9 +192,20 @@ fun specialize_decodes(schedule :: RsimSchedule) :: RsimSchedule:
 
   for (original in schedule.steps, index in 0..schedule.steps.length()):
     def step = RsimStep(original.opcode, original.type, original.operands.map(remap), original.attributes, original.occurrence)
-    if step.opcode != "rtl.decode"
-    | refs[index] := add(step)
-    | block:
+    cond
+    | step.opcode == "rtl.mux_lookup" && scalar_width(step.type)
+        && known[step.operands[0]].care == bit_mask(steps[step.operands[0]].type.packed_width()):
+        // A constant selector can expose a nonconstant arm. Operand one
+        // is the default, followed by the values for the verified keys.
+        def selector = known[step.operands[0]].value
+        def keys = step.attributes["keys"]
+        def mutable arm = 1
+        for (key in keys, i in 0..keys.length()):
+          when key == selector | arm := i + 2
+        refs[index] := step.operands[arm]
+        changed := #true
+    | step.opcode != "rtl.decode": refs[index] := add(step)
+    | ~else:
         def selector = step.operands[0]
         def full = bit_mask(steps[selector].type.packed_width())
         def fact = known[selector]

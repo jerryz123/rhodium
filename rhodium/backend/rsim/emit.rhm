@@ -764,8 +764,10 @@ fun emit_rsim(plan :: RsimSchedule, ~region_budget: region_budget :: PosInt = 40
       header.add("    " ++ types.storage_name(call.import_decl.results[result_index].type) ++ " " ++ foreign_slot(index, result_index) ++ "; // held foreign result")
 
   header.add("  };\n  State states_[2]{};\n  unsigned active_state_ = 0;")
+  // Folding may remove the last read of a declared memory. Keep resource
+  // slots stable even when no surviving operation references this field.
   for (memory in plan.memories, index in 0..plan.memories.length()):
-    header.add("  std::array<" ++ types.storage_name(memory.type) ++ ", " ++ to_string(memory.depth) ++ "> memory" ++ to_string(index) ++ "_{}; // " ++ String.join(memory.path ++ [memory.name], "/"))
+    header.add("  [[maybe_unused]] std::array<" ++ types.storage_name(memory.type) ++ ", " ++ to_string(memory.depth) ++ "> memory" ++ to_string(index) ++ "_{}; // " ++ String.join(memory.path ++ [memory.name], "/"))
 
   header.add("  struct Frame {")
   for (call in plan.foreign_calls, index in 0..plan.foreign_calls.length()):
