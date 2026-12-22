@@ -107,6 +107,11 @@ projection. For a combinational consumer, also prove all input assumptions
 with the producer output bound to the connected pin and every other input
 free. Reuse the proven snapshots for native emission.
 The RSPECL target owns conversion between rsim words and spec bytes.
+For total expressions, `packed_shortcut` can identify a set of input pins
+whose zeros guarantee a zero result or a state hold. The target checks
+every word of those pins before conversion. Keep reset overrides and partial
+operations on the ordinary path. A zero lane index still selects lane
+zero's payload, even when the output is invalid.
 Run `tools/run-racket-tests.sh noc/tests/allocator-mixed.rhm` for the
 solver-backed mixed-path checks, including feedback and wide grants.
 

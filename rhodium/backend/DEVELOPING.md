@@ -335,6 +335,15 @@ for other consumers, including direct scalar reads of a lane. Each successful
 owner records its guard dependencies before partitioning. The renderer shares
 the test within each helper and explicitly writes zero on the inactive path.
 
+For a packed kernel, the provider can identify arguments that together
+guarantee a zero result when all are zero. Trace these arguments through
+casts and vector constructors. Every lane must have a one-bit AND gate.
+The leftmost enable of each conjunction remains eager. If all enables
+are low, assign zero without computing private arguments or calling the
+kernel. Otherwise evaluate those producers in schedule order in one scope
+so different lanes can share their route lookup. Other consumers retain
+their producers. State holds and nonzero defaults do not qualify.
+
 Moved work is bounded per owner by the same step-cost estimate as regions.
 The defaults are 4096 cost units and 128 producers for nested branch trees,
 or 8192 cost units and 1024 steps for straight-line work under a proven

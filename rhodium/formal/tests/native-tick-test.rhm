@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import:
   "../spec.rhm" open
+  "../spec-cpp.rhm".packed_shortcut
   rhombus/meta open
   rhombus/runtime_path
   lib("racket/base.rkt") as r
@@ -193,6 +194,28 @@ def invert = fold_active(enabled_rows, rectangle, fun (a, i): a.updated(i, mask_
 def folding = make_spec({"rows": rectangle.type, "mask": requests.type, "enabled": enabled_rows.type}, {}, {},
                         {"columns": Observed(transpose(rectangle)), "last": Observed(visited),
                          "inverted": Observed(invert)}, {}, {})
+
+// Verify sufficient pin sets on checked snapshots. Neither a nonzero seed
+// nor a partial operand can disappear just because the other operand is zero.
+def held_mask = state_ref("held", requests.type)
+def rotated = fold_active(requests, held_mask, fun (a, i): requests)
+def pending = choose_if(clear, requests.type(0), rotated)
+def pass = choose_if(show, data, data)
+def required = guard_sample(ok, requests, "required")
+def shortcuts = spec_snapshot(make_spec(
+  {"show": flag, "data": word, "ok": flag, "clear": flag, "requests": requests.type},
+  {"held": requests.type}, {"held": 0},
+  {"pass": Observed(pass), "partial": Observed(mask_binary("bits-and", requests, required))},
+  {}, {"held": pending}))
+fun shortcut(model, name): packed_shortcut(spec_snapshot(model)["outputs"][name][1])
+check:
+  shortcut(arbitration, "index")[0] ~is Set{"requests"}
+  shortcut(folding, "columns")[0] ~is Set{"rows"}
+  shortcut(folding, "inverted")[0] ~is Set{"rows", "enabled"}
+  shortcut(folding, "last") ~is #false
+  packed_shortcut(shortcuts["outputs"]["partial"][1]) ~is #false
+  packed_shortcut(shortcuts["outputs"]["pass"][1]) ~is [Set{}, PairList["input", PairList["bits", 13], "data"]]
+  packed_shortcut(shortcuts["updates"]["held"]) ~is [Set{"clear", "requests"}, PairList["state", PairList["bits", 65], "held"]]
 
 // Forward the inverse view across a conditional offer. The original wire
 // also feeds an export, a reordered matrix, and a different factorization.

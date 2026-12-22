@@ -271,6 +271,37 @@ fun check_regions(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan, bo
 
   check: future.snapshot() ~is Set{}
 
+// A pair of gated lanes shares a producer inside the active branch. Keeping
+// one unmasked lane, or exposing the shared producer, changes what can move.
+fun packed_fixture(last, expose, zeros, limit):
+  def call = RsimCall(2, [RsimPin("rows")], ~zero_inputs: zeros)
+  def kernel = RsimKernel(#false, {"run": call}, "Test", "", "")
+  def pins = ["a", "b", "key"]
+  def inputs = for List (name in pins, i in 0..): RsimPort(name, Bits(1), i)
+  def steps = (for List (name in pins): RsimStep("input", Bits(1), [], {"name": name})) ++ [
+    RsimStep("rtl.not", Bits(1), [2], {}),
+    RsimStep("rtl.and", Bits(1), [0, 3], {}),
+    RsimStep("rtl.and", Bits(1), [4, 2], {}),
+    RsimStep("rtl.and", Bits(1), [1, 3], {}),
+    RsimStep("rtl.vector_create", VectorType(2, Bits(1)), [5, last], {}),
+    RsimStep("rtl.cast", Bits(2), [7], {}),
+    RsimStep("kernel", Bits(2), [8], {"entry": "run", "kernel": kernel})]
+  def outputs = [RsimPort("result", Bits(2), 9)] ++ (if expose | [RsimPort("extra", Bits(1), 3)] | [])
+  def schedule = RsimSchedule("Gated", inputs, outputs, steps, [], [], [], [], [], [])
+  def evaluation = plan_conditionals(schedule, build_evaluation_plan(schedule), ~budget: limit)
+  check_regions(schedule, evaluation, evaluation.outputs, 1)
+  evaluation.outputs.conditionals.get(9, #false)
+
+def packed_owner = packed_fixture(6, #false, [0], 4096)
+check:
+  packed_owner.active ~is [0, 1]
+  packed_owner.dependencies.values ~is [0, 1, 2]
+  packed_owner.steps ~is Set{3, 4, 5, 6, 7, 8, 9}
+  packed_fixture(6, #true, [0], 4096).dependencies.values ~is [0, 1, 2, 3]
+  packed_fixture(2, #false, [0], 4096) ~is #false
+  packed_fixture(6, #false, [], 4096) ~is #false
+  packed_fixture(6, #false, [0], 1) ~is #false
+
 // Static projections from a small Boolean array and a word should give one
 // common guard. A late sibling input must never become a forward dependency.
 fun shared_guard_fixture(late :: Boolean):

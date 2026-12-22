@@ -76,6 +76,36 @@ fun shared_candidates(members :: List.of(RsimSink), schedule :: RsimSchedule) ::
 
   shared.snapshot()
 
+/* Trace a sufficient zero condition back through packed vector constructors.
+   Every lane must be gated. Following the left side of a Boolean conjunction
+   reaches the earliest enable without evaluating the masked computation. */
+fun kernel_enables(step :: RsimStep, schedule :: RsimSchedule) :: Set:
+  def call :: RsimCall = step.attributes["kernel"].calls[step.attributes["entry"]]
+  def enables = MutableSet{}
+  def seen = MutableSet{}
+  /* A shared subgraph contributes the same set of pins on every use. */
+  fun covered(value :: Nat) :: Boolean:
+    def producer = schedule.steps[value]
+    cond
+    | value in seen: #true
+    | seen.length() >= 1024: #false
+    | ~else:
+        seen.add(value)
+        cond
+        | producer.opcode in ["rtl.cast", "rtl.vector_create"]:
+            for all (part in producer.operands): covered(part)
+        | producer.opcode == "rtl.and" && producer.type.packed_width() == 1:
+            def left = producer.operands[0]
+            if schedule.steps[left].opcode == "rtl.and"
+            | covered(left)
+            | block:
+                enables.add(left)
+                #true
+        | ~else: #false
+  if (for all (i in call.zero_inputs): covered(step.operands[i]))
+  | enables.snapshot()
+  | Set{}
+
 /* Find repeated Boolean reductions with a small common zero condition.
    Prove each visited gate separately so lane users outside the constructor
    and intermediate gates shared between reductions keep their own IDs. */
@@ -157,7 +187,7 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
     fun request(value :: Nat, path :: Nat):
       def step = schedule.steps[value]
       when value in available && !(value in removed) && !(value in absorbed)
-            && pure_computation(step)
+            && (pure_computation(step) || (active && value == retained))
             && !(active && value in active) && !evaluation.constants.has_key(value)
       | def previous = requests.get(value, [path, 0])
         def scope = if previous[0] == path | path | #false
@@ -168,7 +198,12 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
           when cost + amount <= limit
           | absorbed.add(value)
             cost := cost + amount
+            // All private arguments of a guarded call share one lexical scope.
+            // Only pull in producers of the proven zero arguments.
             cond
+            | active && value == retained && step.opcode == "kernel":
+                def call = step.attributes["kernel"].calls[step.attributes["entry"]]
+                for (i in call.zero_inputs): request(step.operands[i], path)
             | !active && conditional_selection(step):
                 for (operand in step.operands.drop(1)):
                   next_path := next_path + 1
@@ -236,12 +271,13 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
   for (offset in 0..body.steps.length()):
     def value = body.steps[body.steps.length() - 1 - offset]
     def step = schedule.steps[value]
-    when !(value in removed) && conditional_selection(step)
+    when !(value in removed) && (conditional_selection(step) || step.opcode == "kernel")
     | // A sibling's pin may already be private to a different owner.
       // Fall back to ordinary selection without creating speculative uses.
       def candidate = zero_guards.get(value, #false)
       def active:
         cond
+        | step.opcode == "kernel": kernel_enables(step, schedule)
         | candidate && (for all (pin in candidate): !(pin in removed)): candidate
         | ~else: #false
       def selected = (!active || active.length() > 0) && plan([value], evaluation.dependencies[value], value, ~active: active)

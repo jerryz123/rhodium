@@ -30,8 +30,10 @@ class RsimPin(name :: String, path :: List = [], ~producer: producer :: maybe(St
 class RsimResult(entry :: String, lanes :: List.of(RsimPin) = [])
 
 /* A pure call depends on physical pins, local calls by name, or the
-   occurrence's current register (represented by false). */
-class RsimCall(width :: PosInt, arguments :: List.of(maybe(RsimPin || String)))
+   occurrence's current register (represented by false). A nonempty list of
+   zero_inputs certifies that zeroing all those arguments forces a zero result. */
+class RsimCall(width :: PosInt, arguments :: List.of(maybe(RsimPin || String)),
+               ~zero_inputs: zero_inputs :: List.of(Nat) = [])
 
 /* The provider owns the C++ definitions and the proof of equivalence. */
 class RsimKernel(register_path :: maybe(String), calls :: Map, symbol :: String, support :: String, source :: String, outputs :: Map = {})

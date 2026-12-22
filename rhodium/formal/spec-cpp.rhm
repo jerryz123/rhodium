@@ -10,7 +10,7 @@ import:
   lib("racket/format.rkt").#{~r} as digits
   lib("racket/port.rkt") as port
 
-export matrix_pin total_event packed_bindings packed_expression cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
+export matrix_pin total_event packed_shortcut packed_bindings packed_expression cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
 
 // Replay specializes the generated model to one word. Symbolic execution never reads this parameter.
 Parameter.def current_watched_address = 0
@@ -1124,6 +1124,52 @@ fun composition(model :: Map):
     def id = cpp_id(site)
     r.printf("    Child~a::commit(state_.~a, next.~a, in_~a);\n", id, id, id, id)
   println("    return sample;\n  }\n};")
+
+/* A packed call can return before converting its inputs when zeroing a
+   sufficient set of pins forces a zero result or a direct state read.
+   Keep partial expressions on the ordinary path, even behind an AND with
+   a known zero. Unknown operations never supply evidence of a zero. */
+fun packed_shortcut(root :: PairList):
+  def memo = MutableMap.by(===){}
+  /* Combine sufficient conditions. The empty set denotes an unconditional
+     zero, while false means no sufficient condition was found. */
+  fun both(a :: maybe(Set), b :: maybe(Set)): a && b && (a ++ b)
+  /* Follow the zero-preserving operations of the checked snapshot. For
+     AND either operand suffices, whereas an unknown mux needs both arms. */
+  fun zero(e :: PairList):
+    unless memo.has_key(e)
+    | def result:
+        match e[0]
+        | "input": Set{e[2]}
+        | "literal": (e[2] == 0 || e[2] == #false) && Set{}
+        | "bits-slice" || "transpose" || "select-circular": zero(e[3])
+        | "bits-and" || "and": zero(e[3]) || zero(e[4])
+        | "bits-or" || "bits-xor" || "bits-concat": both(zero(e[3]), zero(e[4]))
+        | "if": both(zero(e[4]), zero(e[5]))
+        | "not": e[3][0] == "bits-equal" && both(zero(e[3][3]), zero(e[3][4]))
+        | "fold-active": both(zero(e[3]), zero(e[4]))
+        | ~else: #false
+      memo[e] := result
+    memo[e]
+  /* A zero mask returns the fold seed. An enclosing conditional must
+     select this path too, so a reset or other override still wins. */
+  fun hold(e :: PairList, pins :: Set):
+    match e[0]
+    | "state": [pins, e]
+    | "fold-active" || "if":
+        def condition = zero(e[3])
+        condition && hold((if e[0] == "if" | e[5] | e[4]), pins ++ condition)
+    | ~else: #false
+  cond
+  | !total_event(root, ~hoist: #true) || root[0] in ["input", "state", "literal"]: #false
+  | root[0] == "if" && root[4][0] == "input" && root[4] == root[5]:
+      // A single-lane selection can forward the same payload even when invalid.
+      [Set{}, root[4]]
+  | ~else:
+      def pins = zero(root)
+      cond
+      | pins: [pins, PairList["literal", root[1], (if root[1][0] == "bool" | #false | 0)]]
+      | ~else: hold(root, Set{})
 
 /* Expose the same scalar expression lowering for callers which supply
    their own packed calling convention. The caller binds old and in. */

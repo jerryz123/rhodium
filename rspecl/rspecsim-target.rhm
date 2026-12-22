@@ -115,17 +115,36 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
     def cell = old && model["state"][state]
     def prefix = if old | [fmt("const ~a& current", carrier(cell))] | []
     def width = if e[1][0] == "bool" | 1 | e[1][1]
-    calls[label] := RsimCall(width, (if old | [#false] | []) ++ args.map(fun (k): bindings[k]))
+    def shortcut = cpp.packed_shortcut(e)
+    // Only a proven zero return can bypass a whole call in the RTL schedule.
+    // State holds and lane defaults remain inside the packed adapter.
+    def zeros = for List (k in args, i in 0..):
+      keep_when shortcut && shortcut[1][0] == "literal" && k in shortcut[0]
+      i + prefix.length()
+    calls[label] := RsimCall(width, (if old | [#false] | []) ++ args.map(fun (k): bindings[k]),
+                             ~zero_inputs: zeros)
     def parameters = for List (k in args): fmt("const ~a& ~a", carrier(inputs[k]), cpp.cpp_id(k))
     r.printf("inline ~a ~a(~a) {\n", carrier(e[1]), label,
              String.join(prefix ++ parameters, ", "))
-    println("  State old{}; Inputs in{};")
-    when old | bind(cell, "old." ++ cpp.cpp_id(state), "current")
-    for (k in args): bind(inputs[k], "in." ++ cpp.cpp_id(k), cpp.cpp_id(k))
-    cpp.packed_expression(e)
-    if wide(e[1])
-    | r.printf("  ~a packed{};\n  for (std::size_t i=0; i<result.size(); ++i) packed.words[i/4] |= std::uint32_t(result[i]) << (8*(i%4));\n  return packed;\n", carrier(e[1]))
-    | println("  return result;")
+    when shortcut
+    | def pins = shortcut[0].to_list().sort()
+      def result:
+        match shortcut[1][0]
+        | "state": "current"
+        | "input": cpp.cpp_id(shortcut[1][2])
+        | "literal": "{}"
+      // Compare the original carriers, including every word of a wide pin.
+      def tests = for List (k in pins): fmt("~a == ~a{}", cpp.cpp_id(k), carrier(inputs[k]))
+      def guard = if pins.length() == 0 | "" | "if (" ++ String.join(tests, " && ") ++ ") "
+      r.printf("  ~areturn ~a;\n", guard, result)
+    unless shortcut && shortcut[0].length() == 0
+    | println("  State old{}; Inputs in{};")
+      when old | bind(cell, "old." ++ cpp.cpp_id(state), "current")
+      for (k in args): bind(inputs[k], "in." ++ cpp.cpp_id(k), cpp.cpp_id(k))
+      cpp.packed_expression(e)
+      if wide(e[1])
+      | r.printf("  ~a packed{};\n  for (std::size_t i=0; i<result.size(); ++i) packed.words[i/4] |= std::uint32_t(result[i]) << (8*(i%4));\n  return packed;\n", carrier(e[1]))
+      | println("  return result;")
     println("}")
   def source = port.#{with-output-to-string}(
     fun ():
