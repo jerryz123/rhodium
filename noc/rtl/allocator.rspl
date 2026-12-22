@@ -46,12 +46,13 @@ spec for rtl.RouterAllocator:
     def result = fold_active(active, initial, allocate)
     observe grants = transpose(result.columns)
 
-    // Only the published grants of accepting targets can move their cursor.
+    // An inactive column has no grant, so the grant check also covers
+    // acceptance without an offer. Rotation never needs the request rows.
     def advance = fun (next_cursors, j):
       def grant = priority_encoder_oh(result.columns[j])
       def following = mux(grant.valid, wrap_increment(grant.index, input_count), priority[j])
       next_cursors.updated(j, following)
-    next priority = mux(reset, cleared, fold_active(active & targets(accepts), priority, advance))
+    next priority = mux(reset, cleared, fold_active(targets(accepts), priority, advance))
 
     refinement:
       register positions("matcher.next_priorities"): cursors

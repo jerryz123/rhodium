@@ -94,7 +94,9 @@ ordinary register stages and apply the same root-clock checks to them.
 Steps, ports, and state descriptors retain hardware types; only scalar operations
 query a scalar width.
 An optional `RsimKernel` binds pure calls to an exact module identity.
-Intern calls by occurrence and entry before partitioning. Only the successor may depend on acceptance feedback. Preserve each
+Intern calls by occurrence and entry before partitioning. The producer
+may share a value across an offer, a successor and linked consumers.
+Only the successor may depend on acceptance feedback. Preserve each
 register slot, clock check, assertion and simultaneous commit. The
 successor already includes reset.
 

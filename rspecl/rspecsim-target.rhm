@@ -50,13 +50,32 @@ fun storage(top :: Module):
 fun fmt(template_text :: String, & args :: List):
   r.#{string->immutable-string}(r.format(template_text, & args))
 
-/* Bind the offer and the state transition to the same packed pins. */
+/* Rewrite only expression children, preserving DAG sharing and fold binders. */
+fun substitute(root :: PairList, replace :: Function):
+  def memo = MutableMap.by(===){}
+  /* Apply a substitution before descending into a potentially large fold. */
+  fun visit(e :: PairList):
+    unless memo.has_key(e)
+    | memo[e] := replace(e) || PairList[e[0], e[1], e[2], & e.drop(3).map(visit)]
+    memo[e]
+  visit(root)
+
+/* A transpose publishes a packed matrix in the other orientation. Schedule
+   the original matrix once so feedback can use it without recomputing it. */
 fun packed_kernel(model :: Map, name :: String, path :: String, state :: String, output :: String):
   def offer = model["outputs"][output][1]
   def update = model["updates"][state]
   def inputs = model["inputs"]
   def pins = for Map (k in inputs.keys()): values(k, RsimPin(k))
-  emit_kernel(model, name, path, state, pins, {"offer": offer, "advance": update})
+  def key = "$matrix"
+  cond
+  | offer[0] == "transpose" && !inputs.has_key(key) && cpp.total_event(offer, ~hoist: #true):
+      def matrix = offer[3]
+      def pin = PairList["input", matrix[1], key]
+      def next = substitute(update, fun (e): e == matrix && pin)
+      emit_kernel(model.set("inputs", inputs.set(key, matrix[1])), name, path, state, pins.set(key, "matrix"),
+                  {"matrix": matrix, "offer": PairList["transpose", offer[1], offer[2], pin], "advance": next})
+  | ~else: emit_kernel(model, name, path, state, pins, {"offer": offer, "advance": update})
 
 /* Emit pure packed calls with explicit dependencies. Only the successor can
    depend on acceptance feedback from the offer. */
@@ -116,6 +135,10 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
       println("}"))
   RsimKernel(path, calls.snapshot(), symbol, cpp.runtime_source(), r.#{string->immutable-string}(source))
 
+/* Preserve the proven snapshot alongside the exact matrix view available
+   to consumers. Never infer availability from a producer or pin name. */
+class Producer(model :: Map, matrix_rows :: maybe(PosInt))
+
 /* A clocked producer exposes one complete packed projection. */
 fun replacement(top :: Module, proof :: PairList, sources :: MutableMap):
   def cell = storage(top)
@@ -139,7 +162,8 @@ fun replacement(top :: Module, proof :: PairList, sources :: MutableMap):
           #false
       | ~else:
           def kernel = packed_kernel(snapshot, top.name, cell[0], state, out.name)
-          sources[top] := snapshot
+          def offer = snapshot["outputs"][out.name][1]
+          sources[top] := Producer(snapshot, kernel.calls.has_key("matrix") && offer[2])
           kernel
 
 /* Recover the same member-to-pin order used by the physical cycle proof. */
@@ -152,23 +176,33 @@ fun pin_map(ports :: List, layout :: Map, prefixes :: Map):
   pins.snapshot()
 
 /* Link a combinational model to the exact packed producer used by its proof.
+   Forward an inverse transpose only at a matching width and orientation.
    Leave indexed payloads in their physical representation across the cut. */
-fun linked_kernel(top :: Module, model :: Map, driver :: RsimPin):
+fun linked_kernel(top :: Module, model :: Map, source :: Producer, driver :: RsimPin):
   def prefixes = interface_prefixes(top)
   def layout = leaf_layout(top, prefixes)
+  def key = "$columns"
+  def inputs = model["inputs"]
   def bindings = pin_map(top.inputs, layout[0], prefixes).set(driver.name, driver)
   def outputs = pin_map(top.outputs, layout[1], prefixes)
+  def forward = source.matrix_rows && !inputs.has_key(key)
+  /* The producer's original matrix is already a scheduled value. */
+  fun inverse(e :: PairList):
+    forward && e[0] == "transpose" && e[1] == inputs[driver.name] && e[2] * source.matrix_rows == e[1][1]
+      && cpp.matrix_pin(e[3]) == driver.name && PairList["input", e[1], key]
   def expressions = MutableMap{}
   def results = MutableMap{}
   for (name in outputs.keys().sort()):
     def output = outputs[name]
-    def e = model["outputs"][name][1]
+    def e = substitute(model["outputs"][name][1], inverse)
     def label = cpp.cpp_id(name)
     def select = e[0] == "select-lane" && (for all (arg in e.drop(4)): arg[0] == "input")
     def lanes = if select | (for List (arg in e.drop(4)): bindings[arg[2]]) | []
     expressions[label] := if select | e[3] | e
     results[[output.name, output.path]] := RsimResult(label, lanes)
-  def kernel = emit_kernel(model, top.name, #false, #false, bindings, expressions.snapshot())
+  def bound = if forward | bindings.set(key, RsimPin(driver.name, ~producer: "matrix")) | bindings
+  def adjusted = if forward | model.set("inputs", inputs.set(key, inputs[driver.name])) | model
+  def kernel = emit_kernel(adjusted, top.name, #false, #false, bound, expressions.snapshot())
   kernel with (outputs = results.snapshot())
 
 /* Definition-wide substitution is safe only when every occurrence has the
@@ -183,8 +217,9 @@ fun link(top :: Module, proof :: PairList, sites :: List, sources :: MutableMap)
     def source = driver(sites[0])
     proof[2].inputs.has_key(port.name) && source && sources.has_key(source) && (for all (site in sites): driver(site) === source)
       && block:
-           def evidence = catalog.#{certify-packed-leaf}(top, proof, sources[source], port.name)
-           evidence && linked_kernel(top, evidence[0], RsimPin(port.name, ~producer: "offer"))
+           def producer :: Producer = sources[source]
+           def evidence = catalog.#{certify-packed-leaf}(top, proof, producer.model, port.name)
+           evidence && linked_kernel(top, evidence[0], producer, RsimPin(port.name, ~producer: "offer"))
 
 /* Use the actual specialized pins to identify omitted outputs. A nonliteral
    care condition is conservatively conditional, even if logically tautological. */

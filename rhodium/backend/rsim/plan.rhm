@@ -29,9 +29,9 @@ class RsimPin(name :: String, path :: List = [], ~producer: producer :: maybe(St
 /* Return a packed value, or use its index to select a typed physical lane. */
 class RsimResult(entry :: String, lanes :: List.of(RsimPin) = [])
 
-/* Each call argument names a physical pin or the occurrence's current
-   register (represented by false). */
-class RsimCall(width :: PosInt, arguments :: List.of(maybe(RsimPin)))
+/* A pure call depends on physical pins, local calls by name, or the
+   occurrence's current register (represented by false). */
+class RsimCall(width :: PosInt, arguments :: List.of(maybe(RsimPin || String)))
 
 /* The provider owns the C++ definitions and the proof of equivalence. */
 class RsimKernel(register_path :: maybe(String), calls :: Map, symbol :: String, support :: String, source :: String, outputs :: Map = {})
@@ -385,6 +385,7 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
       def operands = for List (arg in recipe.arguments):
         cond
         | arg is_a RsimPin: argument(index, arg)
+        | arg is_a String: call(index, arg)
         | ~else:
             def site = cut[1]
             pack(index, schedule(site[0], site[1].results[0]))

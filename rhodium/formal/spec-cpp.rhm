@@ -10,7 +10,7 @@ import:
   lib("racket/format.rkt").#{~r} as digits
   lib("racket/port.rkt") as port
 
-export packed_bindings packed_expression cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
+export matrix_pin total_event packed_bindings packed_expression cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
 
 // Replay specializes the generated model to one word. Symbolic execution never reads this parameter.
 Parameter.def current_watched_address = 0
