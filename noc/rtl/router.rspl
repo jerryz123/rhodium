@@ -11,7 +11,7 @@ import lib("flow/crossbar.rspl").GrantCrossbar
    enter through a physical origin that owns a row for it. */
 fun permitted(rows :: List, key :: SpecExpr):
   def mutable found = #false
-  for (row in rows): found := found || (key === row.route)
+  for (row in rows): found := found || (key === row.route_key)
   found
 
 /* Even a blocked input must present a legal route, just as the RTL asserts. */
@@ -28,23 +28,23 @@ fun destinations(rows :: List, key :: SpecExpr, available :: SpecExpr):
   def targets = Mask(available.type.width)
   def mutable selected = targets(0)
   for (row in rows):
-    def fallback = targets(row.fallback)
-    def adaptive = targets(row.targets) & (!fallback) & available
-    selected := mux(key === row.route, mux(adaptive.any(), adaptive, fallback), selected)
+    def fallback = targets(row.fallback_mask)
+    def adaptive = targets(row.target_mask) & (!fallback) & available
+    selected := mux(key === row.route_key, mux(adaptive.any(), adaptive, fallback), selected)
   selected
 
 spec for rtl.SimpleRouter:
   def n = config.input_count
   def m = config.target_count
   def word = ingress[0].bits.type
-  def entries = for List (index in 0..config.row_count): config.rows[index]
+  def entries = config.router_plan.rows
   // A single-router plan identifies the original ingress from the key alone.
   // A transit plan with several possible origins would require an ownership witness.
-  def keys = for Set (row in entries): row.route
+  def keys = for Set (row in entries): row.route_key
   unless keys.length() == entries.length()
   | error("SimpleRouter requires a unique local origin for each route key")
   def routes = for List (i in 0..n):
-    entries.filter(~keep: fun (row): row.origin == i)
+    entries.filter(~keep: fun (row): row.origin_key == i)
   def sites = for List (i in 0..n):
     if i == 0 | "queue_stage" | "queue_stage_" ++ to_string(i)
 
@@ -93,8 +93,8 @@ spec for rtl.SimpleRouter:
         def fallback = Mask(m)(allocator.fallback_requests[i])
         def mutable matches = #false
         for (row in routes[i]):
-          def exact = (requests === row.targets) && (fallback === row.fallback)
-          matches := matches || ((contents.front().route_key === row.route) && exact)
+          def exact = (requests === row.target_mask) && (fallback === row.fallback_mask)
+          matches := matches || ((contents.front().route_key === row.route_key) && exact)
         decoded := decoded && mux(contents.empty(), !(requests ||| fallback).any(), matches)
       check decode = reset || decoded
       check advancement = Mask(m)(allocator.accepts) === Mask(m)(for List (out in crossbar_stage.egress): out.fire())

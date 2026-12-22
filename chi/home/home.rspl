@@ -1,0 +1,184 @@
+#lang rspecl
+/* Track the noncoherent Home's request owner and both translations across stalls. */
+// SPDX-License-Identifier: Apache-2.0
+
+import "home.rhdl" as rtl
+import lib("rhodium/std/interconnect.rhdl").AddressSet
+import lib("chi/protocol/flits.rhdl").CHIReqOpcode as Req
+import lib("chi/protocol/flits.rhdl").CHIRspOpcode as Rsp
+import lib("chi/protocol/flits.rhdl").CHIDatOpcode as Dat
+import lib("chi/protocol/flits.rhdl").CHIOrder as Order
+import lib("chi/protocol/flits.rhdl").CHITagOp as Tag
+import lib("chi/protocol/flits.rhdl").CHIRespErr as Err
+import lib("chi/subordinate/subordinate-slots.rspl").expected_ids
+import rhombus.bits as bits
+
+export permitted
+
+/* Decode the advertised windows independently of the generated lookup. */
+fun inside(address :: SpecExpr, region :: AddressSet):
+  (address & !address.type(region.mask)) === region.base
+
+fun destination(r :: SpecExpr, params :: rtl.CHIHNIParams):
+  def mutable id = r.tgt_id.type(0)
+  for (service in params.subordinate_map.services):
+    for (window in service.address_sets):
+      id := mux(inside(r.address, window), service.endpoint.node_id, id)
+  id
+
+fun permitted(r :: SpecExpr, params :: rtl.CHIHNIParams):
+  def mutable mapped = #false
+  for (service in params.subordinate_map.services):
+    def mutable supported = #false
+    for (op in service.requests):
+      supported := supported || ((r.opcode === op.opcode)
+                                  && (bits.length(op.sizes.min_bytes - 1) <= r.size_or_num_req)
+                                  && (r.size_or_num_req <= bits.length(op.sizes.max_bytes - 1)))
+    for (window in service.address_sets):
+      mapped := mapped || (inside(r.address, window) && supported)
+  def mutable aligned = r.size_or_num_req === 0
+  for (n in 1..=6):
+    aligned := aligned || ((r.size_or_num_req === n) && (r.address[0..n] === 0))
+  def mutable source = #false
+  def mutable target = #false
+  for (rn in params.requester_endpoints):
+    source := source || (r.src_id === rn.node_id)
+    target := target || (r.return_nid_or_stash_nid_or_data_target === rn.node_id)
+  mapped && aligned && source && ((r.opcode =/= Req.ReadNoSnp) || target)
+    && r.matches(~tgt_id: params.home.node_id, ~order: Order.NoOrder, ~tag_op: Tag.Invalid,
+                 ~multi_req: #false, ~pcrd_type: 0, ~exp_comp_ack: #false)
+    && ((r.opcode === Req.ReadNoSnp) || !r.snp_attr_or_do_dwt)
+
+/* Check the implementation's independent assertion scoreboard as well as the datapath. */
+fun tracking_entry(node :: Bits):
+  def Receipt = Record:
+    expected_ids: Mask(4)
+    received_ids: Mask(4)
+  Record:
+    phase: Bits(3)
+    requester_id: node
+    requester_txn_id: Bits(12)
+    requester_return_txn_id: Bits(12)
+    requester_data_target: node
+    requester_qos: Bits(4)
+    subordinate_id: node
+    subordinate_dbid: Bits(12)
+    receipt: Receipt
+
+spec for rtl.CHIHNI:
+  unless params.home.max_outstanding == 1 | error("serialized Home contract requires one outstanding slot")
+  def word = port.requester.req.bits.type
+  def node = port.requester.req.bits.src_id.type
+  def width = port.subordinate.dat.response.bits.data.type.width
+  def home = params.home.node_id
+  def expected = fun (r): expected_ids(r.address, r.size_or_num_req[0..3], width)
+
+  transactions:
+    monitor exchange:
+      let up = port.requester
+      let down = port.subordinate
+      state owner: word initially 0 as none
+      state phase: Bits(3) initially 0
+      state dbid: Bits(12) initially 0
+      state seen: Mask(4) initially 0 as blank
+      let idle = phase === 0
+      let reading = phase === 1
+      let granting = phase === 2
+      let sending = phase === 3
+      let completing = phase === 4
+      let device = destination(owner, params)
+      let r = up.req.bits
+      let w = up.dat.request.bits
+      let f = down.rsp.bits
+      let d = down.dat.response.bits
+      let want = expected(owner)
+      let pending = want & !seen
+      let take = up.req.fire()
+      let grant = down.rsp.fire() && granting
+      let put = up.dat.request.fire()
+      let get = down.dat.response.fire()
+      let after = seen.set(mux(put, w.data_id, d.data_id))
+      let final = after === want
+      let done = (get && final) || (completing && down.rsp.fire())
+      when (!reset):
+        assume request = permitted(r, params) when up.req.valid
+        assume write = sending && pending.test(w.data_id)
+          && w.matches(~opcode: Dat.NonCopyBackWriteData, ~txn_id: 0, ~src_id: owner.src_id,
+                       ~tgt_id: home, ~num_dat: 0, ~replicate: #false) when up.dat.request.valid
+        assume response = (granting || completing)
+          && f.matches(~src_id: device, ~tgt_id: home, ~txn_id: 0, ~resp: 0, ~resp_err: Err.OK)
+          && mux(granting, f.opcode === Rsp.DBIDResp, f.opcode === Rsp.Comp) when down.rsp.valid
+        assume read = reading && pending.test(d.data_id)
+          && d.matches(~src_id: device, ~tgt_id: home, ~txn_id: 0, ~opcode: Dat.CompData,
+                       ~resp: 0, ~resp_err: Err.OK, ~num_dat: 0, ~replicate: #false) when down.dat.response.valid
+
+        // Pair both sides, including offers that cannot yet transfer.
+        guarantee admission = down.req.valid === (idle && up.req.valid)
+        guarantee allocation = take === down.req.fire()
+        guarantee translated = down.req.bits === r.with(
+          ~src_id: home, ~tgt_id: destination(r, params), ~txn_id: 0,
+          ~return_nid_or_stash_nid_or_data_target: home, ~return_txn_id_or_stash_lpid: 0,
+          ~snp_attr_or_do_dwt: #false, ~allow_retry: #false,
+          ~stash_nid_valid_endian_deep_prefetch_tgt_hint: #false) when down.req.valid
+        guarantee response_offer = up.rsp.response.valid === down.rsp.valid
+        guarantee response_pair = up.rsp.response.fire() === down.rsp.fire()
+        guarantee restored = up.rsp.response.bits === f.with(
+          ~src_id: home, ~tgt_id: owner.src_id, ~txn_id: owner.txn_id, ~qos: owner.qos,
+          ~dbid_or_group_id: 0, ~pcrd_type: 0) when up.rsp.response.valid
+        guarantee write_offer = down.dat.request.valid === up.dat.request.valid
+        guarantee write_pair = down.dat.request.fire() === put
+        guarantee write_data = down.dat.request.bits === w.with(
+          ~src_id: home, ~tgt_id: device, ~txn_id: dbid, ~qos: owner.qos,
+          ~home_nid_or_pbha_or_mismatched_mecid: home) when down.dat.request.valid
+        guarantee read_offer = up.dat.response.valid === down.dat.response.valid
+        guarantee read_pair = up.dat.response.fire() === get
+        guarantee read_data = up.dat.response.bits === d.with(
+          ~src_id: home, ~tgt_id: owner.return_nid_or_stash_nid_or_data_target,
+          ~txn_id: owner.return_txn_id_or_stash_lpid, ~qos: owner.qos,
+          ~home_nid_or_pbha_or_mismatched_mecid: home) when up.dat.response.valid
+
+      next owner = mux(reset || done, none, mux(take, r, owner))
+      next dbid = mux(reset || done, 0, mux(grant, f.dbid_or_group_id, dbid))
+      next seen = mux(reset || done, blank, mux(put || get, after, seen))
+      next phase = mux(reset || done, 0,
+                       mux(take, mux(r.opcode === Req.ReadNoSnp, Bits(3)(1), 2),
+                           mux(grant, 3, mux(put && final, 4, phase))))
+
+    refinement:
+      local memory requests
+      local memory subordinate_ids
+      local memory subordinate_dbids
+      local occupied from occupancy.state: Mask(1)
+      local read from read_pending.state: Mask(1)
+      local waiting from write_await_dbid.state: Mask(1)
+      local sending from write_await_data.state: Mask(1)
+      local completing from write_await_comp.state: Mask(1)
+      local (received_write_data_ids): Vec(1, Mask(4))
+      local (received_read_data_ids): Vec(1, Mask(4))
+      local (entries): Vec(1, tracking_entry(node))
+      let entry = entries[0]
+      let live = occupied[0]
+      let r = requests[0]
+      let device = destination(r, params)
+      let phase = entry.phase
+      let granted = sending[0] || completing[0]
+      let seen = mux(read[0], received_read_data_ids[0], received_write_data_ids[0])
+      invariant active = live === (phase =/= 0)
+      invariant direction = !live || ((phase <= 4) && ((r.opcode === Req.ReadNoSnp) === read[0]))
+      invariant read_phase = read[0] === (phase === 1)
+      invariant grant_phase = waiting[0] === (phase === 2)
+      invariant write_phase = sending[0] === (phase === 3)
+      invariant terminal = completing[0] === (phase === 4)
+      invariant admission = !live || (permitted(r, params) && (subordinate_ids[0] === device))
+      invariant identity = !live || entry.matches(
+        ~requester_id: r.src_id, ~requester_txn_id: r.txn_id,
+        ~requester_return_txn_id: r.return_txn_id_or_stash_lpid,
+        ~requester_data_target: r.return_nid_or_stash_nid_or_data_target,
+        ~requester_qos: r.qos, ~subordinate_id: device)
+      invariant association = !granted || (entry.subordinate_dbid === subordinate_dbids[0])
+      invariant progress = !live || entry.receipt.matches(~expected_ids: expected(r), ~received_ids: seen)
+      invariant remaining = !live || (((seen & !expected(r)) === 0) && (completing[0] === (seen === expected(r))))
+      relate owner = mux(live, r, 0)
+      relate phase = phase
+      relate seen = mux(live, seen, 0)
+      relate dbid = mux(granted, subordinate_dbids[0], 0)

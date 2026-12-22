@@ -3,6 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import "main.rhdl" as rtl
+import lib("chi/home/home.rhdl").CHIHNIParams
+import lib("chi/home/home.rspl") open
+import lib("chi/protocol/flits.rhdl").CHIReqOpcode as Req
+import lib("chi/protocol/flits.rhdl").CHIRspOpcode as Rsp
+import lib("chi/subordinate/subordinate-slots.rspl").expected_ids
 import lib("chi/noc/noc-adapter.rspl") as chi
 import lib("noc/rtl/router.rspl").SimpleRouter
 import lib("flow/queue.rspl").Queue
@@ -11,8 +16,8 @@ import lib("rspecl/region.rhm").Site
 import lib("rspecl/rtl-boundary.rhm").indexed_key
 
 /* Order by validated terminal ordinal, not the generated occurrence name. */
-fun ordered(sites :: List, count :: PosInt):
-  def table = for Map (site in sites): values(site.parameter("config").index, site)
+fun ordered(sites :: List, count :: PosInt, ordinal :: Function):
+  def table = for Map (site in sites): values(ordinal(site.parameter("config")), site)
   unless table.length() == count && sites.length() == count
   | error("expected exactly one adapter per terminal")
   for List (i in 0..count): table[i]
@@ -22,8 +27,8 @@ fun ordered(sites :: List, count :: PosInt):
 fun legal(beat :: SpecExpr, routes :: List, snoop :: Boolean):
   def mutable ok = #false
   for (route in routes):
-    def addressed = if snoop | #true | beat.payload.tgt_id === route.destination
-    ok := ok || ((beat.route_key === route.key) && addressed)
+    def addressed = if snoop | #true | beat.payload.tgt_id === route.destination.node_id
+    ok := ok || ((beat.route_key === route.route_key) && addressed)
   ok
 
 /* Count live flits from both storage stages, oldest first. Internal handoffs
@@ -40,24 +45,25 @@ fun transport(scope :: Region, name :: String, inject :: Function, eject :: Func
               ~snoop: snoop :: Boolean = #false):
   def router = scope.child(name, SimpleRouter)
   def config = router.parameter("config")
-  def sources = ordered(scope.children(inject, ~external: #true), config.input_count)
-  def sinks = ordered(scope.children(eject), config.target_count)
+  def sources = ordered(scope.children(inject, ~external: #true), config.input_count, fun (c): c.input_index)
+  def sinks = ordered(scope.children(eject), config.target_count, fun (c): c.target_index)
   def buffers = for List (sink in sinks): scope.driver(sink, "ingress", Queue)
-  def paths = for List (source in sources):
-    def c = source.parameter("config")
-    for List (i in 0..c.count): c.routes[i]
+  def targets = for Map (sink in sinks, j in 0..sinks.length()):
+    values(sink.parameter("config").site.terminal, j)
+  unless targets.length() == sinks.length() | error("duplicate CHI ejection terminal")
+  def paths = for List (source in sources): source.parameter("config").routes
   def routes = for List:
     each choices in paths
     each route in choices
     route
-  def keys = for Set (route in routes): route.key
-  unless keys.length() == routes.length() && keys.length() == config.row_count
+  def keys = for Set (route in routes): route.route_key
+  unless keys.length() == routes.length() && keys.length() == config.router_plan.rows.length()
   | error("expected one route per physical source and destination pair")
 
   for (sink in sinks, buffer in buffers, j in 0..sinks.length()):
-    def forward = routes.filter(~keep: fun (route): route.target == j)
-    def node = sink.parameter("config").node
-    unless forward.length() > 0 && !forward.find(fun (route): route.destination != node)
+    def forward = routes.filter(~keep: fun (route): targets[route.destination.terminal] == j)
+    def node = sink.parameter("config").site.node_id
+    unless forward.length() > 0 && !forward.find(fun (route): route.destination.node_id != node)
     | error("wrong CHI ejection terminal")
     def queued = buffer.history("q")
     def out :: Endpoint = sink.port("egress")
@@ -72,18 +78,18 @@ fun transport(scope :: Region, name :: String, inject :: Function, eject :: Func
     def target = if snoop | port.bits.target_id | port.bits.tgt_id
     def payload = if snoop | port.bits.flit | port.bits
     for (route in choices):
-      def j = route.target
+      def j = targets[route.destination.terminal]
       def sink :: Endpoint = sinks[j].port("egress")
       def queued = buffers[j].history("q")
-      def accepted = port.fire() && (target === route.destination)
-      def delivered = sink.fire() && (queued.front().route_key === route.key)
-      def before = outstanding(router, i, buffers[j], route.key, #false)
-      def after = outstanding(router, i, buffers[j], route.key, #true)
-      scope.ensure(indexed_key("oldest", route.key), !delivered || (!before.empty() && (before.front() === sink.bits)))
-      scope.equal(indexed_key("conservation", route.key),
+      def accepted = port.fire() && (target === route.destination.node_id)
+      def delivered = sink.fire() && (queued.front().route_key === route.route_key)
+      def before = outstanding(router, i, buffers[j], route.route_key, #false)
+      def after = outstanding(router, i, buffers[j], route.route_key, #true)
+      scope.ensure(indexed_key("oldest", route.route_key), !delivered || (!before.empty() && (before.front() === sink.bits)))
+      scope.equal(indexed_key("conservation", route.route_key),
                   after, before.updated(~pop: delivered, ~push: accepted, ~item: payload))
-      scope.cover(indexed_key("accept", route.key), accepted)
-      scope.cover(indexed_key("receive", route.key), delivered)
+      scope.cover(indexed_key("accept", route.route_key), accepted)
+      scope.cover(indexed_key("receive", route.route_key), delivered)
 
 theorem req_transport for rtl.SingleCoreSoC:
   region plane:
@@ -100,3 +106,156 @@ theorem snp_transport for rtl.SingleCoreSoC:
 theorem dat_transport for rtl.SingleCoreSoC:
   region plane:
     transport(plane, "dat_router", chi.CHIDatNoCInjector, chi.CHIDatNoCEjector)
+
+/* Find the real terminal by its configured source and destination, never by a
+   generated instance suffix. The HN-I has two distinct terminals on DAT. */
+fun plane_links(graph :: Region, inject :: Function, eject :: Function):
+  def sources = for List (name in graph.occurrences(inject)): graph.boundary(name)
+  def targets = for Map (name in graph.occurrences(eject)):
+    def sink = graph.boundary(name)
+    values(sink.parameter("config").site.terminal, sink)
+  fun (label, from, to, tx :: Endpoint, rx :: Endpoint):
+    def paths = for List:
+      each site in sources
+      def config = site.parameter("config")
+      keep_when config.site.node_id == from
+      each route in config.routes
+      keep_when route.destination.node_id == to
+      [site, targets[route.destination.terminal]]
+    unless paths.length() == 1 | error("expected one terminal pair: " ++ label)
+    let [[source, sink]] = paths
+    unless sink.parameter("config").site.node_id == to | error("wrong ejection node: " ++ label)
+    def a :: Endpoint = source.port("ingress")
+    def b :: Endpoint = sink.port("egress")
+    graph.connection(label ++ ".in", (tx.valid === a.valid) && (tx.ready === a.ready) && (tx.bits === a.bits))
+    graph.connection(label ++ ".out", (rx.valid === b.valid) && (rx.ready === b.ready) && (rx.bits === b.bits))
+
+/* The architectural platform windows are independent of both the HN lookup
+   and the router's NodeID table. The boot register occupies the first 8 bytes. */
+def windows = [
+  // occurrence, NodeID, base, window bytes, minimum and maximum transfer bytes
+  ["boot_address", 14, 0x1000, 0x1000, 4, 8],
+  ["bootrom", 12, 0x10000, 0x2000, 1, 64],
+  ["aclint", 10, 0x02000000, 0x10000, 1, 8],
+  ["plic", 13, 0x0c000000, 0x04000000, 4, 4],
+  ["uart_device", 11, 0x10000000, 8, 1, 1]
+]
+
+/* Check the domain before assuming a supported request. Removing a window
+   or narrowing its admitted operation set must not make an obligation vacuous. */
+fun check_window(config :: CHIHNIParams, row :: List):
+  let [name, node, base, size, minimum, maximum] = row
+  def matches = for List:
+    each service in config.subordinate_map.services
+    each window in service.address_sets
+    keep_when service.endpoint.node_id == node && window.base == base && window.mask == (size - 1)
+    service
+  unless matches.length() == 1 | error("wrong address window: " ++ name)
+  def ops = for Set (op in matches[0].requests):
+    unless op.sizes.min_bytes == minimum && op.sizes.max_bytes == maximum
+    | error("wrong transfer sizes: " ++ name)
+    op.opcode
+  def expected = if name == "bootrom" | {Req.ReadNoSnp} | {Req.ReadNoSnp, Req.WriteNoSnpFull, Req.WriteNoSnpPtl}
+  unless ops == expected | error("wrong operation set: " ++ name)
+
+theorem device_transactions for rtl.SingleCoreSoC:
+  region graph:
+    def hn = graph.child("device_home", CHIHNI, ~external: #true)
+    def p :: Endpoint = hn.port("port")
+    def up = p.requester
+    def down = p.subordinate
+    def req = plane_links(graph, chi.CHIReqNoCInjector, chi.CHIReqNoCEjector)
+    def rsp = plane_links(graph, chi.CHIRspNoCInjector, chi.CHIRspNoCEjector)
+    def dat = plane_links(graph, chi.CHIDatNoCInjector, chi.CHIDatNoCEjector)
+    def hart = graph.boundary("hart")
+    def host :: Endpoint = graph.parent().port("host")
+    def id = hart.pin("chi_identity")
+    graph.connection("requester-ids", id.matches(~instruction_node_id: 2, ~uncached_node_id: 4))
+    def config = hn.parameter("params")
+    // Discharge the target premises of every outgoing Home injector,
+    // including both DAT roles, from its seal on the real outgoing pins.
+    for (inject in [chi.CHIReqNoCInjector, chi.CHIRspNoCInjector, chi.CHIDatNoCInjector]):
+      for (name in graph.occurrences(inject)):
+        when graph.boundary(name).parameter("config").site.node_id == config.home.node_id
+        | graph.child(name, inject)
+    def mutable window_count = 0
+    for (service in config.subordinate_map.services):
+      window_count := window_count + service.address_sets.length()
+    unless config.home.node_id == 6 && window_count == windows.length() && config.requester_endpoints.length() == 3
+    | error("unexpected device Home topology")
+    def requesters = for Set (rn in config.requester_endpoints): rn.node_id
+    unless requesters == {1, 2, 4} | error("unexpected device requesters")
+    req("host.req", 1, 6, host.memory.requests, up.req)
+    dat("host.write", 1, 6, host.memory.request_data, up.dat.request)
+    dat("host.read", 6, 1, up.dat.response, host.memory.response_data)
+    rsp("host.rsp", 6, 1, up.rsp.response, host.memory.responses)
+    for (name in ["imem", "umem"], node in [2, 4]):
+      def rn :: Endpoint = hart.port(name)
+      req(name ++ ".req", node, 6, rn.req, up.req)
+      dat(name ++ ".write", node, 6, rn.dat.request, up.dat.request)
+      dat(name ++ ".read", 6, node, up.dat.response, rn.dat.response)
+      rsp(name ++ ".rsp", 6, node, up.rsp.response, rn.rsp.response)
+
+    def phase = hn.history("phase")
+    def owner = hn.history("owner")
+    def next = hn.history("phase", ~after: #true)
+    def seen = hn.history("seen")
+    def word = up.req.bits
+    def answer = up.dat.response
+    def ack = up.rsp.response
+    def packet = down.dat.request
+    def result = down.dat.response
+    def active = phase =/= 0
+    def write = owner.opcode =/= Req.ReadNoSnp
+    def expected = expected_ids(owner.address, owner.size_or_num_req[0..3], answer.bits.data.type.width)
+    def pending = expected & !seen
+    def finish = (ack.fire() && (ack.bits.opcode === Rsp.Comp))
+      || (answer.fire() && (pending === Mask(4).from_index(answer.bits.data_id)))
+    graph.invariant("phase", phase <= 4)
+    graph.invariant("owner", !active || permitted(owner, config))
+    graph.invariant("kind", !active || ((phase === 1) === !write))
+    graph.invariant("debt", !active || ((phase === 4) === !pending.any()))
+    graph.invariant("received", (seen & !expected) === 0)
+    graph.invariant("idle", active || (seen === 0))
+    graph.ensure("one-owner", !up.req.fire() || !active)
+    graph.ensure("balance", (next =/= 0) === (up.req.fire() || (active && !finish)))
+    graph.ensure("hold", !active || finish || (hn.history("owner", ~after: #true) === owner))
+    def reply = ack.bits.matches(~tgt_id: owner.src_id, ~txn_id: owner.txn_id, ~src_id: 6, ~dbid_or_group_id: 0)
+      && mux(phase === 2, ack.bits.opcode === Rsp.DBIDResp, (phase === 4) && (ack.bits.opcode === Rsp.Comp))
+    graph.ensure("completion", !ack.valid || (write && reply))
+    def restored = answer.bits.matches(~tgt_id: owner.return_nid_or_stash_nid_or_data_target,
+                                       ~txn_id: owner.return_txn_id_or_stash_lpid, ~src_id: 6,
+                                       ~data: result.bits.data, ~byte_enable: result.bits.byte_enable,
+                                       ~data_id: result.bits.data_id, ~resp_err: result.bits.resp_err)
+    graph.ensure("return", !answer.valid || ((phase === 1) && pending.test(answer.bits.data_id) && restored))
+    graph.ensure("write", !packet.valid || ((phase === 3) && packet.bits.matches(
+      ~data: up.dat.request.bits.data, ~byte_enable: up.dat.request.bits.byte_enable,
+      ~txn_id: hn.history("dbid"), ~src_id: 6)))
+    graph.cover("last-read", answer.fire() && finish)
+    graph.cover("write-complete", ack.fire() && finish)
+    graph.cover("grant", ack.fire() && !finish)
+    graph.cover("read-stalled", answer.valid && !answer.ready)
+    graph.cover("write-stalled", packet.valid && !packet.ready)
+
+    for (row in windows):
+      check_window(config, row)
+      let [name, node, base, size, _, _] = row
+      def sn = graph.boundary(name)
+      def endpoint :: Endpoint = sn.port("port")
+      def identity = sn.pin("identity")
+      graph.connection(name ++ ".node", identity.node_id === node)
+      unless name == "aclint"
+      | graph.connection(name ++ ".base", identity.base_address === base)
+      req(name ++ ".req", 6, node, down.req, endpoint.req)
+      dat(name ++ ".write", 6, node, packet, endpoint.dat.request)
+      dat(name ++ ".read", node, 6, endpoint.dat.response, result)
+      rsp(name ++ ".rsp", node, 6, endpoint.rsp, down.rsp)
+      def here = fun (r): (base <= r.address) && (r.address < (base + size))
+      graph.ensure(name ++ ".decode", !down.req.valid || ((down.req.bits.tgt_id === node) === here(word)))
+      graph.ensure(name ++ ".owner", !packet.valid || ((packet.bits.tgt_id === node) === here(owner)))
+      graph.ensure(name ++ ".source", !result.valid || ((result.bits.src_id === node) === here(owner)))
+      graph.ensure(name ++ ".respond", !down.rsp.valid || ((down.rsp.bits.src_id === node) === here(owner)))
+      graph.cover(name ++ ".read", up.req.fire() && here(word) && (word.opcode === Req.ReadNoSnp))
+      if name == "bootrom"
+      | graph.cover("multibeat", answer.fire() && !finish && here(owner))
+      | graph.cover(name ++ ".write", up.req.fire() && here(word) && (word.opcode =/= Req.ReadNoSnp) && (word.address === base))

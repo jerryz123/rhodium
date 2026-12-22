@@ -23,6 +23,7 @@
         "chi/subordinate/ram.rspl:transaction_identity",
         "chi/subordinate/ram.rspl:masked_readback",
         "socs/mini-soc/main.rspl:MiniMemory",
+        "chi/home/home.rspl:CHIHNI",
         "socs/mini-soc/main.rspl:home_transaction_identity",
         "socs/mini-soc/main.rspl:home_masked_readback"
       ]
@@ -52,7 +53,9 @@
         "socs/single-core-soc/main.rspl:snp_transport",
         "chi/noc/noc-adapter.rspl:CHIDatNoCInjector",
         "chi/noc/noc-adapter.rspl:CHIDatNoCEjector",
-        "socs/single-core-soc/main.rspl:dat_transport"
+        "socs/single-core-soc/main.rspl:dat_transport",
+        "chi/home/home.rspl:CHIHNI",
+        "socs/single-core-soc/main.rspl:device_transactions"
       ]
     },
     {
@@ -81,7 +84,9 @@
         "socs/single-core-soc/main.rspl:snp_transport",
         "chi/noc/noc-adapter.rspl:CHIDatNoCInjector",
         "chi/noc/noc-adapter.rspl:CHIDatNoCEjector",
-        "socs/single-core-soc/main.rspl:dat_transport"
+        "socs/single-core-soc/main.rspl:dat_transport",
+        "chi/home/home.rspl:CHIHNI",
+        "socs/single-core-soc/main.rspl:device_transactions"
       ]
     },
     {
@@ -110,7 +115,9 @@
         "socs/single-core-soc/main.rspl:snp_transport",
         "chi/noc/noc-adapter.rspl:CHIDatNoCInjector",
         "chi/noc/noc-adapter.rspl:CHIDatNoCEjector",
-        "socs/single-core-soc/main.rspl:dat_transport"
+        "socs/single-core-soc/main.rspl:dat_transport",
+        "chi/home/home.rspl:CHIHNI",
+        "socs/single-core-soc/main.rspl:device_transactions"
       ]
     },
     {
@@ -141,6 +148,18 @@
     }
   ],
   "allow": {
+    "chi/home/home.rspl:CHIHNI": [
+      "requirement:read",
+      "requirement:request",
+      "requirement:response",
+      "requirement:write"
+    ],
+    "socs/single-core-soc/main.rspl:device_transactions": [
+      "requirement:read",
+      "requirement:request",
+      "requirement:response",
+      "requirement:write"
+    ],
     "socs/mini-soc/main.rspl:MiniMemory": [
       "requirement:coherent-request",
       "requirement:control",

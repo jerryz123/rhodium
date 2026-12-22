@@ -7,6 +7,7 @@
          "../rhodium/formal/spec-engine.rkt" "../rhodium/formal/engine.rkt"
          "../rhodium/formal/transaction-induction.rkt"
          (only-in "../rhodium/formal/snapshot.rhm" cut_snapshot)
+         (only-in "../rhodium/formal/port-types.rhm" leaf_layout)
          (only-in "../rhodium/formal/refinement.rkt" unpack-pins admit-exchanges!
                   [check-refinement-phase! check!]))
 (provide prove-region)
@@ -28,7 +29,7 @@
 (define (at-site k layout types wires)
   (define raw
     (unpack-pins layout (for/hash ([name (hash-keys layout)])
-                          (values name (hash-ref wires (format "@~a.~a" k name))))))
+                          (values name (hash-ref wires (if (equal? k "") name (format "@~a.~a" k name)))))))
   (for/hash ([(name sort) types])
     (define v (hash-ref raw name))
     (values name (if (same-sort? sort '("bool")) (bveq v (bv 1 1)) v))))
@@ -47,7 +48,7 @@
 
 #| Establish all state lemmas on reset and prove the visible transition from arbitrary related
    histories. Only explicitly external, input-only conditions may remain undischarged. |#
-(define (prove-region top bindings proofs external invariants assertions left right)
+(define (prove-region top bindings proofs external boundaries connections invariants assertions left right)
   (when (or (hash-empty? bindings)
             (and (hash-empty? (hash-ref assertions "outputs")) (hash-empty? (hash-ref left "outputs"))))
     (error 'region "expected children and a safety obligation"))
@@ -61,17 +62,24 @@
   (define outside (make-hash))
   (define verdicts (make-hash))
   (define driven (make-hasheq))
+  #| Open sites have physical pins but supply no evidence, promises or state. |#
+  (define (sample-site k child layout)
+    (match-define (list _ ins outs) (clocked_pin_schema child))
+    (match-define (list il ol) layout)
+    (define ci (at-site k il ins (if (equal? k "") opened connected)))
+    (define co (at-site k ol outs (if (equal? k "") connected opened)))
+    (for* ([side (list ci co)] [(pin value) side])
+      (hash-set! fields (format "pin.~a.~a" k pin) value))
+    (values ci co))
+  (for ([k boundaries] #:unless (hash-has-key? bindings k))
+    (define child (if (equal? k "") top (child_definition top k)))
+    (sample-site k child (leaf_layout child (interface_prefixes child))))
   (for ([(k binding) bindings])
     (match-define (list child spec) binding)
     (unless (eq? child (child_definition top k)) (error 'region "wrong occurrence ~a" k))
     (define-values (site requirement) (region-site k child spec (hash-ref proofs k)))
-    (match-define (list _ ins outs) (clocked_pin_schema child))
-    (match-define (list il ol) (monitor-site-layout site))
-    (define ci (at-site k il ins connected))
-    (define co (at-site k ol outs opened))
+    (define-values (ci co) (sample-site k child (monitor-site-layout site)))
     (for ([wire (symbolics (hash-values co))]) (hash-set! driven wire #t))
-    (for* ([side (list ci co)] [(pin value) side])
-      (hash-set! fields (format "pin.~a.~a" k pin) value))
     (define-values (legal before _pre after _post seed)
       ((monitor-site-advance site) ci co (hash) (hash)))
     (hash-set! verdicts k legal)
@@ -84,6 +92,7 @@
       (define-values (step _) (requirement ci co before))
       (hash-set! (if (member k external) outside internal) k (monitor-allowed? step))))
 
+  (check! 'region-connection #t (predicates (evaluate connections fields)))
   (for ([k external])
     (define need (hash-ref outside k))
     (when (ormap (lambda (v) (hash-ref driven v #f)) (symbolics need))

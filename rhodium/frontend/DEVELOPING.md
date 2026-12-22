@@ -97,11 +97,13 @@ module escapes.
 
 Keep the cache key separate from the boundary visible to a spec. Both circuit
 macros describe non-private argument positions once on the family identity.
-On a cache miss the kernel retains resolved integers, Booleans, and a recursively
-checked copy of the field tree explicitly exported by a `CircuitParameterFields`
-parameter. Keep group names intact; only integer and Boolean leaves are allowed.
-It does not retain the config object in boundary metadata. Private and non-scalar arguments still participate
-in specialization exactly as before; do not drop them from the cache key.
+On a cache miss, keep the original normalized values for those positions
+that pass `stable_circuit_param_value`. Filter per argument: an unstable
+sibling prevents cache reuse, not access to stable parameters. A weak identity
+table associates these values with the specialization's boundary token.
+Preserve that token across IR copies; never key by module name or retain a
+module graph in the table. Check completion and family identity before lookup.
+Private arguments still participate in the cache key.
 
 When changing generator binding syntax, update parameter normalization in
 [`support/generator-parameters.rhm`](support/generator-parameters.rhm) and test

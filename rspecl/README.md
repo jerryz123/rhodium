@@ -105,7 +105,7 @@ Without a selector, `list` walks the hierarchy and `prove` checks the root.
 Use `--instance front/a` for one occurrence (`.` is the root), or
 `--module QueuePair` for every specialization of that declared family.
 Each distinct elaborated definition is reported once with all matching paths.
-`--json` includes the detached public parameters, not arbitrary host objects.
+`--json` reports only top-level public integer and Boolean arguments, never host objects.
 An instance proof checks the selected definition **in isolation**. It does
 not assume its enclosing design supplies legal inputs. To check that a parent
 discharges a child's requirements, prove the parent's contract.
@@ -351,17 +351,15 @@ Call `Name(top)` to get the cycle model and `Name(top, ~transaction_view: #true)
 to get the monitor. A passive sampler can use `transactions:` with just an
 unnamed `events` expression and expose only `~event_view: #true`.
 
-Port names, interface members and supported integer and Boolean parameters are lexical
-bindings. Read a structured parameter with the same field names as in RTL,
-for example `config.size_bytes` or `config.flit.data_width` in
-[CHIRam](../chi/subordinate/ram.rspl). Fields exposed by `CircuitParameterFields`
-are specialization constants, not pins: a Boolean stays a Boolean and a
-width can be passed directly to `Bits`. Index a group of numbered fields
-with a nonnegative elaboration-time integer, as in
-[`config.rows[i]`](../noc/rtl/router.rspl). A misspelled or unexposed field is
-an error when the spec or theorem binds; host config methods are not available.
-Use ordinary Rhombus functions to build expressions; the solver does
-not invoke those functions on each hardware edge.
+Port names, interface members and public [stable circuit arguments](../rhodium/frontend/README.md#module-specialization-and-host-helpers)
+are lexical bindings. Parameters are the original values used to elaborate
+the specialization, including keyword defaults. Read `config.flit.data_width`
+in [CHIRam](../chi/subordinate/ram.rspl) or iterate over
+`config.router_plan.rows` in [SimpleRouter](../noc/rtl/router.rspl).
+Fields, methods and indexing use ordinary Rhombus semantics. A configuration
+class implements `StableCircuitParam` to promise immutability. Private
+(underscore-prefixed) bindings, callbacks and mutable arguments are unavailable.
+Parameters build the model; the solver does not invoke host methods on each edge.
 
 For an interface array, a Rhombus `for (i in 0..n):` can generate
 `observe egress[i].bits = ...` in a cycle model and `pin`/`care` declarations
@@ -930,8 +928,16 @@ Rhombus helpers to declare the following:
   selects all direct occurrences of that circuit family. `graph.driver(site,
   endpoint, Spec)` follows a directly connected input to one sibling through
   record wiring. Each occurrence has independent state, even with shared evidence.
+- `graph.occurrences(Spec)` lists matching instance names without selecting
+  contracts. `graph.boundary(name)` and `graph.parent()` expose sibling and
+  enclosing pins without assuming behavior or providing histories. Use
+  `graph.connection(label, p)` to prove a pin-only identity for arbitrary
+  signals, **before** any protocol premise or contract verdict is used.
+  For example, the [device theorem](../socs/single-core-soc/main.rspl)
+  checks both ends of each fabric route, including the reverse ready wire.
 - `site.port(name)` samples the physical endpoint, `site.parameter(name)`
-  reads a detached configuration, and `site.history(field, ~index: i)`
+  reads the original stable argument, `site.pin(name)` samples a scalar or packed
+  record, and `site.history(field, ~index: i)`
   reads public history. Omit the index for a scalar field. Add
   `~after: #true` to read the successor.
 - `graph.invariant(label, p)` takes old histories only. The proof establishes
@@ -941,8 +947,10 @@ Rhombus helpers to declare the following:
   feasibility on the inductive domain, not reachability from reset.
 
 The checker opens unrelated sibling outputs as arbitrary inputs and uses
-the parent's actual wiring. Selected children must have clocked contracts
-with at most stateless input requirements. By default, every such premise
+the parent's actual wiring. Selected children must have clocked contracts.
+Their requirements may be stateless input checks or a `monitor exchange:`
+sharing the sealed contract's history. Only the pre-edge history is available
+for admission; a child's own verdict cannot justify its premise. By default, every such premise
 must be proved internally. Use `~external: #true` on a child selection to
 retain its input requirements explicitly; they cannot depend on selected
 outputs. Reset must satisfy them unconditionally and restore the children's

@@ -137,6 +137,18 @@ fun altered_premise(top, wrong_start):
   req with (monitor = altered)
 export implicit_mark shared_mark altered_premise
 
+export mark_connections
+def mark_connections:
+  theorem connected for rtl.ParallelMarks:
+    region graph:
+      def a = graph.child("a", StickyMark)
+      def b = graph.boundary("b")
+      def top = graph.parent()
+      graph.connection("b-input", b.pin("mark") === top.pin("mark_b"))
+      graph.connection("b-output", b.pin("marked") === top.pin("marked_b"))
+      graph.ensure("retained", a.pin("marked") === a.history("seen"))
+  connected
+
 // Implementation resolves the choice from mark. A client only knows that the
 // bit may become set and that once set it stays set until reset.
 fun optional_mark(invert):

@@ -68,6 +68,14 @@ Retain all four plane goals in the [production inventory](configs/formal.json)
 and check the `simple-rv5stage-rva23`, `simple-rv2wide-rva23` and
 `simple-rv3wide-rva23` formal targets after changing attachment logic.
 
+The adjacent `device_transactions` theorem checks the public device windows
+and operation sizes independently of HN-I lookup. Resolve routes by both
+NodeIDs and the configured terminal ordinal. Check valid, payload and ready
+between each endpoint and its actual adapter on unconstrained pins. The
+transport goals own the intervening queues; the device theorem owns the
+Home's one-request balance and the four outgoing injector premises. Do not
+use a current Home verdict to justify the legality of incoming peer offers.
+
 `SoCBootConfig` contains no XLEN specialization: the common reset program
 detects XLEN at runtime and selects its entry load. Image finalization validates
 boot addresses against the hart description and embeds its device tree.

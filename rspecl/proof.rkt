@@ -32,16 +32,18 @@
 ;; a transaction proof alone carries no evidence about the timing of output pins.
 (module+ cycle-evidence
   (provide with-cycle certify-protocols child-cycle prove-paired-transaction region-site region-result)
-  #| Regions bind only exact public views with stateless input requirements. |#
+  #| Shared exchanges have already proved common initialization and successor agreement.
+     Admission can read the old history, never a verdict from the same edge. |#
   (define (region-site site definition spec proof)
     (unless (and (seal? proof) (same? definition (seal-top proof)) (hash-empty? (seal-premises proof)))
       (error 'region "expected a matching seal without cycle assumptions at ~a" site))
     (define req (seal-requirement proof))
-    (when (and req (or (pair? (input-requirement-outs req))
+    (define shared? (seal-shared? proof))
+    (when (and req (not shared?) (or (pair? (input-requirement-outs req))
                        (not (hash-empty? (hash-ref (input-requirement-monitor req) "state")))))
-      (error 'region "expected a stateless input-only requirement at ~a" site))
+      (error 'region "expected a stateless input requirement or shared exchange at ~a" site))
     (values (sealed-site site (spec definition #:transaction_view #t) proof #f #t)
-            (and req (input-history-at req #f))))
+            (and req (input-history-at req shared? site))))
   #| Return a fresh seal after both independent proof obligations have succeeded. |#
   (define (with-cycle evidence proof)
     (struct-copy seal evidence [cycle proof])))

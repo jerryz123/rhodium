@@ -27,10 +27,10 @@
            (error 'check "invalid budget for ~a.~a" key field))
          (and (> actual limit) (format "~a=~a exceeds budget ~a" field actual limit)))))
 
-#| Report only the detached scalar configuration, not any host objects or the private proof relation. |#
+#| Report only top-level integer and Boolean arguments, not any host objects or the private proof relation. |#
 (define (public-config fields)
-  (for/hasheq ([(name value) fields])
-    (values (string->symbol name) (if (hash? value) (public-config value) value))))
+  (for/hasheq ([(name value) fields] #:when (or (exact-integer? value) (boolean? value)))
+    (values (string->symbol name) value)))
 
 #| Visit every real occurrence but inspect each definition's operations just once.
    The selected root is always proved standalone, never assuming that an ancestor drives its pins. |#

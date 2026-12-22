@@ -22,6 +22,7 @@ or facade.
 | [`home-snoop-targets.rhdl`](home-snoop-targets.rhdl) | Pending target selection and accepted-target bookkeeping |
 | [`home-comp-ack.rhdl`](home-comp-ack.rhdl) | Bounded DBID reservation and delayed `CompAck` retirement |
 | [`home.rhdl`](home.rhdl), [`coherent-home.rhdl`](coherent-home.rhdl) | Non-coherent and noncaching coherent Home engines |
+| [`home.rspl`](home.rspl) | Serialized HN-I exchange, packet pairing and refinement against both data-path ownership and assertion state |
 | [`inclusive-home.rhdl`](inclusive-home.rhdl) | Inclusive LLC, slot-local directory state, protocol retirement, and paired array lookups |
 | [`inclusive-directory.rhdl`](inclusive-directory.rhdl) | Packed directory SRAM, reset sweep, slot commit and lookup arbitration |
 | [`inclusive-victim-writeback.rhdl`](inclusive-victim-writeback.rhdl) | Independent dirty-victim backing writes and rollback data |
@@ -29,6 +30,13 @@ or facade.
 ## Change workflow
 
 ### Shared policy and snoop targets
+
+Read HN-I service windows, operations and requester IDs from the original
+`CHIHNIParams`, independently of the synthesized lookup. The serialized contract checks
+translation on offers and changes owner, grant and receipt history only on
+transfers. Keep the scoreboard correspondence private to the refinement.
+The [SingleCoreSoC theorem](../../socs/single-core-soc/main.rspl) reads only
+the public exchange and proves the Home's outgoing targets are routable.
 
 Home REQ/DAT forwarding uses immutable field replacement to retain untouched
 metadata, including optional fields. `chi/home/home-common.rhdl` keeps the policy

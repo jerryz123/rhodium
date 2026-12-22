@@ -50,17 +50,8 @@ class SimpleRouterConfig(router_plan :: RouterPlan,
                          input_count :: PosInt,
                          target_count :: PosInt):
   implements StableCircuitParam
-  implements CircuitParameterFields
   opaque
   internal _SimpleRouterConfig
-  /* Expose the validated local relation, independently of the compiled decoder. */
-  override property circuit_parameter_fields:
-    {"input_count": input_count, "target_count": target_count,
-     "row_count": router_plan.rows.length(),
-     "rows": for Map (row in router_plan.rows, i in 0..router_plan.rows.length()):
-               values(to_string(i),
-                      {"route": row.route_key, "origin": row.origin_key,
-                       "targets": row.target_mask, "fallback": row.fallback_mask})}
   /* Restricts configuration construction to the validated local-plan compiler. */
   constructor ~none
 

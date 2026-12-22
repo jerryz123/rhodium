@@ -52,7 +52,9 @@
   (check-equal? (hash-ref (first same) 'instances) '("first" "second"))
   (define different (probes "prove" "--module" "ParamProbe" "--spec" spec))
   (check-equal? (status different) '("proved" "proved"))
-  (check-equal? (for/list ([r different]) (hash-ref (hash-ref r 'parameters) 'seed)) '(1 2))
+  ;; Discovery reports scalar budgets, not the private fault or the host string default.
+  (check-equal? (for/list ([r different]) (hash-ref r 'parameters))
+                (list (hasheq 'seed 1 'offset 2 'enabled #f) (hasheq 'seed 2 'offset 3 'enabled #f)))
   (check-equal? (status (pairs "prove" "--child" "b" spec "StickyMark")) '("failed"))
   (check-equal? (status (pairs "prove")) '("proved"))
   (check-equal? (status (probes "prove" "--instance" "first")) '("unspecified"))

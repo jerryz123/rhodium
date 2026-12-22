@@ -196,9 +196,10 @@ For `spec for rtl.Name`, both circuit forms use the declaration's namespace to s
 scalar input and output, interface, indexed interface, and non-private parameter names at expansion time. RSPECL
 introduces lexical bindings in the spec's scope; model construction checks
 the actual top's family identity before reading its ports or configuration.
-Parameter references read retained scalars or explicitly exposed configuration
-fields. The boundary adapter resolves dotted paths in the detached field tree;
-ordinary scalars enter model construction, not host objects or solver reads.
+Parameter references resolve to the original stable arguments of the checked
+specialization. Use ordinary Rhombus fields, methods and iteration during
+model construction; do not embed host configurations in the solver IR or
+discovery reports.
 An unused type descriptor or function never enters the model.
 Keep nondeterministic monitor choices separate from event properties. The
 implementation proof resolves every choice with a total, checked sampler on
@@ -672,7 +673,11 @@ outputs. Never assume the verdict of an unselected child, turn a local RTL
 assertion into a premise or issue a seal for the enclosing module.
 
 Check nominal binding and the certified layout before using each selected
-child. Admit stateless child requirements in dependency order on both phases.
+child. Check pin-only connections unconditionally on the open cut, including
+enclosing ports and unsealed siblings. Admit child requirements in dependency
+order on both phases. A shared exchange uses the sealed occurrence's old
+history; never introduce a second symbolic history for it. Separate stateful
+requirements need their own induction and are not supported in regions.
 External requirements must not depend on selected outputs. Start with
 arbitrary old histories on reset, prove initial histories, and assume only
 the established state predicates on active edges. Keep sequence comparisons

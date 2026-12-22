@@ -299,6 +299,17 @@ example is work *within* a milestone, not a milestone of its own.
     on all four planes of each production SimpleSoC. Leave legal CHI targets
     explicit. This is a transport guarantee, not a coherence or progress proof.
 
+19. **Prove the serialized device Home on production wiring.** Refine
+    [CHIHNI](../../chi/home/home.rspl) against the accepted request, DBID,
+    phase and received DataIDs. Use [device_transactions](../../socs/single-core-soc/main.rspl)
+    to check the independent platform map, requester and device attachments
+    and each Home injector's target requirement on all three SimpleSoCs.
+    Pair handshakes across the Home, preserve full translated flits, and
+    release the owner only on final read data or write completion. Combine
+    these checks with the per-route transport obligations above. Requesters
+    and devices must present legal CHI offers at the Home. This checks
+    transaction handling, not a device's register semantics or liveness.
+
 Keep these milestones within finite, single-clock safety and checked
 specializations. Use the existing generic runner first. If a milestone
 exposes a missing rule, demonstrate it with two clients and a failing

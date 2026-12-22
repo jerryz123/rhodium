@@ -16,6 +16,8 @@ import:
   "spec-helper.rhm".both as handshake
   "spec-helper.rhm".routed_pair
   lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rhodium/compile/rtl.rhm").rtl_target
   lib("rhodium/frontend/tests/sync-composed.rhdl") as sync
   lib("examples/rtl/nested-interface.rhdl") as nested_rtl
   "spec-dsl-fixture.rhdl" as rtl
@@ -1371,44 +1373,49 @@ check:
   enabled_probe.events ~is {"offset_sample": 1}
   enabled_probe.outputs ~is {"bad": #false}
   sample_probe(elaborate(rtl.ParamProbe(-2, ~amount: 4, ~gate: #true)).top).events ~is {"offset_sample": 6}
-check:
-  block:
-    spec for rtl.ParamProbe:
-      cycle:
-        observe bad = extra
-    ParamProbe(elaborate(rtl.ParamProbe(0)).top)
-  ~throws "RTL parameter has no exported scalar or configuration fields: extra"
+// A spec sees the actual stable object, its nested values and ordinary methods.
+class ProbeBus(width :: PosInt):
+  implements rtl_types.StableCircuitParam
 
-// Only the projected field tree crosses the elaboration boundary, not the object or its methods.
-class ProbeConfig(word_width, enabled, hidden = #true):
-  implements rtl_types.CircuitParameterFields
-  override property circuit_parameter_fields: {"bus": {"width": word_width}, "enabled": enabled}
-  method hidden_value(): hidden
+class ProbeConfig(buses :: List.of(ProbeBus), enabled :: Boolean):
+  implements rtl_types.StableCircuitParam
+  opaque
+  method word_width(): buses[0].width
 
-fun config_sample(cfg, read):
+fun config_sample(cfg):
   spec for rtl.ParamProbe:
     cycle:
-      def bus = extra.bus
-      observe bad = read(extra)
-      event word = Bits(bus.width)(1) when extra.enabled
+      observe bad = extra.enabled
+      event word = Bits(extra.word_width())(1) when extra.enabled
   def model = ParamProbe(elaborate(rtl.ParamProbe(0, ~extra: cfg)).top)
   values(model.events["word"].value.type.width, step_spec(model, {}, {}))
-def small_config = ProbeConfig(2, #false)
-def values(small_width, small_sample) = config_sample(small_config, fun (c): c.enabled)
-def values(wide_width, wide_sample) = config_sample(ProbeConfig(9, #true), fun (c): c.enabled)
+def values(small_width, small_sample) = config_sample(ProbeConfig([ProbeBus(2)], #false))
+def values(wide_width, wide_sample) = config_sample(ProbeConfig([ProbeBus(9)], #true))
 check:
   [small_width, small_sample.outputs, small_sample.events] ~is [2, {"bad": #false}, {}]
   [wide_width, wide_sample.outputs, wide_sample.events] ~is [9, {"bad": #true}, {"word": 1}]
+
+fun check_argument(top, expected):
+  spec for rtl.ParamProbe:
+    cycle:
+      unless extra == expected | error("argument identity changed")
+      observe bad = enabled
+  ParamProbe(top)
+  #true
+def original_config = ProbeConfig([ProbeBus(4)], #true)
+def original_list = [original_config, [1, #false]]
+def original_program = elaborate(rtl.ParamProbe(0, ~extra: original_config))
+def compiled_probe = compile_program(original_program, rtl_target).report.elaboration
 check:
-  config_sample(small_config, fun (c): c.bus.wdith) ~throws "unknown RTL configuration field: extra.bus.wdith"
+  check_argument(original_program.top, original_config) ~is #true
+  check_argument(compiled_probe.top, original_config) ~is #true
+  check_argument(elaborate(rtl.ParamProbe(0, ~extra: original_list)).top, original_list) ~is #true
+  check_argument(elaborate(rtl.ParamProbe(0)).top, "local") ~is #true
+  sample_probe(elaborate(rtl.ParamProbe(-2, ~extra: (fun (): 9))).top).events ~is {"disabled": #true}
 check:
-  config_sample(small_config, fun (c): c.hidden) ~throws "unknown RTL configuration field: extra.hidden"
+  config_sample(fun (): 9) ~throws "RTL parameter is not stable or public: extra"
 check:
-  config_sample(small_config, fun (c): c.hidden_value()) ~throws "unknown RTL configuration field: extra.hidden_value"
-check:
-  config_sample(small_config, fun (c): c.bus.fields) ~throws "unknown RTL configuration field: extra.bus.fields"
-check:
-  config_sample(ProbeConfig((fun (): 9), #true), fun (c): c.enabled) ~throws "expected an integer, Boolean, or configuration group at extra.bus.width"
+  config_sample([MutableMap{}]) ~throws "RTL parameter is not stable or public: extra"
 
 spec for sync.Echo:
   cycle:

@@ -2,6 +2,8 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require racket/match rackunit "../proof.rkt" "../runner.rkt" "parallel-monitors.rspl"
+         (only-in (submod "../proof.rkt" cycle-evidence) region-site)
+         (only-in "../../rhodium/formal/transaction-induction.rkt" monitor-allowed?)
          (only-in "../rtl-boundary.rhm" refinement_parts child_definition)
          (only-in "../replay.rhm" replay_histories)
          (only-in "parallel-monitors.rhdl" mark_leaf toggle_leaf mark_pair crossed_marks linked wrong_link))
@@ -38,6 +40,19 @@
   (test-case "a region checks one occurrence without requiring evidence for its sibling"
     (check-equal? (proof-conditions (prove-design mark_pair (retention_region #f))) '())
     (check-exn #rx"region-step/retained" (lambda () (prove-design mark_pair (retention_region #t)))))
+  (test-case "an open sibling supplies wiring but no behavioral premise"
+    (check-equal? (proof-conditions (prove-design mark_pair mark_connections)) '())
+    (check-exn #rx"region-connection/b-input" (lambda () (prove-design crossed_marks mark_connections))))
+  (test-case "region admission depends only on the selected occurrence's prior exchange history"
+    (define-values (_ admit) (region-site "a" mark_leaf shared_mark (prove-design mark_leaf shared_mark)))
+    (for* ([seen '(#f #t)] [marked '(#f #t)])
+      (define-values (edge initial)
+        (admit (hash "reset" #f "mark" #t) (hash "marked" marked)
+               (hash "history.a.seen" seen "history.b.seen" (not seen))))
+      (check-equal? (monitor-allowed? edge) (not seen)))
+    (define sink (child_definition linked "sink"))
+    (check-exn #rx"stateless input requirement or shared exchange"
+               (lambda () (region-site "sink" sink CheckPair (prove-design sink CheckPair)))))
   (define view (ParallelMarks mark_pair #:transaction_view #t))
   (define result (prove-transaction mark_pair view children))
   ;; A supplied cut can expose the public contract without a private proof recipe.

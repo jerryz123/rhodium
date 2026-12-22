@@ -49,11 +49,6 @@ class CHIRamConfig(flit :: CHIFlitParams,
                    max_outstanding :: Int.in(1 ..= 1024),
                    max_transfer_bytes :: Pow2Int):
   implements StableCircuitParam
-  implements CircuitParameterFields
-
-  override property circuit_parameter_fields:
-    {"size_bytes": size_bytes, "max_outstanding": max_outstanding, "max_transfer_bytes": max_transfer_bytes,
-     "flit": {"data_width": flit.data_width}}
 
   property transfers: TransferSizes(1, max_transfer_bytes)
   property requests:

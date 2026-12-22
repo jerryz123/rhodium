@@ -14,20 +14,21 @@ export build_region
 export Region Site
 
 /* A site exposes only its specialized parameters, sampled wires and sealed history. */
-class Site(name :: String, bound :: Boundary, view :: TransactionView, reads :: MutableMap):
-  /* Select a detached public parameter. */
+class Site(name :: String, bound :: Boundary, view :: maybe(TransactionView), reads :: MutableMap):
+  /* Select the specialization’s original stable public parameter. */
   method parameter(key :: String): bound.parameter(key)
+  /* Bind a scalar or an interface leaf to its exact direction and type. */
+  method pin(key :: String):
+    def sort = (bound.ports.inputs ++ bound.ports.outputs)[key]
+    def path = "pin." ++ name ++ "." ++ key
+    reads[path] := sort
+    input_ref(path, sort)
   /* Read both directions on the same physical occurrence. */
   method port(key :: String):
-    /* Bind a sampled leaf to its exact direction and type. */
-    fun read(pin :: String):
-      def sort = (bound.ports.inputs ++ bound.ports.outputs)[pin]
-      def path = "pin." ++ name ++ "." ++ pin
-      reads[path] := sort
-      input_ref(path, sort)
-    sampling_endpoint(bound.endpoints[key], read)
+    sampling_endpoint(bound.endpoints[key], fun (field): pin(field))
   /* The proof engine substitutes the sealed successor, never a fresh next value. */
   method history(field :: String, ~after: after :: Boolean = #false, ~index: index :: maybe(Nat) = #false):
+    unless view | error("an open boundary has no certified history: " ++ name)
     def key = if index | indexed_key(field, index) | field
     def sort = view.monitor.state[key]
     def path = (if after | "after." | "history.") ++ name ++ "." ++ key
@@ -37,6 +38,8 @@ class Site(name :: String, bound :: Boundary, view :: TransactionView, reads :: 
 /* Build checked IR for a family of obligations over a selected sibling graph. */
 class Region(top :: Module):
   field bindings = MutableMap{}
+  field boundaries = MutableSet{}
+  field connections = MutableMap{}
   field reads = MutableMap{}
   field assumptions = MutableSet{}
   field invariants = MutableMap{}
@@ -44,6 +47,17 @@ class Region(top :: Module):
   field actual = MutableMap{}
   field expected = MutableMap{}
   field covers = MutableMap{}
+
+  /* Inspect actual sibling pins without importing any claim about its behavior. */
+  method boundary(name :: String):
+    def m = child_definition(top, name)
+    boundaries.add(name)
+    Site(name, declared_ports(m, circuit_family(m), #true), #false, reads)
+
+  /* Sample the enclosing ports on exactly the same edge as the siblings. */
+  method parent():
+    boundaries.add("")
+    Site("", declared_ports(top, circuit_family(top), #true), #false, reads)
 
   /* Bind the nominal contract to the actual direct child. */
   method child(name :: String, spec :: Function, ~external: external :: Boolean = #false):
@@ -57,11 +71,15 @@ class Region(top :: Module):
     Site(name, bound, view, reads)
 
   /* Resolve every occurrence by lexical circuit identity, never by generated suffixes. */
-  method children(spec :: Function, ~external: external :: Boolean = #false):
+  method occurrences(spec :: Function):
     let PairList[family, _, _] = declaration_info(spec)
     for List (op in top.operations):
       keep_when op.opcode == "rtl.instance" && circuit_family(op.attribute("module")) === family
-      child(op.attribute("name"), spec, ~external: external)
+      op.attribute("name")
+
+  /* Select all siblings with one contract, keeping their histories independent. */
+  method children(spec :: Function, ~external: external :: Boolean = #false):
+    for List (name in occurrences(spec)): child(name, spec, ~external: external)
 
   /* Follow the actual driver through record regrouping; ambiguous or computed links fail closed. */
   method driver(sink :: Site, endpoint :: String, spec :: Function):
@@ -88,6 +106,8 @@ class Region(top :: Module):
     fields[key] := Observed(value)
   /* An invariant must hold initially and survive every step. */
   method invariant(key :: String, predicate :: SpecExpr): record(invariants, key, predicate)
+  /* Prove an unconditional wiring identity before introducing any behavioral premise. */
+  method connection(key :: String, predicate :: SpecExpr): record(connections, key, predicate)
   /* A check is a conclusion on a non-reset edge, never an assumption. */
   method ensure(key :: String, predicate :: SpecExpr): record(assertions, key, predicate)
   /* A cover establishes feasibility separately from induction. */
@@ -107,9 +127,13 @@ fun build_region(top :: Module, family :: CircuitIdentity, build :: Function.of_
   def prior = for Map ((k, v) in inputs):
     keep_when k.starts_with("history.")
     values(k, v)
+  def pins = for Map ((k, v) in inputs):
+    keep_when k.starts_with("pin.")
+    values(k, v)
   /* Only detached data, never a callable verifier, crosses the proof boundary. */
   fun model(fields :: Map, outputs :: MutableMap, events :: Map = {}):
     spec_snapshot(make_spec(fields, {}, {}, outputs.snapshot(), events, {}))
   PairList["region", scope.bindings.snapshot(), PairList[& scope.assumptions.snapshot().to_list().sort()],
+           PairList[& scope.boundaries.snapshot().to_list().sort()], model(pins, scope.connections),
            model(prior, scope.invariants), model(inputs, scope.assertions, scope.covers.snapshot()),
            model(inputs, scope.actual), model(inputs, scope.expected)]

@@ -84,14 +84,8 @@ class CHINoCInjectionConfig(site :: CHIInjectionSite,
                             route_width :: PosInt,
                             decoder :: DecodeGen,
                             input_index :: Nat,
-                            routes :: List.of(Map)):
+                            routes :: List.of(CHICompiledRoute)):
   implements StableCircuitParam
-  implements CircuitParameterFields
-
-  /* Keep the validated terminal relation independent of the synthesized decoder. */
-  override property circuit_parameter_fields:
-    {"index": input_index, "node": site.node_id, "count": routes.length(),
-     "routes": for Map (route in routes, i in 0..routes.length()): values(to_string(i), route)}
 
 /* Bind one ejection terminal to its expected NodeID and router target ordinal. */
 class CHINoCEjectionConfig(site :: CHIEjectionSite,
@@ -99,11 +93,6 @@ class CHINoCEjectionConfig(site :: CHIEjectionSite,
                            route_width :: PosInt,
                            target_index :: Nat):
   implements StableCircuitParam
-  implements CircuitParameterFields
-
-  /* Identify the physical output and the CHI destination assigned to it. */
-  override property circuit_parameter_fields:
-    {"index": target_index, "node": site.node_id}
 
 /* Associate one family site selector with a fixed-site injection configuration. */
 class CHINoCFamilyInjectionRow(site_key :: Nat,
@@ -293,9 +282,7 @@ fun compile_chi_noc_injection_config(
     route_width,
     decoder,
     input_index,
-    for List (route in routes):
-      {"destination": route.destination.node_id, "key": route.route_key,
-       "target": compilation.ejection_port(route.destination.terminal).target_index}
+    routes
   )
 
 /* Validate the destination NodeID width and bind one terminal to its target ordinal. */

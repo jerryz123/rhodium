@@ -1373,7 +1373,7 @@ meta:
   def expression_infos = statinfo_meta.unpack(annot_meta.parse_to_packed_statinfo('ir.SpecExpr'))
   def expression_provider = statinfo_meta.find(expression_infos, statinfo_meta.dot_provider_key)
 
-/* Preserve ordinary Rhombus dot providers and project detached configs, endpoints, and records by name. */
+/* Preserve ordinary Rhombus dot providers and project endpoints, and records by name. */
 expr.macro '$left record_dot $(field :: Identifier) $tail ...':
   ~order: member_access
   ~op_stx: self
@@ -1400,8 +1400,6 @@ expr.macro '$left record_dot $(field :: Identifier) $tail ...':
       | values('block:
                   def receiver = $left
                   cond
-                  | receiver is_a boundary.ConfigFields:
-                      boundary.config_field(receiver, $(field.to_source_string()))
                   | receiver is_a boundary.SignatureEndpoint && $(field.unwrap() != #'fire):
                       boundary.group_member(receiver, $(field.to_source_string()))
                   | $field_access && receiver is_a boundary.MonitorHistory:

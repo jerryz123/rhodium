@@ -389,6 +389,20 @@ RISC-V read, write, execute, cacheability, and atomic attributes with its CHI
 Home; the SoC derives the `CHIHomeMap` from those entries. Requests outside the
 table therefore trap in RV5Stage instead of entering CHI without a Home.
 
+The [device transaction theorem](single-core-soc/main.rspl) checks the
+platform windows, sizes and supported operations against the elaborated
+[HN-I contract](../chi/home/home.rspl). It checks both ends of each device
+route and proves that requests, DBIDs, data and completions use the retained
+owner. Read data returns to ReturnNID/ReturnTxnID; write responses return to
+SrcID/TxnID. The Home releases its single slot on the last required read
+transfer or the write completion, not on a stalled offer.
+
+This guarantee assumes supported aligned requests and protocol-correct write
+data and subordinate replies at the Home. It preserves data and byte enables;
+it does not verify the device's register contents, requester behavior, or
+eventual delivery. In particular, decoding the boot-address window does not
+make offsets past its first eight bytes implemented registers.
+
 `SingleCoreSoCParams` couples the shared `SingleCoreSystemParams` contract to
 the inclusive LLC geometry and one implementation profile. The RV5Stage
 binding's default profile selects separate 16 KiB, four-way

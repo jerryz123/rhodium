@@ -108,18 +108,16 @@ See the [program contract](../lowering/README.md) for direct Builder usage.
 
 ### Circuit families and explicit tops
 
-Each elaborated `circuit` or `sync_circuit` retains its integer and Boolean
-constructor arguments under their local binding names. For example,
-`~depth: depth :: PosInt = 2` makes `depth` available to a spec as 2 when
-omitted, or as the supplied value. These are constants, not ports.
+A spec can read the original [stable arguments](#module-specialization-and-host-helpers)
+of its elaborated `circuit` or `sync_circuit` by their local binding names.
+For example, `~depth: depth :: PosInt = 2` binds `depth` to 2 when omitted,
+or to the supplied value. A configuration implementing `StableCircuitParam`
+is the same object the circuit used: `config.flit.data_width` is ordinary
+Rhombus field access. These are elaboration constants, not ports.
+
 An underscore-prefixed binding is private: `~fault: _fault :: Boolean = #false`
-keeps the caller’s keyword but excludes the control from the spec. Body
-locals and arbitrary host objects are not captured. A configuration implementing
-`CircuitParameterFields` can expose selected fields through
-`circuit_parameter_fields`. Return a map with string keys, nested maps for
-groups, and integer or Boolean leaves. For example, `{"flit": {"data_width": flit.data_width}}`
-lets a spec read `config.flit.data_width` without retaining the host object.
-Lookup never searches children. For a spec that uses circuit parameters, see
+keeps the caller’s keyword but excludes the control from the spec. Body locals,
+mutable arguments and callbacks are not exposed. Lookup never searches children. For a spec that uses circuit parameters, see
 [the ArbiterQueue contract](../formal/README.md#specify-a-parent-without-copying-its-implementation).
 
 Library extensions can separate a known physical interface from construction
