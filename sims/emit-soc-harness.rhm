@@ -6,6 +6,7 @@ import:
   rhombus/cmdline open
   rhombus/private/dynamic_require open
   lib("racket/file.rkt").#{display-to-file} as write_file
+  lib("racket/base.rkt") as rkt
   lib("racket/base.rkt").#{build-path} as build_path
   "../rhodium/core/ir.rhm".DesignElaboration
   "../rhodium/compile/program.rhm".compile_program
@@ -30,7 +31,20 @@ when output_option && backend_args.length() < 2
 unless output_option == (backend == "rsim")
 | error(~who: #'emit_soc_harness, "rsim requires --output-directory for its C++ model and bridge")
 
-def instrumentation_args = if output_option | backend_args.drop(2) | backend_args
+// An explicit companion export selects one nominal contract for mixed execution.
+// Keep the standard rsim bridge, driver and C++ artifact set.
+def options = if output_option | backend_args.drop(2) | backend_args
+/* Consume repeated contract selections before the optional instrumentation. */
+fun parse_contracts(args :: List):
+  cond
+  | args.length() == 0 || args[0] != "--rspec": values([], args)
+  | backend != "rsim" || args.length() < 4:
+      error(~who: #'emit_soc_harness, "--rspec requires rsim, a companion path and a contract export")
+  | ~else:
+      def values(more, remaining) = parse_contracts(args.drop(3))
+      values([[args[1], args[2]]] ++ more, remaining)
+def values(selections, instrumentation_args) = parse_contracts(options)
+def mixed = selections.length() > 0
 def statistics = instrumentation_args.length() > 0 && instrumentation_args[0] == "--stats"
 when statistics && instrumentation_args.length() < 3
 | error(~who: #'emit_soc_harness, "--stats requires a sidecar directory and a design selection")
@@ -40,7 +54,7 @@ def instrumented = remaining.length() == 5 && remaining[0] in ["--trace", "--cos
 def tracing = instrumented && remaining[0] in ["--trace", "--trace-cosim"]
 def cosim = instrumented && remaining[0] in ["--cosim", "--trace-cosim"]
 unless remaining.length() == 1 || remaining.length() == 3 || instrumented
-| error(~who: #'emit_soc_harness, "expected [--backend circt|verilog|rsim] [--output-directory directory] [--stats directory] followed by shape core ISA, a fixture path, or --trace/--cosim/--trace-cosim output-directory shape core ISA")
+| error(~who: #'emit_soc_harness, "expected [--backend circt|verilog|rsim] [--output-directory directory] [--rspec path export]... [--stats directory] followed by shape core ISA, a fixture path, or --trace/--cosim/--trace-cosim output-directory shape core ISA")
 
 when statistics && instrumented && instrumentation_args[1] != remaining[1]
 | error(~who: #'emit_soc_harness, "instrumentation passes must share one sidecar directory")
@@ -85,6 +99,11 @@ def program :: DesignElaboration = if resolved
 // Load only the selected backend. All receive the same explicit top and
 // preserve the selected config and harness identity comments.
 def rtl_target = match backend
+| "rsim" when mixed:
+    def make = dynamic_require("rspecl/rspecsim-target.rhm", #'RspecsimTarget)
+    def contracts = for List ([path, name] in selections):
+      dynamic_require(path, rkt.#{string->symbol}(name))
+    make(contracts, ~bind_sv: #true)
 | "verilog": dynamic_require("rhodium/backend/verilog-target.rhm", #'verilog_target)
 | "rsim": dynamic_require("rhodium/backend/rsim-target.rhm", #'rsim_sv_target)
 | ~else: dynamic_require("rhodium/backend/circt-target.rhm", #'circt_target)
@@ -99,6 +118,13 @@ def passes = (if cosim | [dynamic_require("sims/cosim/pass.rhm", #'cosim_pass)()
 
 def target = if passes.length() > 0 | rtl_pipeline_target(rtl_target, passes) | rtl_target
 def compiled = compile_program(program, target)
+when mixed
+| def report = (if passes.length() == 0 | compiled.report | compiled.report.backend)
+  def selected = report.definitions.filter(~keep: fun (row): row.execution == "spec")
+  for (row in selected): rkt.eprintf("rspecsim: ~a ~a\n", row.definition, String.join(row.instances, ", "))
+  for ([_, name] in selections):
+    unless (for any (row in selected): row.contract == name)
+    | error(~who: #'emit_soc_harness, "no eligible certified model for " ++ name ++ ": " ++ to_string(compiled.diagnostics))
 unless compiled.manifest.top == "SoCHarness"
 | error(~who: #'emit_soc_harness, "fixture must supply the SoCHarness top")
 
@@ -123,7 +149,7 @@ when instrumented || statistics
 when resolved
 | block:
     println("// rhodium-configuration-sha256: " ++ metadata_fingerprint(config_metadata(resolved, resolved_config)))
-    println("// rhodium-rtl-backend: " ++ backend)
+    println("// rhodium-rtl-backend: " ++ (if mixed | "rspecsim" | backend))
     println("// rhodium-harness-variant: " ++ (if cosim | (if tracing | "trace-cosim" | "cosim") | (if tracing | "trace" | "normal")) ++ (if statistics | "-stats" | ""))
 
 if backend == "rsim"

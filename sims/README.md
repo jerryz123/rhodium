@@ -206,6 +206,23 @@ Moon tasks, software targets, simulator
 attestations, and ACT configurations include ISA in their config keys.
 Setup and config-independent adapter tests do not require an ISA.
 
+For an opt-in mixed simulation, repeat `--rspec` for each
+[RSPECL contract](../rspecl/README.md#execute-a-certified-cycle-model-inside-rsim)
+at emission time. This example requires Rosette and leaves the standard
+Moon model directories untouched.
+
+```sh
+out=$(mktemp -d)
+tools/run-racket.sh -S "$PWD" sims/emit-soc-harness.rhm --backend rsim \
+  --output-directory "$out" --rspec noc/rtl/allocator.rspl RouterAllocator \
+  --rspec flow/crossbar.rspl GrantCrossbar \
+  simple rv2wide rva23 > "$out/SoCHarness.sv"
+```
+
+The emitter reports selected instances on stderr and requires at least
+one certified specialization of each requested contract. The normal TestDriver bridge and C++
+file set are unchanged. This option applies to direct emission only.
+
 ## Ownership and execution boundary
 
 The stack follows a Chipyard-like boundary:
