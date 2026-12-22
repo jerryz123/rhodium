@@ -196,8 +196,9 @@ core types and local schedule descriptors to fold exclusive array update trees
 into register destinations.
 `backend/rsim/regions.rhm` imports core types and local schedule/evaluation
 descriptors for cost-based partitioning and boundary liveness.
-`backend/rsim/conditional.rhm` imports local schedule/evaluation descriptors
-and the region step-cost estimator for bounded conditional value and consumer evaluation.
+`backend/rsim/conditional.rhm` imports core types, local schedule/evaluation
+descriptors and the region step-cost estimator for bounded conditional value
+and consumer evaluation.
 `backend/rsim/layout.rhm` imports core types, local schedule/region descriptors,
 and the C++ type helper for backing and scratch planning.
 `backend/rsim/arrays.rhm` imports only the local layout descriptors and scratch

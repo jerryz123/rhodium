@@ -25,8 +25,10 @@ class RsimStorageRead(kind :: String, slot :: Nat, result :: maybe(Nat) = #false
 class RsimDependencies(values :: List.of(Nat), storage :: List.of(RsimStorageRead))
 
 /* Own exclusive pure producers under a selection or an explicit sink guard.
-   External dependencies remain scheduled; cost bounds one conditional unit. */
-class RsimConditional(steps :: Set, dependencies :: RsimDependencies, cost :: PosInt)
+   External dependencies remain scheduled; cost bounds one conditional unit.
+   For a zero guard, all active operands being zero implies a zero result. */
+class RsimConditional(steps :: Set, dependencies :: RsimDependencies, cost :: PosInt,
+                      ~active: active :: List.of(Nat) = [])
 
 /* Identifies a final consumer in the schedule's corresponding descriptor list.
    Dependencies include pending-state and frame reads without a standalone value

@@ -47,7 +47,7 @@ a shared semantic responsibility actually belongs in core.
 | `rsim/array-updates.rhm` | Exact array-update recovery and read forwarding, using shared liveness pruning |
 | `rsim/cse.rhm` | Scalar cast aliasing, exact expression sharing, and complete schedule-value remapping |
 | `rsim/evaluation.rhm` | Pre-edge/output evaluation bodies, materialized constants, value/storage dependencies, shared schedule pruning, and ordered final consumers |
-| `rsim/conditional.rhm` | Bounded exclusive pure producers placed beneath mux selections, one-bit AND/OR gates, and explicit consumer guards in each evaluation phase |
+| `rsim/conditional.rhm` | Bounded placement of pure producers beneath selections, shared zero guards and explicit consumer guards in each evaluation phase |
 | `rsim/register-arrays.rhm` | Exclusive array update/selection trees and their external leaves for direct next-state assignment |
 | `rsim/regions.rhm` | Contiguous cost-based regions, exact value boundaries, shared constant references, and current-storage reads |
 | `rsim/cache.rhm` | Experimental cache eligibility by backing lifetime and logical-resource invalidation masks |
@@ -308,8 +308,24 @@ scheduling. This is conditional
 evaluation within one invocation. Cross-cycle reuse belongs to the separate
 experimental region cache.
 
-Moved work is bounded per owner by the same step-cost estimate as regions
-(default 4096), and at most 128 producers. A subtree beyond either limit stays
+For Boolean vectors with at least eight lanes, look for a common set of
+operands whose simultaneous zero forces every lane to zero. Trace the left
+input of one-bit AND and both inputs of one-bit OR. A static bit or lane
+projection is zero when its source is zero. Limit each search to 4096 gates
+and four guard operands, each a native scalar or a Boolean vector of at most
+16 lanes. Require at least 64 distinct gates to amortize the shared test.
+
+Every visited gate has the same zero guarantee. Prefer the smaller proven
+guard for a gate reached from several vectors. Only use operands that precede
+the gate and remain available in this phase. Preserve individual gate results
+for other consumers, including direct scalar reads of a lane. Each successful
+owner records its guard dependencies before partitioning. The renderer shares
+the test within each helper and explicitly writes zero on the inactive path.
+
+Moved work is bounded per owner by the same step-cost estimate as regions.
+The defaults are 4096 cost units and 128 producers for nested branch trees,
+or 8192 cost units and 1024 steps for straight-line work under a proven
+zero guard. A subtree beyond either limit stays
 unconditional, retaining existing helper splitting. Each owner is one atomic
 region item; its cost includes moved producers and its external leaves replace
 the original dependencies before boundary/storage planning. Nested muxes follow

@@ -271,6 +271,42 @@ fun check_regions(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan, bo
 
   check: future.snapshot() ~is Set{}
 
+// Static projections from a small Boolean array and a word should give one
+// common guard. A late sibling input must never become a forward dependency.
+fun shared_guard_fixture(late :: Boolean):
+  def flags = VectorType(4, Bits(1))
+  def rows = VectorType(32, Bits(1))
+  def inputs = [RsimPort("flags", flags, 0), RsimPort("word", Bits(32), 1), RsimPort("data", Bits(1), 2)]
+  def steps = MutableList[]
+  for (pin in inputs): steps.add(RsimStep("input", pin.type, [], {"name": pin.name}))
+  fun add(opcode, operands, attributes = {}):
+    def value = steps.length()
+    steps.add(RsimStep(opcode, Bits(1), operands, attributes))
+    value
+
+  def lanes = for List (i in 0..32):
+    def flag = add("rtl.vector_get", [0], {"index": i mod 4})
+    def bit = add("rtl.extract", [1], {"low": i})
+    def lane = add("rtl.or", [add("rtl.and", [flag, 2]), bit])
+    if late && i == 31 | add("rtl.or", [lane, add("rtl.not", [2])]) | lane
+
+  def outputs = [RsimPort("rows", rows, steps.length()), RsimPort("tap", Bits(1), lanes[0])]
+  steps.add(RsimStep("rtl.vector_create", rows, lanes, {}))
+  def model = RsimSchedule("SharedGuard", inputs, outputs, steps.snapshot(), [], [], [], [], [], [])
+  def evaluation = plan_conditionals(model, build_evaluation_plan(model))
+  for (body in [evaluation.pre_edge, evaluation.outputs]):
+    check_regions(model, evaluation, body, 1)
+    def available = ids(body.steps)
+    for ((value, owner) in body.conditionals):
+      for (pin in owner.active):
+        check: pin in available && pin < value ~is #true
+
+    def tap = body.conditionals[lanes[0]]
+    check: tap.active ~is (if late | [] | [0, 1])
+
+shared_guard_fixture(#false)
+shared_guard_fixture(#true)
+
 def scalar = build_schedule(prepare_rtl(make_scalar(5)).rtl)
 def rom = build_schedule(prepare_rtl(make_constant_rom(65)).rtl)
 for (scheduled in [schedule, repeated, unused, scalar, rom]):

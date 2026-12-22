@@ -268,9 +268,9 @@ def run_conditional_suite(work, run, compare, differential, onehot_width=None):
 
 
 BOOLEAN_INPUTS = ('and_data', 'or_data', 'nested_data', 'mux_data', 'shared_data',
-                  'wide_data', 'repeat_data', 'reg_data')
+                  'wide_data', 'repeat_data', 'reg_data', 'row_data')
 BOOLEAN_OUTPUTS = ('both', 'either', 'nested', 'selected', 'gated', 'shared',
-                   'wide', 'repeated', 'captured')
+                   'wide', 'repeated', 'captured', 'rows', 'paired', 'tap')
 
 
 def boolean_driver(native):
@@ -284,10 +284,10 @@ def boolean_driver(native):
     // Two explicit evals, plus pre-edge and output refresh on each tick.
     // The shared predicate is unconditional only in the output phase.
     const unsigned observations = 2 + 2 * tick;
-    const std::array<unsigned, 8> expected = {
+    const std::array<unsigned, 9> expected = {
       observations * unsigned(a), observations * !b, observations * (a && !b),
       observations * (a && b), 2 + unsigned(tick) + unsigned(tick && a), observations, observations,
-      unsigned(tick && !reset && a)};
+      unsigned(tick && !reset && a), 16 * observations * unsigned(a || b)};
     if (rsim_boolean_evaluations != expected)
       throw std::logic_error("Boolean producer execution count");
 ''' if native else ''
@@ -297,7 +297,7 @@ def boolean_driver(native):
 #include <iostream>
 #include <stdexcept>
 #include <cstdint>
-{'std::array<unsigned, 8> rsim_boolean_evaluations{};' if native else ''}
+{'std::array<unsigned, 9> rsim_boolean_evaluations{};' if native else ''}
 int main() {{
   {'rsim_pRsimBooleanGates::Model' if native else 'VRsimBooleanGates'} dut;
   std::uint64_t tick, {', '.join(inputs)};
@@ -326,10 +326,10 @@ def run_boolean_suite(work, run, compare, differential):
             raise AssertionError(f'cannot identify Boolean probe input {name}: {ids}')
         pattern = r'(?m)^([^\n]*\(v' + next(iter(ids)) + r' \* v\d+\)[^\n]*;)$'
         original, count = re.subn(pattern, rf'  ++rsim_boolean_evaluations[{index}];\n\1', original)
-        if count != (1 if name == "reg_data" else 2):
+        if count != {"reg_data": 1, "row_data": 32}.get(name, 2):
             raise AssertionError(f'unexpected Boolean computation probe count for {name}: {count}')
     source = work / 'boolean-instrumented.cpp'
-    source.write_text('#include <array>\nextern std::array<unsigned, 8> rsim_boolean_evaluations;\n' + original)
+    source.write_text('#include <array>\nextern std::array<unsigned, 9> rsim_boolean_evaluations;\n' + original)
     main = work / 'boolean-main.cpp'
     main.write_text(boolean_driver(True))
     run(shlex.split(os.environ.get('CXX', 'c++')) +
@@ -348,11 +348,15 @@ def run_boolean_suite(work, run, compare, differential):
                         predicates = [int(value < 73) for value in product]
                         if tick:
                             captured = 0 if reset else a & predicates[7]
+                        row_data = data[-1]
+                        hits = sum(1 << i for i in range(16)
+                                   if a and (row_data * (2 * i + 3)) % 256 < 73)
+                        mask = (1 << row_data) & 0xffff if b else hits
                         rows.append([tick, reset, a, b] + data)
                         expected.append([a & predicates[0], b | predicates[1],
                                          a & (b | predicates[2]), a & b & predicates[3],
                                          a & predicates[4], predicates[4], a & product[5],
-                                         predicates[6], captured])
+                                         predicates[6], captured, mask, hits if b else 0, mask & 1])
     stimulus = '\n'.join(' '.join(f'{v:x}' for v in row) for row in rows) + '\n'
     compare(run([str(work / 'boolean-native')], work, 'boolean-native', stimulus), expected, 'rsim Boolean gates')
     if differential:

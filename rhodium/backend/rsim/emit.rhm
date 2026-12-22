@@ -344,9 +344,32 @@ fun emit_branch_assignment(value :: Nat, absorbed :: Set, target :: String, step
    Branch-local references cannot escape their scope; consumers see one fully
    assigned value regardless of how many uses the mux result has. */
 fun emit_conditional_step(value :: Nat, conditional :: RsimConditional, destination :: maybe(String),
-                          plan :: RsimSchedule, types :: CppTypes, constants :: Map, source :: MutableList):
+                          plan :: RsimSchedule, types :: CppTypes, constants :: Map, source :: MutableList,
+                          guards :: MutableMap):
   unless destination | source.add("  [[maybe_unused]] " ++ types.name(plan.steps[value].type) ++ " " ++ ref(value) ++ ";")
-  emit_branch_assignment(value, conditional.steps, destination || ref(value), plan.steps, types, constants, source, "  ", MutableSet{})
+  def target = destination || ref(value)
+  if conditional.active.length() > 0
+  | // Name the common guard after its pins are available. Only reuse it in
+    // this helper and phase, even when multiple helpers have the same pins.
+    def pins = conditional.active
+    unless guards.has_key(pins)
+    | def name = "active" ++ to_string(value)
+      def terms = for List (pin in pins):
+        def type = plan.steps[pin].type
+        if vector_type(type)
+        | "std::uint64_t(" ++ ref(pin) ++ " != " ++ types.name(type) ++ "{})"
+        | ref(pin)
+
+      source.add("  const bool " ++ name ++ " = (" ++ String.join(terms, " | ") ++ ") != 0;")
+      guards[pins] := name
+
+    source.add("  if (" ++ guards[pins] ++ ") {")
+    for (index in conditional.steps.to_list().sort()):
+      unless index == value | source.add("    " ++ step_declaration(index, plan.steps, types, constants).trim())
+    def step = plan.steps[value]
+    source.add("    " ++ target ++ " = " ++ types.normalize(step.type, expression(step, plan.steps, types)) ++ ";")
+    source.add("  } else {\n    " ++ target ++ " = {};\n  }")
+  | emit_branch_assignment(value, conditional.steps, target, plan.steps, types, constants, source, "  ", MutableSet{})
   when destination | source.add(backing_declaration(value, plan.steps[value].type, destination, types))
 
 /* Batch pure checks within a single helper. Equal enable/reset pairs share a
@@ -628,13 +651,14 @@ fun emit_regions(regions :: List.of(RsimRegion), layout :: BoundaryStorage, phas
       for (constant in region.constants):
         source.add(step_declaration(constant, plan.steps, types, constants))
 
+      def guards = MutableMap{}
       for (step in region.steps):
         unless constants.has_key(step)
         | def binding = layout.bindings.get(step, #false)
           def slot = scratch_slot(binding)
           cond
           | region.conditionals.has_key(step):
-              emit_conditional_step(step, region.conditionals[step], if slot | scratch_reference(slot) | #false, plan, types, constants, source)
+              emit_conditional_step(step, region.conditionals[step], if slot | scratch_reference(slot) | #false, plan, types, constants, source, guards)
           // All branches are normalized aggregate lvalues backed for this whole
           // invocation. Taking the selected lvalue's address performs no copy.
           | slot && slot.indirect:
@@ -660,10 +684,11 @@ fun emit_region_calls(regions :: List.of(RsimRegion), phase :: String, destinati
         def bit = literal(2 ** (index mod 64))
         source.add("  if (" ++ dirty ++ " & " ++ bit ++ ") {\n    " ++ call ++ "\n    " ++ dirty ++ " &= ~" ++ bit ++ ";\n  }")
       | source.add("  " ++ call)
-  | for (region in regions):
+  | def guards = MutableMap{}
+    for (region in regions):
       for (index in region.steps):
         if region.conditionals.has_key(index)
-        | emit_conditional_step(index, region.conditionals[index], #false, plan, types, constants, source)
+        | emit_conditional_step(index, region.conditionals[index], #false, plan, types, constants, source, guards)
         | source.add(step_declaration(index, plan.steps, types, constants))
 
       emit_sinks(region.sinks, plan, types, constants, source)

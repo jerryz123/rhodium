@@ -160,5 +160,26 @@ fun make_boolean_gates():
   def captured = b.register(top, "capture", Bits(1), clock, reset, zero)
   b.drive(captured.next, b.bit_and(top, a, predicates[7]))
   b.drive(b.output(top, "captured", Bits(1)), captured.current)
+
+  // Share products between two masks and consume a lane independently.
+  // Either enable can make the first mask nonzero.
+  def data = b.input(top, "row_data", Bits(8))
+  def enables = b.vector_create(top, VectorType(2, Bits(1)), [a, z])
+  def first = b.vector_get(top, enables, 0)
+  def second = b.vector_get(top, enables, 1)
+  def hits = for List (lane in 0..16):
+    def product = b.mul(top, data, b.constant(top, Bits(8), 2 * lane + 3))
+    b.bit_and(top, first, b.ult(top, product, b.constant(top, Bits(8), 73)))
+
+  def rows = for List (hit in hits, lane in 0..16):
+    def direct = b.bit_and(top, second, b.eq(top, data, b.constant(top, Bits(8), lane)))
+    b.bit_or(top, b.bit_and(top, hit, b.bit_not(top, second)), direct)
+
+  def paired = hits.map(fun (hit): b.bit_and(top, hit, second))
+  for (name in ["rows", "paired"], lanes in [rows, paired]):
+    def mask = b.vector_create(top, VectorType(16, Bits(1)), lanes)
+    b.drive(b.output(top, name, Bits(16)), b.cast(top, mask, Bits(16)))
+
+  b.drive(b.output(top, "tap", Bits(1)), rows[0])
   b.finish(top)
   DesignElaboration(design, top)

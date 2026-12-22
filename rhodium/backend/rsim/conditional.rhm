@@ -2,6 +2,7 @@
 /* Plans bounded exclusive computations beneath selections, Boolean gates, and explicit consumer guards in each evaluation phase. */
 // SPDX-License-Identifier: Apache-2.0
 import:
+  "../../core/types.rhm" open
   "plan.rhm" open
   "evaluation.rhm" open
   "regions.rhm".step_cost
@@ -75,12 +76,54 @@ fun shared_candidates(members :: List.of(RsimSink), schedule :: RsimSchedule) ::
 
   shared.snapshot()
 
+/* Find repeated Boolean reductions with a small common zero condition.
+   Prove each visited gate separately so lane users outside the constructor
+   and intermediate gates shared between reductions keep their own IDs. */
+fun shared_zero_guards(schedule :: RsimSchedule, body :: RsimEvaluation) :: Map:
+  def guards = MutableMap{}
+  for (index in body.steps):
+    def vector = schedule.steps[index]
+    when vector.opcode == "rtl.vector_create" && vector.operands.length() >= 8
+      && scalar_width(vector.type.element_type) == 1
+    | def pins = MutableSet{}
+      def gates = MutableSet{}
+      /* A zero left input suffices for AND. OR needs both inputs zero.
+         A static projection is zero if its whole source is zero. Keep the
+         test cheap by accepting only native words and small Boolean arrays. */
+      fun covered(value :: Nat) :: Boolean:
+        def step = schedule.steps[value]
+        cond
+        | value in gates: #true
+        | gates.length() >= 4096: #false
+        | step.opcode in ["rtl.and", "rtl.or"] && scalar_width(step.type) == 1:
+            gates.add(value)
+            covered(step.operands[0]) && (step.opcode == "rtl.and" || covered(step.operands[1]))
+        | ~else:
+            def pin = if step.opcode in ["rtl.extract", "rtl.vector_get"] | step.operands[0] | value
+            def type = schedule.steps[pin].type
+            def width = scalar_width(type)
+            def small_array = vector_type(type) && type.length <= 16 && scalar_width(type.element_type) == 1
+            pins.add(pin)
+            pins.length() <= 4 && ((width && width <= 64) || small_array)
+
+      // Amortize the test over a substantial group. Prefer the smaller
+      // sufficient condition for gates shared by multiple reductions.
+      when (for all (lane in vector.operands): covered(lane)) && gates.length() >= 64
+      | def active = pins.snapshot()
+        for (gate in gates):
+          // All pins must already be available at the original definition.
+          when (for all (pin in active): pin < gate)
+            && (!guards.has_key(gate) || guards[gate].length() > active.length())
+          | guards[gate] := active
+
+  guards.snapshot()
+
 /* Plan one invocation independently: a value used by another phase need not
    stay eager here. A shared producer moves only when every use requests the
    same lexical path. Each original value has one owner; processing outer selections
    first prevents nested conditional plans from claiming the same producers. */
 fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
-                     body :: RsimEvaluation, budget :: PosInt) :: RsimEvaluation:
+                     body :: RsimEvaluation, budget :: maybe(PosInt)) :: RsimEvaluation:
   def available = for Set (value in body.steps): value
   def uses = MutableMap{}
   for (value in body.steps): uses[value] := 0
@@ -96,9 +139,14 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
      branch path. This closes bounded dependency graphs without duplicating work
      or inferring equivalence between separately authored guards. */
   fun plan(roots :: List.of(Nat), dependencies :: RsimDependencies,
-           retained :: maybe(Nat) = #false, ~shared: shared :: maybe(Set) = #false) :: maybe(RsimConditional):
+           retained :: maybe(Nat) = #false, ~shared: shared :: maybe(Set) = #false,
+           ~active: active :: maybe(Set) = #false) :: maybe(RsimConditional):
     def absorbed = MutableSet{}
     def requests = MutableMap{}
+    // Zero guards emit straight-line producers, so they can use a larger
+    // budget than recursively nested branch trees.
+    def limit = budget || (if active | 8192 | 4096)
+    def max_steps = if active | 1024 | 128
     def mutable cost = 0
     def mutable next_path = 0
     /* Count operand occurrences, including repeated operands/arguments. A selected
@@ -109,21 +157,23 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
     fun request(value :: Nat, path :: Nat):
       def step = schedule.steps[value]
       when value in available && !(value in removed) && !(value in absorbed)
-            && pure_computation(step) && !evaluation.constants.has_key(value)
+            && pure_computation(step)
+            && !(active && value in active) && !evaluation.constants.has_key(value)
       | def previous = requests.get(value, [path, 0])
         def scope = if previous[0] == path | path | #false
         def count = previous[1] + 1
         requests[value] := [scope, count]
-        when scope != #false && (value == retained || count == uses[value]) && absorbed.length() < 128
+        when scope != #false && (value == retained || count == uses[value]) && absorbed.length() < max_steps
         | def amount = step_cost(value, schedule, evaluation.constants)
-          when cost + amount <= budget
+          when cost + amount <= limit
           | absorbed.add(value)
             cost := cost + amount
-            if conditional_selection(step)
-            | for (operand in step.operands.drop(1)):
-                next_path := next_path + 1
-                request(operand, next_path)
-            | for (operand in step.operands): request(operand, path)
+            cond
+            | !active && conditional_selection(step):
+                for (operand in step.operands.drop(1)):
+                  next_path := next_path + 1
+                  request(operand, next_path)
+            | ~else: for (operand in step.operands): request(operand, path)
 
     for (value in roots): request(value, 0)
     if absorbed.length() <= (if retained == #false | 0 | 1)
@@ -138,8 +188,12 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
       for (value in dependencies.values):
         unless value in absorbed | leaves.add(value)
 
+      def guards = if active | active.to_list().sort() | []
+      for (value in guards):
+        leaves.add(value)
+        uses[value] := uses[value] + 1
       def ordered = for List (value in leaves): value
-      RsimConditional(absorbed.snapshot(), RsimDependencies(ordered.sort(), dependencies.storage), cost)
+      RsimConditional(absorbed.snapshot(), RsimDependencies(ordered.sort(), dependencies.storage), cost, ~active: guards)
 
   def sinks = MutableList[]
   def mutable position = 0
@@ -178,10 +232,19 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
     position := end
 
   def conditionals = MutableMap{}
+  def zero_guards = shared_zero_guards(schedule, body)
   for (offset in 0..body.steps.length()):
     def value = body.steps[body.steps.length() - 1 - offset]
-    when !(value in removed) && conditional_selection(schedule.steps[value])
-    | def selected = plan([value], evaluation.dependencies[value], value)
+    def step = schedule.steps[value]
+    when !(value in removed) && conditional_selection(step)
+    | // A sibling's pin may already be private to a different owner.
+      // Fall back to ordinary selection without creating speculative uses.
+      def candidate = zero_guards.get(value, #false)
+      def active:
+        cond
+        | candidate && (for all (pin in candidate): !(pin in removed)): candidate
+        | ~else: #false
+      def selected = (!active || active.length() > 0) && plan([value], evaluation.dependencies[value], value, ~active: active)
       when selected | conditionals[value] := selected
 
   RsimEvaluation(body.steps.filter(~keep: fun (value): !(value in removed)), sinks.snapshot(), conditionals.snapshot())
@@ -190,7 +253,7 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
    operands. Only pure computations move; effect ordering and output publication
    remain in their coordinators. No values are cached between invocations. */
 fun plan_conditionals(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
-                      ~budget: budget :: PosInt = 4096) :: RsimEvaluationPlan:
+                      ~budget: budget :: maybe(PosInt) = #false) :: RsimEvaluationPlan:
   RsimEvaluationPlan(evaluation.dependencies, evaluation.constants,
                      conditional_body(schedule, evaluation, evaluation.pre_edge, budget),
                      conditional_body(schedule, evaluation, evaluation.outputs, budget))
