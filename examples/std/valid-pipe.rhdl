@@ -5,17 +5,17 @@
 import:
   lib("flow/main.rhdl") open
 
-/* Delays Valid transactions by the selected number of cycles, capturing payload only when valid. */
-sync_circuit ValidDelay(T :: DataType, stages :: PosInt):
+/* Delay each valid token, optionally holding each stage's payload during bubbles. */
+sync_circuit ValidDelay(T :: DataType, stages :: PosInt, ~hold_invalid: hold_invalid :: Boolean = #false):
   interface ingress(Valid(T), ~role: consumer)
   interface egress(Valid(T), ~role: producer)
 
-  ingress |> valid_pipe(stages) |> egress
+  ingress |> valid_pipe(stages, ~hold_invalid: hold_invalid) |> egress
 
 def program = elaborate(ValidDelay(Bits(8), 2))
-def capture_always_program = elaborate(ValidPipeAlwaysCapture(Bits(8), 2))
+def hold_invalid_program = elaborate(ValidDelay(Bits(8), 2, ~hold_invalid: #true))
 
 export:
   ValidDelay
   program
-  capture_always_program
+  hold_invalid_program

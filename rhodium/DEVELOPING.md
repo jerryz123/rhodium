@@ -1020,7 +1020,7 @@ relative to `rhodium/`. The public facade only aggregates existing bindings.
 |---|---|---|
 | `flow/ready-valid-support.rhdl` | Ready-valid protocol normalization, payload inference, and contract-preserving payload replacement for flow stages | `std/ready-valid.rhdl` |
 | `flow/event.rhdl` | Transparent ready-valid/Valid checkpoints and explicit ready-valid ancestry cuts | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
-| `flow/pipe.rhdl` | Fixed-latency `ValidPipe` and `ValidPipeAlwaysCapture`, elastic `Pipe`/`CtrlPipe`, and configured unary stages | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
+| `flow/pipe.rhdl` | Fixed-latency `ValidPipe`, elastic `Pipe`/`CtrlPipe`, and configured unary stages | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/queue.rhdl` | Configurable FIFO `Queue`/`CtrlQueue` and configured unary stages | `std/ready-valid.rhdl`, `std/counter.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/multi-queue.rhdl` | Count-based FIFO, register and compacting bank | `std/multi-transfer.rhdl` |
 | `flow/shared-queues.rhdl` | Logical FIFOs sharing a payload bank | `std/ready-valid.rhdl`, `std/free-list.rhdl`, `std/linked-list.rhdl` |

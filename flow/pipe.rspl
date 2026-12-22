@@ -49,7 +49,7 @@ spec for rtl.Pipe:
 export fixed_latency
 
 /* A flush discards the next contents, not a delivery visible on the flush edge.
-   Invalid data is deliberately unconstrained in both capture implementations. */
+   Invalid data is deliberately unconstrained in both capture modes. */
 fun fixed_latency(reset :: SpecExpr, ingress :: Endpoint, egress :: Endpoint, stages :: PosInt, flush :: SpecExpr || Boolean):
   def word = ingress.bits.type
   def vacant = Seq(word, 1)([])
@@ -64,17 +64,6 @@ fun fixed_latency(reset :: SpecExpr, ingress :: Endpoint, egress :: Endpoint, st
       next slots[i] = mux(reset || flush, vacant, incoming)
 
 spec for rtl.ValidPipe:
-  optional input flush
-  def word = ingress.bits.type
-  transactions:
-    monitor fixed_latency(reset, ingress, egress, stages, (if flushable | flush | #false))
-    refinement:
-      local (stage_valid): Bits(stages)
-      local (stage_bits): Bits(stages * lane_width(ingress))
-      for (i in 0..stages):
-        relate slots[i] = stored(ingress, stage_valid, stage_bits, i)
-
-spec for rtl.ValidPipeAlwaysCapture:
   optional input flush
   def word = ingress.bits.type
   transactions:

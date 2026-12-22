@@ -103,13 +103,13 @@ sync_circuit FlowStaticInformation():
   def disconnected_rr = Bits(8) |> rr_arbiter(3)
   def disconnected_rr_bits = disconnected_rr.right.bits
 
-  def capture_stage = valid_pipe_always_capture(2)
+  def capture_stage = valid_pipe(2)
   def captured_valid = selected_valid |> capture_stage
   def captured_bits = captured_valid.bits
   def detached_valid = Valid(Bits(8)) |> capture_stage
   def detached_valid_bits = detached_valid.right.bits
   input flush: Bool
-  def flushing_stage = valid_pipe_always_capture(2, ~flush: flush)
+  def flushing_stage = valid_pipe(2, ~flush: flush, ~hold_invalid: #true)
   def flushing = Valid(Bits(8)) |> flushing_stage |> valid_pipe(1, ~flush: flush)
   def flushing_bits = flushing.right.bits
   def flushing_again = Valid(Bits(8)) |> flushing_stage
@@ -132,7 +132,7 @@ sync_circuit FlowStaticInformation():
 
   def observed_offer_bits = observed_offer.bits
 
-  inst captured_payload(ValidPipeAlwaysCapture(CapturedPayload(), 1))
+  inst captured_payload(ValidPipe(CapturedPayload(), 1))
   def captured_nibble = captured_payload.egress.bits.low_nibble()
   inst mapped_source(Pipe(CapturedPayload(), 1))
   def mapped_payload = mapped_source.egress |> map_flow(payload => payload.low_nibble())
@@ -172,7 +172,7 @@ sync_circuit FlowStaticInformation():
     nibble: payload.low_nibble()
 
   def traced_word = traced_payload.bits.word
-  inst flushed_payload(ValidPipeAlwaysCapture(CapturedPayload(), 1, ~flushable: #true))
+  inst flushed_payload(ValidPipe(CapturedPayload(), 1, ~flushable: #true, ~hold_invalid: #true))
   def flushed_nibble = flushed_payload.egress.bits.low_nibble()
   inst flushed_valid_payload(ValidPipe(CapturedPayload(), 2, ~flushable: #true))
   def flushed_valid_nibble = flushed_valid_payload.egress.bits.low_nibble()

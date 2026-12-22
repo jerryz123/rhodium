@@ -162,7 +162,7 @@ language|example|enum-validity||examples/rtl/bit-utilities.rhdl|enum_validity_pr
 std|example|sync-ram||examples/std/sync-ram.rhdl|program
 language|example|table||examples/rtl/table.rhdl|program
 std|example|valid-pipe||examples/std/valid-pipe.rhdl|program
-std|example|valid-pipe-capture-always||examples/std/valid-pipe.rhdl|capture_always_program
+std|example|valid-pipe-hold-invalid||examples/std/valid-pipe.rhdl|hold_invalid_program
 language|example|vec-search||examples/rtl/vec-search.rhdl|program
 cores-components|example|riscv-instruction-fields||examples/riscv/instruction-fields.rhdl|program
 cores-components|example|rv64i-alu-integrated||examples/cores/decoded-alu.rhdl|program

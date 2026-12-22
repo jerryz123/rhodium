@@ -104,8 +104,8 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
   reg speculative_history(~init: Bits(10)(0))
   reg committed_history(~init: Bits(10)(0))
   wire direction_repair: Bool
-  inst s1(ValidPipeAlwaysCapture(SuperscalarFetchCursor(xlen), 1, ~flushable: #true))
-  inst s2(ValidPipeAlwaysCapture(SuperscalarFetchAttempt(xlen, hypervisor), 1, ~flushable: #true))
+  inst s1(ValidPipe(SuperscalarFetchCursor(xlen), 1, ~flushable: #true))
+  inst s2(ValidPipe(SuperscalarFetchAttempt(xlen, hypervisor), 1, ~flushable: #true))
   // Sign-extended Sv39 and zero-extended physical/Bare PCs fit this width.
   // Faulting blocks retain the original upper bits in their tagged payload.
   inst assembler(SuperscalarInstructionAssembler(profile, ~group_width: group_width))

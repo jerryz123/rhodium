@@ -87,7 +87,7 @@ sync_circuit RV5StageFetchSource(xlen :: XLen, btb_entries :: PosInt = 32, ras_e
   inst btb(Btb(xlen, btb_entries, ~pc_width: pc_width, ~target_width: target_width))
   inst ras(if ras_entries == 0 | DisabledRas(xlen) | Ras(xlen, ras_entries, ~target_width: target_width))
   def command = clear.valid ||| restart.valid ||| redirect.valid
-  inst s1(ValidPipeAlwaysCapture(RV5StageFetchAttempt(xlen), 1, ~flushable: #true))
+  inst s1(ValidPipe(RV5StageFetchAttempt(xlen), 1, ~flushable: #true))
 
 
   /* Predictor lookup and qualified update paths.

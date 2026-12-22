@@ -47,10 +47,10 @@ sync_circuit Pipe(T :: DataType, stages :: PosInt):
   describe_interface_elastic_stages(ready.take(stages), valid_sources)
   describe_interface_contract(ingress, egress, "data", ~kind: "pipe", ~trace_model: interface_trace_elastic())
 
-/* Advances validity every clock and captures payload only for valid inputs.
-   Input occurrences emerge after exactly stages cycles unless flushed; flush
-   clears validity at the edge without gating current output or resetting data. */
-sync_circuit ValidPipe(T :: DataType, stages :: PosInt, ~flushable: flushable :: Boolean = #false):
+/* Delay each Valid occurrence by exactly stages cycles. Payloads advance
+   unconditionally unless hold_invalid retains a stage on an input bubble.
+   Flush clears validity at the edge without changing payload capture. */
+sync_circuit ValidPipe(T :: DataType, stages :: PosInt, ~flushable: flushable :: Boolean = #false, ~hold_invalid: hold_invalid :: Boolean = #false):
 
   interface ingress(Valid(T), ~role: consumer)
   interface egress(Valid(T), ~role: producer)
@@ -69,42 +69,16 @@ sync_circuit ValidPipe(T :: DataType, stages :: PosInt, ~flushable: flushable ::
   def valid_sources = [ingress.valid] ++ (for List (i in 0..(stages - 1)): stage_valid[i])
   def bits_sources = [ingress.bits] ++ (for List (i in 0..(stages - 1)): stage_bits[i])
   stage_valid <== mux(clear, empty, vec(valid_sources))
-  for (index in 0..stages):
-    when (valid_sources[index]):
-      stage_bits[index] <== bits_sources[index]
+  if hold_invalid
+  | for (index in 0..stages):
+      when (valid_sources[index]):
+        stage_bits[index] <== bits_sources[index]
+  | stage_bits <== vec(bits_sources)
 
   egress.valid <== stage_valid[stages - 1]
   egress.bits <== stage_bits[stages - 1]
 
   describe_interface_contract(ingress, egress, "data", ~kind: "valid-pipe", ~trace_model: interface_trace_fixed_latency(stages, ~flush: if flushable | clear | #false))
-
-/* Shifts payload every clock, including invalid cycles, while validity tracks
-   fixed-latency delivery. Optional flush clears validity at the edge and keeps
-   cancellation logic off the payload register write-enable path. */
-sync_circuit ValidPipeAlwaysCapture(T :: DataType, stages :: PosInt, ~flushable: flushable :: Boolean = #false):
-  interface ingress(Valid(T), ~role: consumer)
-  interface egress(Valid(T), ~role: producer)
-
-  def clear:
-    if flushable
-    | block:
-        input flush: Bool
-        flush
-    | Bool(#false)
-
-  def empty = vec(for List (_ in 0..stages): Bool(#false))
-  reg stage_valid(~init: empty)
-  reg stage_bits(Vec(stages, T))
-
-  def valid_sources = [ingress.valid] ++ (for List (i in 0..(stages - 1)): stage_valid[i])
-  def bits_sources = [ingress.bits] ++ (for List (i in 0..(stages - 1)): stage_bits[i])
-  stage_valid <== mux(clear, empty, vec(valid_sources))
-  stage_bits <== vec(bits_sources)
-
-  egress.valid <== stage_valid[stages - 1]
-  egress.bits <== stage_bits[stages - 1]
-
-  describe_interface_contract(ingress, egress, "data", ~kind: "valid-pipe-always-capture", ~trace_model: interface_trace_fixed_latency(stages, ~flush: if flushable | clear | #false))
 
 /* The control-only specialization stores just the validity of each token.
    Its output is irrevocable because an occupied stage cannot withdraw while
@@ -154,13 +128,13 @@ fun pipe(stages :: PosInt)
       )
     )
 
-/* Configures a fixed-latency Valid pipeline with valid-gated payload
-   capture, adding a flush port only when a flush signal is supplied. */
-fun valid_pipe(stages :: PosInt, ~flush: flush :: maybe(Bool) = #false)
+/* Configure a Valid delay with optional synchronous flush and per-stage
+   payload retention during invalid input cycles. */
+fun valid_pipe(stages :: PosInt, ~flush: flush :: maybe(Bool) = #false, ~hold_invalid: hold_invalid :: Boolean = #false)
   :: ((source :: FlowSourceArgument) -> InterfaceTransformResult(source, Endpoint)):
   fun (source :~ FlowSource) :~ InterfaceTransformResult(source, Endpoint):
     def T = valid_flow_payload_type(source)
-    def ValidPipeModule = ValidPipe(T, stages, ~flushable: flush != #false)
+    def ValidPipeModule = ValidPipe(T, stages, ~flushable: flush != #false, ~hold_invalid: hold_invalid)
     inst valid_pipe_stage(ValidPipeModule)
     if flush != #false
     | valid_pipe_stage.flush <== flush
@@ -171,29 +145,8 @@ fun valid_pipe(stages :: PosInt, ~flush: flush :: maybe(Bool) = #false)
       describe_interface_transform(
         InterfaceHandle(valid_pipe_stage.ingress, valid_pipe_stage.egress),
         "valid-pipe",
-        {"stages": stages},
+        {"stages": stages, "hold_invalid": hold_invalid},
         valid_pipe_stage
-      )
-    )
-
-/* Configures an always-capturing payload pipeline; optional flush clears
-   validity at the clock edge without resetting or gating payload registers. */
-fun valid_pipe_always_capture(stages :: PosInt, ~flush: flush :: maybe(Bool) = #false)
-  :: ((source :: FlowSourceArgument) -> InterfaceTransformResult(source, Endpoint)):
-  fun (source :~ FlowSource) :~ InterfaceTransformResult(source, Endpoint):
-    def T = valid_flow_payload_type(source)
-    inst valid_pipe_always_capture_stage(ValidPipeAlwaysCapture(T, stages, ~flushable: flush != #false))
-    if flush != #false
-    | valid_pipe_always_capture_stage.flush <== flush
-    | #void
-
-    finish_interface_transform(
-      source,
-      describe_interface_transform(
-        InterfaceHandle(valid_pipe_always_capture_stage.ingress, valid_pipe_always_capture_stage.egress),
-        "valid-pipe-always-capture",
-        {"stages": stages},
-        valid_pipe_always_capture_stage
       )
     )
 
@@ -220,7 +173,5 @@ export:
   pipe
   ValidPipe
   valid_pipe
-  ValidPipeAlwaysCapture
-  valid_pipe_always_capture
   CtrlPipe
   ctrl_pipe

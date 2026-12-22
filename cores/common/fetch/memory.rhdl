@@ -21,7 +21,7 @@ sync_circuit InstructionMemoryRouter(address_width :: PosInt, fetch_bits :: PosI
   /* Physical S1/S2 lookup.
      Capture every surviving attempt; only cacheable requests reach the L1I port. */
 
-  inst s2(ValidPipeAlwaysCapture(PhysicalInstructionReq(address_width), 1), ~reset_when: core.flush)
+  inst s2(ValidPipe(PhysicalInstructionReq(address_width), 1), ~reset_when: core.flush)
   core.request |> filter_valid(_request => !core.s1_kill & !core.flush) |> s2.ingress
   cache.flush <== core.flush
   cache.invalidate_all <== core.invalidate_all

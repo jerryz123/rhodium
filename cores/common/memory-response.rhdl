@@ -41,7 +41,7 @@ sync_circuit MemoryResponseCapture(Context :: DataType, Result :: DataType):
   def paired = paired_flow |> to_valid()
   def Array(context_path, response_path) = paired |> fork_valid(2)
   context_path |> map_valid(pair => pair.context) |> live_context
-  response_path |> map_valid(pair => pair.response) |> valid_pipe_always_capture(1) |> captured
+  response_path |> map_valid(pair => pair.response) |> valid_pipe(1) |> captured
 
 export:
   MemoryResponse

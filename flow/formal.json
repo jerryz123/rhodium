@@ -136,33 +136,14 @@
         [
           "flushable=true",
           "flushable=false"
+        ],
+        [
+          "hold_invalid=true",
+          "hold_invalid=false"
         ]
       ],
       "required": [
         "flow/pipe.rspl:ValidPipe"
-      ]
-    },
-    {
-      "id": "always-capture",
-      "design": "flow/pipe.rhdl",
-      "entry": "ValidPipeAlwaysCapture",
-      "args": [
-        [
-          "Bits:1",
-          "Bits:8"
-        ],
-        [
-          "1",
-          "2",
-          "3"
-        ],
-        [
-          "flushable=true",
-          "flushable=false"
-        ]
-      ],
-      "required": [
-        "flow/pipe.rspl:ValidPipeAlwaysCapture"
       ]
     }
   ]

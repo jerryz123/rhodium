@@ -244,9 +244,9 @@ sync_circuit RV5StageCore(core_profile :: RV5StageConfig, ~reset_address: reset_
      advance feed-forward; rejected WB dispatch replays without side effects. */
 
   inst id_instructions(RV5StageInstructionBuffer(core_profile))
-  inst id_ex_pipe(ValidPipeAlwaysCapture(DecodeExecute(xlen, vector_completion_slots, hypervisor), 1))
-  inst ex_mem_pipe(ValidPipeAlwaysCapture(ExecuteMemory(xlen, vector_completion_slots, hypervisor), 1))
-  inst mem_wb_pipe(ValidPipeAlwaysCapture(MemoryWriteback(xlen, vector_completion_slots, hypervisor), 1))
+  inst id_ex_pipe(ValidPipe(DecodeExecute(xlen, vector_completion_slots, hypervisor), 1))
+  inst ex_mem_pipe(ValidPipe(ExecuteMemory(xlen, vector_completion_slots, hypervisor), 1))
+  inst mem_wb_pipe(ValidPipe(MemoryWriteback(xlen, vector_completion_slots, hypervisor), 1))
   inst memory_response(MemoryResponseCapture(ExecuteMemory(xlen, vector_completion_slots, hypervisor), CachePipelineResult(xlen)))
 
   inst id_decoder(RV5StageInstructionDecoder(xlen, profile, half_precision, ~zfa: zfa_enabled, ~zicbop: zicbop_enabled, ~zicboz: zicboz_enabled, ~zicbom: zicbom_enabled, ~svinval: core_profile.extensions.svinval, ~zawrs: zawrs_enabled, ~zihintpause: zihintpause_enabled, ~zihintntl: zihintntl_enabled, ~vector: core_profile.vector, ~vector_extensions: vector_extensions, ~hypervisor: hypervisor))

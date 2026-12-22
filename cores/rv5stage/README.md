@@ -657,11 +657,11 @@ flowchart LR
         FQ["Raw packets<br/>5-entry flow-through queue"]
         IFID["Core IBuf<br/>fall-through + residual halfword"]
         ID["Decode (ID)<br/>decode and hazards"]
-        IDEX["ID/EX<br/>ValidPipeAlwaysCapture"]
+        IDEX["ID/EX<br/>ValidPipe"]
         EX["Execute (EX)<br/>forwarding, branch, AGU"]
-        EXMEM["EX/MEM<br/>ValidPipeAlwaysCapture"]
+        EXMEM["EX/MEM<br/>ValidPipe"]
         MEM["Memory (MEM)<br/>DTLB + tags/data, redirect, bypass"]
-        MEMWB["MEM/WB instruction/control<br/>ValidPipeAlwaysCapture"]
+        MEMWB["MEM/WB instruction/control<br/>ValidPipe"]
         RESPONSE["LSU response capture<br/>one cycle"]
         WB["Writeback (WB)<br/>ordered commit"]
 
@@ -719,8 +719,8 @@ flowchart LR
 | Region | Output boundary | May hold? | Primary responsibility |
 |---|---|---:|---|
 | Fetch | Five flow-through raw packets and a core residual halfword | Yes | Frontend-owned attempts, replay, prediction, and redirect flushing |
-| Decode | ID/EX `ValidPipeAlwaysCapture` | No | Structured decode, operand capture and bypass selection, serialization, RAW/WAW hazard checks, and local execution-resource reservation |
-| Execute | EX/MEM `ValidPipeAlwaysCapture` | No | Registered-source forwarding, ALU, branch resolution, address generation, local synchronous-fault classification, speculative pipelined multiply launch, FP operand preparation, and structural replay |
+| Decode | ID/EX `ValidPipe` | No | Structured decode, operand capture and bypass selection, serialization, RAW/WAW hazard checks, and local execution-resource reservation |
+| Execute | EX/MEM `ValidPipe` | No | Registered-source forwarding, ALU, branch resolution, address generation, local synchronous-fault classification, speculative pipelined multiply launch, FP operand preparation, and structural replay |
 | Memory | Parallel MEM/WB instruction/control and LSU response captures | No | Parallel DTLB/cache lookup, hit-result capture, branch recovery, early fault/replay squash, and bypass |
 | Writeback | Ordered commit | At defined architectural waits | Load-hit writeback, authorized memory/FP dispatch, faults, replay, register/CSR effects, traps, fences, and deferred reservations |
 
@@ -750,7 +750,7 @@ Execute selects only registered operands and registered producer data, never
 live MEM/WB fault, replay, readiness, or redirect outcomes.
 
 The RV5Stage pipeline and both prefetch boundaries use
-`ValidPipeAlwaysCapture` to capture payload every cycle,
+`ValidPipe` to capture payload every cycle,
 independently of token validity. Late faults, replay, and redirects cancel the
 younger token and its side effects without changing its operands or enabling a
 wide payload-register mux. Invalid payloads are unspecified and must be ignored.

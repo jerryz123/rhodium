@@ -346,7 +346,7 @@ remain visible; it does not summarize the whole containing module. See the
 | `offer_decoupled` | Use the same-cycle Valid occurrence for accepted offers; no retained parent for rejected offers |
 | `OfferRegister` | Retain the latest update's lineage, replace it even while stalled, and deliver the old owner on simultaneous output/update |
 | `filter_flow`, `filter_valid`, `gate_flow` | Preserve surviving transfers only |
-| `valid_pipe`, `valid_pipe_always_capture` | Delay lineage by the certified fixed cycle count; explicit flush clears pending lineage at the edge |
+| `valid_pipe` | Delay lineage by the certified fixed cycle count regardless of `~hold_invalid`; explicit flush clears pending lineage at the edge |
 | Windowed storage | Select retained references and optionally the live input, including simultaneous contributions; release a prefix, append, and flush without resetting history |
 | `ShiftQueue`, `shift_queue` | Follow shifting head storage, optional empty bypass, and explicit flush through the intrinsic window contract |
 | Ready-valid `pipe` | Advance, bubble, and stall with the functional stages |

@@ -177,7 +177,7 @@ from a DPI-result register in the observed design.
    Selectors remain legal during bubbles and are asserted outside token validity.
    Do not gate forwarding with live MEM fault/replay/kill results;
    those cancel younger token validity, independently of payload capture.
-   Use `ValidPipeAlwaysCapture` for these stage boundaries.
+   Use `ValidPipe` for these stage boundaries.
    EX's WB bypass reads `wb_input.bits.value`, not the retirement-context
    mux `wb_offer_bits.value`. The `rv5stage-core` emitter guards ALU operand roots
    against live control or retained contexts, including a positive check for

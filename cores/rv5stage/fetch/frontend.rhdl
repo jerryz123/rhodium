@@ -104,7 +104,7 @@ sync_circuit RV5StageFrontend(core_profile :: RV5StageConfig, ~btb_entries: btb_
   inst source(RV5StageFetchSource(xlen, btb_entries, ras_entries))
   inst scan(RV5StageFetchScan(core_profile))
   inst queue(RV5StageFetchSlots(QueuePacket, packet_capacity))
-  inst s2(ValidPipeAlwaysCapture(RV5StageFetchAttempt(xlen), 1, ~flushable: #true))
+  inst s2(ValidPipe(RV5StageFetchAttempt(xlen), 1, ~flushable: #true))
   queue.flush <== recovery
   queue.reserved <== s2.egress.valid
 

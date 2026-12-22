@@ -16,7 +16,7 @@ sync_circuit EventParents(kind :: String = "valid"):
   def Array(memory, bypass) = root |> fork_valid(2)
   def middle = memory |> filter_valid(data => data[0].into(Bool)) |> trace_valid_event("middle", ~payload: #true)
   def other = bypass |> filter_valid(data => !data[0].into(Bool))
-  def stored = Array(middle, other) |> valid_arbiter() |> valid_pipe_always_capture(1, ~flush: flush)
+  def stored = Array(middle, other) |> valid_arbiter() |> valid_pipe(1, ~flush: flush)
   def Array(wb_path, cache_path, both_path) = stored |> fork_valid(3)
   def selected:
     cond
@@ -66,8 +66,8 @@ sync_circuit EventGatedParents(kind :: String = "valid"):
   interface both(Valid(Bits(8)), ~role: producer)
   input flush: Bool
   input force_cache_event: Bool
-  inst stored(ValidPipeAlwaysCapture(Bits(8), 1, ~flushable: #true))
-  inst reference(ValidPipeAlwaysCapture(Bits(8), 1, ~flushable: #true))
+  inst stored(ValidPipe(Bits(8), 1, ~flushable: #true))
+  inst reference(ValidPipe(Bits(8), 1, ~flushable: #true))
   stored.flush <== flush
   reference.flush <== flush
   reference.ingress.valid <== source.valid

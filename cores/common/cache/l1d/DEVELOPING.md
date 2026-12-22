@@ -59,7 +59,7 @@ Keep transaction-spanning state under its engine name, such as `miss_*`,
 
 Use flow chains for channel arbitration, Valid payload transformation, and
 engine-generated offers. Preserve fixed-priority input order and unconditional
-payload capture at remaining `ValidPipeAlwaysCapture` boundaries. Shared
+payload capture at remaining `ValidPipe` boundaries. Shared
 scheduler grants are combinational wires, not additional pipeline stages. Keep
 SRAM owner priorities, store authorization, and engine state transitions
 explicit; retain slow completions until the selected response sink accepts them.

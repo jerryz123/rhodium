@@ -98,9 +98,9 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   reg split_physical(~init: Bool(#false))
   vector_precheck |> vector_window.check
   def page_probe = vector_window.translation
-  inst instruction_s1(ValidPipeAlwaysCapture(RV5StageInstructionReq(xlen), 1, ~flushable: #true))
-  inst instruction_s2(ValidPipeAlwaysCapture(RV5StageFetchResult(hypervisor), 1), ~reset_when: instruction.flush)
-  inst load_request(ValidPipeAlwaysCapture(CachePipelineReq(xlen), 1))
+  inst instruction_s1(ValidPipe(RV5StageInstructionReq(xlen), 1, ~flushable: #true))
+  inst instruction_s2(ValidPipe(RV5StageFetchResult(hypervisor), 1), ~reset_when: instruction.flush)
+  inst load_request(ValidPipe(CachePipelineReq(xlen), 1))
   def pipeline_requests = pipeline.request |> map_valid(request => if hypervisor | request.memory | request)
   def Array(load_context, virtual_lookup, owner_context) = pipeline_requests |> fork_valid(3)
   load_context |> load_request.ingress

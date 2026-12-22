@@ -63,7 +63,7 @@ sync_circuit VirtualPrefetchPipe(address_width :: PosInt, mapped_width :: Nat, ~
 
   // Unsigned GPAs and Bare PAs need one extra zero bit in the signed encoding.
   def hint_width = math.min(address_width, math.max((if hypervisor | 42 | 39), 1 + math.min(mapped_width, 56)))
-  inst hint(ValidPipeAlwaysCapture(CachePrefetchReq(hint_width), 1, ~flushable: #true))
+  inst hint(ValidPipe(CachePrefetchReq(hint_width), 1, ~flushable: #true))
   hint.flush <== flush
   def request :: CachePrefetchReq(address_width) = ingress.bits
   def compact = request.address[0..hint_width]
@@ -93,7 +93,7 @@ sync_circuit PhysicalPrefetchPipe(address_width :: PosInt, cacheable_width :: Na
   def offset = alignment_bits(CacheLineBytes)
   def end_bit = math.min(address_width, cacheable_width)
   def number_width = math.max(1, end_bit - offset)
-  inst line(ValidPipeAlwaysCapture(PhysicalPrefetchLine(number_width), 1, ~flushable: #true))
+  inst line(ValidPipe(PhysicalPrefetchLine(number_width), 1, ~flushable: #true))
   line.flush <== flush
 
   when (ingress.valid):

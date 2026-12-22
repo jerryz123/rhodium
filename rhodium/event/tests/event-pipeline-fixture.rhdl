@@ -17,7 +17,7 @@ sync_circuit EventPipelineChild(~flushable: flushable :: Boolean = #false):
 
   interface ingress(Valid(Bits(8)), ~role: consumer)
   interface egress(Valid(Bits(8)), ~role: producer)
-  inst storage(ValidPipeAlwaysCapture(Bits(8), 2, ~flushable: flushable))
+  inst storage(ValidPipe(Bits(8), 2, ~flushable: flushable))
   if flushable
   | storage.flush <== clear
   | #void
@@ -26,7 +26,7 @@ sync_circuit EventPipelineChild(~flushable: flushable :: Boolean = #false):
   storage.egress
     |> trace_valid_event("middle", ~payload: #true)
     |> map_valid(payload => payload + Bits(8)(1))
-    |> valid_pipe(1, ~flush: clear)
+    |> valid_pipe(1, ~flush: clear, ~hold_invalid: #true)
     |> egress
 
 sync_circuit EventPipeline(~flushable: flushable :: Boolean = #false):
@@ -80,7 +80,7 @@ fun bad_flush(kind): compile_program(elaborate(EventBadFlush(kind)), rtl_target)
 sync_circuit EventValidConversion():
   interface source(Decoupled(Bits(8)), ~role: consumer)
   interface sinks[2](Valid(Bits(8)), ~role: producer)
-  def Array(left, right) = source |> trace_event("accepted", ~payload: #true) |> to_valid() |> valid_pipe_always_capture(1) |> fork_valid(2)
+  def Array(left, right) = source |> trace_event("accepted", ~payload: #true) |> to_valid() |> valid_pipe(1) |> fork_valid(2)
   left |> trace_valid_event("left", ~payload: #true) |> sinks[0]
   right |> filter_valid(payload => payload =/= Bits(8)(0)) |> trace_valid_event("right", ~payload: #true) |> sinks[1]
 

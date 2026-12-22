@@ -47,7 +47,7 @@ scoreboard	std	examples/std/scoreboard.rhdl	program	rhodium/std/tests/rsim/score
 decode	std	examples/std/decode.rhdl	program	rhodium/std/tests/rsim/decode.cpp
 sync-ram	std	examples/std/sync-ram.rhdl	program	rhodium/std/tests/rsim/sync-ram.cpp
 valid-pipe	std	examples/std/valid-pipe.rhdl	program	flow/tests/rsim/valid-pipe.cpp
-valid-pipe-capture-always	std	examples/std/valid-pipe.rhdl	capture_always_program	flow/tests/rsim/valid-pipe-capture-always.cpp
+valid-pipe-hold-invalid	std	examples/std/valid-pipe.rhdl	hold_invalid_program	flow/tests/rsim/valid-pipe-hold-invalid.cpp
 expand-mask	std	rhodium/std/tests/rsim/emit-expand-mask.rhm	program	rhodium/std/tests/rsim/expand-mask.cpp
 runtime-alignment	std	rhodium/std/tests/rsim/emit-runtime-alignment.rhm	program	rhodium/std/tests/rsim/runtime-alignment.cpp
 wrap-increment	std	rhodium/std/tests/rsim/emit-wrap-increment.rhm	program	rhodium/std/tests/rsim/wrap-increment.cpp

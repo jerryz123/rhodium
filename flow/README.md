@@ -37,9 +37,9 @@ For formal clients, [Queue](queue.rspl) specifies the oldest-first contents
 with or without empty-queue bypass, [CompletionQueue](completion-queue.rspl) specifies
 reservation and response accounting, and [RRArbiter](rr-arbiter.rspl)
 specifies rotating-priority transfers. Queue, CompletionQueue and
-[Pipe](pipe.rspl) prove the same stalled-output guarantee. ValidPipe and
-ValidPipeAlwaysCapture share an exact-latency monitor: a flush discards
-in-flight words at the edge without hiding a delivery on that edge. Clients that need only one winner and
+[Pipe](pipe.rspl) prove the same stalled-output guarantee. Both capture modes
+of `ValidPipe` share an exact-latency monitor: a flush discards in-flight
+words at the edge without hiding a delivery on that edge. Clients that need only one winner and
 payload conservation can use the [policy-independent arbitration contract](arbitration.rspl).
 These optional RSPECL contracts are
 separate imports; normal RTL elaboration does not load them.
@@ -49,8 +49,7 @@ in this library:
 
 | Valid-only generator | Behavior |
 |---|---|
-| `ValidPipe(T, stages)` | Fixed-latency registered valid/payload pipeline with no backpressure |
-| `ValidPipeAlwaysCapture(T, stages)` | Fixed-latency Valid pipeline that captures payload on invalid cycles too |
+| `ValidPipe(T, stages)` | Fixed-latency pipeline without backpressure; captures payload every cycle unless `~hold_invalid: #true` |
 | `ValidArbiter(T, n)` | Fixed-priority selection that drops simultaneous lower-priority events |
 | `OfferRegister(T)` | Rewritable one-slot state whose accepted Decoupled offer clears when no replacement arrives |
 
@@ -108,13 +107,16 @@ inst buffered(Queue(Bits(8), 4, ~pipe: #true, ~flow: #false))
 
 ## Building pipelines
 
-`ValidPipe(T, stages, ~flushable: #true)` and
-`ValidPipeAlwaysCapture(T, stages, ~flushable: #true)` expose a synchronous
-`flush: Bool` input. The default is false and preserves the existing port set.
-Flush clears all stage valid bits at the next clock edge, taking priority over
-new input validity. Payload capture behavior is unchanged: `ValidPipe` captures
-only on the stage's input valid, while `ValidPipeAlwaysCapture` captures every
-cycle. Output validity is not gated combinationally by flush; callers that
+`ValidPipe(T, stages)` and `valid_pipe(stages)` shift payload every clock,
+including bubbles. This keeps validity off the payload write-enable path.
+Use `~hold_invalid: #true` on either form to reduce switching: each stage
+retains its payload when its own input is invalid. In both modes, validity
+advances every cycle and only valid outputs represent transactions.
+
+`ValidPipe(T, stages, ~flushable: #true)` exposes a synchronous `flush: Bool`
+input. Flush clears all stage valid bits at the next clock edge, taking priority
+over new input validity. Neither reset nor flush resets payload registers or
+changes their capture policy. Flush does not gate the current output; callers that
 cancel a transfer on the flush cycle must filter that output explicitly.
 Global reset also clears validity. Surviving transfers retain the declared
 fixed latency, and tracing flushes the corresponding lineage without resetting
@@ -126,8 +128,7 @@ Configured stages accept an optional hardware signal and connect the port:
 source |> valid_pipe(2, ~flush: recovery) |> sink
 ```
 
-`valid_pipe_always_capture` accepts the same `~flush` option. Omitting the
-option elaborates the ordinary pipeline without a flush input.
+Omitting `~flush` elaborates the ordinary pipeline without a flush input.
 
 Every lowercase flow-stage helper is configured first and receives its input only
 through Rhombus `|>`. This makes every stage an ordinary unary host function:
@@ -197,7 +198,7 @@ The event compiler owns the [supported-transform table](../rhodium/event/README.
 and [instrumentation limits](../rhodium/event/README.md#deliberate-limits).
 Flow components publish typed contracts using their actual functional controls;
 they do not implement compiler lineage propagation or depend on the compiler.
-`Pipe`, `ValidPipe`, `ValidPipeAlwaysCapture`, `Queue`, `Arbiter`, `RRArbiter`,
+`Pipe`, `ValidPipe`, `Queue`, `Arbiter`, `RRArbiter`,
 and `Broadcast` own their boundary contracts. Both explicit instances and their
 configured adapters are traceable without caller-side redeclarations. Inline
 adapters own their contracts where they implement the transformation; see the
@@ -804,17 +805,6 @@ ambient `sync_circuit` domain, and delays every asserted cycle by exactly the
 configured number of stages. There is no readiness or pending-offer state.
 Its typed fixed-latency trace metadata lets the optional event compiler delay
 parent references by the same number of cycles without changing the pipe RTL.
-
-`ValidPipeAlwaysCapture(T, stages)` and `valid_pipe_always_capture(stages)`
-register payload every cycle, independently of validity. Ordinary `ValidPipe`
-retains each stage's payload when its incoming validity is false.
-Always-capture preserves valid-token latency, throughput, and reset
-behavior, while removing validity-dependent payload enables. Payload registers
-are not reset; after the configured latency they also reflect invalid input
-samples in always-capture mode. Such samples are not valid transactions.
-Always-capture can increase payload switching during bubbles in exchange for
-removing validity from the payload write-enable path.
-Its configured helper carries the same fixed-latency trace metadata.
 
 `valid_arbiter(n)` similarly infers its payload and, for a connected endpoint
 array, its input count. Because `Valid` has no backpressure, callers must accept

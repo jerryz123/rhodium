@@ -97,8 +97,8 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   inst refill(CacheLineRead(Bits(way_width), width, config))
   refill.node_id <== node_id
   def cache_flush = core.flush ||| core.invalidate_all
-  inst array_read(ValidPipeAlwaysCapture(L1ILookup(physical_width), 1, ~flushable: #true))
-  inst lookup(ValidPipeAlwaysCapture(L1IResolved(line_number_width, way_width, fetch_bits), 1, ~flushable: #true))
+  inst array_read(ValidPipe(L1ILookup(physical_width), 1, ~flushable: #true))
+  inst lookup(ValidPipe(L1IResolved(line_number_width, way_width, fetch_bits), 1, ~flushable: #true))
   lookup.flush <== cache_flush
 
 
