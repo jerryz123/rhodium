@@ -26,10 +26,87 @@ void lookup(Pc pc, Pc expected = 0) {
   check(pc, expected);
 }
 
-void train(Pc pc, bool conditional = false) {
-  update_in = {1, {pc, pc + 256, 1, conditional, 1, 1, 2, 0, pc + 2}};
+void branch(Pc pc, Pc target, bool conditional = false, bool taken = true) {
+  update_in = {1, {pc, target, 1, conditional, taken, 1, 2, 0, pc + 2}};
   tick_model();
   update_in = {};
+}
+
+void train(Pc pc, bool conditional = false) {
+  branch(pc, pc + 256, conditional);
+}
+
+void collision(Pc remove, Pc pc) {
+  invalidate_in = {1, remove};
+  train(pc);
+  invalidate_in = {};
+}
+
+void test_updates() {
+  constexpr Pc pc = 0x346, alias = pc + 0x400, other = 0x380;
+  train(pc);
+
+  // Even a tag miss or a rejected invalidation owns the update port.
+  collision(alias, other);
+  lookup(pc, pc);
+  lookup(other);
+  collision(pc + 1, alias);
+  lookup(pc, pc);
+  if constexpr (sizeof(Pc) == 8) {
+    constexpr Pc upper = Pc(UINT64_C(1) << 39);
+    collision(pc | upper, other);
+    lookup(pc, pc);
+    lookup(other);
+    train(alias | upper);
+    lookup(pc, pc);
+  }
+
+  // An invalidation also vetoes a simultaneous training-driven removal.
+  invalidate_in = {1, other};
+  branch(pc, pc + 1);
+  invalidate_in = {};
+  lookup(pc, pc);
+
+  // A hit suppresses training in a different bank as well as its own row.
+  collision(pc, other);
+  lookup(pc);
+  lookup(other);
+  train(pc);
+  collision(pc, alias);
+  lookup(alias);
+  lookup(pc);
+
+  // An older tag-checked removal must not erase a replacement installed
+  // on either the SRAM return edge or the erase edge.
+  for (bool at_erase : {false, true}) {
+    train(pc);
+    invalidate_in = {1, pc};
+    tick_model();
+    invalidate_in = {};
+    if (at_erase) tick_model();
+    train(alias);
+    lookup(alias, alias);
+  }
+
+  // An odd target removes only the matching source, never a row alias.
+  branch(pc, pc + 1);
+  lookup(alias, alias);
+  branch(alias, alias + 1, true, false);
+  lookup(alias, alias);
+  branch(alias, alias + 1);
+  lookup(alias);
+
+  // A non-branch correction also removes the old entry, even without taken.
+  train(pc);
+  update_in = {1, {pc, pc + 256, 0, 0, 0, 0, 0, 0, pc + 4}};
+  tick_model();
+  update_in = {};
+  lookup(pc);
+
+  invalidate_all_in.pvalid = 1;
+  train(other);
+  invalidate_all_in = {};
+  lookup(other);
 }
 
 int main() {
@@ -69,9 +146,7 @@ int main() {
     check(0x208, 0x208);
     if constexpr (sizeof(Pc) == 8) {
       lookup(Pc(UINT64_C(0x8000000208))); // Noncanonical alias.
-      update_in = {1, {0x208, Pc(UINT64_C(0x100000300)), 1, 0, 1, 0, 0, 0, 0x20c}};
-      tick_model();
-      update_in = {};
+      branch(0x208, Pc(UINT64_C(0x100000300)));
       lookup(0x208);
     }
     lookup_in = {1, 0};
@@ -86,5 +161,6 @@ int main() {
     invalidate_all_in = {};
     check(high);
     lookup(high);
+    test_updates();
   });
 }

@@ -40,6 +40,11 @@ standalone predictors lossless.
 Named frontends select widths covering their successful Sv39/Bare PCs and
 normalize every fallback before steering and recording it.
 
+In the banked L1 BTB, derive the install bank, row, tag and target eligibility
+from training alone. Decode invalidation independently. Its valid bit vetoes
+training in every bank, even for an invalid source PC. Only the tag-checked
+removal path selects between invalidation and training addresses.
+
 BTBs always use the active implementation with a positive entry count.
 The caller may select `DisabledRas` for a zero-entry RAS; it retains the port
 contract without allocating return-stack state.
@@ -128,6 +133,10 @@ scrubbing and training; table contents have no reset or valid bits. Pair the
 table fixtures with `rv2wide-bht` when changing initialization or context
 recovery. External-direction BTB tests cover every bank, earliest-target
 selection, unconditional entries, and disagreement with local counters.
+
+Run `bpred-l1-btb` and `bpred-l1-btb-rv32` for update collisions, row aliases,
+unrepresentable targets and replacements during a pending removal. Check
+second-level lookup timing with `rv3wide-l1-btb` and `rv3wide-l1-btb-local`.
 
 For changes to shared payloads or extraction boundaries, also run the RV5Stage
 `rv5stage-fetch-prediction`, `rv5stage-return-prediction`, and
