@@ -1,0 +1,38 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+
+import lib("rhodium/std/cdc.rhdl") open
+
+circuit GrayCodec(width :: PosInt):
+  input count: Bits(width)
+  input other: Bits(width)
+  input advance: Bool
+  output encoded: Gray(width)
+  output decoded: Bits(width)
+  output transition: Bits(width)
+  output opposite: Bool
+  def current = gray_code(count)
+  def successor = gray_code(mux(advance, count + Bits(width)(1), count))
+  encoded <== current
+  decoded <== gray_decode(current)
+  transition <== current.as_bits() ^ successor.as_bits()
+  opposite <== current === gray_half_turn(gray_code(other))
+
+circuit InvalidGray(kind :: String):
+  input binary: Bits(3)
+  input encoded: Gray(3)
+  input clk: Clock
+  input rst: Reset
+  match kind
+  | "add": encoded + encoded
+  | "xor": encoded ^ encoded
+  | "compare": encoded === binary
+  | "width": encoded === gray_literal(2, 1)
+  | "decode": gray_decode(binary)
+  | "sync": sync_gray(binary, clk, rst)
+  | "combinational": sync_gray(gray_code(binary), clk, rst)
+  | "literal": gray_literal(3, 8)
+
+export:
+  GrayCodec
+  InvalidGray

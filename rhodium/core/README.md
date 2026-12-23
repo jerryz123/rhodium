@@ -297,7 +297,7 @@ Backend lowering choices are not part of core schemas.
 | Conversion and width | `rtl.cast`, `rtl.concat`, `rtl.extract`, `rtl.zext`, `rtl.sext`, `rtl.trunc` |
 | Aggregates | `rtl.record_create`, `rtl.record_get`, `rtl.vector_create`, `rtl.vector_get`, `rtl.vector_index`, `rtl.vector_inject`, `rtl.vector_write_set` |
 | Memories and registers | `rtl.memory`, `rtl.memory_read_async`, `rtl.memory_write`, `rtl.sync_memory`, `rtl.register`, `rtl.register_reset` |
-| Crossing evidence | `cdc.sync_level` |
+| Crossing evidence | `cdc.sync_level`, `cdc.sync_gray`, `cdc.memory_capture` |
 | Verification | `verif.assert` |
 | Simulation | `sim.dpi_call`, `sim.dpi_register` |
 
@@ -472,6 +472,28 @@ stages. The operation is core because the promise must survive into downstream
 inspection; clock-compatibility policy and reports remain owned by
 [`analysis`](../analysis/README.md).
 
+### Gray and memory crossing evidence
+
+`cdc.sync_gray` requires a zero-reset scalar source register at least two
+bits wide. At least two distinct zero-reset registers of the same type share
+a destination clock and reset, form a direct sampling chain and have no
+intermediate functional fanout. The verifier checks types and connectivity.
+The `unit_gray` promise means the source holds the reflected Gray encoding
+of a count that holds or increments by one modulo its range on each source
+edge. The [standard library](../std/README.md#clock-domain-crossings)
+requires its nominal `Gray(n)` type; direct IR producers must supply the same
+encoding and transition guarantees.
+
+`cdc.memory_capture` identifies a single destination hold mux and register for
+an asynchronous read of a single-writer power-of-two memory. Verification
+matches the low address bits to the current write and next read pointers,
+checks that the next binary pointers feed their respective Gray launch
+registers, and checks the clocks and resets of both synchronizers. The
+synchronized pointers must feed the respective enables. The
+`owned_slot` promise covers the protocol: publish only written slots and
+do not reuse a slot before retirement. These structural checks neither prove
+the protocol nor establish physical timing.
+
 ## Public API
 
 The public object model includes:
@@ -538,6 +560,8 @@ The Builder and whole-design verifier enforce:
 10. A `cdc.sync_level` crossing has one `Bits(1)` source, at least two distinct
     resetless destination-clock register stages, a direct chain, no
     intermediate functional fanout, and exclusive ownership of its stages.
+    [Gray and memory crossings](#gray-and-memory-crossing-evidence) have
+    separate launch, sampling and ownership requirements.
 11. Reset presence and reset-value presence match, and reset value equals the
     state type.
 12. DPI operations reference a same-design import and exact signature, with a

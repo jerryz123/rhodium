@@ -59,6 +59,8 @@ def verilog_opcode_policy:
    "rtl.memory_write": "emit",
    "verif.assert": "emit",
    "cdc.sync_level": "emit",
+   "cdc.sync_gray": "emit",
+   "cdc.memory_capture": "emit",
    "rtl.sync_memory": "emit",
    "sim.dpi_call": "emit",
    "sim.dpi_register": "emit"}
@@ -455,11 +457,11 @@ fun sv_register(operation :: Operation, value_refs :: Map, places :: Map):
 /* Render one validated module with local names and preallocated net references.
    Scope selection and definition reuse belong to portable preparation. */
 fun emit_module_verilog(module_def :: Module, types :: SvTypes):
-  // Verification already proves resetless, exclusive direct register chains.
+  // Verification already proves exclusive, direct register chains.
   // Use prepared Value identity; neither names nor global IDs identify stages.
   def sync_stages = MutableSet.by(===){}
   for (operation in module_def.operations):
-    when operation.opcode == "cdc.sync_level"
+    when operation.synchronizer
     | for (stage in operation.operands.drop(2)): sync_stages.add(stage)
 
   def ports = module_def.inputs ++ module_def.outputs
@@ -592,7 +594,7 @@ fun emit_module_verilog(module_def :: Module, types :: SvTypes):
   def statements = MutableList[]
   for (operation in module_def.operations):
     match operation.opcode
-    | "rtl.input_port" || "rtl.output_port" || "rtl.wire" || "rtl.memory_write" || "cdc.sync_level": #void
+    | "rtl.input_port" || "rtl.output_port" || "rtl.wire" || "rtl.memory_write" || "cdc.sync_level" || "cdc.sync_gray" || "cdc.memory_capture": #void
     | "sim.dpi_call" || "sim.dpi_register":
         statements.add(sv_dpi_call(operation, dpi_refs[operation.attribute("dpi_import")], refs, dpi_temporaries[operation]))
     | "verif.assert":

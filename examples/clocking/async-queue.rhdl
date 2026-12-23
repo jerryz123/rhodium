@@ -1,0 +1,55 @@
+#lang rhodium
+/* Bridges byte streams between unrelated clocks and checks the crossing evidence. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("flow/async-queue.rhdl").AsyncQueue
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rhodium/analysis/clocking.rhm").clocking_target
+
+/* Each side supplies its own synchronous reset and ready-valid handshake. */
+circuit AsyncQueueExample():
+  input enqueue_clock: Clock
+  input enqueue_reset: Reset
+  input dequeue_clock: Clock
+  input dequeue_reset: Reset
+  input push: Bool
+  input data: Bits(8)
+  output ready: Bool
+  input pop: Bool
+  output valid: Bool
+  output result: Bits(8)
+
+  inst queue(AsyncQueue(Bits(8), 4))
+  queue.enqueue_clock <== enqueue_clock
+  queue.enqueue_reset <== enqueue_reset
+  queue.dequeue_clock <== dequeue_clock
+  queue.dequeue_reset <== dequeue_reset
+  queue.ingress.valid <== push
+  queue.ingress.bits <== data
+  ready <== queue.ingress.ready
+  queue.egress.ready <== pop
+  valid <== queue.egress.valid
+  result <== queue.egress.bits
+
+  asynchronous_clocks(enqueue_clock, dequeue_clock)
+  synchronous_input(enqueue_reset, enqueue_clock)
+  synchronous_input(dequeue_reset, dequeue_clock)
+  synchronous_input(push, enqueue_clock)
+  synchronous_input(data, enqueue_clock)
+  synchronous_input(pop, dequeue_clock)
+
+def program = elaborate(AsyncQueueExample())
+def compilation = compile_program(program, clocking_target())
+def report = compilation.artifacts[0].content
+
+check:
+  compilation.diagnostics ~is []
+  report.contains("via cdc.memory_capture") ~is #true
+  report.split("via cdc.sync_gray").length() ~is 3
+  compilation.report.summary.cdc_violations.length() ~is 0
+
+export:
+  AsyncQueueExample
+  program
+  report

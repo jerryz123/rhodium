@@ -136,7 +136,7 @@ def supported = pure_operations ++ [
   "rtl.input_port", "rtl.output_port", "rtl.wire", "rtl.drive", "rtl.instance",
   "rtl.memory", "rtl.memory_read_async", "rtl.memory_write",
   "rtl.sync_memory", "verif.assert", "sim.dpi_call", "sim.dpi_register",
-  "cdc.sync_level", "rtl.register", "rtl.register_reset"
+  "cdc.sync_level", "cdc.sync_gray", "cdc.memory_capture", "rtl.register", "rtl.register_reset"
 ]
 
 /* Attribute unsupported representations to the exact source occurrence. */

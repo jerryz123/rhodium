@@ -73,6 +73,7 @@ in this library:
 |---|---|---|
 | `Pipe(T, stages)` | `CtrlPipe(stages)` | Registered elastic pipeline with stable output under backpressure |
 | `Queue(T, depth)` | `CtrlQueue(depth)` | Configurable FIFO with occupancy count |
+| [`AsyncQueue(T, depth)`](#asynchronous-queue) | -- | FIFO between independent enqueue and dequeue clocks |
 | `ShiftQueue(T, depth)` | -- | Shallow fixed-head FIFO with occupancy count and valid mask |
 | `MultiQueue(T, depth, pushes, pops)` | -- | Variable-size FIFO transfers via `MultiTransfer` |
 | `MultiRegister(T, n)` | -- | One vector of prefix-transfer storage |
@@ -872,6 +873,47 @@ detect unreserved completions, unavailable completion slots, and reservation
 counts outside the configured depth. The default pipelined form may replace a
 retiring reservation in the same cycle. Set `~pipe: #false` when request
 admission must depend only on registered capacity rather than response readiness.
+
+### Asynchronous queue
+
+Instantiate [`AsyncQueue(T, depth)`](async-queue.rhdl) in a plain `circuit`.
+Connect `enqueue_clock` and `enqueue_reset` to the domain driving the
+`Decoupled(T)` ingress, and `dequeue_clock` and `dequeue_reset` to the domain
+consuming the `Irrevocable(T)` egress. See the
+[byte-stream example](../examples/clocking/async-queue.rhdl) for complete
+wiring and timing declarations.
+
+Depth must be a power of two of at least two. Each side transfers only on its
+own rising edge with valid and ready asserted. The queue preserves order and
+holds a stalled head stable. There is no bypass, same-cycle full replacement,
+or shared count. Each side can conservatively stall until it sees remote
+progress; neither clock must run for the other side to retain its state.
+
+Current implementation:
+
+```text
+enqueue domain                              dequeue domain
+ingress -> single-writer storage ---------> registered head -> egress
+write pointer -------- Gray + 2 stages ---> data available
+space available <----- Gray + 2 stages ---- read pointer
+```
+
+A prefetched word still occupies its slot until the consumer accepts it. After
+the synchronized write pointer reports data, the next dequeue edge can load
+the head. When more words are visible, the queue can replace the head on every
+dequeue edge.
+
+Both resets are active-high and synchronous. Assert them together at startup
+and to discard outstanding data. Hold both until each clock has sampled reset
+and both source pointers have settled at zero. Release synchronously in each
+domain. Ready and valid are suppressed by their respective resets. Independent
+one-sided reset during traffic is unsupported.
+
+Physical integration must preserve the synchronizer stages, constrain Gray
+bus delay and skew so successive source updates cannot overlap at the first
+stage, and ensure each written word settles before the earliest permitted
+capture. Clock analysis checks the crossing structure, not physical timing
+or metastability.
 
 ## Examples
 

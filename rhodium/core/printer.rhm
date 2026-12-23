@@ -229,11 +229,14 @@ fun print_operation(operation :: Operation):
                     " reset ", operation.operands[1].ref(),
                     " to ", operation.operands[2].ref(),
                     " : ", operation.results[0].type.describe())
-  | "sync_level":
-      String.append("    cdc.sync_level ", operation.operands[0].ref(),
+  | "memory_capture":
+      String.append("    cdc.memory_capture ", value_refs(operation.operands),
+                    " promise ", operation.attribute("promise"))
+  | "synchronizer":
+      String.append("    ", operation.opcode, " ", operation.operands[0].ref(),
                     " to ", operation.operands[1].ref(), " stages [",
                     value_refs(operation.operands.drop(2)),
-                    "] promise stable_level")
+                    "] promise ", operation.attribute("promise"))
   | "instance":
       def child = operation.attribute("module")
       def results = if operation.results == [] | "" | value_refs(operation.results) ++ " = "

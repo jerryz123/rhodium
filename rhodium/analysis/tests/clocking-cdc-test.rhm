@@ -291,3 +291,51 @@ block:
   check:
     summary.cdc_violations ~is []
     summary.reconvergences.length() ~is 1
+
+// Evidence covers only the declared hold mux's data. Even reuse of the exact
+// same read in a different register and foreign enable fan-in must be reported.
+for (variant in ["unsafe", "unguarded", "swapped"]):
+  def design = Design()
+  def b = Builder(design)
+  def m = b.module("SlotCapture")
+  def src = b.input(m, "src", Clock)
+  def dst = b.input(m, "dst", Clock)
+  def reset = b.input(m, "reset", Reset)
+  def zero = b.constant(m, Bits(2), 0)
+  def one = b.constant(m, Bits(1), 1)
+  fun pointer(name, local, remote):
+    def counter = b.register(m, name, Bits(2), local, reset, zero)
+    def launch = b.register(m, name ++ "_gray", Bits(2), local, reset, zero)
+    def first = b.register(m, name ++ "_first", Bits(2), remote, reset, zero)
+    def last = b.register(m, name ++ "_last", Bits(2), remote, reset, zero)
+    b.drive(counter.next, counter.current)
+    // Reverse the XOR operands: evidence must not depend on encoder syntax.
+    def encoded = b.bit_xor(m, b.shru(m, counter.current, one), counter.current)
+    b.drive(launch.next, encoded)
+    b.drive(first.next, launch.current)
+    b.drive(last.next, first.current)
+    b.sync_gray_crossing(m, launch.current, remote, [first, last])
+    [counter.current, last.current]
+
+  def [wr, seen_write] = pointer("wr", src, dst)
+  def [rd, seen_read] = pointer("rd", dst, src)
+  def storage = b.memory(m, "storage", 2, Bits(2))
+  b.memory_write(m, storage, b.extract(m, wr, 0, 0), wr, src, b.eq(m, seen_read, wr))
+  def word = b.memory_read_async(m, storage, b.extract(m, rd, 0, 0))
+  def head = b.register(m, "head", Bits(2), dst)
+  def raw = b.register(m, "raw", Bits(2), dst)
+  def enable = if variant == "unguarded" | one | b.eq(m, seen_write, wr)
+  b.drive(head.next, b.mux_lookup(m, enable, head.current, [[1, word]]))
+  b.drive(raw.next, word)
+  b.memory_capture_crossing(m, word, dst, head, seen_write, if variant == "swapped" | seen_write | seen_read)
+  b.finish(m)
+  cond
+  | variant == "unguarded":
+      check: verify_design(design) ~throws "enables must depend"
+  | variant == "swapped":
+      check: verify_design(design) ~throws "reciprocal synchronized Gray"
+  | ~else:
+      verify_design(design)
+      def summary = summarize_design_temporal(DesignElaboration(design, m))
+      check:
+        summary.cdc_violations.map(fun (v): [v.operation.attribute("name"), v.input_name]) ~is [["head", "enable"], ["raw", "next"]]

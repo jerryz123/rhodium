@@ -5,6 +5,10 @@
 import:
   "../../../rhodium/backend/circt.rhm" open
   "../../../examples/clocking/sync-level.rhdl" as fixture
+  "../../../examples/clocking/async-queue.rhdl" as fifo
+  "../verilog-target.rhm".verilog_target
+  "../rsim-target.rhm".rsim_target
+  "../../compile/program.rhm".compile_program
 
 def circt = emit_circt(fixture.design)
 
@@ -14,3 +18,10 @@ check:
   circt.contains("%stage1 = seq.firreg") ~is #true
   circt.contains("#sv.attribute<\"async_reg\" = \"\\\"TRUE\\\"\">") ~is #true
   circt.split("#sv.attribute<\"async_reg\" = \"\\\"TRUE\\\"\">").length() ~is 3
+
+def async_circt = emit_circt(fifo.program.design)
+def async_sv = compile_program(fifo.program, verilog_target).artifacts[0].content
+check:
+  async_circt.split("#sv.attribute<\"async_reg\"").length() ~is 5
+  async_sv.split("(* async_reg = \"TRUE\" *)").length() ~is 5
+  compile_program(fifo.program, rsim_target) ~throws "requires at most one root clock"

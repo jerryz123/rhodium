@@ -155,6 +155,11 @@ Prefer a focused test and its fixture. Representative ownership is:
   `std-reduction`, `cache-replacement`, `std-scoreboard`, and `std-sync-ram`
   tests for their owning modules.
 
+For Gray conversion, run `bash tools/testing/check-formal.sh gray rhodium/std/formal.json gray`.
+The [codec spec](tests/gray.rspl) checks the reflected encoding, round-trip,
+hold and unit-step transitions including wrap, and half-range comparison.
+It does not model asynchronous sampling or physical skew.
+
 Keep host checks distinct from backend evidence. Exact IR is appropriate when
 the standard-library feature is compiler-facing; a reusable hardware module
 does not need its own elaboration snapshot. Use the corresponding emitter and

@@ -71,7 +71,7 @@ owners:
 ```mermaid
 flowchart LR
   subgraph Core["core owns hardware IR and evidence invariants"]
-    IR["Finished, verified core IR<br/>explicit clock and reset operands<br/>verified cdc.sync_level evidence"]
+    IR["Finished, verified core IR<br/>explicit clock and reset operands<br/>verified crossing evidence"]
   end
 
   subgraph Frontend["frontend owns authoring policy"]
@@ -138,7 +138,7 @@ inputs are timed. The analysis is leaf-sensitive for records and vectors. It rec
 
 Origins are `StaticProvenance`, symbolic `ExternalProvenance`,
 `StateProvenance` tied to an operation, instance path, clock, and optional
-reset, or `CrossedProvenance` that retains its `cdc.sync_level` identity,
+reset, or `CrossedProvenance` that retains its synchronizer identity,
 source lineage, and destination clock. Child input origins are substituted at
 each instance, so one module definition can be reused under different clocks
 without specialization or flattening. See
@@ -166,6 +166,8 @@ boundary facts:
 
 - `TopInputContract` assigns `UnknownInputTiming`, `SynchronousInputTiming`, or
   `AsynchronousInputTiming` to a top data-input leaf or aggregate subtree.
+  When reset also gates data or handshakes, a top `Reset` input accepts a
+  whole-signal `SynchronousInputTiming` declaration for that use.
 - `IdenticalClockRelationship`, `DerivedClockRelationship`,
   `AsynchronousClockRelationship`, and `ExclusiveClockRelationship` describe
   concrete top `Clock` inputs.
@@ -198,8 +200,11 @@ reason. These findings are available in every completed clock-analysis result.
 - static, exact same-clock, and declared-identical sampling are safe;
 - raw incompatible-clock and asynchronous-input sampling require recognized
   crossing evidence;
-- structurally verified `cdc.sync_level` evidence can approve one timing source
-  at the first destination stage while preserving the source lineage;
+- verified `cdc.sync_level` or `cdc.sync_gray` evidence can approve one timing
+  source at the first destination stage while preserving source lineage;
+- `cdc.memory_capture` approves the storage origin only at its declared
+  register. The read address and capture enable remain independent sampled
+  inputs. Other uses of the same read retain their original timing;
 - multi-source fan-in and unknown external timing remain violations;
 - reset and reset-value sink inputs remain inventory-only until RDC semantics
   exist.
@@ -217,7 +222,9 @@ structural contract for `cdc.sync_level`: a stable `Bits(1)` source, one
 destination clock, at least two distinct resetless direct register stages, no
 functional fanout from intermediate stages, and exclusive ownership of every
 stage by one crossing. The [core guide](../core/README.md#stable-level-crossing-evidence)
-owns that operation contract.
+owns that operation contract and the [Gray and memory checks](../core/README.md#gray-and-memory-crossing-evidence).
+The [dual-clock FIFO example](../../examples/clocking/async-queue.rhdl)
+shows the three crossings and the synchronous reset declarations.
 
 ## Inspect reconvergence separately
 

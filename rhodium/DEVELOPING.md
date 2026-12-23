@@ -990,7 +990,8 @@ other standard modules. Paths beginning with `std/` are relative to `rhodium/`.
 | `std/reorder.rhdl` | Circular allocation, completion and ordered retirement | `std/bits.rhdl` |
 | `std/multi-transfer.rhdl` | Count-based prefix transfers | None |
 | `std/cdc/level.rhdl` | Resetless two-stage stable one-bit `SyncLevel` synchronizer | None |
-| `std/cdc.rhdl` | Public CDC circuit facade | `std/cdc/level.rhdl` |
+| `std/cdc/gray.rhdl` | Nominal Gray type, conversions, half-turn and registered counter synchronization | None |
+| `std/cdc.rhdl` | Public CDC circuit facade | `std/cdc/level.rhdl`, `std/cdc/gray.rhdl` |
 | `std/bits.rhdl` | Host `Pow2Int` refinement plus bit reversal, leading-zero count, circular/saturating steps, alignment, transfer-byte-mask, lane-mask expansion, and masked merge for `Bits` | None |
 | `std/plru.rhdl` | Invalid-first padded tree-PLRU selection and state update for arbitrary positive associativity | `std/bits.rhdl` |
 | `std/scoreboard.rhdl` | Positive-sized single-set, single-clear registered occupancy `Scoreboard` plus total indexed lookup | `std/bits.rhdl`, `std/ready-valid.rhdl` |
@@ -1021,6 +1022,7 @@ relative to `rhodium/`. The public facade only aggregates existing bindings.
 | `flow/ready-valid-support.rhdl` | Ready-valid protocol normalization, payload inference, and contract-preserving payload replacement for flow stages | `std/ready-valid.rhdl` |
 | `flow/event.rhdl` | Transparent ready-valid/Valid checkpoints and explicit ready-valid ancestry cuts | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/pipe.rhdl` | Fixed-latency `ValidPipe`, elastic `Pipe`/`CtrlPipe`, and configured unary stages | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
+| `flow/async-queue.rhdl` | Dual-clock stream FIFO with reciprocal Gray pointers | `std/bits.rhdl`, `std/cdc/gray.rhdl`, `std/ready-valid.rhdl` |
 | `flow/queue.rhdl` | Configurable FIFO `Queue`/`CtrlQueue` and configured unary stages | `std/ready-valid.rhdl`, `std/counter.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/multi-queue.rhdl` | Count-based FIFO, register and compacting bank | `std/multi-transfer.rhdl` |
 | `flow/shared-queues.rhdl` | Logical FIFOs sharing a payload bank | `std/ready-valid.rhdl`, `std/free-list.rhdl`, `std/linked-list.rhdl` |
@@ -1057,7 +1059,7 @@ relative to `rhodium/`. The public facade only aggregates existing bindings.
 | `flow/filter.rhdl` | Configured inline predicate filtering for ready-valid flows | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/gate.rhdl` | Configured combinational enable gating for ready-valid flows | `std/ready-valid.rhdl`, `flow/ready-valid-support.rhdl` |
 | `flow/parallel.rhdl` | Configured parallel composition over generic interface handles and terminated sinks | `flow/ready-valid-support.rhdl` |
-| `flow/main.rhdl` | Protocol re-exports and flow-control convenience aggregate; no component semantics | `std/multi-transfer.rhdl`, `flow/multi-queue.rhdl`, `flow/shared-queues.rhdl`, `flow/multi-rr-arbiter.rhdl`, `flow/weighted-rr-arbiter.rhdl`, `std/ready-valid.rhdl`, `std/credited.rhdl`, `std/flit.rhdl`, `flow/ready-valid-support.rhdl`, `flow/pipe.rhdl`, `flow/offer-register.rhdl`, `flow/queue.rhdl`, `flow/shift-queue.rhdl`, `flow/completion-queue.rhdl`, `flow/credit.rhdl`, `flow/arbiter.rhdl`, `flow/circular-priority.rhdl`, `flow/retained-selection.rhdl`, `flow/rr-arbiter.rhdl`, `flow/packet-rr-arbiter.rhdl`, `flow/vc.rhdl`, `flow/state.rhdl`, `flow/demux.rhdl`, `flow/matcher.rhdl`, `flow/grant.rhdl`, `flow/crossbar.rhdl`, `flow/join.rhdl`, `flow/zip.rhdl`, `flow/broadcast.rhdl`, `flow/atomic-fork.rhdl`, `flow/reduction.rhdl`, `flow/map.rhdl`, `flow/map-valid.rhdl`, `flow/flit.rhdl`, `flow/fork-valid.rhdl`, `flow/filter-valid.rhdl`, `flow/to-valid.rhdl`, `flow/to-decoupled.rhdl`, `flow/offer-decoupled.rhdl`, `flow/filter.rhdl`, `flow/gate.rhdl`, `flow/parallel.rhdl`, `flow/event.rhdl` |
+| `flow/main.rhdl` | Protocol re-exports and flow-control convenience aggregate; no component semantics | `std/multi-transfer.rhdl`, `flow/multi-queue.rhdl`, `flow/shared-queues.rhdl`, `flow/multi-rr-arbiter.rhdl`, `flow/weighted-rr-arbiter.rhdl`, `std/ready-valid.rhdl`, `std/credited.rhdl`, `std/flit.rhdl`, `flow/ready-valid-support.rhdl`, `flow/pipe.rhdl`, `flow/offer-register.rhdl`, `flow/queue.rhdl`, `flow/async-queue.rhdl`, `flow/shift-queue.rhdl`, `flow/completion-queue.rhdl`, `flow/credit.rhdl`, `flow/arbiter.rhdl`, `flow/circular-priority.rhdl`, `flow/retained-selection.rhdl`, `flow/rr-arbiter.rhdl`, `flow/packet-rr-arbiter.rhdl`, `flow/vc.rhdl`, `flow/state.rhdl`, `flow/demux.rhdl`, `flow/matcher.rhdl`, `flow/grant.rhdl`, `flow/crossbar.rhdl`, `flow/join.rhdl`, `flow/zip.rhdl`, `flow/broadcast.rhdl`, `flow/atomic-fork.rhdl`, `flow/reduction.rhdl`, `flow/map.rhdl`, `flow/map-valid.rhdl`, `flow/flit.rhdl`, `flow/fork-valid.rhdl`, `flow/filter-valid.rhdl`, `flow/to-valid.rhdl`, `flow/to-decoupled.rhdl`, `flow/offer-decoupled.rhdl`, `flow/filter.rhdl`, `flow/gate.rhdl`, `flow/parallel.rhdl`, `flow/event.rhdl` |
 
 </details>
 
@@ -1091,7 +1093,7 @@ it when adding, removing, or changing a layer's direct dependencies.
 | `conditional.rhm` | Flat hardware `when`/`elsewhen` priority chains where omitted register updates hold, plus exact-key `switch`, memory-write, and assertion effects | core IR, kernel, mux-lookup support |
 | `hierarchy.rhm` | Binding-derived concrete/retained instances, child-member access, and sync-child propagation | core IR and construct bindings, clocking support, instance-member support |
 | `sync.rhm` | Sync circuits with ambient controls and a lexical boundary for declaration consumers | clocking support, fields, shared circuit expansion |
-| `clocking.rhm` | Root-owned timing metadata, clock relationships, and durable sync-level evidence | core IR, kernel, clocking data types and declaration metadata, clocking support |
+| `clocking.rhm` | Root-owned timing metadata, clock relationships, and durable synchronizer and storage capture evidence | core IR, kernel, clocking data types and declaration metadata, clocking support, hardware literals |
 
 </details>
 

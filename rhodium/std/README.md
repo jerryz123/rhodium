@@ -17,7 +17,7 @@ the facade modules only when a circuit composes several members of that family.
 | Need | Start with | What it owns |
 |---|---|---|
 | Reductions and cache replacement | [`reduction.rhdl`](reduction.rhdl), [`plru.rhdl`](plru.rhdl) | Generic reusable generators and policy |
-| Safe stable-level clock crossing | [`cdc.rhdl`](cdc.rhdl) | `SyncLevel` and its CDC evidence |
+| Clock-domain crossings | [`cdc.rhdl`](cdc.rhdl) | `SyncLevel`, Gray conversion and `sync_gray` |
 | Typed sparse decode | [`decode.rhdl`](decode.rhdl) | Patterns, pattern sets, decode tables, and generators |
 | Ready-valid protocol declarations | [`ready-valid.rhdl`](ready-valid.rhdl) | `Pulse`, `Valid`, `Decoupled`, `Irrevocable`, and transfer detection |
 | Credit-based transport | [`credited.rhdl`](credited.rhdl) | Credited endpoints and monitoring |
@@ -133,7 +133,7 @@ Choose the owner based on how IDs are released. All three start empty:
 
 ### Clock-domain crossings
 
-[`cdc.rhdl`](cdc.rhdl) exports the first standard crossing circuit,
+[`cdc.rhdl`](cdc.rhdl) exports
 [`cdc/level.rhdl`](cdc/level.rhdl)'s `SyncLevel`. It is a resetless two-stage
 `sync_circuit` for a stable `Bits(1)` level. The sync-circuit contract wires and
 certifies one ambient destination clock throughout the implementation, while
@@ -141,6 +141,23 @@ durable `cdc.sync_level` evidence lets core independently verify the direct
 register chain for every producer of IR. Using `SyncLevel` is the semantic
 promise that the source persists long enough to be observed; it is not an
 event or pulse synchronizer.
+
+[`cdc/gray.rhdl`](cdc/gray.rhdl) exports the nominal scalar `Gray(n)`
+through the same facade. `gray_code(binary)` maps `Bits(n)` to `Gray(n)` and
+`gray_decode(encoded)` recovers the original `Bits(n)`. For host counts,
+`gray_literal(3, 5)` encodes 5 as `111`; `literal(Gray(3), 5)` instead
+preserves the packed bits `101`. Compare equal-width Gray values with
+`===` or `=/=`. Arithmetic and bitwise operators require a different type.
+For a wrapping pointer, `gray_half_turn(encoded)` returns the Gray value
+half a counter range away without decoding. Do arithmetic on binary counts.
+
+Register the encoded next count on the source clock with zero reset.
+The counter must hold or increment by one modulo its range on each source
+edge. `sync_gray(source, destination_clock, destination_reset)` takes that
+`Gray(n)` register (`n >= 2`) and returns the same type after two zero-reset
+destination stages. A slower destination may skip counts. Coordinate reset
+and constrain physical bit skew; this is not a synchronizer for arbitrary buses. See
+[`AsyncQueue`](../../flow/README.md#asynchronous-queue) for a stream crossing.
 
 ## Typed decode
 

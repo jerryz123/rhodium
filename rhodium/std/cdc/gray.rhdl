@@ -1,0 +1,45 @@
+#lang rhodium
+/* Converts reflected Gray counts and samples registered pointers across clock domains. */
+// SPDX-License-Identifier: Apache-2.0
+
+/* The width is part of the nominal type; operations on binary counts require decoding. */
+hardware_type Gray(width :: PosInt):
+  width: width
+  describe: "gray<" ++ to_string(width) ++ ">"
+
+/* Encode a host count as a typed literal, including register reset values. */
+fun gray_literal(width :: PosInt, count :: Nat) :~ Gray(width):
+  literal(Gray(width), count bits.xor (count >> 1))
+
+/* Adjacent binary counts, including wrap, differ by one bit after encoding. */
+fun gray_code(binary :: Bits) :~ Gray(binary.type.width):
+  (binary ^ (binary >> 1)).into(Gray(binary.type.width))
+
+/* Parallel prefix XOR recovers the binary count in logarithmic depth. */
+fun gray_decode(encoded :: Gray) :~ Bits(encoded.type.width):
+  def mutable result = encoded.as_bits()
+  for (level in 0..bits.length(encoded.type.width - 1)):
+    result := result ^ (result >> (1 << level))
+  result
+
+/* Adding half the counter range toggles the binary MSB, which affects only
+   the two highest reflected Gray bits (just one bit for a one-bit count). */
+fun gray_half_turn(encoded :: Gray) :~ Gray(encoded.type.width):
+  def width = encoded.type.width
+  def high = 1 << (width - 1)
+  def mask = Bits(width)(high + (high div 2))
+  (encoded.as_bits() ^ mask).into(Gray(width))
+
+/* The caller must launch gray_code from a zero-reset source register, advancing
+   at most one count per source edge, and coordinate reset across both domains. */
+fun sync_gray(source :: Gray, destination_clock :: Clock, destination_reset :: Reset)
+  :~ Gray(source.type.width):
+  sync_gray_crossing(source, destination_clock, destination_reset)
+
+export:
+  Gray
+  gray_literal
+  gray_code
+  gray_decode
+  gray_half_turn
+  sync_gray

@@ -4,7 +4,8 @@
 # Clocking, CDC, and RDC next steps
 
 Temporal analysis, root-owned environment declarations, and closed-design CDC
-diagnostics for the inspectable, resetless `SyncLevel` crossing are implemented.
+diagnostics for `SyncLevel` and [`AsyncQueue`](../flow/README.md#asynchronous-queue)
+are implemented.
 The clock target returns complete findings; verification callers gate dependent
 work on the compilation result's `has_errors`. Current behavior and ownership live in the
 [clocking analysis guide](analysis/DEVELOPING.md),
@@ -79,10 +80,8 @@ crossing evidence. Use existing interface/ready-valid descriptions for stream
 semantics; core stays protocol-neutral. Add assertions or bounded formal checks
 for delivery, stability, and reset behavior.
 
-An asynchronous FIFO comes later, after its dual-clock storage, pointer,
-reset, and physical-constraint contracts are explicit. Do not model it as an
-opaque operation or assume the current one-clock synchronous-memory primitive
-is a dual-clock implementation.
+Remaining FIFO work includes machine-checked slot lifetime across independent
+clock schedules and physical timing collateral for pointer and payload paths.
 
 ## Validation and decisions to settle
 

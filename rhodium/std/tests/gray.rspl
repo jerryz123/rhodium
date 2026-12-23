@@ -1,0 +1,35 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+
+import "gray.rhdl" as rtl
+
+spec for rtl.GrayCodec:
+  cycle:
+    def mutable image = count[width - 1]
+    for (i in 1..width):
+      def j = width - 1 - i
+      image := concat(image, count[j] =/= count[j + 1])
+    observe encoded = image
+    observe decoded = count
+    observe opposite = count === (other + (2 ** (width - 1)))
+    // A nonzero increment flips the bit at the least significant set bit
+    // of the new count; wrapping to zero flips the most significant bit.
+    def successor = count + 1
+    def mutable mask = Bits(width)(2 ** (width - 1))
+    for (i in 0..(width - 1)):
+      mask := mux(successor[0..(i + 1)] === (2 ** i), 2 ** i, mask)
+    observe transition = mux(advance, mask, 0)
+    refinement:
+      care encoded = #true
+      care decoded = #true
+      care opposite = #true
+      care transition = #true
+  transactions:
+    monitor:
+      publish []
+      guarantee "round-trip" = decoded === count
+      guarantee "hold" = transition === 0 when !advance
+      def mutable one_hot = #false
+      for (i in 0..width):
+        one_hot := one_hot || (transition === (2 ** i))
+      guarantee "unit-step" = one_hot when advance

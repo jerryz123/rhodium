@@ -114,6 +114,17 @@ def aggregate_type = RecordType([
   RecordField("tag", Bits(2)),
   RecordField("data", Bits(8))
 ])
+for (depth in [2, 4, 16]):
+  def async_program = elaborate(flow.AsyncQueue(aggregate_type, depth))
+  check:
+    verify_design(async_program.design) ~is #void
+    dump_ir(async_program.design).split("cdc.sync_gray").length() ~is 3
+    dump_ir(async_program.design).contains("cdc.memory_capture") ~is #true
+
+check:
+  elaborate(flow.AsyncQueue(Bits(8), 1)) ~throws "depth must be at least two"
+  elaborate(flow.AsyncQueue(Bits(8), 3)) ~throws "argument does not satisfy annotation"
+
 def aggregate_pipe_compiled = compile_program(elaborate(flow.Pipe(aggregate_type, 2)), rtl_target)
 def aggregate_queue_compiled = compile_program(elaborate(flow.Queue(aggregate_type, 2)), rtl_target)
 def aggregate_arbiter_compiled = compile_program(elaborate(flow.Arbiter(aggregate_type, 2)), rtl_target)

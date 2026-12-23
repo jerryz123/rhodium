@@ -135,7 +135,7 @@ by the clock-analysis target. Timing metadata survives portable materialization.
 
 `clocking_target()` reports errors under the conservative policy: static,
 exact-clock, and declared-identical inputs are safe; other sampled data requires
-recognized crossing evidence. Reset inputs remain inventory-only pending RDC
+recognized crossing evidence. Register reset pins remain inventory-only pending RDC
 semantics. Findings are returned in `compiled.report.summary`, readable text in
 `compiled.artifacts`, and generic errors/warnings in `compiled.diagnostics`.
 The complete report remains available on CDC errors; verification callers check
@@ -155,6 +155,15 @@ destination-clock stages, and no functional fanout from intermediate stages.
 Most authors should instantiate
 [`../../std/cdc/level.rhdl`](../../std/cdc/level.rhdl) rather than calling the
 evidence hook directly.
+
+The [standard CDC library](../../std/README.md#clock-domain-crossings)
+defines `Gray(n)` and `sync_gray`. The clocking layer's low-level
+`sync_gray_crossing` hook creates two zero-reset destination registers
+of the launch register's type and records the sampling chain.
+`memory_capture_crossing` ties a guarded read capture to the final stages
+of reciprocal pointers. See [`AsyncQueue`](../../../flow/README.md#asynchronous-queue)
+for the reset and ownership obligations. Declare `synchronous_input(reset, clock)`
+when a top-level synchronous reset is also used as data or handshake gating.
 
 ## Data types and expressions
 

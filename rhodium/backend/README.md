@@ -296,9 +296,8 @@ implementations must not rely on it. Host functions must return normally and
 must not reenter or mutate the model. External side effects cannot be rolled back
 once a call has run. Initial result bits are unspecified across backends.
 
-Stable-level crossing evidence (`cdc.sync_level`) leaves the verified register
-chain intact. Rsim models its clocked register latency; it does not model
-metastability or analog clock-domain behavior.
+CDC evidence leaves the verified registers and storage intact. Rsim models
+clocked register latency, not metastability or analog clock-domain behavior.
 
 Signed operations interpret the declared-width two's-complement bit pattern
 while retaining unsigned C++ carriers. Shifts consume the full unsigned count:
@@ -411,7 +410,7 @@ occurrence paths continue to identify the original source instances.
 | `rtl.memory`, `rtl.memory_read_async`, `rtl.memory_write` | Uninitialized typed storage, combinational reads, and enabled synchronous writes sharing one clock |
 | `rtl.sync_memory` | Typed 1R/1W/1R1W/1RW storage, one-cycle reads, and optional granule masks |
 | `verif.assert` | Rising-edge checks gated by sampled activation guard and active-high reset |
-| `cdc.sync_level` | Verified stage registers receive `async_reg = "TRUE"`; the evidence adds no hardware |
+| `cdc.sync_level`, `cdc.sync_gray` | Verified stage registers receive `async_reg = "TRUE"`; the evidence adds no hardware |
 | `sim.dpi_call`, `sim.dpi_register` | Enabled clocked foreign procedures and functions with held result state |
 | `rtl.constant`, `rtl.cast` | Width-sized literals and explicit destination-type casts preserving equal-width representations |
 | `rtl.record_create`, `rtl.vector_create` | Typed construction with named record fields and ordered vector elements |
@@ -710,15 +709,15 @@ producing its simulation SystemVerilog module.
 
 | Rhodium IR | CIRCT lowering |
 |---|---|
-| `cdc.sync_level` | No emitted operation; verified stage registers receive `async_reg = "TRUE"` SV attributes |
+| `cdc.sync_level`, `cdc.sync_gray` | No emitted operation; verified stage registers receive `async_reg = "TRUE"` SV attributes |
 | `verif.assert` | Reset-suppressed, guard-enabled, rising-edge `verif.clocked_assert` |
 | `sim.dpi_call` | Enabled, clocked, result-less `sim.func.dpi.call` |
 | `sim.dpi_register` | Enabled, clocked, result-bearing `sim.func.dpi.call` |
 
-`cdc.sync_level` is durable analysis evidence rather than hardware. Core
-verification proves that it identifies a resetless, direct, one-bit register
-chain on one destination clock. The backend omits the evidence operation and
-marks only those verified stage registers.
+Both RTL emitters mark only the destination stages of verified synchronizers.
+`cdc.memory_capture` emits no hardware or attributes. The storage, write port,
+asynchronous read and payload register lower normally. Simulating independent
+clocks requires an HDL simulator; rsim retains its single-clock limit.
 
 For `verif.assert`, the backend ANDs the activation guard with the inverse of
 active-high reset and uses that value as CIRCT's assertion enable. The external

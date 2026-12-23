@@ -89,8 +89,8 @@ walks; next-state expressions are separate sinks. Allocate register slots per
 occurrence, even when preparation reuses a module definition.
 Retain occurrence paths for diagnostics and emitted state comments. Scheduling
 maps and storage descriptors belong to one compilation, never an elaboration cache.
-Verified `cdc.sync_level` metadata has no separate simulation action: keep its
-ordinary register stages and apply the same root-clock checks to them.
+Verified CDC metadata has no separate simulation action: keep its ordinary
+register stages and storage, and apply the same root-clock checks to them.
 Steps, ports, and state descriptors retain hardware types; only scalar operations
 query a scalar width.
 An optional `RsimKernel` binds pure calls to an exact module identity.

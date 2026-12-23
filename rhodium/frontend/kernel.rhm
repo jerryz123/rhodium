@@ -102,6 +102,8 @@ export:
   index
   reg
   sync_level_crossing
+  sync_gray_crossing
+  memory_capture_crossing
   inst
   connect
   conditional_chain
@@ -1505,6 +1507,23 @@ fun sync_level_crossing(source :: HardwareEntity,
     location,
     Origin("embedded stable level crossing")
   )
+
+/* Binds a Gray launch register and destination sampling chain to this module. */
+fun sync_gray_crossing(source :: HardwareEntity, destination_clock :: HardwareEntity,
+                       stages :: List.of(Register), location :: Location = Location()):
+  def context = require_context(location)
+  context.builder.sync_gray_crossing(require_module(location), read(source, location),
+                                     read(destination_clock, location), stages, location)
+
+/* Binds a guarded memory capture to the two synchronized ownership pointers. */
+fun memory_capture_crossing(word :: HardwareEntity, destination_clock :: HardwareEntity,
+                            capture :: Register, seen_write :: HardwareEntity,
+                            seen_read :: HardwareEntity, location :: Location = Location()):
+  def context = require_context(location)
+  context.builder.memory_capture_crossing(require_module(location), read(word, location),
+                                          read(destination_clock, location), capture,
+                                          read(seen_write, location), read(seen_read, location),
+                                          location)
 
 /* Creates a child instance and attaches any detached logical member declarations. */
 fun inst(name :: AsciiIdentifier,

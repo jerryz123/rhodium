@@ -1276,7 +1276,7 @@ fun emit_operation(operation :: Operation):
   | match operation.opcode
     | "rtl.input_port" || "rtl.output_port" || "rtl.wire" || "rtl.drive":
         ""
-    | "cdc.sync_level":
+    | "cdc.sync_level" || "cdc.sync_gray" || "cdc.memory_capture":
         ""
     | "rtl.constant":
         emit_constant(operation)
@@ -1383,7 +1383,7 @@ fun render_module_circt(module_def :: Module):
 
   def mutable sync_register_ids = []
   for (operation in module_def.operations):
-    when operation.opcode == "cdc.sync_level"
+    when operation.synchronizer
     | sync_register_ids := sync_register_ids ++ operation.operands.drop(2).map(
         fun (stage): stage.defining_op_id
       )

@@ -1,5 +1,5 @@
 #lang rhombus
-// Checks durable sync-level crossing evidence and its structural core invariants.
+// Checks stable-level and Gray crossing evidence and structural core invariants.
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -77,3 +77,34 @@ block:
   check:
     builder.sync_level_crossing(module_def, bit, clock, [stage]) ~throws "at least two register stages"
     builder.sync_level_crossing(module_def, wide, clock, [stage, stage]) ~throws "source must be Bits(1)"
+
+for (invalid in ["narrow", "launch", "reset", "fanout"]):
+  def design = Design()
+  def b = Builder(design)
+  def m = b.module("BadGray")
+  def src = b.input(m, "src", Clock)
+  def dst = b.input(m, "dst", Clock)
+  def reset = b.input(m, "reset", Reset)
+  def Word = Bits(if invalid == "narrow" | 1 | 3)
+  def encoded = b.input(m, "encoded", Word)
+  def zero = b.constant(m, Word, 0)
+  def one = b.constant(m, Word, 1)
+  def launch = b.register(m, "launch", Word, src, reset, if invalid == "launch" | one | zero)
+  b.drive(launch.next, encoded)
+  def init = if invalid == "reset" | one | zero
+  def a = b.register(m, "a", Word, dst, reset, init)
+  def z = b.register(m, "z", Word, dst, reset, zero)
+  b.drive(a.next, launch.current)
+  b.drive(z.next, a.current)
+  when invalid == "fanout"
+  | b.drive(b.output(m, "leak", Word), a.current)
+  b.sync_gray_crossing(m, launch.current, dst, [a, z])
+  b.finish(m)
+  def reason:
+    match invalid
+    | "narrow": "at least two bits"
+    | "launch": "zero-reset scalar register"
+    | "reset": "zero-reset registers"
+    | "fanout": "functional fanout"
+  check:
+    verify_design(design) ~throws reason

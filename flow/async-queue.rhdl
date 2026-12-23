@@ -1,0 +1,64 @@
+#lang rhodium
+/* Transfers an ordered stream across independent clocks using Gray-coded ownership pointers. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  lib("rhodium/std/bits.rhdl").Pow2Int
+  lib("rhodium/std/cdc/gray.rhdl") open
+  lib("rhodium/std/ready-valid.rhdl") open
+
+/* The two synchronous resets must flush both domains together. A slot remains
+   owned by the reader through the outgoing handshake, including stalled cycles. */
+circuit AsyncQueue(T :: DataType, depth :: Pow2Int):
+  unless depth >= 2
+  | error(~who: #'AsyncQueue, "depth must be at least two")
+
+  input enqueue_clock: Clock
+  input enqueue_reset: Reset
+  input dequeue_clock: Clock
+  input dequeue_reset: Reset
+  interface ingress(Decoupled(T), ~role: consumer)
+  interface egress(Irrevocable(T), ~role: producer)
+
+  def address_width = index_width(depth)
+  def Pointer = Bits(address_width + 1)
+  def empty_gray = gray_literal(address_width + 1, 0)
+  mem storage(depth, T)
+  reg write_pointer(~clock: enqueue_clock, ~reset: enqueue_reset, ~init: Pointer(0))
+  reg write_gray(~clock: enqueue_clock, ~reset: enqueue_reset, ~init: empty_gray)
+  reg read_pointer(~clock: dequeue_clock, ~reset: dequeue_reset, ~init: Pointer(0))
+  reg read_gray(~clock: dequeue_clock, ~reset: dequeue_reset, ~init: empty_gray)
+  def seen_read = sync_gray(read_gray, enqueue_clock, enqueue_reset)
+  def seen_write = sync_gray(write_gray, dequeue_clock, dequeue_reset)
+
+  /* The pointer range is twice the queue depth. */
+  def full = write_gray === gray_half_turn(seen_read)
+  ingress.ready <== !full & !enqueue_reset.into(Bool)
+  def enqueue = ingress.fire()
+  def next_write = mux(enqueue, write_pointer + Pointer(1), write_pointer)
+  write_pointer <== next_write
+  write_gray <== gray_code(next_write)
+  storage.write(write_pointer[0..address_width], ingress.bits,
+                ~enable: enqueue, ~clock: enqueue_clock)
+
+  /* Prefetch the next owned word on a pop, or the current word when empty.
+     The head register is a copy of a live slot, not extra FIFO capacity. */
+  reg occupied(~clock: dequeue_clock, ~reset: dequeue_reset, ~init: Bool(#false))
+  reg payload(T, ~clock: dequeue_clock)
+  egress.valid <== occupied & !dequeue_reset.into(Bool)
+  egress.bits <== payload
+  def dequeue = egress.fire()
+  def next_read = mux(dequeue, read_pointer + Pointer(1), read_pointer)
+  def next_gray = gray_code(next_read)
+  read_pointer <== next_read
+  read_gray <== next_gray
+
+  def available = next_gray =/= seen_write
+  occupied <== available
+  def fetch = (!occupied ||| dequeue) & available
+  def word = storage[next_read[0..address_width]]
+  payload <== mux(fetch, word, payload)
+  memory_capture_crossing(word, dequeue_clock, payload, seen_write, seen_read)
+
+export:
+  AsyncQueue

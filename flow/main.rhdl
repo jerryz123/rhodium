@@ -15,6 +15,7 @@ import:
   lib("flow/pipe.rhdl") open
   lib("flow/offer-register.rhdl") open
   lib("flow/queue.rhdl") open
+  lib("flow/async-queue.rhdl") open
   lib("flow/shift-queue.rhdl") open
   lib("flow/completion-queue.rhdl") open
   lib("flow/credit.rhdl") open
@@ -86,6 +87,7 @@ export:
   CtrlPipe
   ctrl_pipe
   Queue
+  AsyncQueue
   ShiftQueue
   shift_queue
   queue

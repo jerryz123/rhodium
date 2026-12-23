@@ -31,12 +31,13 @@ class ValueProvenanceSummary(value :: Value,
                              path :: List.of(String || Nat),
                              origins :: List.of(TemporalProvenance))
 /* Associates a synchronizer register with its verified crossing and stage position. */
-class IndexedSyncLevelStage(crossing :: Operation,
-                            stage_index :: Nat)
+class IndexedSyncStage(crossing :: Operation,
+                       stage_index :: Nat)
 /* Indexes defining operations and verified synchronizer roles for leaf-sensitive traversal. */
 class ModuleTemporalIndex(operations :: ReadableMap,
-                          sync_level_stages :: ReadableMap,
-                          sync_level_final_stages :: ReadableMap)
+                          sync_stages :: ReadableMap,
+                          sync_final_stages :: ReadableMap,
+                          captures :: ReadableMap)
 
 def unclocked_sequential_operation = UnclockedSequentialOperationSpec()
 
@@ -324,39 +325,44 @@ fun state_operation_reset(operation :: Operation):
    avoids rescanning every operation for every sink and provenance origin. */
 fun index_module_temporal(module_def :: Module):
   def operations = MutableMap()
-  def sync_level_stages = MutableMap()
-  def sync_level_final_stages = MutableMap()
+  def captures = MutableMap()
+  def sync_stages = MutableMap()
+  def sync_final_stages = MutableMap()
   for (operation in module_def.operations):
     operations[operation.id] := operation
-    when operation.opcode == "cdc.sync_level"
+    when operation.opcode == "cdc.memory_capture"
+    | captures[operation.operands[2].defining_op_id] := operation
+
+    when operation.synchronizer
     | def crossing_stages = operation.operands.drop(2)
       for (stage in crossing_stages,
            stage_index in 0..crossing_stages.length()):
-        unless sync_level_stages.has_key(stage.defining_op_id)
-        | sync_level_stages[stage.defining_op_id] := IndexedSyncLevelStage(operation, stage_index)
+        unless sync_stages.has_key(stage.defining_op_id)
+        | sync_stages[stage.defining_op_id] := IndexedSyncStage(operation, stage_index)
 
       when crossing_stages.length() > 0
       | def final_stage = crossing_stages[crossing_stages.length() - 1]
-        unless sync_level_final_stages.has_key(final_stage.defining_op_id)
-        | sync_level_final_stages[final_stage.defining_op_id] := operation
+        unless sync_final_stages.has_key(final_stage.defining_op_id)
+        | sync_final_stages[final_stage.defining_op_id] := operation
 
   ModuleTemporalIndex(operations,
-                      sync_level_stages,
-                      sync_level_final_stages)
+                      sync_stages,
+                      sync_final_stages,
+                      captures)
 
 /* Looks up crossing evidence only when the register has the requested indexed stage role. */
-fun sync_level_crossing_for_stage(index :: ModuleTemporalIndex,
-                                  operation :: Operation,
-                                  stage_index :: Nat):
-  def stage = index.sync_level_stages.get(operation.id, #false)
+fun sync_crossing_for_stage(index :: ModuleTemporalIndex,
+                            operation :: Operation,
+                            stage_index :: Nat):
+  def stage = index.sync_stages.get(operation.id, #false)
   if stage && stage.stage_index == stage_index
   | stage.crossing
   | #false
 
 /* Looks up the verified crossing whose final register supplies crossed provenance. */
-fun sync_level_crossing_for_final_stage(index :: ModuleTemporalIndex,
-                                        operation :: Operation):
-  index.sync_level_final_stages.get(operation.id, #false)
+fun sync_crossing_for_final_stage(index :: ModuleTemporalIndex,
+                                  operation :: Operation):
+  index.sync_final_stages.get(operation.id, #false)
 
 /* Collects distinct state clocks or crossing destination clocks in origin order. */
 fun source_clock_references(states :: List.of(TemporalProvenance)):
@@ -612,8 +618,8 @@ fun summarize_module_temporal(module_def :: Module):
                     transform_child_origins(output_leaf.origins, operation)
                 | operation && state_value_operation(operation):
                     def spec = clock_operation_spec(operation.opcode)
-                    def crossing = sync_level_crossing_for_final_stage(temporal_index,
-                                                                       operation)
+                    def crossing = sync_crossing_for_final_stage(temporal_index,
+                                                                 operation)
                     if crossing
                     | [CrossedProvenance(
                          CrossingReference([], crossing),
@@ -664,29 +670,51 @@ fun summarize_module_temporal(module_def :: Module):
                               classify_sink_input(destination_clock, origins),
                               crossing)
 
+        /* A verified hold mux samples one memory word. Only its storage
+           crosses: keep both address and selector on ordinary CDC policy. */
+        fun capture_inputs(capture :: Operation, destination_clock :: ControlReference):
+          def word = capture.operands[0]
+          def read = temporal_index.operations[word.defining_op_id]
+          def head = temporal_index.operations[capture.operands[2].defining_op_id]
+          def sample = temporal_index.operations[head.places[0].driver.defining_op_id]
+          def payload:
+            for List (path in leaf_paths(word.type)):
+              def storage = summarize_value(word, path).filter(
+                ~keep: fun (origin): (origin is_a StateProvenance) && origin.operation === read
+              )
+              TemporalSinkInput("next", path, storage,
+                                classify_sink_input(destination_clock, storage),
+                                CrossingReference([], capture))
+
+          payload ++ make_value_sink_inputs("address", read.operands[0], destination_clock) ++ (
+            make_value_sink_inputs("enable", sample.operands[0], destination_clock)
+          )
+
         /* Enumerates sampled data, enable, guard, and reset leaves for each supported clocked effect. */
         fun local_sink_inputs(operation :: Operation,
                               destination_clock :: ControlReference):
           match operation.opcode
-          | "rtl.register":
-              def crossing = sync_level_crossing_for_stage(temporal_index,
-                                                           operation,
-                                                           0)
-              make_place_sink_inputs("next",
-                                     operation.places[0],
-                                     destination_clock,
-                                     crossing ?> CrossingReference([], _))
-          | "rtl.register_reset":
-              def next_inputs = make_place_sink_inputs("next",
-                                                       operation.places[0],
-                                                       destination_clock)
-              def reset_inputs = make_value_sink_inputs("reset",
-                                                        operation.operands[1],
-                                                        destination_clock)
-              def reset_value_inputs = make_value_sink_inputs("reset_value",
-                                                              operation.operands[2],
-                                                              destination_clock)
-              next_inputs ++ reset_inputs ++ reset_value_inputs
+          | "rtl.register" || "rtl.register_reset":
+              def capture = temporal_index.captures.get(operation.id, #false)
+              def next_inputs:
+                if capture
+                | capture_inputs(capture, destination_clock)
+                | block:
+                    def crossing = sync_crossing_for_stage(temporal_index, operation, 0)
+                    make_place_sink_inputs("next",
+                                           operation.places[0],
+                                           destination_clock,
+                                           crossing ?> CrossingReference([], _))
+              if operation.opcode == "rtl.register"
+              | next_inputs
+              | block:
+                  def reset_inputs = make_value_sink_inputs("reset",
+                                                            operation.operands[1],
+                                                            destination_clock)
+                  def reset_value_inputs = make_value_sink_inputs("reset_value",
+                                                                  operation.operands[2],
+                                                                  destination_clock)
+                  next_inputs ++ reset_inputs ++ reset_value_inputs
           | "rtl.memory_write":
               def address_inputs = make_value_sink_inputs("address",
                                                           operation.operands[0],

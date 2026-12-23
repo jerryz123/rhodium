@@ -130,7 +130,7 @@ tasks:
   check--formal-std:
     tags: *formal-tags
     command: "bash tools/testing/check-formal.sh std rhodium/std/formal.json"
-    inputs: ["@group(formal-runtime)", "@group(language)", "@group(library)", "@group(formal-std)"]
+    inputs: ["@group(formal-runtime)", "@group(language)", "@group(library)", "@group(formal-std)", "rhodium/std/tests/gray.rhdl"]
     deps: ["racket-cache"]
     options: *formal-options
   check--formal-flow:

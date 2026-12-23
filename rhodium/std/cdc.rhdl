@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("rhodium/std/cdc/gray.rhdl") open
   lib("rhodium/std/cdc/level.rhdl") open
 
 export:
+  all_from(lib("rhodium/std/cdc/gray.rhdl"))
   all_from(lib("rhodium/std/cdc/level.rhdl"))

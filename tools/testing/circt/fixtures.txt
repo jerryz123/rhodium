@@ -87,6 +87,7 @@ language|example|interface-transform||examples/rtl/interface-transform.rhdl|prog
 language|example|interface-transform-boundary||examples/rtl/interface-transform.rhdl|boundary_program
 language|example|interface-transform-terminal||examples/rtl/interface-transform.rhdl|detached_terminal_program
 std|example|pipe||examples/std/flow-control.rhdl|pipe_program
+std|example|async-queue|async_queue_tb|examples/clocking/async-queue.rhdl|program
 std|example|queue||examples/std/flow-control.rhdl|queue_program
 std|example|queue-one||examples/std/flow-control.rhdl|queue_one_program
 std|example|queue-options||examples/std/flow-control.rhdl|queue_options_program

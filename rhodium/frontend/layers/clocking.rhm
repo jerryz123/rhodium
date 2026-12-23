@@ -1,9 +1,10 @@
 #lang rhombus
-/* Records timing declarations for compile targets and authors verified sync-level evidence. */
+/* Records timing declarations for compile targets and authors verified crossing evidence. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
   "../../core/ir.rhm" open
+  "../support/hardware-literal.rhm".packed_literal
   "../../analysis/clocking/types.rhm" open
   "../../analysis/clocking/declarations.rhm".declare_clocking_environment
   "../kernel.rhm" as kernel
@@ -11,6 +12,8 @@ import:
 
 export:
   sync_level_crossing
+  sync_gray_crossing
+  memory_capture_crossing
   synchronous_input
   asynchronous_input
   unknown_input_timing
@@ -120,3 +123,28 @@ fun sync_level_crossing(source :: HardwareEntity,
   | kernel.sync_level_crossing(source,
                                ambient_clock(),
                                destination_clock_or_stages)
+
+/* Preserve the launch register's type across both zero-reset sampling stages. */
+fun sync_gray_crossing(source :: Register, destination_clock :: HardwareEntity,
+                       destination_reset :: HardwareEntity):
+  prepare_declaration("Gray crossing evidence")
+  def name = source.current.name
+  def zero = packed_literal(source.current.type, 0)
+  /* Each stage belongs exclusively to this synchronizer. */
+  fun stage(suffix :: String):
+    kernel.reg(kernel.fresh_name(name ++ suffix), source.current.type,
+               destination_clock, destination_reset, zero)
+
+  def first = stage("_sync0")
+  def second = stage("_sync1")
+  kernel.connect(first.next, source.current)
+  kernel.connect(second.next, first.current)
+  kernel.sync_gray_crossing(source, destination_clock, [first, second])
+  second.current
+
+/* Declare only the payload sample protected by a reciprocal slot ownership protocol. */
+fun memory_capture_crossing(word :: HardwareEntity, destination_clock :: HardwareEntity,
+                            capture :: Register, seen_write :: HardwareEntity,
+                            seen_read :: HardwareEntity):
+  prepare_declaration("memory capture evidence")
+  kernel.memory_capture_crossing(word, destination_clock, capture, seen_write, seen_read)

@@ -162,6 +162,9 @@ class.together:
     property module_id: module_def.id
     property design: module_def.design
 
+    /* Only synchronizers bind a source and destination clock followed by stages. */
+    property synchronizer: opcode in ["cdc.sync_level", "cdc.sync_gray"]
+
     /* Reads an operation attribute, returning the supplied default when absent. */
     method attribute(name :: String,
                      default :: maybe(String || List) = #false):
@@ -391,7 +394,7 @@ class.together:
         | memory_write_clocks[memory] := clock
           memory_write_clock_consistency[memory] := #true
 
-      when operation.opcode == "cdc.sync_level"
+      when operation.synchronizer
       | for (stage in operation.operands.drop(2)):
           sync_crossing_use_counts[stage] := sync_crossing_use_counts.get(stage, 0) + 1
 
@@ -545,7 +548,7 @@ class.together:
       if indexes_complete || sync_crossing_use_counts.has_key(stage)
       | sync_crossing_use_counts.get(stage, 0)
       | _operations.filter(
-          ~keep: fun (operation): operation.opcode == "cdc.sync_level" && operation.operands.drop(2).find(fun (candidate): candidate === stage)
+          ~keep: fun (operation): operation.synchronizer && operation.operands.drop(2).find(fun (candidate): candidate === stage)
         ).length()
 
     /* Tests exact operation-object membership rather than accepting a matching ID alone. */

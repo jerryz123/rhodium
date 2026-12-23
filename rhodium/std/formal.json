@@ -1,7 +1,14 @@
 {
-  "_purpose": "Check synchronous lane memories on power-of-two and uneven depths.",
+  "_purpose": "Check Gray conversion and synchronous lane memories.",
   "_license": "SPDX-License-Identifier: Apache-2.0",
   "cases": [
+    {
+      "id": "gray",
+      "design": "rhodium/std/tests/gray.rhdl",
+      "entry": "GrayCodec",
+      "args": [["1", "2", "3", "4", "5", "8", "17", "32", "64"]],
+      "required": ["rhodium/std/tests/gray.rspl:GrayCodec"]
+    },
     {
       "id": "sync-ram",
       "design": "rhodium/std/sync-ram.rhdl",

@@ -474,6 +474,23 @@ fun build_onehot_mux(design :: Design,
                         origin,
                         who)
 
+/* Records non-executable evidence with ordinary operand ownership and use tracking. */
+fun record_crossing(design :: Design, module_def :: Module, opcode :: String,
+                    operands :: List.of(Value), promise :: String,
+                    location :: Location, origin :: Origin):
+  ensure_module_in_design(design, module_def, #'record_crossing)
+  ensure_open(module_def, #'record_crossing)
+  for (operand in operands):
+    ensure_value_in(module_def, operand, #'record_crossing)
+
+  def operation = Operation(design.fresh_id(), opcode, module_def, operands, [], [],
+                            {"promise": promise}, location, origin)
+  for (operand in operands):
+    operand.add_user(operation.id)
+
+  module_def.add_operation(operation)
+  operation
+
 /* Constructs design-owned hardware IR, enforcing local ownership, naming, types, and drive rules before whole-graph verification. */
 class Builder(design :: Design):
   /*
@@ -2139,10 +2156,6 @@ class Builder(design :: Design):
                              stages :: List.of(Register),
                              location :: Location = Location(),
                              origin :: Origin = Origin("stable level crossing")):
-    ensure_module_in_design(design, module_def, #'sync_level_crossing)
-    ensure_open(module_def, #'sync_level_crossing)
-    ensure_value_in(module_def, source, #'sync_level_crossing)
-    ensure_value_in(module_def, destination_clock, #'sync_level_crossing)
     unless bits_type(source.type) && source.type.width == 1
     | fail(#'sync_level_crossing, "source must be Bits(1)")
 
@@ -2152,29 +2165,26 @@ class Builder(design :: Design):
     unless stages.length() >= 2
     | fail(#'sync_level_crossing, "requires at least two register stages")
 
-    for (stage in stages):
-      ensure_value_in(module_def, stage.current, #'sync_level_crossing)
+    record_crossing(design, module_def, "cdc.sync_level",
+                    [source, destination_clock] ++ stages.map(fun (stage): stage.current),
+                    "stable_level", location, origin)
 
-    def operation_id = design.fresh_id()
-    def operands = [source, destination_clock] ++ stages.map(
-      fun (stage): stage.current
-    )
+  /* Records a registered Gray counter and its destination sampling chain. */
+  method sync_gray_crossing(module_def :: Module, source :: Value,
+                            destination_clock :: Value, stages :: List.of(Register),
+                            location :: Location = Location()):
+    record_crossing(design, module_def, "cdc.sync_gray",
+                    [source, destination_clock] ++ stages.map(fun (stage): stage.current),
+                    "unit_gray", location, Origin("Gray counter crossing"))
 
-    def operation = Operation(operation_id,
-                              "cdc.sync_level",
-                              module_def,
-                              operands,
-                              [],
-                              [],
-                              {"promise": "stable_level"},
-                              location,
-                              origin)
-
-    for (operand in operands):
-      operand.add_user(operation_id)
-
-    module_def.add_operation(operation)
-    operation
+  /* Identifies the one guarded read capture protected by reciprocal Gray pointers. */
+  method memory_capture_crossing(module_def :: Module, word :: Value,
+                                 destination_clock :: Value, capture :: Register,
+                                 seen_write :: Value, seen_read :: Value,
+                                 location :: Location = Location()):
+    record_crossing(design, module_def, "cdc.memory_capture",
+                    [word, destination_clock, capture.current, seen_write, seen_read],
+                    "owned_slot", location, Origin("owned memory slot"))
 
   /* Instantiates a finished same-design child, allocating parent-side input places and output values in child port order. */
   method instance(module_def :: Module,

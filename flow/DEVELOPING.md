@@ -68,7 +68,13 @@ accepted removal count. `shared-queues.rhdl` instead composes a free list
 and per-queue links around a single payload bank; it does not move payloads
 between rows.
 
-`queue.rhdl` owns pointer-based FIFOs; `shift-queue.rhdl` owns shallow
+[`async-queue.rhdl`](async-queue.rhdl) owns the dual-clock FIFO. Keep binary
+addresses local, launch registered Gray values, and retire a slot on dequeue,
+never prefetch. The memory capture evidence attaches only to the guarded head
+register. Run `FIXTURE=async-queue bash tools/testing/circt/run.sh` for independent
+clocks, wraparound, stalls, and coordinated flush.
+
+`queue.rhdl` owns single-clock pointer-based FIFOs; `shift-queue.rhdl` owns shallow
 fixed-head FIFOs. Keep their handshake options equivalent without changing
 the storage architecture of existing `Queue` consumers. The `shift-queue`
 backend fixture checks both implementations against a transaction scoreboard.

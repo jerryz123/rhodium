@@ -8,6 +8,7 @@ import:
   "ir.rhm" open
   "ops.rhm" open
   "dependencies.rhm".verify_combinational_cycles
+  "dependencies.rhm".direct_value_dependencies
 
 export:
   verify_design
@@ -220,44 +221,77 @@ fun verify_sync_memory(operation :: Operation):
 
     check_mask(port.write_mask, "read-write")
 
+/* Return a defining operation only when the value is its direct result. */
+fun defining(value :: Value, opcode :: String):
+  def op = value.module_def.find_operation(value.defining_op_id)
+  op && op.opcode == opcode && op
+
+/* Gray counters and all sampling stages start at the same empty encoding. */
+fun zero_register(value :: Value):
+  def op = defining(value, "rtl.register_reset")
+  def cast = op && defining(op.operands[2], "rtl.cast")
+  def initial = op && defining(if cast | cast.operands[0] | op.operands[2], "rtl.constant")
+  initial && initial.attribute("value") == 0 && op
+
 /* Checks the destination clock and each link in the synchronizer chain. */
-fun verify_sync_level(module_def :: Module, operation :: Operation):
+fun verify_synchronizer(module_def :: Module, operation :: Operation):
+  def gray = operation.opcode == "cdc.sync_gray"
+  def label = if gray | "sync-gray" | "sync-level"
   unless operation.operands.length() >= 4
   | fail_operation(operation,
-                   "sync-level crossing requires a source, destination clock, and at least two stages")
+                   label ++ " crossing requires a source, destination clock, and at least two stages")
 
   def source = operation.operands[0]
   def destination_clock = operation.operands[1]
   def stages = operation.operands.drop(2)
-  unless bits_type(source.type) && source.type.width == 1
-  | fail_operation(operation, "sync-level crossing source must be Bits(1)")
-
   unless clock_type(destination_clock.type)
-  | fail_operation(operation, "sync-level crossing destination must be Clock")
+  | fail_operation(operation, label ++ " crossing destination must be Clock")
 
-  unless operation.attribute("promise", #false) == "stable_level"
-  | fail_operation(operation, "sync-level crossing must carry the stable-level promise")
+  if gray
+  | block:
+      def width = scalar_width(source.type)
+      unless width && width >= 2 && zero_register(source)
+      | fail_operation(operation, "sync-gray requires a zero-reset scalar register of at least two bits")
 
+      unless operation.attribute("promise") == "unit_gray"
+      | fail_operation(operation, "sync-gray requires the unit-step promise")
+  | block:
+      unless bits_type(source.type) && source.type.width == 1
+      | fail_operation(operation, "sync-level crossing source must be Bits(1)")
+
+      unless operation.attribute("promise") == "stable_level"
+      | fail_operation(operation, "sync-level crossing must carry the stable-level promise")
+
+  def mutable stage_reset = #false
   def mutable prior = source
   def seen_stages = MutableSet.by(===){}
   for (stage in stages,
        index in 0..stages.length()):
     when stage in seen_stages
-    | fail_operation(operation, "sync-level crossing stages must be distinct")
+    | fail_operation(operation, label ++ " crossing stages must be distinct")
 
     seen_stages.add(stage)
     def stage_operation = module_def.find_operation(stage.defining_op_id)
-    unless stage_operation && stage_operation.opcode == "rtl.register" && stage_operation.results[0] === stage
-    | fail_operation(operation, "sync-level crossing stages must be resetless registers")
+    if gray
+    | block:
+        unless zero_register(stage)
+        | fail_operation(operation, "sync-gray stages must be zero-reset registers")
 
-    unless bits_type(stage.type) && stage.type.width == 1
-    | fail_operation(operation, "sync-level crossing stages must be Bits(1)")
+        def reset = stage_operation.operands[1]
+        when stage_reset && !same_wire_value(stage_reset, reset)
+        | fail_operation(operation, "sync-gray stages must share a reset")
+        stage_reset := reset
+    | unless stage_operation && stage_operation.opcode == "rtl.register" && stage_operation.results[0] === stage
+      | fail_operation(operation, "sync-level crossing stages must be resetless registers")
+
+    unless type_equal(stage.type, source.type)
+    | fail_operation(operation, label ++ " stages must match the source width")
 
     unless same_wire_value(stage_operation.operands[0], destination_clock)
-    | fail_operation(operation, "sync-level crossing stages must use the destination clock")
+    | fail_operation(operation, label ++ " crossing stages must use the destination clock")
 
     unless stage_operation.places[0].driver === prior
-    | fail_operation(operation, "sync-level crossing stages must form a direct register chain")
+    | fail_operation(operation, label ++ " crossing stages must form a direct register chain")
 
     when index + 1 < stages.length()
     | def next_stage_operation = module_def.find_operation(
@@ -271,12 +305,105 @@ fun verify_sync_level(module_def :: Module, operation :: Operation):
       def functional_users = stage.users().filter(~keep: unexpected_user)
       when functional_users.length() != 0
       | fail_operation(operation,
-                       "sync-level crossing intermediate stages must not have functional fanout")
+                       label ++ " crossing intermediate stages must not have functional fanout")
 
     unless module_def.sync_crossing_use_count(stage) == 1
-    | fail_operation(operation, "a register stage may belong to exactly one sync-level crossing")
+    | fail_operation(operation, "a register stage may belong to exactly one synchronizer crossing")
 
     prior := stage
+
+/* Match the returned final stage to its registered launch and destination. */
+fun pointer_crossing(module_def :: Module, value :: Value, source_clock :: Value,
+                     destination_clock :: Value, width :: PosInt):
+  module_def.operations.find(
+    fun (op):
+      op.opcode == "cdc.sync_gray" && op.operands.length() >= 4 && (
+        op.operands[op.operands.length() - 1] === value
+      ) && scalar_width(value.type) == width && (
+        same_wire_value(op.operands[1], destination_clock)
+      ) && zero_register(op.operands[0]) && (
+        same_wire_value(zero_register(op.operands[0]).operands[0], source_clock)
+      )
+  )
+
+/* Check dataflow without depending on a particular encoder or gate implementation.
+   Exact encoding, increment and admission behavior are protocol obligations. */
+fun depends_on(result :: Value, source :: Value):
+  def visited = MutableSet{}
+
+  /* Stop at register boundaries, including the synchronizer's final stage. */
+  fun visit(value :: Value, path :: List.of(String || Nat)):
+    def key = [value.id, path]
+    cond
+    | value === source: #true
+    | key in visited: #false
+    | ~else:
+        visited.add(key)
+        def dependencies = direct_value_dependencies(value, path)
+        dependencies && dependencies.find(fun (leaf): visit(leaf.value, leaf.path))
+
+  visit(result, [])
+
+/* Restrict owned-slot evidence to a single held payload sample. Address and
+   enable timing are still analyzed separately; slot lifetime is a promise. */
+fun verify_memory_capture(module_def :: Module, operation :: Operation):
+  def [word, clock, head, seen_write, seen_read] = operation.operands
+  def read = defining(word, "rtl.memory_read_async")
+  def capture = defining(head, "rtl.register")
+  unless operation.attribute("promise") == "owned_slot" && read && capture && same_wire_value(capture.operands[0], clock)
+  | fail_operation(operation, "expected an asynchronous read and destination capture register")
+
+  def driver = capture.places[0].driver
+  def sample = driver && defining(driver, "rtl.mux_lookup")
+  unless sample && sample.attribute("keys") == [1] && sample.operands.drop(1) == [head, word]
+  | fail_operation(operation, "capture must select between the memory read and holding its own value")
+
+  def memory = read.attribute("memory")
+  def width = memory_address_width(memory.depth)
+  def writes = module_def.operations.filter(
+    ~keep: fun (op): op.opcode == "rtl.memory_write" && op.attribute("memory") === memory
+  )
+  unless writes.length() == 1 && memory.depth >= 2 && (memory.depth bits.and (memory.depth - 1)) == 0
+  | fail_operation(operation, "owned storage requires one writer and a power-of-two depth")
+
+  def write = writes[0]
+  def write_clock = write.operands[2]
+  def forward = pointer_crossing(module_def, seen_write, write_clock, clock, width + 1)
+  def backward = pointer_crossing(module_def, seen_read, clock, write_clock, width + 1)
+  unless forward && backward
+  | fail_operation(operation, "capture requires reciprocal synchronized Gray pointers")
+
+  unless depends_on(sample.operands[0], seen_write) && depends_on(write.operands[3], seen_read)
+  | fail_operation(operation, "capture and write enables must depend on the synchronized pointers")
+
+  for (pair in [[forward, backward], [backward, forward]]):
+    def source = zero_register(pair[0].operands[0])
+    def stage = zero_register(pair[1].operands[2])
+    unless stage && same_wire_value(source.operands[1], stage.operands[1])
+    | fail_operation(operation, "pointer launch and receive resets must agree in each domain")
+
+  /* The full binary count feeding each address must also feed that domain's
+     Gray launch. A matching width alone would accept an unrelated counter. */
+  fun launches(pointer :: Value, crossing :: Operation):
+    def launch = zero_register(crossing.operands[0])
+    def driver = launch.places[0].driver
+    bits_type(pointer.type) && pointer.type.width == width + 1 && driver && depends_on(driver, pointer)
+
+  def read_address = defining(read.operands[0], "rtl.extract")
+  unless read_address && read_address.attribute("low") == 0 && (
+    launches(read_address.operands[0], backward)
+  )
+  | fail_operation(operation, "read address must use the next binary read pointer")
+
+  def write_address = defining(write.operands[0], "rtl.extract")
+  def pointer = write_address && zero_register(write_address.operands[0])
+  def launch = zero_register(forward.operands[0])
+  unless pointer && write_address.attribute("low") == 0 && (
+    same_wire_value(pointer.operands[0], write_clock)
+  ) && same_wire_value(pointer.operands[1], launch.operands[1]) && (
+    pointer.places[0].driver && launches(pointer.places[0].driver, forward)
+  )
+  | fail_operation(operation, "write address must use the current binary write pointer")
 
 /* Checks child ownership and the ordered physical port bindings. */
 fun verify_instance(module_def :: Module, operation :: Operation):
@@ -798,7 +925,8 @@ fun check_operation_types(module_def :: Module,
 
         unless data_type(reset_value.type) && type_equal(current.type, reset_value.type)
         | fail_operation(operation, "register reset value has the wrong hardware type")
-  | "sync_level_crossing": verify_sync_level(module_def, operation)
+  | "synchronizer": verify_synchronizer(module_def, operation)
+  | "memory_capture": verify_memory_capture(module_def, operation)
   | "type_equal_drive":
       def value = operation.operands[0]
       def place = operation.places[0]

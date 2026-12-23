@@ -154,10 +154,11 @@ fun validate_environment(elaboration :: DesignElaboration,
     unless port
     | fail("environment input contract must reference an input of top module " ++ top.name)
 
-    unless data_type(contract.input.type)
-    | fail("environment input contract must reference a data input")
+    def synchronous_reset = reset_type(contract.input.type) && (contract.timing is_a SynchronousInputTiming) && contract.path == []
+    unless data_type(contract.input.type) || synchronous_reset
+    | fail("environment input contract must reference a data input or a synchronous whole Reset input")
 
-    unless type_at_path(contract.input.type, contract.path)
+    unless synchronous_reset || type_at_path(contract.input.type, contract.path)
     | fail("environment input contract has an invalid aggregate path for " ++ contract.input.ref())
 
     unless valid_input_timing(contract.timing)
@@ -391,8 +392,8 @@ fun summarize_design_temporal(elaboration :: DesignElaboration,
 fun safe_cdc_classification(classification :: SinkInputClassification):
   classification is_a StaticInput || classification is_a SameClock || classification is_a IdenticalClock
 
-/* Accepts a single declared timing source for verified level synchronization, excluding unresolved fan-in. */
-fun supported_sync_level_source(classification :: SinkInputClassification):
+/* Accepts a single declared timing source for verified synchronization, excluding unresolved fan-in. */
+fun supported_sync_source(classification :: SinkInputClassification):
   safe_cdc_classification(classification) || classification is_a DerivedClock || classification is_a AsynchronousClock || classification is_a ExclusiveClock || classification is_a UnknownClockRelationship || classification is_a AsynchronousEnvironmentInput
 
 /* Applies CDC policy to sampled leaves; reset inputs are excluded and foreign data needs evidence. */
@@ -401,9 +402,11 @@ fun cdc_violation_reason(input :: TemporalSinkInput):
   | input.name == "reset" || input.name == "reset_value": #false
   | input.crossing:
       cond
-      | !(input.crossing is_a CrossingReference) || input.crossing.operation.opcode != "cdc.sync_level":
+      | !(input.crossing is_a CrossingReference) || !(
+        input.crossing.operation.synchronizer || input.crossing.operation.opcode == "cdc.memory_capture"
+      ):
           "has unknown crossing evidence"
-      | !supported_sync_level_source(input.classification):
+      | !supported_sync_source(input.classification):
           "expected one declared timing source"
       | ~else: #false
   | !safe_cdc_classification(input.classification):
@@ -560,7 +563,8 @@ fun append_sinks(lines :: List.of(String),
         ", "
       )
 
-      result := result ++ ["    " ++ append_path(input.name, input.path) ++ ": " ++ describe_classification(input.classification) ++ " <- " ++ origins]
+      def evidence = if input.crossing | " via " ++ input.crossing.operation.opcode | ""
+      result := result ++ ["    " ++ append_path(input.name, input.path) ++ ": " ++ describe_classification(input.classification) ++ " <- " ++ origins ++ evidence]
 
   result
 
@@ -623,6 +627,9 @@ fun dump_design_temporal_report(summary :: DesignTemporalSummary):
   def top = summary.elaboration.top
   def mutable lines = ["temporal.design @" ++ top.name]
   for (port in top.inputs):
+    when reset_type(port.type) && (input_timing(summary.environment, port.value, []) is_a SynchronousInputTiming)
+    | lines := lines ++ ["  input " ++ port.name ++ ": " ++ describe_timing(input_timing(summary.environment, port.value, []))]
+
     when data_type(port.type)
     | for (path in leaf_paths(port.type)):
         lines := lines ++ ["  input " ++ append_path(port.name, path) ++ ": " ++ describe_timing(input_timing(summary.environment, port.value, path))]

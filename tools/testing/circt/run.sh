@@ -102,7 +102,7 @@ integration_fixtures=(
   alu enum-state shifts signed-integers generated-adder
   formal-differential
   vector-update vec-shift-register-param
-  async-read-memory
+  async-read-memory async-queue
   clocked-dpi assertions hierarchy bundle interface-array
   dont-care
   nested-bundle aggregate-memory one-hot-aggregate priority-encoder
