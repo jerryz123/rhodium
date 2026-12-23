@@ -1,0 +1,17 @@
+#lang rspecl
+// SPDX-License-Identifier: Apache-2.0
+import "mixed-cuts.rhdl" as rtl
+
+spec for rtl.Partial:
+  cycle:
+    observe result = data when enabled
+
+spec for rtl.Delay:
+  cycle:
+    state previous: Bool initially #false
+    next previous = !reset && value
+    observe prior = previous
+    observe opposite = !previous
+    refinement:
+      register cell: Bool
+      relate previous = (if inverted | !cell | cell)

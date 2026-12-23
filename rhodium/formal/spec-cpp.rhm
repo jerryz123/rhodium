@@ -10,7 +10,7 @@ import:
   lib("racket/format.rkt").#{~r} as digits
   lib("racket/port.rkt") as port
 
-export matrix_pin total_event packed_shortcut packed_bindings packed_expression cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
+export matrix_pin total_event packed_shortcut packed_bindings packed_expression packed_successor cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
 
 // Replay specializes the generated model to one word. Symbolic execution never reads this parameter.
 Parameter.def current_watched_address = 0
@@ -1185,6 +1185,22 @@ fun packed_shortcut(root :: PairList):
 fun packed_expression(e :: PairList):
   parameterize {next_chunk: 0, slot_cache: MutableMap{}, scalar_cache: MutableMap.by(===){}}:
     def values(_, emit, _) = plan_expressions(fun (): r.printf("  const auto result = ~a;\n", expr(e)))
+    emit()
+
+/* Stage an abstract successor after all offers have settled. The caller
+   owns publication, so do not commit, sample outputs or run event handlers. */
+fun packed_successor(model :: Map):
+  parameterize {next_chunk: 0, slot_cache: MutableMap{}, scalar_cache: MutableMap.by(===){}}:
+    /* Preserve holds and use the same sequence edit lowering as native ticks. */
+    fun body():
+      for ((k, t) in model["state"]):
+        def rhs = model["updates"].get(k, #false)
+        def dest = "next." ++ cpp_id(k)
+        cond
+        | !rhs: r.printf("  ~a = old.~a;\n", dest, cpp_id(k))
+        | t[0] == "seq": println(assignment(lower_slots(rhs), dest))
+        | ~else: r.printf("  ~a = ~a;\n", dest, expr(lower_slots(rhs)))
+    def values(_, emit, _) = plan_expressions(body, model["inputs"], model["state"])
     emit()
 
 /* Give external expression callers the exact field types and escaped names

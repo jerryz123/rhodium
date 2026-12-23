@@ -1,0 +1,94 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+import:
+  lib("flow/main.rhdl") open
+  lib("examples/formal/queue-pair-series.rhdl").QueuePairSeries
+
+circuit Partial():
+  input enabled: Bool
+  input data: Bits(2)
+  output result: Bits(2)
+  result <== data
+
+circuit Exposed():
+  input send: Bool
+  input data: Bits(2)
+  output raw: Bits(2)
+  inst child(Partial())
+  child.enabled <== send
+  child.data <== data
+  raw <== child.result
+
+sync_circuit Sensitive(check :: Boolean):
+  input send: Bool
+  input data: Bits(2)
+  output saved: Bits(2)
+  inst child(Partial())
+  child.enabled <== send
+  child.data <== data
+  reg previous(Bits(2))
+  if check
+  | assert(child.result === data, "checked")
+    previous <== data
+  | previous <== child.result
+  saved <== previous
+
+// Both variants agree after reset. Only the plain encoding agrees at power-on.
+sync_circuit Delay(inverted :: Boolean):
+  input value: Bool
+  output prior: Bool
+  output opposite: Bool
+  reg cell(~init: Bool(inverted))
+  cell <== (if inverted | !value | value)
+  prior <== (if inverted | !cell | cell)
+  opposite <== (if inverted | cell | !cell)
+
+sync_circuit MixedCuts():
+  input fault: Bool
+  input send: Bool
+  input take: Bool
+  input flush: Bool
+  input data: Bits(2)
+  output one: Bits(2)
+  output two: Bits(2)
+  output piped: Bits(2)
+  output series: Bits(2)
+  output raw: Bits(2)
+  output room: Bool
+  output count: Bits(2)
+  output valid: Bool
+  output prior: Bool
+  def active = !reset_active().into(Bool)
+  assert(!fault, "retry")
+  inst flag(Delay(#false))
+  flag.value <== take
+  prior <== flag.prior
+  inst child(Partial())
+  child.enabled <== send
+  child.data <== data
+  raw <== mux(send, child.result, Bits(2)(0))
+  inst a(Queue(Bits(2), 3))
+  inst b(Queue(Bits(2), 3))
+  inst tree(QueuePairSeries())
+  inst delay(ValidPipe(Bits(2), 2, ~flushable: #true))
+  a.ingress.valid <== send
+  a.ingress.bits <== data
+  a.egress.ready <== take
+  b.ingress.valid <== take
+  b.ingress.bits <== data
+  b.egress.ready <== send
+  tree.ingress.valid <== send
+  tree.ingress.bits <== data
+  tree.egress.ready <== take
+  delay.ingress.valid <== send
+  delay.ingress.bits <== data
+  delay.flush <== flush
+  one <== mux(active & a.egress.valid, a.egress.bits, Bits(2)(0))
+  two <== mux(active & b.egress.valid, b.egress.bits, Bits(2)(0))
+  piped <== mux(active & delay.egress.valid, delay.egress.bits, Bits(2)(0))
+  series <== mux(active & tree.egress.valid, tree.egress.bits, Bits(2)(0))
+  room <== active & tree.ingress.ready
+  count <== mux(active, a.count, Bits(2)(0))
+  valid <== active & delay.egress.valid
+
+export Partial Exposed Sensitive Delay MixedCuts

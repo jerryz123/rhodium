@@ -1,0 +1,41 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  "../rspecsim-target.rhm".RspecsimTarget
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rhodium/backend/rsim-target.rhm").rsim_target
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  rhombus/meta open
+  rhombus/runtime_path
+  lib("racket/base.rkt") as r
+  "fixtures.rhm".run_model
+  "mixed-cuts.rhdl" as cut
+  "mixed-cuts.rspl" as partial
+  lib("flow/queue.rspl") as fifo
+  lib("flow/pipe.rspl") as pipe
+  lib("examples/formal/queue-pair-series.rspl") as tree
+
+runtime_path.def driver: "mixed-cuts.cpp"
+def selected = RspecsimTarget([partial.Partial, partial.Delay, fifo.Queue, pipe.ValidPipe, tree.QueuePairSeries])
+def mixed = elaborate(cut.MixedCuts())
+def executed = compile_program(mixed, selected)
+def models = executed.report.definitions.filter(~keep: fun (row): row.execution == "spec")
+def samples = run_model(executed, driver)
+check:
+  executed.diagnostics ~is []
+  executed.report.definitions.find(fun (row): row.family == "ShiftQueue").execution ~is "covered"
+  executed.report.definitions.find(fun (row): row.family == "Counter").execution ~is "covered"
+  models.map(fun (row): row.family).sort() ~is ["Delay", "Partial", "Queue", "QueuePairSeries", "ValidPipe"]
+  samples.length() ~is 2048 * 3 * 10
+  r.#{string=?}(samples, run_model(compile_program(mixed, rsim_target), driver)) ~is #true
+for (dut in [elaborate(cut.Partial()), elaborate(cut.Exposed()),
+             elaborate(cut.Sensitive(#true)), elaborate(cut.Sensitive(#false))]):
+  def observed = compile_program(dut, selected)
+  check:
+    observed.diagnostics ~is []
+    observed.report.definitions.last.execution ~is "rtl"
+
+def inverted = compile_program(elaborate(cut.Delay(#true)), selected)
+check:
+  inverted.report.definitions[0].execution ~is "rtl"
+  inverted.report.definitions[0].message.contains("simulation-start") ~is #true

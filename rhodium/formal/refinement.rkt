@@ -19,6 +19,12 @@
 ;; Private constructors. These are live elaboration identities, not transferable certificates.
 ;; A conditional result carries its current-input premises in the exact model snapshot.
 (struct refinement-result (definition model protocol layout source))
+
+;; Ordinary induction starts at reset. Replacing the storage itself also
+;; requires a related zero-filled power-on state, recursively at every cut.
+(define checking-rsim-state? (make-parameter #f))
+(module+ simulation
+  (provide checking-rsim-state? certified-cycle-model))
 ;; Only a satisfiable violation gets a named counterexample. Unknown, errors and
 ;; infeasible premises cannot satisfy an expected-failure regression.
 (struct exn:fail:infeasible exn:fail (phase) #:transparent)
@@ -287,6 +293,15 @@
          (for/fold ([ok #t]) ([slot (sequence-value-slots value)] [word start])
            (&& ok (at-start? slot element word))))]))
 
+#| Mirror rsim's initial banks, including nested child states and empty sequences. |#
+(define (zero-state x)
+  (cond [(hash? x) (for/hash ([(k v) x]) (values k (zero-state v)))]
+        [(sequence-value? x)
+         (sequence-value (zero-state (sequence-value-count x))
+                         (map zero-state (sequence-value-slots x)))]
+        [(boolean? x) #f]
+        [else (bv 0 (type-of x))]))
+
 #| Every permitted reset must establish the start and relation from arbitrary old RTL state.
    Check the non-reset domain separately so a reset-only contract cannot pass preservation. |#
 (define (check-synchronous! model spec old-domain old after project observe ports valid checks
@@ -296,6 +311,13 @@
   (define next (edge-next spec))
   (define projection (project old))
   (define related-old (projection-related? projection #t (edge-state spec)))
+  (when (checking-rsim-state?)
+    ;; The first tick can precede reset. In particular, resetless payloads
+    ;; need no specified seed when the relation hides them behind validity.
+    (define seed (zero-state (edge-state spec)))
+    (check-phase 'simulation-start #t
+                 (list (cons 'projection (projection-related? (project (zero-state old))
+                                                              (spec-state-legal? seed) seed)))))
   (define related-next (projection-related? (project after) #t next))
   (define side (and checks (checks ports (edge-inputs spec) old after)))
   (define extra
@@ -328,6 +350,8 @@
            (cons 'projection (&& (edge-defined projection) (edge-defined spec) (edge-legal on-reset)))
            (goals on-reset)))
   (check-phase 'preservation step (goals spec))
+  (when (checking-rsim-state?)
+    (check-phase 'simulation-reset (&& base related-old) (goals spec)))
   (when side
     (for ([(name o) (edge-events side)])
       (check-phase name (&& (|| base step) (observation-care o) (observation-value o)) '()))))
@@ -627,7 +651,7 @@
   (define valid
     (for/fold ([ok (for/and ([e (hash-values steps)])
                      (&& (edge-defined e) (spec-state-legal? (edge-next e))))])
-              ([ob (transition_step_obligations rtl)] #:when (host-equal? (hash-ref ob "kind") "domain"))
+              ([ob (transition_step_obligations rtl)] #:when (or (checking-rsim-state?) (host-equal? (hash-ref ob "kind") "domain")))
       (&& ok (hash-ref ob "condition"))))
   (check-synchronous! model spec wired
     (state old edge-state) (state (transition_step_state rtl) edge-next)

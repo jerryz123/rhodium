@@ -98,7 +98,11 @@ Intern calls by occurrence and entry before partitioning. The producer
 may share a value across an offer, a successor and linked consumers.
 Only the successor may depend on acceptance feedback. Preserve each
 register slot, clock check, assertion and simultaneous commit. The
-successor already includes reset.
+successor already includes reset. For a kernel with private state, stop
+collecting the hierarchy at its boundary and allocate a zero-initialized
+register per occurrence. Check the incoming clock against the root clock.
+Schedule that register's successor with all other next-state sinks, so
+evaluation and failed ticks cannot commit the model early.
 
 Schedule linked combinational outputs by member so reverse readiness
 can settle independently of forward data. A selected payload stays in

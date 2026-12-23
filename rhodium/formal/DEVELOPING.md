@@ -109,8 +109,15 @@ and manifests to plain rsim and check specialization, shared occurrences and
 fallback diagnostics. Run them with `moon run rhodium:formal-spec-test`.
 
 For selected constructors, the simulation submodule in the runner proves
-each exact cycle leaf. A clocked producer requires a direct register
-projection. For a combinational consumer, also prove all input assumptions
+the actual cycle model for each replacement. A direct register projection
+can reuse a physical register. Independent state requires extra simulation
+obligations at power-on and reset, including in child proofs. Check the
+same related old states that the executable model sees on a reset edge.
+For conditional observations try exact combinational completion first.
+Otherwise open the immediate children of every parent and sample the
+candidate twice with shared inputs and old state. Vary only uncared fields
+and require identical outputs, next state, child inputs and checks.
+For a linked combinational consumer, also prove all input assumptions
 with the producer output bound to the connected pin and every other input
 free. Reuse the proven snapshots for native emission.
 The RSPECL target owns conversion between rsim words and spec bytes.
@@ -119,6 +126,8 @@ whose zeros guarantee a zero result or a state hold. The target checks
 every word of those pins before conversion. Keep reset overrides and partial
 operations on the ordinary path. A zero lane index still selects lane
 zero's payload, even when the output is invalid.
+Run `tools/run-racket-tests.sh rspecl/tests/mixed-cuts.rhm` to compare
+guarded consumers, private state and hierarchical cuts with plain rsim.
 Run `tools/run-racket-tests.sh noc/tests/allocator-mixed.rhm` for the
 solver-backed mixed-path checks, including feedback and wide grants.
 

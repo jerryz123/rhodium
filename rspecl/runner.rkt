@@ -155,11 +155,119 @@
   (prove-leaf top cycle interface_prefixes observe #:projection project #:checks checks
               #:check-rsim? check-rsim?))
 
-#| Issue just the exact leaf transition for simulation. The register mapping
-   must be an unconditional identity, not a derived relation or history.
-   Reuse the same constructed model for the proof and the returned snapshot. |#
+#| Return only the snapshot certified against the prepared definition.
+   Direct projections reuse the register. Abstract models replace the subtree. |#
 (module+ simulation
-  (provide certified-packed-leaf)
+  (provide certified-packed-leaf certified-model)
+  (require "../rhodium/formal/engine.rkt"
+           (only-in "../rhodium/formal/snapshot.rhm" cut_snapshot)
+           (only-in "../rhodium/formal/wiring.rhm" leaf_layout leaf_protocol)
+           (only-in "../rhodium/formal/refinement.rkt" pack-pins unpack-pins exn:fail:counterexample?)
+           (submod "../rhodium/formal/refinement.rkt" simulation))
+
+  #| Open every immediate child as pins. Other children have arbitrary outputs,
+     and their inputs are sinks just like parent outputs, registers and effects.
+     This deliberately rejects feedback through the selected instance's inputs. |#
+  (define (check-context parent site child model layout)
+    (define children (for/hash ([p (last (describe_definition parent))]) (values (car p) (cadr p))))
+    (unless (eq? child (hash-ref children site)) (error 'simulation "wrong child occurrence"))
+    (define snapshot (cut_snapshot parent children))
+    (define clocked? (equal? (leaf_protocol parent) "single-clock-reset"))
+    (define plan (and clocked? (prepare_transition_snapshot snapshot "clock")))
+    (define old (and plan (symbolic_transition_state plan)))
+    (define prefix (string-append "@" site "."))
+    #| Fresh words use the physical widths even for a single Boolean pin. |#
+    (define (free layout)
+      (fresh-fields (for/hash ([(k fields) layout]) (values k (list "bits" (apply + (map cadr fields)))))))
+    (define out (second layout))
+    (define inputs
+      (if plan (symbolic_transition_inputs plan)
+          (for/fold ([pins (free (first (leaf_layout parent (interface_prefixes parent))))])
+                    ([(name m) children])
+            (for/fold ([h pins]) ([(k v) (free (second (leaf_layout m (interface_prefixes m))))])
+              (hash-set h (string-append "@" name "." k) v)))))
+    #| Share parent inputs and old state, changing only this occurrence's output pins. |#
+    (define (run words)
+      (define pins (for/fold ([h inputs]) ([(k v) words]) (hash-set h (string-append prefix k) v)))
+      (if plan (step_transition plan old pins) (combinational_sample snapshot pins)))
+    #| Input independence prevents a changed offer from feeding its own successor. |#
+    (define (drivers step)
+      (unpack-pins (first layout)
+        (for/hash ([k (hash-keys (first layout))])
+          (values k (hash-ref (transition_step_outputs step) (string-append prefix k))))))
+    (define wires (drivers (run (free out))))
+    #| Compare symbolic words individually, keeping concrete hash keys outside Rosette. |#
+    (define (same-fields? a b)
+      (for/fold ([ok #t]) ([(k v) a]) (&& ok (equal? v (hash-ref b k)))))
+    (check-refinement-phase! 'simulation-feedback #t
+      (list (cons 'inputs (same-fields? wires (drivers (run (free out)))))))
+    (define args (for/hash ([(k t) (hash-ref model "inputs")]) (values k (typed t (hash-ref wires k)))))
+    (define state (symbolic-spec-state model))
+    #| Freshen each uncared field once per sample, preserving fanout and all cared values. |#
+    (define (sample)
+      (run (pack-pins out
+             (for/hash ([k (hash-keys (hash-ref model "outputs"))])
+               (define-values (v _ok) (spec-pin-at model k state args))
+               (values k v)))))
+    (define a (sample))
+    (define b (sample))
+    #| Compare individual assertion and domain verdicts, including active guards. |#
+    (define (checks step)
+      (for/list ([ob (transition_step_obligations step)]) (hash-ref ob "condition")))
+    (check-refinement-phase! 'simulation-context #t
+      (list (cons 'outputs (same-fields? (transition_step_outputs a) (transition_step_outputs b)))
+            (cons 'state (same-fields? (transition_step_state a) (transition_step_state b)))
+            (cons 'checks (equal? (checks a) (checks b))))))
+
+  #| Always emit the snapshot from the actual proof. A whole-subtree replacement
+     must start related at power-on, even if the first input never asserts reset. |#
+  (define (certified-model top plan sites resolve)
+    (call-with-refinement-solver
+     (lambda () (check-model top plan sites resolve))))
+
+  #| Try exact completion before requiring proof about the surrounding RTL. |#
+  (define (check-model top plan sites resolve)
+    (define layout (leaf_layout top (interface_prefixes top)))
+    (define protocol (leaf_protocol top))
+    (define comb? (equal? protocol "combinational"))
+    (define exact? #f)
+    (define proof
+      (parameterize ([checking-rsim-state? #t])
+        (match plan
+          [(list "leaf" root cycle view _ hints)
+           (cond [comb?
+                  ;; First try the actual zero completion. On mismatch, prove the
+                  ;; ordinary contract and require independence at every use.
+                  (with-handlers ([exn:fail:counterexample?
+                                   (lambda (_) (prove-rtl-cycle top root cycle view hints))])
+                    (define p (prove-rtl-cycle top root cycle view hints #:check-rsim? 'complete))
+                    (set! exact? #t)
+                    p)]
+                 [else (prove-rtl-cycle top root cycle view hints)])]
+          [(list* (or "cycle-parent" "cycle-leaf") _)
+           #| The caller already specialized this occurrence. Reuse the very
+              same plan for recursive proof, output discovery and emission. |#
+           (define (specialized subject #:proof_plan proof?)
+             (unless (and proof? (eq? subject top)) (error 'simulation "wrong cycle specialization"))
+             plan)
+           (define seal ((make-design-prover resolve) top specialized))
+           (unless (null? (proof-conditions seal)) (error 'simulation "undischarged parent premises"))
+           (child-cycle seal "simulation")])))
+    (define model (certified-cycle-model proof top layout #f protocol))
+    (define conditional?
+      (for/or ([pair (hash-values (hash-ref model "outputs"))])
+        (not (equal? (car pair) '("literal" ("bool") #t)))))
+    ;; Cycle events are pure observations proved alongside outputs. Only the
+    ;; pins and next state have consumers in the enclosing RTL schedule.
+    (and (hash-empty? (hash-ref model "output_masks"))
+         (equal? (sort (hash-keys (hash-ref model "outputs")) string<?)
+                 (sort (map car (append* (hash-values (second layout)))) string<?))
+         (or exact? (not conditional?)
+             (and (pair? sites)
+                  (with-handlers ([exn:fail:counterexample? (lambda (_) #f)])
+                    (for ([p sites]) (check-context (car p) (cadr p) top model layout))
+                    #t)))
+         model))
   #| A consumer may depend on a single proven producer. Leave every other
      input free and prove all assumptions, including their definedness, for
      arbitrary old producer state. Never assume an accepting transfer. |#

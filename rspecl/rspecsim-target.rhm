@@ -82,6 +82,16 @@ fun packed_kernel(model :: Map, name :: String, path :: String, state :: String,
 fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: maybe(String), bindings :: Map, expressions :: Map):
   def symbol = "rspecsim_" ++ cpp.cpp_id(name)
   def inputs = model["inputs"]
+  def owned = !path && model["state"].length() > 0
+  def fields = model["state"].keys().sort()
+  // Private state never crosses a hardware pin. Use the native replay
+  // encoding field by field, without carrying C++ struct padding across ticks.
+  def mutable bytes = 0
+  for (k in fields): bytes := bytes + cpp.field_width(model["state"][k])
+  // Use whole carriers to keep the byte codec independent of the host's
+  // placement of high padding bits in a partially occupied final word.
+  def storage_width = owned && math.max(64, ((bytes + 3) div 4) * 32)
+  def storage_type = owned && PairList["bits", storage_width]
   def calls = MutableMap{}
   /* Traverse shared input subgraphs once, preserving deterministic pin order. */
   fun pins(root :: PairList):
@@ -109,13 +119,27 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
     | r.printf("  for (std::size_t i=0; i<~a; ++i) ~a[i] = static_cast<unsigned char>(~a.words[i/4] >> (8*(i%4)));\n",
                cpp.field_width(t), dest, source)
     | r.printf("  ~a = ~a;\n", dest, source)
+  /* Transfer each field through the existing byte codec, including the
+     depth-one sequence specialization. The state word is private to rsim. */
+  fun transfer(load :: Boolean):
+    def mutable offset = 0
+    for (k in fields):
+      def t = model["state"][k]
+      def field = (if load | "old." | "next.") ++ cpp.cpp_id(k)
+      def base = if load | "current" | "packed"
+      def address = if storage_width == 64 | "&" ++ base | base ++ ".words.data()"
+      def pointer = fmt("reinterpret_cast<~aByte*>(~a)", (if load | "const " | ""), address)
+      r.printf("  ~a(~a + ~a, ~a);\n", (if load | "read_field" | "store"), pointer, offset, field)
+      offset := offset + cpp.field_width(t)
+
   /* Use the same expression planner and fold lowering as the standalone model. */
   fun function(label :: String, e :: PairList):
-    def values(old, args, nodes) = pins(e)
-    def cell = old && model["state"][state]
+    def advance = owned && label == "advance"
+    def values(old, args, nodes) = if advance | values(#true, inputs.keys().sort(), 0) | pins(e)
+    def cell = old && (storage_type || model["state"][state])
     def prefix = if old | [fmt("const ~a& current", carrier(cell))] | []
     def width = if e[1][0] == "bool" | 1 | e[1][1]
-    def shortcut = cpp.packed_shortcut(e)
+    def shortcut = !owned && cpp.packed_shortcut(e)
     // Only a proven zero return can bypass a whole call in the RTL schedule.
     // State holds and lane defaults remain inside the packed adapter.
     def zeros = for List (k in args, i in 0..):
@@ -127,7 +151,7 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
     // Amortize a large, total one-input function over its finite domain.
     // Bound storage to one table of at most 512 KiB per specialization.
     // Precomputation must never exercise a partial or out-of-contract path.
-    def tabulate = !state && model["assumptions"].length() == 0 && expressions.length() == 1
+    def tabulate = !owned && !state && model["assumptions"].length() == 0 && expressions.length() == 1
                      && nodes >= 128 && width <= 64 && args.length() == 1
                      && inputs[args[0]][0] == "bits" && inputs[args[0]][1] <= 16
                      && cpp.total_event(e, ~hoist: #true)
@@ -147,12 +171,22 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
       r.printf("  ~areturn ~a;\n", guard, result)
     unless shortcut && shortcut[0].length() == 0
     | println("  State old{}; Inputs in{};")
-      when old | bind(cell, "old." ++ cpp.cpp_id(state), "current")
+      when old
+      | if owned
+        | transfer(#true)
+        | bind(cell, "old." ++ cpp.cpp_id(state), "current")
       for (k in args): bind(inputs[k], "in." ++ cpp.cpp_id(k), cpp.cpp_id(k))
-      cpp.packed_expression(e)
-      if wide(e[1])
-      | r.printf("  ~a packed{};\n  for (std::size_t i=0; i<result.size(); ++i) packed.words[i/4] |= std::uint32_t(result[i]) << (8*(i%4));\n  return packed;\n", carrier(e[1]))
-      | println("  return result;")
+      cond
+      | advance:
+          r.printf("  State next{}; ~a packed{};\n", carrier(cell))
+          cpp.packed_successor(model)
+          transfer(#false)
+          println("  return packed;")
+      | ~else:
+          cpp.packed_expression(e)
+          if wide(e[1])
+          | r.printf("  ~a packed{};\n  for (std::size_t i=0; i<result.size(); ++i) packed.words[i/4] |= std::uint32_t(result[i]) << (8*(i%4));\n  return packed;\n", carrier(e[1]))
+          | println("  return result;")
     println("}")
     when tabulate
     | def size = 2 ** inputs[args[0]][1]
@@ -169,8 +203,9 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
       r.printf("namespace ~a {\nusing namespace rspecsim;\n", symbol)
       cpp.packed_bindings(model)
       for (label in expressions.keys().sort()): function(label, expressions[label])
+      when owned | function("advance", PairList["state", storage_type, #false])
       println("}"))
-  RsimKernel(path, calls.snapshot(), symbol, cpp.runtime_source(), r.#{string->immutable-string}(source))
+  RsimKernel(path, calls.snapshot(), symbol, cpp.runtime_source(), r.#{string->immutable-string}(source), ~state_width: storage_width)
 
 /* Preserve the proven snapshot alongside the exact matrix view available
    to consumers. Never infer availability from a producer or pin name. */
@@ -235,7 +270,14 @@ fun output_kernel(top :: Module, model :: Map,
   def results = MutableMap{}
   for (name in outputs.keys().sort()):
     def output = outputs[name]
-    def e = substitute(model["outputs"][name][1], inverse)
+    def observation = model["outputs"][name]
+    def payload = observation[1]
+    // Care may protect a partial read, e.g. front() on an empty queue.
+    def zero = PairList["literal", payload[1], (if payload[1][0] == "bool" | #false | 0)]
+    def value = if observation[0] == PairList["literal", PairList["bool"], #true]
+    | payload
+    | PairList["if", payload[1], #false, observation[0], payload, zero]
+    def e = if forward | substitute(value, inverse) | value
     def label = cpp.cpp_id(name)
     def select = e[0] == "select-lane" && (for all (arg in e.drop(4)): arg[0] == "input")
     def lanes = if select | (for List (arg in e.drop(4)): bindings[arg[2]]) | []
@@ -265,7 +307,7 @@ fun link(top :: Module, proof :: PairList, sites :: List, sources :: MutableMap)
 /* Coverage reports partial pins even if a second proof can establish the
    executable model's exact value for bits outside a synthesis guarantee. */
 fun inspect(contracts :: List, kernels :: MutableMap, sources :: MutableMap, sites :: MutableMap,
-            top :: Module, name :: String, family :: String, paths :: PairList, decl :~ matching(_)):
+            top :: Module, name :: String, family :: String, paths :: PairList, decl :~ matching(_), certify :: Function):
   def instances = List[& paths]
   cond
   | !decl: RspecsimDefinition(name, family, instances, #false, "unspecified")
@@ -276,7 +318,12 @@ fun inspect(contracts :: List, kernels :: MutableMap, sources :: MutableMap, sit
       def requested = for any (contract in contracts): contract === build_spec
       def proof = requested && catalog.#{proof-capable?}(decl) && build_spec(top, ~proof_plan: #true)
       def leaf = proof && proof[0] == "leaf"
-      def model :: LeafModel = if leaf | proof[2] | build_spec(top)
+      def parent = proof && proof[0] in ["cycle-parent", "cycle-leaf"]
+      def model :: LeafModel:
+        cond
+        | leaf || (parent && proof[0] == "cycle-leaf"): proof[2]
+        | parent: proof[1]
+        | ~else: build_spec(top)
       def outputs = clocked_pin_schema(top)[2]
       def missing = outputs.keys().filter(~keep: fun (k): !model.outputs.has_key(k))
       def gated = for List ((k, observation) in model.outputs):
@@ -291,13 +338,22 @@ fun inspect(contracts :: List, kernels :: MutableMap, sources :: MutableMap, sit
         RspecsimDefinition(name, family, instances, catalog.#{declaration-name}(decl), "cycle",
                            model.assumptions.keys().sort(), conditional.sort(), missing.sort(),
                            ~execution: (if kernel | "spec" | "rtl"))
+      /* Resolve actual parent sites before permitting an unconstrained
+         output. A root has no enclosing consumer to hide a difference. */
+      fun independent():
+        def contexts = for PairList (site in sites.get(top, [])):
+          PairList[site[0], site[1].attribute("name")]
+        def certified = certify(proof, contexts)
+        certified && output_kernel(top, certified)
       cond
-      | !leaf || missing.length() > 0 || gated.length() > 0: finish(#false)
+      | !(leaf || parent) || missing.length() > 0: finish(#false)
       | model.state.length() == 0 && storage(top).length() != 0: finish(#false)
+      | parent || gated.length() > 0:
+          finish(model.assumptions.length() == 0 && independent())
       | model.state.length() == 0 && model.assumptions.length() == 0:
           def evidence = catalog.#{certify-packed-leaf}(top, proof)
           finish(evidence && output_kernel(top, evidence[0]))
-      | model.assumptions.length() == 0: finish(replacement(top, proof, sources))
+      | model.assumptions.length() == 0: finish(replacement(top, proof, sources) || independent())
       | model.state.length() == 0 && sites.has_key(top):
           fun (): finish(link(top, proof, sites[top].snapshot(), sources))
       | ~else: finish(#false)
@@ -340,9 +396,26 @@ fun plan(prepared :: PreparedRTL, contracts :: List, bind_sv :: Boolean):
           sites[child].add([parent, op])
   def rows = catalog.#{map-contracts}(
     prepared.rtl.top,
-    fun (m, name, family, paths, decl): inspect(contracts, kernels, sources, sites, m, name, family, paths, decl),
+    fun (m, name, family, paths, decl, certify):
+      inspect(contracts, kernels, sources, sites, m, name, family, paths, decl, certify),
     failed)
-  RspecsimPlan(plan_rsim(prepared, ~kernels: kernels.snapshot(), ~bind_sv: bind_sv), RspecsimReport(List[& rows]))
+  // The report retains the full source inventory. A nested definition can
+  // still run independently at another occurrence outside the cut.
+  def owners = for Set ((m, kernel) in kernels):
+    keep_when kernel.state_width
+    m.name
+  def roots = MutableList[]
+  for (row in rows):
+    when row.definition in owners
+    | for (path in row.instances): roots.add(path)
+  /* Use complete path components so a cut at a does not cover ab. */
+  fun covered(path :: String):
+    for any (root in roots): path != root && (root == "." || path.starts_with(root ++ "/"))
+  def inventory = for List (row in rows):
+    if roots.length() > 0 && (for all (path in row.instances): covered(path))
+    | row with (execution = "covered")
+    | row
+  RspecsimPlan(plan_rsim(prepared, ~kernels: kernels.snapshot(), ~bind_sv: bind_sv), RspecsimReport(inventory))
 
 /* Selection uses the actual companion declarations. Empty selection keeps
    the solver-free coverage path, including when hosting under TestDriver. */

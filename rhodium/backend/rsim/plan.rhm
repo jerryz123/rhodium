@@ -35,8 +35,10 @@ class RsimResult(entry :: String, lanes :: List.of(RsimPin) = [])
 class RsimCall(width :: PosInt, arguments :: List.of(maybe(RsimPin || String)),
                ~zero_inputs: zero_inputs :: List.of(Nat) = [])
 
-/* The provider owns the C++ definitions and the proof of equivalence. */
-class RsimKernel(register_path :: maybe(String), calls :: Map, symbol :: String, support :: String, source :: String, outputs :: Map = {})
+/* A provider can reuse a physical register or replace the whole certified
+   subtree with one private, zero-initialized state word per occurrence. */
+class RsimKernel(register_path :: maybe(String), calls :: Map, symbol :: String, support :: String, source :: String, outputs :: Map = {},
+                 ~state_width: state_width :: maybe(PosInt) = #false)
 
 /* Maps an authored port to its scheduled value and hardware type. */
 class RsimPort(name :: String, type :: HardwareType, value :: Nat)
@@ -198,6 +200,7 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
   def cuts = MutableMap{}
   def successors = MutableMap{}
   def state_sites = MutableList[]
+  def owned = MutableList[]
   def state_slots = MutableMap{}
   def memories = MutableList[]
   def memory_slots = MutableMap{}
@@ -215,7 +218,12 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
     def children = MutableMap{}
     occurrences.add(Occurrence(module_def, path, bindings, children))
     def start = state_sites.length()
-    for (op in module_def.operations):
+    def replacement = kernels.get(module_def, #false)
+    def abstract = replacement && replacement.state_width
+    when abstract
+    | cuts[index] := [replacement, #false]
+      owned.add(index)
+    for (op in (if abstract | [] | module_def.operations)):
       unless op.opcode in supported | fail(path, op, "unsupported operation")
       // Verified crossing evidence has no runtime effect. Its ordinary register
       // stages still allocate state and undergo the root-clock checks below.
@@ -272,7 +280,7 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
 
     // Retain the real register, clock checks and every assertion. Only the
     // output and D-input cones are replaced, so incidental consumers survive.
-    when kernels.has_key(module_def)
+    when replacement && !abstract
     | def kernel :: RsimKernel = kernels[module_def]
       cond
       | kernel.register_path:
@@ -345,6 +353,13 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
   when clocks.length() > 1
   | fail([], rtl.top.find_operation(clocks[1].value.defining_op_id), "requires at most one root clock")
 
+  // A proved local transition still needs the enclosing simulator's clock.
+  for (index in owned):
+    def port = occurrences[index].module_def.find_input("clock")
+    def clock = resolve(index, port.value)
+    unless clocks.length() == 1 && clock[0] == 0 && clock[1] === clocks[0].value && clock[2].length() == 0
+    | error(~who: #'rsim, "abstract state must use the root clock")
+
   for (site in state_sites.snapshot() ++ write_sites.snapshot() ++ sync_sites.snapshot() ++ assertion_sites.snapshot() ++ foreign_sites.snapshot()):
     def op = site[1]
     def clock_index = if op.opcode == "rtl.memory_write" | 2 | (if op.opcode == "verif.assert" | 1 | 0)
@@ -376,6 +391,11 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
     packed[ref]
 
   def calls = MutableMap{}
+  def current = for Map (index in owned, i in 0..):
+    def slot = state_sites.length() + i
+    def id = steps.length()
+    steps.add(RsimStep("state", Bits(cuts[index][0].state_width), [], {"slot": slot}, index))
+    values(index, id)
   /* Intern pure calls per occurrence before partitioning. A shared value is
      a normal schedule edge, including when its users land in separate regions. */
   fun call(index :: Nat, entry :: String) :: Nat:
@@ -388,6 +408,7 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
         cond
         | arg is_a RsimPin: argument(index, arg)
         | arg is_a String: call(index, arg)
+        | kernel.state_width: current[index]
         | ~else:
             def site = cut[1]
             pack(index, schedule(site[0], site[1].results[0]))
@@ -557,6 +578,12 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
                  next_value, has_reset && schedule(index, op.operands[1]),
                  has_reset && schedule(index, op.operands[2]))
 
+  // State is an ordinary next-state sink. Failed ticks leave the active
+  // bank intact, and post-edge evaluation reads the newly published word.
+  def abstract_registers = for List (index in owned):
+    def type = steps[current[index]].type
+    RsimRegister(occurrences[index].path, "$spec", type, call(index, "advance"), #false, #false)
+
   def writes = MutableList[]
   for (site in write_sites):
     def index = site[0]
@@ -598,4 +625,4 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
     def arguments = op.operands.drop(2).map(fun (value): schedule(index, value))
     RsimForeign(op.attribute("dpi_import"), schedule(index, op.operands[1]), arguments)
 
-  RsimSchedule(rtl.top.name, inputs, outputs, steps.snapshot(), registers, memories.snapshot(), writes.snapshot(), reads, assertions, foreign_calls)
+  RsimSchedule(rtl.top.name, inputs, outputs, steps.snapshot(), registers ++ abstract_registers, memories.snapshot(), writes.snapshot(), reads, assertions, foreign_calls)

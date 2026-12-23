@@ -108,7 +108,9 @@ def result = compile_program(elaborate(rtl.RouterAllocator(5, 7)), target)
 println(result.report.definitions[0].execution)
 ```
 
-A row with `execution == "spec"` uses the certified model at every occurrence.
+A row with `execution == "spec"` uses the certified model at each occurrence
+outside a replaced ancestor. A definition with every occurrence inside
+a replaced subtree has `execution == "covered"`.
 Select `~bind_sv: #true` for the [SV-hosted model](../sims/README.md).
 The default coverage target never loads a solver.
 
@@ -122,10 +124,23 @@ For an expensive, total function of one small input, the generated C++ may
 build a read-only lookup table on first use. Each specialization shares one
 table across instances and uses at most 512 KiB for its entries.
 
-A clocked producer must have one fully observed packed output, one
-zero-initialized packed state field mapped directly to a reset register,
-and plain packed inputs. Each occurrence keeps its own rsim register.
-The producer must be unconditional.
+For a clocked model, the simulator can keep its own abstract state per
+instance. For example, [Queue](../flow/queue.rspl) stores an ordered sequence
+instead of memory and pointers. This requires a proof relating the two
+zero-initialized states, preserving the relation on reset and ordinary edges,
+and matching the observed outputs. A compositional proof can cover a whole
+subtree, as in [QueuePairSeries](../examples/formal/queue-pair-series.rspl).
+The children of a replaced instance do no simulation work. Producers with
+a direct packed register projection can reuse the physical register.
+
+An observation with `when` leaves the value outside its guard unspecified.
+The generated model returns zero there. For a combinational model the target
+first tries to prove this completion matches rsim exactly, including at a
+public output. Otherwise every direct parent must tolerate arbitrary values
+outside the guard. The check covers parent outputs, successor state,
+assertions and child inputs. This admits a consumer that masks an invalid
+payload. An exposed payload, including a top-level port, stays in RTL if
+the target cannot establish equivalence.
 
 You can also select a combinational consumer with input assumptions.
 For example, pass both `RouterAllocator` and
@@ -136,8 +151,9 @@ on that connection for arbitrary producer state and inputs, including
 stalls. The crossbar alone stays in RTL because its grants could violate
 the one-to-one constraint.
 
-These adapters require complete, unconditional output observations and
-exclude cycle events. Unsupported models keep `execution == "rtl"`.
+Every output needs an observation. A parent model's transaction events
+are checked during proof. Mixed execution consumes only pins and next state.
+Unsupported models keep `execution == "rtl"`.
 Check `result.diagnostics` for discovery or proof failures.
 
 ### Check an elaborated design

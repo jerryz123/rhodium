@@ -83,6 +83,11 @@
    prevent an RTL fallback or hide declarations below that occurrence. |#
 (define (map-contracts top inspect failed)
   (define-values (selected describe paths companion candidates) (select-definitions top))
+  #| Resolve a shared child using the same definitions and companion cache as discovery. |#
+  (define (resolve child)
+    (define d (choose (candidates child (companion child)) #f))
+    (unless d (error 'simulation "missing child implementation for ~a" (car (describe child))))
+    (declaration-value d))
   ;; Finish conditional leaves after all producers have been inspected.
   ;; Keep both stages under the same per-definition error policy.
   (define pending
@@ -95,7 +100,11 @@
       (define result
         (with-handlers ([exn:fail? failure])
           (define d (choose (candidates m (companion m)) #f))
-          (inspect m name (or family name) instances d)))
+          #| Only explicit requests for execution load Rosette. |#
+          (define (certify plan sites)
+            ((dynamic-require '(submod (lib "rspecl/runner.rkt") simulation) 'certified-model)
+             m plan sites resolve))
+          (inspect m name (or family name) instances d certify)))
       (lambda ()
         (with-handlers ([exn:fail? failure])
           (if (procedure? result) (result) result)))))
