@@ -174,7 +174,7 @@ tools/rspecl-prove prove --design examples/rtl/systolic-array.rhdl
 tools/rspecl-prove prove --design examples/rtl/systolic-array.rhdl --entry OutputStationaryArray 128 128 128 8
 ```
 
-The [cycle proof](../rspecl/README.md#prove-a-synchronous-cycle-model)
+The [cycle proof](../rspecl/README.md#exact-register-mappings-and-intervals)
 covers arbitrary signed inputs for the selected dimensions, not all shapes
 in one solver query. The 128×128 check can take several minutes.
 

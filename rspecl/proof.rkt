@@ -26,12 +26,13 @@
 ;; Run-local evidence, constructed only at the end of the induction. Identity includes the
 ;; exact contract, not merely a family name or an equivalent-looking physical interface.
 (struct seal (top layout view sampler monitor ins outs premises requirement shared? cycle protocols))
+(struct timing (cycle premises))
 (struct input-requirement (monitor sampler ins outs parts))
 
 ;; Only the design runner pairs the two independent proofs. A monitor projection or
 ;; a transaction proof alone carries no evidence about the timing of output pins.
 (module+ cycle-evidence
-  (provide with-cycle certify-protocols child-cycle prove-paired-transaction region-site region-result)
+  (provide with-cycle timing certify-protocols child-cycle prove-paired-transaction region-site region-result)
   #| Shared exchanges have already proved common initialization and successor agreement.
      Admission can read the old history, never a verdict from the same edge. |#
   (define (region-site site definition spec proof)
@@ -50,9 +51,9 @@
 
 #| Require timing evidence even when a supplied monitor exactly matches the public view. |#
 (define (child-cycle evidence site)
-  (unless (and (seal? evidence) (seal-cycle evidence))
-    (error 'prove-design "missing certified cycle model for child ~a" site))
-  (seal-cycle evidence))
+  (cond [(timing? evidence) (timing-cycle evidence)]
+        [(and (seal? evidence) (seal-cycle evidence)) (seal-cycle evidence)]
+        [else (error 'prove-design "missing certified cycle model for child ~a" site)]))
 
 ;; An opaque cursor names the seal as well as its monitor and requester histories.
 ;; Structural equality lets a client find a fixed point without reading those histories.
@@ -72,6 +73,7 @@
 (define (proof-conditions evidence)
   (cond
     [(region-result? evidence) (region-result-conditions evidence)]
+    [(timing? evidence) (sort (hash-keys (timing-premises evidence)) string<?)]
     [(seal? evidence)
      (define req (seal-requirement evidence))
      (define labels

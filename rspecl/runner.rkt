@@ -101,8 +101,12 @@
     (match hints [(list rel pins) (list rel pins #f #f)] [_ hints]))
   (define model (spec_snapshot cycle))
   (when laws (check-reference model laws))
-  (define-values (sampler _monitor _ins _outs) (transaction_parts view))
-  (define events (spec_snapshot sampler))
+  (define events
+    (and view (let-values ([(sampler _monitor _ins _outs) (transaction_parts view)])
+                (spec_snapshot sampler))))
+  (when (and (not events) (not (hash-empty? (hash-ref model "events")))
+             (hash-empty? (hash-ref physical "events")))
+    (error 'cycle "cycle events require physical event observations"))
   #| A parent can read its own registers and named child cycle state, never child registers. |#
   (define (state-value state k sort)
     (cond
@@ -135,7 +139,7 @@
           (values k (if (and relation (hash-has-key? (hash-ref relation "inputs") k))
                         (state-value old k sort) (typed sort (pin k)))))))
     ;; An explicit physical event map is complete. Otherwise reuse the contract's pin sampler.
-    (define transfers (if (zero? (hash-count (edge-events actual))) (sample events pin) actual))
+    (define transfers (if (and events (hash-empty? (edge-events actual))) (sample events pin) actual))
     (define outs
       (for/hash ([(k field) (hash-ref model "outputs")])
         (define mask (hash-ref (edge-outputs actual) k))
@@ -274,7 +278,7 @@
             (match (spec definition #:proof_plan #t)
               [(list "cycle-leaf" root cycle view hints parent)
                (values parent (lambda (_) (prove-rtl-cycle definition root cycle view hints)) #f)]
-              [(list "cycle-parent" cycle view hints (and parent (list* (or "parent" "forward") _)))
+              [(list "cycle-parent" cycle view hints (and parent (list* (or "parent" "forward" "timing") _)))
                (define (build models) (cycle-adapters cycle view (hints models)))
                (match parent
                  ;; A temporal contract already opens the exact parent RTL and child pins.
@@ -297,6 +301,17 @@
             (error 'prove-design "#:from requires a projected monitor or sealed theorem and cannot be combined with #:children"))
           (certify-protocols
            (match plan
+            [(list "timing" cycle bindings)
+             ;; A cycle-only parent needs the nominal child timing proofs.
+             ;; It cannot assume any transaction history or monitor verdict.
+             (check-sites (hash-keys bindings))
+             (unless (hash-empty? choices) (error 'prove-design "cycle children require nominal proofs"))
+             (define proofs
+               (for/hash ([(site binding) bindings])
+                 (match-define (list child constructor) binding)
+                 (values site (if (eq? children automatic-children)
+                                  (visit child constructor) (hash-ref children site)))))
+             (timing (prove-cycle proofs) (hash-ref (spec_snapshot cycle) "assumptions"))]
             [(list* "region" bindings external models)
              (check-sites (hash-keys bindings))
              (define seals
@@ -328,7 +343,8 @@
             [(list "leaf" root cycle view projection hints)
              (check-sites '())
              (define proof (prove-rtl-cycle definition root cycle view hints))
-             (with-cycle (derive-transaction proof definition view projection) proof)]
+             (if view (with-cycle (derive-transaction proof definition view projection) proof)
+                 (timing proof (hash-ref (spec_snapshot cycle) "assumptions")))]
             [(list "adjacent" view cycle-spec)
              ;; A cycle derived under a temporal or input premise must never
              ;; certify an unconditional stability claim. Reuse the same

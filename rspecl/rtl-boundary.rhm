@@ -43,7 +43,7 @@ export monitor_choice
 export:
   only_space annot: EventNamespace
 export step_events event_successors transaction_view check_transaction_ports transaction_parts event_projection_model
-export attach_refinement refinement_parts child_transaction child_definition checked_cycle_hints
+export attach_refinement refinement_parts child_transaction child_definition checked_cycle_hints physical_view
 export deferred_refinement monitor_history cycle_history history_relations group_member local_memory
 export history_member bind_requirement requirement_history shared_history sample_depth
 export:
@@ -710,13 +710,42 @@ fun child_definition(top :: Module, site :: String):
   unless instance | error("no such direct RTL occurrence: " ++ site)
   instance.attribute("module")
 
-/* Reject incomplete abstractions, mistyped predicates or missing physical observation care. */
+/* Input guards can be sampled directly. For a Valid or ready/valid payload
+   sample the real valid pin under its own guard, never a predicted state bit.
+   Explicit care takes precedence, including intentionally stricter observers. */
+fun physical_view(cycle :: LeafModel, ports :: SampledPorts, pins :: Map, sources :: Map,
+                  explicit :: Map, events :: Map):
+  def reads = MutableMap{}
+  /* A physical observer has no access to the cycle model's private state. */
+  fun external(e :: SpecExpr):
+    e.op != "state" && (for all (arg in e.args): external(arg))
+  /* The logical member prefix includes the complete indexed endpoint name. */
+  fun derive(key :: String, guard :: SpecExpr):
+    def valid = key.ends_with(".bits") && (key.substring(0..(key.length() - 4)) ++ "valid")
+    cond
+    | valid && cycle.outputs.has_key(valid) && ports.outputs[valid] is_a SpecBool
+        && !(guard.op == "literal" && guard.datum):
+        def offer = cycle.outputs[valid]
+        def active = explicit.get(valid, Observed(offer.care)).value
+        unless external(active) | error("specify physical care for " ++ key)
+        bool_and(active, read_physical(reads, ports, valid))
+    | external(guard): guard
+    | ~else: error("specify physical care for state-dependent observation " ++ key)
+  def inferred = for Map ((key, field) in cycle.outputs):
+    keep_when !explicit.has_key(key)
+    values(key, Observed(derive(key, field.care)))
+  def inputs = pins ++ reads.snapshot()
+  for (key in sources.keys()):
+    when inputs.has_key(key) | error("ambiguous cycle pin and state: " ++ key)
+  make_spec(inputs ++ sources, {}, {}, explicit ++ inferred, events, {})
+
+/* Reject incomplete abstractions, mistyped predicates or extraneous physical observations. */
 fun checked_cycle_hints(cycle :: LeafModel, relation :: LeafModel, physical :: LeafModel, synchronous :: Boolean):
   unless synchronous || (relation.inputs.length() == 0 && relation.events.length() == 0 && cycle.state.length() == 0)
   | error("a combinational RTL refinement cannot have registers, state, or state invariants")
   unless relation.outputs.keys().sort() == cycle.state.keys().sort()
          && physical.outputs.keys().sort() == cycle.outputs.keys().sort()
-  | error("RTL refinement must project every cycle field and specify care for every observed pin")
+  | error("RTL refinement must project every cycle field and only specify care for observed pins")
   for ((name, field) in relation.outputs):
     unless spec_type_equal(field.value.type, cycle.state[name]) | error("RTL projection type mismatch: " ++ name)
   unless physical.events.length() == 0 || physical.events.keys().sort() == cycle.events.keys().sort()

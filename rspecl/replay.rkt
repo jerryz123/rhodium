@@ -18,7 +18,7 @@
 #| Isolate the monitor when a bad wire also fails timing. |#
 (define (transaction-plan plan)
   (match plan
-    [(list "cycle-parent" _ _ _ parent) parent]
+    [(list "cycle-parent" _ (not #f) _ parent) parent]
     [(list "cycle-leaf" _ _ _ _ parent) parent]
     [_ (error 'check "expected independent cycle and transaction proofs")]))
 
@@ -78,9 +78,12 @@
       ;; An input-driven cycle can publish a subset of the transaction sampler.
       ;; Compare exactly that schema, including an absent event on an idle edge.
       (let ([names (hash-ref (spec_snapshot model) "events")]
-            [select (pin-selector view)])
+            [select (and view (pin-selector view))])
+        (when (and (not view) (not (hash-empty? names)))
+          (error 'replay "cycle events require a physical event reader"))
         (lambda (pins)
-          (for/hash ([(name value) (sample_events view (select pins))] #:when (hash-has-key? names name))
+          (for/hash ([(name value) (if view (sample_events view (select pins)) (hash))]
+                     #:when (hash-has-key? names name))
             (values name value))))))
 
 #| Preserve assertion failures alongside each pre-edge sample. A concrete replay
@@ -192,7 +195,10 @@
                (and (hash-empty? expected) (null? failures) (null? req) (null? faults))))
     (error 'replay "expected a failing edge or explicit output on faulty RTL"))
   (define reference (and (positive? prefix) (checked-stepper top)))
-  (define view (spec top #:transaction_view #t))
+  ;; A pin-only declaration has no transaction sampler or monitor history.
+  (define-values (_ allowed) (procedure-keywords spec))
+  (define view (and (or (not allowed) (memq '#:transaction_view allowed))
+                    (spec top #:transaction_view #t)))
   (define required
     (match requirement
       [#t (pin-requirement spec top)]
@@ -200,7 +206,7 @@
       [_ requirement]))
   (define model (and (not mutant) (spec top)))
   (prepare_replay model view required)
-  (define read-guarantees (monitor-reader view))
+  (define read-guarantees (and view (monitor-reader view)))
   (define read-requirements (and required (monitor-reader required)))
   (define tick (rtl-stepper dut #:cycle model #:observe (and model (event-reader top spec model view))))
   (match-define (list _ _ outputs) (clocked_pin_schema dut))
@@ -213,11 +219,13 @@
       (for ([(k v) expected])
         (unless (hash-has-key? outputs k) (error 'replay "unknown output ~a" k))
         (check-sample i k (hash-ref raw k) v))
-      (define-values (sample failed) (read-guarantees raw))
-      (check-sample i 'guarantees failed failures)
-      (when events
-        (check-sample i 'events (for/hash ([(k v) (sample_events view sample)]) (values k v))
-                      (for/hash ([(k v) events]) (values k v))))
+      (when (or read-guarantees events (pair? failures))
+        (unless read-guarantees (error 'replay "missing transaction monitor"))
+        (define-values (sample failed) (read-guarantees raw))
+        (check-sample i 'guarantees failed failures)
+        (when events
+          (check-sample i 'events (for/hash ([(k v) (sample_events view sample)]) (values k v))
+                        (for/hash ([(k v) events]) (values k v)))))
       (when (or read-requirements (pair? requirements))
         (unless read-requirements (error 'replay "missing requirement monitor"))
         (define-values (_ errors) (read-requirements raw))

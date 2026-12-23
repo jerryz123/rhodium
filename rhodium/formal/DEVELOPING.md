@@ -483,10 +483,18 @@ projections. Retry the full goal on a satisfiable or unknown answer.
 
 ### Cycle and transaction evidence
 
-A leaf's private cycle refinement projects registers into spec state and
-defines care on physical pins. The [design runner](../../rspecl/runner.rkt)
-checks both at reset and preservation and samples actual event pins. It
-may derive transaction evidence only after the cycle check succeeds.
+A leaf's private cycle refinement projects registers into spec state.
+The [boundary adapter](../../rspecl/rtl-boundary.rhm) fills omitted care
+predicates before validating the physical sampler. Use the physical valid
+member of the same endpoint for a conditional payload, including indexed
+interfaces. Never use private prediction state in that sampler. An explicit
+override is checked against the prediction just like an inferred predicate.
+The [design runner](../../rspecl/runner.rkt) checks both at reset and
+preservation and samples actual event pins. Keep cycle-only evidence
+separate from transaction seals. It must carry input premises, compose
+through the same child admission checks, and never imply a monitor history.
+Preserve the specialized exact-transition and interval checker for string
+mappings and burst histories.
 For combinational leaves, `combinational_sample(snapshot, pins)` accepts
 exact-width bitvectors or fitting naturals. Prove partial-operation
 obligations throughout the hierarchy, including on idle samples.

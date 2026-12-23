@@ -266,9 +266,11 @@ Use `"replay": "exhaustive"` to enumerate a combinational fixture with at most
 names in `pins` and a list of `rows`. Start a clocked trace with reset.
 Each row drives uncut RTL and, for a reference fixture, the concrete cycle
 model. The runner compares every cared pin and the published cycle events
-on the pre-edge sample. The transaction monitor always reads actual RTL pins.
+on the pre-edge sample. Pin-only models can replay without a monitor.
+When present, the transaction monitor reads actual RTL pins.
 Optional `events` lists the exact sparse event map for each edge, including
-payloads of zero. Use `outputs` to check selected physical pins. Each of
+payloads of zero. Event and guarantee expectations require a monitor.
+Use `outputs` to check selected physical pins. Each of
 `failures`, `requirements` and `assertions` lists the sorted names of the
 expected violations per edge. Include `requirements` to sample the
 declaration’s input or exchange monitor. Unlabeled RTL assertions appear
@@ -390,8 +392,9 @@ optional `refinement:` block.
 | `cycle:` | Predict outputs and state on each edge. | Relate local registers and direct child cycle states to model state, with care on boundary pins. |
 | `transactions:` | Sample events and check the monitor's history and guarantees. | Cycle state, local implementation state or public child histories to monitor history. |
 
-Call `Name(top)` to get the cycle model and `Name(top, ~transaction_view: #true)`
-to get the monitor. A passive sampler can use `transactions:` with just an
+Call `Name(top)` to get the cycle model. If the spec declares a transaction
+monitor, use `Name(top, ~transaction_view: #true)` to get that view.
+A passive sampler can use `transactions:` with just an
 unnamed `events` expression and expose only `~event_view: #true`.
 
 Port names, interface members and public [stable circuit arguments](../rhodium/frontend/README.md#module-specialization-and-host-helpers)
@@ -405,8 +408,9 @@ class implements `StableCircuitParam` to promise immutability. Private
 Parameters build the model; the solver does not invoke host methods on each edge.
 
 For an interface array, a Rhombus `for (i in 0..n):` can generate
-`observe egress[i].bits = ...` in a cycle model and `pin`/`care` declarations
-in its RTL refinement. Within a monitor loop, read an indexed event just
+`observe egress[i].bits = ...` in a cycle model. The default
+[observation guards](#observation-guards) apply separately to each lane.
+Within a monitor loop, read an indexed event just
 like a scalar: `ev.delivery[i].present` and `ev.delivery[i].data`.
 Name verdicts with identifiers, e.g. `guarantee same-payload = ...` or
 `assume exclusive = ...`. In a loop, `guarantee payload[i] = ...` reports
@@ -439,8 +443,8 @@ declaration can reuse one base. Local field names must be distinct, except
 that a public event may be republished with identical care and payload
 expressions. In a composed cycle refinement, `use_cycle` proposes an identity
 relation for inherited state fields unless you supply an explicit `relate`.
-The checker proves that relation on the actual wiring. You still specify care
-for every observed output, including forwarded pins.
+The checker proves that relation on the actual wiring. Forwarded pins follow
+the same observation rules as local pins.
 
 | Inside a spec | Meaning |
 |---|---|
@@ -999,11 +1003,55 @@ retain its input requirements explicitly; they cannot depend on selected
 outputs. Reset must satisfy them unconditionally and restore the children's
 initial public histories.
 
-## Prove a synchronous cycle model
+## Prove a cycle model
 
-Use `refinement:` inside `cycle:` when the contract is a clock-by-clock function of
-registers and inputs, without a transaction monitor. The
-[systolic array](../examples/rtl/systolic-array.rspl) uses both proof forms.
+Use `cycle:` alone when the contract is fully described by the outputs and
+next state. A stateless selector can be proved with just its pin equations.
+For example, [LaneSelector](../examples/formal/granted-selector.rspl) has one
+input assumption and one output.
+
+```rhombus
+spec for rtl.LaneSelector:
+  cycle:
+    assume exclusive = !(enable_a && enable_b)
+    observe selected = mux(enable_a, word_a, mux(enable_b, word_b, 0))
+```
+
+The proof reports `exclusive` as a condition. A parent such as
+`RoutedSelector` must establish it from the actual wiring. A cycle-only
+proof supplies timing evidence to parents and rspecsim. Add `transactions:`
+when clients also need a monitor, protocol guarantee or public history.
+If the cycle model declares an event, give its physical observation in
+`refinement:` or supply a transaction sampler.
+
+For clocked storage, relate the model state to registers or child state.
+[ValidPipe](../flow/pipe.rspl) projects a valid bit and payload into each
+reference slot. Its cycle proof checks exact delay and flush behavior
+without a second copy of the shift history.
+
+### Observation guards
+
+An unguarded `observe` checks every sample. Input-only guards such as
+`when !reset` are sampled directly. For a conditional `.bits` output with
+an observed Boolean `.valid` on the same endpoint, the physical guard is
+the validity pin's own guard combined with its **actual RTL value**.
+
+```rhombus
+observe egress.valid = !q.empty() when !reset
+observe egress.bits = q.front() when !reset && !q.empty()
+```
+
+The checker proves both the validity prediction and agreement between the
+two payload guards. Invalid payloads remain unconstrained. A custom
+`care` clause overrides a default. Give an explicit physical guard for
+other state-dependent observations, as [StallConsumer](../examples/formal/stalled-offer.rspl)
+does for a remembered word. The checker still proves that guard agrees
+with the cycle model.
+
+### Exact register mappings and intervals
+
+The [systolic array](../examples/rtl/systolic-array.rspl) uses both direct
+register mappings and interval proofs inside `cycle:`.
 
 For an exact transition, map **every** reference field to an RTL register
 or a certified direct child's state. For example, a resetless delay uses:

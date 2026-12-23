@@ -13,9 +13,24 @@
   (require (only-in "parallel-monitors.rhdl" mark_pair)
            (only-in "parallel-monitors.rspl" ParallelMarks)
            (only-in "../runner.rkt" make-design-prover))
-  (require (only-in "parallel-monitors.rspl" quiet_claim)
+  (require (only-in "parallel-monitors.rspl" quiet_claim conditional_transfer)
+           (only-in "../replay.rkt" check-replay)
+           (only-in "../proof.rkt" proof-conditions)
            (only-in "spec-dsl-fixture.rhdl" qualified_top))
   (define certify (make-design-prover #f))
+  (test-case "cycle-only evidence retains input assumptions and checks the live physical pin"
+    (define proof (certify qualified_top (conditional_transfer #f)))
+    (check-equal? (proof-conditions proof) '("accepting"))
+    (check-exn #rx"combinational/outputs not proved"
+               (lambda () (certify qualified_top (conditional_transfer #t)))))
+  (test-case "pin-only replay still checks the predictor and requires a monitor for event expectations"
+    (define trace (hasheq 'pins '("offered" "ready") 'rows '((#f #t) (#t #t))))
+    (define (run wrong? data)
+      (check-replay qualified_top (conditional_transfer wrong?) qualified_top data))
+    (check-not-exn (lambda () (run #f trace)))
+    (check-exn #rx"edge 1 transfer" (lambda () (run #t trace)))
+    (check-exn #rx"missing transaction monitor"
+               (lambda () (run #f (hash-set trace 'events (list (hash) (hash)))))))
   (test-case "reference inertness needs a Boolean guard, a possible pulse and identical results"
     (define (claim mode) (lambda () (certify qualified_top (quiet_claim mode))))
     (check-not-exn (claim "idle"))

@@ -20,7 +20,7 @@
              #:when info)
     (declaration (car info) (cadr info) (string->immutable-string (symbol->string name)) value (caddr info))))
 
-#| A cycle-only executable spec is not a refinement recipe. Do not call it as a proof. |#
+#| Executable models with no proof plan can run without claiming a refinement. |#
 (define (proof-capable? decl)
   (define-values (_ allowed) (procedure-keywords (declaration-value decl)))
   (or (not allowed) (memq '#:proof_plan allowed)))

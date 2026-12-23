@@ -1284,9 +1284,7 @@ expr.macro 'rtl_relation($cycle, $top, $ports, $sync, $context, $models, ($site,
      def sources = $(all_registers(regs)) ++ $(child_reads) . snapshot()
      def rel = ir.make_spec(sources, {}, {}, projections, $(all_checks(checks)), {})
      def pins = $(ports) . inputs ++ $(map_expr(pins)) ++ $(if reads | '$(pin_reads) . snapshot()' | 'Map{}')
-     for (key in sources.keys()):
-       when pins.has_key(key) | error("ambiguous cycle pin and state: " ++ key)
-     def physical = ir.make_spec(pins ++ sources, {}, {}, $(all_cares(cares)), $(all_transfers(transfers)), {})
+     def physical = boundary.physical_view($cycle, $ports, pins, sources, $(all_cares(cares)), $(all_transfers(transfers)))
      def hints = boundary.checked_cycle_hints($cycle, rel, physical, $sync)
      def edge = $(if edge_checks.length() + covers.length() + successors.length() == 0
                   | '#false'
@@ -1622,7 +1620,23 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
 
   // The cycle model owns predicted outputs, synchronous updates and the
   // physical state and care relation. A sampler reads actual pins separately.
-  for (original in guarded_updates(cycle_body_lines || [])):
+  // Pin equations alone suffice for a stateless proof. Forwarding only a
+  // transaction view through a helper does not request a new cycle proof.
+  def implicit_relation = has_cycle
+                            && cycle_body_lines.find(fun (line): has_head(line, {"observe", "output", "for"}))
+                            && !cycle_body_lines.find(fun (line): has_head(line, {"refinement", "state", "event"}))
+                            && (!transaction_body_lines || transaction_body_lines.find(fun (line): has_head(line, {"monitor", "guarantees"})))
+  def entries = if implicit_relation | cycle_body_lines ++ ['refinement: #void'] | cycle_body_lines || []
+  /* Direct string mappings and interval proofs have their own transition
+     checker. Typed register bindings and child projections use induction. */
+  fun relational(line :: Syntax):
+    match line
+    | 'for ($args ...): $body; ...': [body, ...].find(relational)
+    | 'if $condition ... | $yes; ... | $no; ...': ([yes, ...] ++ [no, ...]).find(relational)
+    | 'relate $field ... = $(child :: Identifier) . $path ...': child_specs.has_key(field_name(child))
+    | 'history $field ... from $path ...': #true
+    | ~else: has_head(line, {"register", "pin", "care", "event", "successor", "check", "cover", "reference"})
+  for (original in guarded_updates(entries)):
     def clause:
       match original
       | 'event $(id :: Identifier) when $g ...': 'event $id = #true when $g ...'
@@ -1645,7 +1659,7 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
     | 'assume $(n :: Identifier) = $v ...': record(assumptions, field_name(n), 'operand($v ...)', clause)
     | 'refinement: $entry; ...':
         when rtl_hint || transition_hint | syntax_meta.error("duplicate cycle refinement", clause)
-        if !transaction_body_lines && sync.unwrap()
+        if !transaction_body_lines && sync.unwrap() && !implicit_relation && ![entry, ...].find(relational)
         | block:
             transition_hint := Syntax.make_temp_id("transition_hint")
             model_clause('fun $transition_hint(): cycle_hints: $entry; ...')
@@ -1850,15 +1864,16 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
   | syntax_meta.error("name the sampled event reader when declaring a transaction monitor", name)
   when transaction_body_lines && !transaction && !event_source
   | syntax_meta.error("transactions requires events or a monitor", name)
-  when composes && !transaction && !transition_hint
-  | syntax_meta.error("child declarations require a transaction monitor", name)
+  def cycle_only = rtl_hint && !transaction_body_lines
+  when composes && !transaction && !transition_hint && !cycle_only
+  | syntax_meta.error("child declarations require a proof", name)
   when adjacent_source && (!transaction || has_cycle || composes || requirement)
   | syntax_meta.error("adjacent_samples requires an unconditional monitor and a separate RTL cycle proof", name)
   when requirement && (!transaction || !refinement || projection)
   | syntax_meta.error("requires needs a local monitor refinement or exact forwarding", name)
-  def identity_leaf = rtl_hint && sync.unwrap() && !refinement && !composes
+  def identity_leaf = rtl_hint && transaction && sync.unwrap() && !refinement && !composes
   def has_projection = identity_leaf || projection
-  when rtl_hint && !(transaction && has_cycle && (composes || requirement || has_projection || !sync.unwrap()))
+  when rtl_hint && !cycle_only && !(transaction && has_cycle && (composes || requirement || has_projection || !sync.unwrap()))
   | syntax_meta.error("expected a cycle spec and transaction view with a cycle projection or child refinement", name)
   when bound_events && !transaction
   | syntax_meta.error("a named event reader needs a transaction view", name)
@@ -1870,7 +1885,7 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
       let [entry, ...] = [& protocols]
       transaction := '(($transaction) with (promises = PairList[$entry, ...]))'
   when requirement | transaction := 'boundary.bind_requirement($transaction, $requirement, $shared_exchange)'
-  when (refinement || composes) && !transition_hint && !forward_args && !adjacent_source && !has_projection
+  when (refinement || composes) && !transition_hint && !cycle_only && !forward_args && !adjacent_source && !has_projection
   | block:
       unless transaction | syntax_meta.error("refinement requires a transaction view", name)
       let [entry, ...] = children ++ (refinement || [])
@@ -1882,7 +1897,7 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
   let [skip, ...] = ignored
   def args:
     cond
-    | transition_hint: '(top, ~proof_plan: plan :: Boolean = #false)'
+    | transition_hint || cycle_only: '(top, ~proof_plan: plan :: Boolean = #false)'
     | specialized:
         if has_projection
         | '(top, ~event_view: view_only :: Boolean = #false, ~transaction_view: tx_only :: Boolean = #false, ~cycle_derivation: derive :: Boolean = #false, ~proof_plan: plan :: Boolean = #false)'
@@ -1933,6 +1948,9 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
   // Only a leaf needs a cycle-to-monitor projection.
   def cycle_plan:
     cond
+    | cycle_only && composes:
+        'PairList["cycle-parent", checked, #false, $rtl_hint(checked, context),
+                  PairList["timing", checked, $(all_children(child_bindings))]]'
     | composes && rtl_hint: 'PairList["cycle-parent", checked, view, $rtl_hint(checked, context), $parent_plan]'
     // A stateful input contract constrains the monitor. Independently check
     // the leaf's pin predictions even on traces outside that contract.
@@ -1959,6 +1977,12 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
   | syntax_meta.error("under requires a monitor-only child refinement with no local cycle clauses or assumptions", name)
   def full_cycle:
     cond
+    | cycle_only: '«
+         def cycle_events = $(all_events(events))
+         def checked = check_output_types($build, bound.ports.outputs, [$skip, ...])
+         def view = #false
+         if plan | $cycle_plan | checked
+       »'
     | transition_hint: '«
          def cycle_events = $(all_events(events))
          def checked = check_output_types($build, bound.ports.outputs, [$skip, ...])

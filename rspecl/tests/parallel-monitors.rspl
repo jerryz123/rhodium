@@ -97,8 +97,6 @@ fun implicit_mark(toggle, renamed = #false):
       refinement:
         register seen: Bool
         relate seen = seen
-        pin rst from reset
-        care marked = !rst
 
     transactions:
       monitor contract(reset, mark, marked)
@@ -113,8 +111,6 @@ def shared_mark:
       refinement:
         register seen: Bool
         relate remembered = seen
-        pin rst from reset
-        care marked = !rst
     transactions:
       properties exchange:
         state seen: Bool initially #false
@@ -256,11 +252,6 @@ import "spec-dsl-fixture.rhdl" as probes
 spec for probes.ParamProbe:
   cycle:
     observe bad = #false
-    refinement:
-      care bad = #true
-  transactions:
-    monitor:
-      guarantee clear = !bad
 
 theorem initially_clear from StickyMark:
   traces (seen: Bool):
@@ -368,7 +359,6 @@ fun quiet_claim(mode):
       ignore prior
       ignore stalled_or_idle
       refinement:
-        care transfer = #true
         reference:
           def condition:
             cond
@@ -377,12 +367,21 @@ fun quiet_claim(mode):
             | mode == "untyped": Bits(1)(1)
             | ~else: !offered
           inert ready when condition
-    transactions:
-      monitor:
-        guarantee transfer = transfer === (offered && ready)
   Qualified
 
 export quiet_claim
+
+// No monitor owns this assumption. It must survive as a public proof condition.
+fun conditional_transfer(wrong):
+  spec for probes.Qualified:
+    cycle:
+      assume accepting = ready
+      observe transfer = !Bool(wrong) when offered
+      ignore offered_only
+      ignore prior
+      ignore stalled_or_idle
+  Qualified
+export conditional_transfer
 
 fun delayed(reset, sent, received):
   def samples = events:
@@ -409,9 +408,6 @@ spec for rtl.EchoPair:
       register r2("second"): Bool
       relate first = r1
       relate second = r2
-      pin rst from reset
-      care x = !rst
-      care y = !rst
   transactions:
     monitor:
       state both: Bool initially #false
