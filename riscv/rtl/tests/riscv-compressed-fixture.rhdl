@@ -27,11 +27,18 @@ circuit RiscvCompressedFixture():
   def rv64d_instructions = (rv64i.RV64IInstructions ++ riscv_f.RV64FInstructions ++ riscv_d.RV64DInstructions).map(fun (instruction): instruction.name)
   def rv64i_instructions = rv64i.RV64IInstructions.map(fun (instruction): instruction.name)
   def rv64_zcb_instructions = (rv64i.RV64IInstructions ++ riscv_b.RV64BInstructions ++ zmmul.RV64ZmmulInstructions).map(fun (instruction): instruction.name)
-  inst expand_rv32f(RiscvCompressedExpander(XLen.X32, FloatingPointProfile.F, ~supported_instructions: rv32f_instructions))
-  inst expand_rv32d(RiscvCompressedExpander(XLen.X32, FloatingPointProfile.D, ~supported_instructions: rv32d_instructions))
-  inst expand_rv64d(RiscvCompressedExpander(XLen.X64, FloatingPointProfile.D, ~supported_instructions: rv64d_instructions))
-  inst expand_rv64_zca(RiscvCompressedExpander(XLen.X64, FloatingPointProfile.D, ZcaCompressedExtensions, ~supported_instructions: rv64i_instructions))
-  inst expand_rv64_zcb(RiscvCompressedExpander(XLen.X64, FloatingPointProfile.None, compressed_extensions(CompressedExtension.Zca, CompressedExtension.Zcb), ~supported_instructions: rv64_zcb_instructions))
+  def rv32f_profile = CompressedProfile(XLen.X32, FloatingPointProfile.F, CCompressedExtensions, rv32f_instructions)
+  def rv32d_profile = CompressedProfile(XLen.X32, FloatingPointProfile.D, CCompressedExtensions, rv32d_instructions)
+  def rv64d_profile = CompressedProfile(XLen.X64, FloatingPointProfile.D, CCompressedExtensions, rv64d_instructions)
+  def zca_profile = CompressedProfile(XLen.X64, FloatingPointProfile.D, ZcaCompressedExtensions, rv64i_instructions)
+  def zcb = compressed_extensions(CompressedExtension.Zca, CompressedExtension.Zcb)
+  def zcb_profile = CompressedProfile(XLen.X64, FloatingPointProfile.None, zcb, rv64_zcb_instructions)
+
+  inst expand_rv32f(RiscvCompressedExpander(rv32f_profile))
+  inst expand_rv32d(RiscvCompressedExpander(rv32d_profile))
+  inst expand_rv64d(RiscvCompressedExpander(rv64d_profile))
+  inst expand_rv64_zca(RiscvCompressedExpander(zca_profile))
+  inst expand_rv64_zcb(RiscvCompressedExpander(zcb_profile))
   expand_rv32f.compressed <== compressed
   expand_rv32d.compressed <== compressed
   expand_rv64d.compressed <== compressed

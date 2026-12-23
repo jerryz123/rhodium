@@ -46,7 +46,7 @@ Dependency enforcement and extension workflow are documented in
 |---|---|---|
 | [`instruction-pattern.rhdl`](instruction-pattern.rhdl) | `encoding_pattern`, `instruction_pattern` | Convert pure value/care images to typed Rhodium `Pattern`s |
 | [`instruction-fields.rhdl`](instruction-fields.rhdl) | `instruction_field`, `immediate_bits`, `instruction_immediate` | Materialize descriptor-owned slices and extended immediates |
-| [`compressed.rhdl`](compressed.rhdl) | `RiscvCompressedExpansion`, `RiscvCompressedExpander`, `compressed_selector_cases` | Recognize legal C encodings and emit canonical 32-bit instructions |
+| [`compressed.rhdl`](compressed.rhdl) | `CompressedProfile`, `RiscvCompressedExpansion`, `RiscvCompressedExpander`, `compressed_selector_cases` | Recognize legal C encodings and emit canonical 32-bit instructions |
 | [`decode.rhdl`](decode.rhdl) | `instruction_cases`, `component_output`, and relation helpers | Build catalog-independent RISC-V decode relations over typed patterns |
 | [`csr.rhdl`](csr.rhdl) | `RiscvCsrOperation`, `CsrBank`, `csr_bits`, `csr_bank` | Define CSR operation intent and exact-key CSR recognition, reads, and writes |
 | [`vector.rhdl`](vector.rhdl) | `RiscvVectorState`, `vector_type`, `vector_configure` | Define the architectural vector-state value and profile-selected vtype legality; no state storage |
@@ -127,9 +127,11 @@ consumers select a descriptor instead of copying slice maps.
 ## Compressed-instruction expansion
 
 [`compressed.rhdl`](compressed.rhdl) defines the combinational
-`RiscvCompressedExpander(xlen, floating_point, compressed_extensions,
-~supported_instructions: names)` circuit.
-Its input is `Bits(16)` and
+`RiscvCompressedExpander(profile)` circuit. Construct the profile with
+`CompressedProfile(xlen, floating_point, compressed_extensions, names)`,
+where `names` lists supported canonical instructions. The same immutable
+profile selects the catalog for the [cycle spec](compressed.rspl).
+The input is `Bits(16)` and
 its `RiscvCompressedExpansion` output contains `valid: Bool` plus the canonical
 `instruction: Bits(32)` for the existing 32-bit decoder.
 
@@ -152,10 +154,14 @@ instruction names, and materializes their target operand and immediate
 bindings. Optional Zcb descriptors are selected from the same target catalog,
 implementing Zbb, Zba, and M/Zmmul prerequisites without duplicating feature
 flags. Optional Zcmop descriptors then occupy the C.LUI zero-immediate holes
-without a priority decoder. An unmatched,
-reserved, or unsupported encoding deasserts `valid`; consumers must use
-`valid` to gate the instruction bits. Architectural hints that the pure
-catalog accepts remain valid and expand to their canonical no-effect base
+without a priority decoder. An unmatched, reserved, or unsupported
+encoding deasserts `valid`. Its selector is a
+synthesis don't-care, so consumers must ignore the instruction bits.
+The [cycle spec](compressed.rspl) checks `valid` on every encoding and the
+instruction on valid encodings. For simulation, it reproduces rsim's
+zero selector and therefore the first descriptor's expansion on a miss.
+Architectural hints that the pure catalog accepts remain valid and expand
+to their canonical no-effect base
 instruction. There is no parallel operation enum or handwritten opcode table.
 
 The standard decode library's `overlay_decode_cases` helper supports extensions

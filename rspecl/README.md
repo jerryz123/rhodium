@@ -115,7 +115,10 @@ Select `~bind_sv: #true` for the [SV-hosted model](../sims/README.md).
 The default coverage target never loads a solver.
 
 A stateless combinational leaf with no input assumptions can run independently
-as the root or under an RTL parent.
+as the root or under an RTL parent. For example, select
+[`RiscvCompressedExpander`](../riscv/rtl/compressed.rspl) to replace each
+matching decoder while retaining the surrounding fetch logic. The target
+proves the output values for all input encodings, including reserved ones.
 For a [masked output](#packed-output-masks) the target additionally checks
 the complete executable value against rsim with zero-filled don't-cares.
 This extra check is available for combinational replacements. Clocked
@@ -1139,7 +1142,7 @@ not a transaction seal or an unconditional child transition.
 
 A cycle output can specify which bits of a packed value the RTL must
 guarantee. For a 33-bit record with a leading validity bit, the
-compressed expander uses
+[compressed expander](../riscv/rtl/compressed.rspl) uses
 
 ```rhombus
 def mask = mux(decoded.valid, !Bits(33)(0), Bits(33)(2 ** 32))

@@ -1,0 +1,35 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  rhombus/meta open
+  rhombus/runtime_path
+  lib("racket/base.rkt") as r
+  lib("rspecl/tests/fixtures.rhm").run_model
+  lib("rhodium/backend/rsim-target.rhm").rsim_target
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rspecl/rspecsim-target.rhm").RspecsimTarget
+  lib("riscv/isa/c.rhm") open
+  lib("riscv/isa/rv64i.rhm") as rv64i
+  lib("riscv/isa/fp-profile.rhm") open
+  lib("riscv/isa/xlen.rhm") open
+  "../compressed.rhdl" as rtl
+  "../compressed.rspl" as spec
+  "riscv-compressed-fixture.rhdl" open
+
+runtime_path.def driver: "compressed-mixed.cpp"
+def target = RspecsimTarget([spec.RiscvCompressedExpander])
+def names = rv64i.RV64IInstructions.map(fun (instruction): instruction.name)
+def profile = rtl.CompressedProfile(XLen.X64, FloatingPointProfile.None, ZcaCompressedExtensions, names)
+def standalone = elaborate(rtl.RiscvCompressedExpander(profile))
+for ([program, count] in [[standalone, 1], [elaborate(RiscvCompressedFixture()), 5]]):
+  def result = compile_program(program, target)
+  def rows = result.report.definitions.filter(~keep: fun (row): row.execution == "spec")
+  check:
+    result.diagnostics ~is []
+    rows.length() ~is count
+    (for all (row in rows): row.conditional_outputs == ["expansion"]) ~is #true
+  def expected = run_model(compile_program(program, rsim_target), driver)
+  def actual = run_model(result, driver)
+  check:
+    r.#{string=?}(actual, expected) ~is #true

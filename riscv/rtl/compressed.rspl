@@ -1,0 +1,63 @@
+#lang rspecl
+/* Predicts compressed instruction validity and expansion from the selected ISA descriptors. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "compressed.rhdl" as rtl
+  "../isa/c.rhm".CompressedInstructionSpec
+  "../model/expansion.rhm" as model
+
+/* Match the ISA's encodings and nonzero predicates directly, without
+   splitting the input space into hardware decode rows. */
+fun accepts(word :: SpecExpr, instruction :: CompressedInstructionSpec):
+  def mutable legal = #false
+  for (encoding in instruction.encodings):
+    legal := legal || ((word & Bits(16)(encoding.care)) === encoding.value)
+  for (constraint in instruction.constraints):
+    def mutable mask = 0
+    cond
+    | constraint is_a model.NonzeroFieldConstraint:
+        mask := constraint.field.mask()
+    | constraint is_a model.NonzeroImmediateConstraint:
+        for (field in constraint.immediate.source_fields()):
+          mask := mask bits.or field.mask()
+    | ~else: error("unsupported compressed instruction constraint")
+    legal := legal && ((word & Bits(16)(mask)) =/= 0)
+  legal
+
+/* Constants, scattered immediate bits (including sign replication) and
+   register fields compose by OR. A bank offset must not introduce carries.
+   Sample the host mapping once per basis bit to lift it to a symbolic word. */
+fun expand(word :: SpecExpr, expansion :: model.InstructionExpansion):
+  for (binding in expansion.bindings):
+    def source = binding.source
+    unless source is_a model.ConstantExpansionValue
+             || (source is_a model.FieldExpansionValue
+                   && (source.addend bits.and (2 ** source.field.width - 1)) == 0)
+    | error("compressed expansion requires a carry-free register offset")
+  def fixed = expansion.expand(0)
+  def mutable value = Bits(32)(fixed)
+  for (i in 0..16):
+    def contribution = expansion.expand(2 ** i) bits.xor fixed
+    when contribution != 0
+    | value := value ||| mux(word.test(i), Bits(32)(contribution), 0)
+  value
+
+spec for rtl.RiscvCompressedExpander:
+  cycle:
+    def instructions = profile.instructions()
+    def Result = Record:
+      valid: Bool
+      instruction: Bits(32)
+    // rsim fills an uncared selector with zero. Use that representative
+    // for execution, but promise only the validity bit on reserved words.
+    def mutable decoded = Result(~valid: #false, ~instruction: expand(compressed, instructions[0].expansion))
+    for (instruction in instructions.reverse()):
+      def hit = Result(~valid: #true, ~instruction: expand(compressed, instruction.expansion))
+      decoded := mux(accepts(compressed, instruction), hit, decoded)
+    def mask = mux(decoded.valid, !Bits(33)(0), Bits(33)(2 ** 32))
+    observe expansion = decoded ~mask: mask
+
+  transactions:
+    monitor:
+      guarantee canonical = expansion.instruction[0..2] === 3 when expansion.valid

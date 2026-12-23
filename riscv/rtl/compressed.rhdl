@@ -101,15 +101,22 @@ fun materialize_expansion(expansion :: InstructionExpansion,
                                              Bits(expansion.target.immediate.width)(expansion.immediate))
     | instruction
 
-/* Combinationally decodes the selected compressed profile and returns its canonical expansion with an explicit validity bit. */
-circuit RiscvCompressedExpander(xlen :: XLen,
-                                floating_point :: FloatingPointProfile = DefaultFloatingPointProfile,
-                                compressed_extensions :: List.of(CompressedExtension) = CCompressedExtensions,
-                                ~supported_instructions: supported_instruction_names :: List.of(String)):
+/* Keep ISA configuration in one immutable specialization shared by the
+   physical decoder and its cycle contract. */
+class CompressedProfile(xlen :: XLen, floating_point :: FloatingPointProfile,
+                        extensions :: List.of(CompressedExtension), names :: List.of(String)):
+  implements StableCircuitParam
+
+  /* Select the exact legal instruction catalog, including optional Zcb operations. */
+  method instructions():
+    compressed_extensions_instructions(xlen, floating_point, extensions, names)
+
+/* Decode the selected profile and return the canonical expansion and its validity. */
+circuit RiscvCompressedExpander(profile :: CompressedProfile):
   input compressed: Bits(16)
   output expansion: RiscvCompressedExpansion()
 
-  def instructions = compressed_extensions_instructions(xlen, floating_point, compressed_extensions, supported_instruction_names)
+  def instructions = profile.instructions()
   def operation_width = index_width(instructions.length())
   def decode = ValidDecodeGen(compressed_selector_cases(instructions))
   def decoded :: DecodeResult(Bits(operation_width)) = decode(compressed)
@@ -122,6 +129,7 @@ circuit RiscvCompressedExpander(xlen :: XLen,
     instruction: mux_lookup(decoded.value, ~default: Bits(32)(0), expansion_cases)
 
 export:
+  CompressedProfile
   RiscvCompressedExpansion
   compressed_instruction_patterns
   compressed_selector_cases
