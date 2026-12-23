@@ -265,13 +265,16 @@
   (check-not-exn (lambda () (admit-exchanges! 'ordered first-ok (reverse goals) verdicts))))
 
 #| Compare observation names and care, and compare values exactly when cared about. |#
-(define (view-agrees? actual expected)
+(define (view-agrees? actual expected #:pin-masks? [pin-masks? #f])
   (unless (host-equal? (sort (hash-keys actual) string<?) (sort (hash-keys expected) string<?))
     (error 'prove-leaf "observation schema mismatch"))
   (for/fold ([ok #t]) ([(name x) actual])
     (define y (hash-ref expected name))
     (&& ok (equal? (observation-care x) (observation-care y))
-        (=> (observation-care x) (equal? (observation-value x) (observation-value y))))))
+        (=> (observation-care x)
+            (if pin-masks?
+                (observation-matches? y (observation-value x))
+                (equal? (observation-value x) (observation-value y)))))))
 
 #| Compare a next-state value with its concrete start; ignore only unused sequence slots. |#
 (define (at-start? value type start)
@@ -331,13 +334,15 @@
 
 #| Take the snapshot of the definition being certified. The binding supplies trusted physical
    observation care and event decoding and, for synchronous leaves, an abstraction relation. |#
-(define (prove-leaf definition spec-model prefixes observe #:projection [project #f] #:checks [checks #f])
+(define (prove-leaf definition spec-model prefixes observe #:projection [project #f] #:checks [checks #f]
+                    #:check-rsim? [check-rsim? #f])
   (clean-vc!)
   (define protocol (leaf_protocol definition))
   (unless (if project (equal? protocol "single-clock-reset") (equal? protocol "combinational"))
     (error 'prove-leaf "exactly the clocked profile requires a state relation"))
   (define snapshot (formal_snapshot definition))
   (define model (spec_snapshot spec-model))
+  (define masks (hash-ref model "output_masks"))
   (define spec (symbolic-spec-edge model))
   (define inputs (edge-inputs spec))
   (define allowed (allowed-inputs? model inputs))
@@ -349,14 +354,30 @@
   (define ports (unpack-pins (second layout) (transition_step_outputs rtl)))
   (cond
     [plan
+     (when (and check-rsim? (positive? (hash-count masks)))
+       (error 'prove-leaf "masked simulation outputs require a combinational leaf"))
      (check-synchronous! model spec #t old (transition_step_state rtl) project observe ports
                          (transition_step_validity rtl) checks #:allowed-inputs allowed)]
     [else
      (unless (zero? (hash-count (edge-state spec))) (error 'prove-leaf "expected a stateless model"))
      (when checks (error 'prove-leaf "edge checks require a clocked design"))
      (define common (cycle-obligations spec ports observe (transition_step_validity rtl) old))
+     ;; Substitution also preserves the concrete bits that synthesis may choose
+     ;; freely. The original universal RTL obligations remain in the same query.
+     (define exact
+       (if (and check-rsim? (or (eq? check-rsim? 'complete) (positive? (hash-count masks))))
+           (let* ([sample (combinational_sample snapshot packed #:rsim? #t)]
+                  [pins (unpack-pins (second layout) (transition_step_outputs sample))])
+             (for/list ([name (in-hash-keys (if (eq? check-rsim? 'complete) (edge-outputs spec) masks))])
+               (define obs (hash-ref (edge-outputs spec) name))
+               (define v (observation-value obs))
+               (define word (if (boolean? v) (if v (bv 1 1) (bv 0 1)) v))
+               (cons (format "rsim/~a" name)
+                     (equal? (hash-ref pins name)
+                             (if (observation-care obs) word (bv 0 (type-of word)))))))
+           '()))
      (check-phase 'combinational allowed
-                  (cons (cons 'domain (edge-legal spec)) common) #:inputs inputs)])
+                  (cons (cons 'domain (edge-legal spec)) (append common exact)) #:inputs inputs)])
   (refinement-result definition model protocol layout spec-model))
 
 #| Both proof paths check care, physical pin values and transfers on the same pre-edge sample. |#
@@ -371,8 +392,8 @@
                      (define v (if (boolean? (observation-value field)) (bveq bits (bv 1 1)) bits))
                      (values key (observation (observation-care field) v))))
   (list (cons 'rtl-domain valid) (cons 'defined (&& observations-defined (edge-defined spec)))
-        (cons 'outputs (view-agrees? outputs (edge-outputs spec)))
-        (cons 'physical-pins (view-agrees? physical (edge-outputs spec)))
+        (cons 'outputs (view-agrees? outputs (edge-outputs spec) #:pin-masks? #t))
+        (cons 'physical-pins (view-agrees? physical (edge-outputs spec) #:pin-masks? #t))
         (cons 'transfers (view-agrees? events (edge-events spec)))))
 
 #| Prove every predicate of an occurrence before using any of its outputs. Each round
@@ -601,7 +622,7 @@
     (for/fold ([ok #t]) ([(site e) steps])
       (for/fold ([ok (&& ok (edge-legal e))]) ([(pin v) (edge-outputs e)])
         (&& ok (=> (observation-care v)
-                   (equal? (observation-value v) (hash-ref (hash-ref opened site) pin)))))))
+                   (observation-matches? v (hash-ref (hash-ref opened site) pin)))))))
   ;; Partial RTL operations must be defined even outside the protocol domain.
   (define valid
     (for/fold ([ok (for/and ([e (hash-values steps)])

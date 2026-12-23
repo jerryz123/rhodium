@@ -794,12 +794,16 @@ fun seq_contains(seq :: Expr, item :: Expr):
   unless same_type(sequence_type(seq).element, item.type) | error("sequence element type mismatch")
   seq_any(seq, fun (element): scalar_equal(element, item))
 
-/* Omit the named output or event field entirely when its care predicate is false. */
-class Observed(value :: Expr, care :: Expr = literal(SpecBool(), #true)):
-  /* Reject non-Boolean care predicates before executing the model. */
-  constructor (value :: Expr, care :: Expr = literal(SpecBool(), #true)):
+/* Boolean care controls presence. An optional output mask limits the bits
+   promised by the proof without changing the executable representative. */
+class Observed(value :: Expr, care :: Expr = literal(SpecBool(), #true), ~mask: mask :: maybe(Expr) = #false):
+  /* A mask follows the physical packed layout, including record fields. */
+  constructor (value :: Expr, care :: Expr = literal(SpecBool(), #true), ~mask: mask :: maybe(Expr) = #false):
     check_bool(care)
-    super(value, care)
+    when mask
+    | unless value.type is_a SpecBits && mask.type is_a SpecBits && value.type.width == mask.type.width
+      | error("expected an output mask matching the packed value width")
+    super(value, care, ~mask: mask)
 
 /* A checked model holds separate input and state namespaces and one update per field. */
 class Model(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, events :: Map, updates :: Map,
@@ -853,11 +857,15 @@ fun make_spec(inputs :: Map, state :: Map, initial :: Map, outputs :: Map, event
     check_bool(expr)
     check_input_expr(expr)
     link(expr)
-  for (view in [outputs, events]):
+  for (view in [outputs, events], event in [#false, #true]):
     for ((name, field) in view):
       unless name is_a String && field is_a Observed | error("invalid spec observation")
       link(field.care)
       link(field.value)
+      when field.mask
+      |
+        when event | error("only output observations may have bit masks")
+        link(field.mask)
   for ((name, expr) in updates):
     unless state.has_key(name) && expr is_a Expr && same_type(state[name], expr.type)
     | error("unknown state or update type mismatch")
@@ -994,9 +1002,12 @@ fun spec_snapshot(model :: Model):
   fun view(fields :: Map):
     for Map ((name, field) in fields):
       values(name, PairList[snapshot_expr(field.care), snapshot_expr(field.value)])
+  def masks = for Map ((name, field) in model.outputs):
+    keep_when field.mask
+    values(name, snapshot_expr(field.mask))
   {"inputs": schema(model.inputs), "state": schema(model.state),
    "initial": for Map ((k, v) in model.initial): values(k, if v is_a List | PairList[& v] | v),
-   "outputs": view(model.outputs), "events": view(model.events),
+   "outputs": view(model.outputs), "events": view(model.events), "output_masks": masks,
    "assumptions": snapshot_bindings(model.assumptions, snapshot_expr),
    "updates": snapshot_bindings(model.updates, snapshot_expr)}
 
@@ -1049,6 +1060,7 @@ fun make_composition(inputs :: Map, outputs :: Map, children :: Map, wires :: Ma
       def deps = MutableSet{}
       dependencies(field.care, deps)
       dependencies(field.value, deps)
+      when field.mask | dependencies(field.mask, deps)
       pending[prefix ++ port] := Offer(site, port, for List (dep in deps): dep)
   for ((sink, src) in wires):
     unless sinks.has_key(sink) && sources.has_key(src) | error("unknown or reversed wire: " ++ sink ++ " <== " ++ src)

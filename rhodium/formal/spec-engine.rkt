@@ -5,12 +5,22 @@
 (require racket/match (only-in racket/base [equal? host-equal?]))
 (provide fresh-event-sample checked-event-sample monitor-event-inputs
          symbolic-spec-edge symbolic-spec-state spec-initial-state fresh-fields spec-state-legal? spec-edge-at spec-pin-at wired-edge-at
-         spec-input-assumptions wired-sample-at watched-address
+         spec-input-assumptions wired-sample-at watched-address observation-matches?
          (struct-out edge) (struct-out sequence-value) (struct-out observation))
 
 ;; Only the prefix of slots below count denotes a value; unused slots are unconstrained.
 (struct sequence-value (count slots) #:transparent)
 (struct observation (care value) #:transparent)
+(struct masked-observation observation (mask) #:transparent)
+
+#| A packed output promises exactly the bits selected by its mask. Whole-pin
+   care is checked independently, including when no payload bits are promised. |#
+(define (observation-matches? expected actual)
+  (define value (observation-value expected))
+  (if (masked-observation? expected)
+      (let ([mask (masked-observation-mask expected)])
+        (bveq (bvand mask value) (bvand mask actual)))
+      (equal? value actual)))
 (struct result (value defined) #:transparent)
 (struct edge (state inputs legal outputs events next defined) #:transparent)
 
@@ -328,12 +338,19 @@
              k (hash-ref schema k #f) (type-of v)))))
 
 #| Compute care, value and definedness from the same pre-edge environment. |#
-(define (view fields run)
+(define (view fields run [masks (hash)])
   (for/fold ([obs (hash)] [ok #t]) ([(name pair) fields])
     (define care (run (first pair)))
     (define payload (run (second pair)))
-    (values (hash-set obs name (observation (result-value care) (result-value payload)))
-            (&& ok (result-defined care) (=> (result-value care) (result-defined payload))))))
+    (define mask (and (hash-has-key? masks name) (run (hash-ref masks name))))
+    (define sample
+      (if mask
+          (masked-observation (result-value care) (result-value payload) (result-value mask))
+          (observation (result-value care) (result-value payload))))
+    (values (hash-set obs name sample)
+            (&& ok (result-defined care)
+                (=> (result-value care)
+                    (&& (result-defined payload) (or (not mask) (result-defined mask))))))))
 
 #| Settle one scheduled output with its care and payload dependencies. An uncared
    wire is a fresh physical value, shared by all consumers of this evaluation. |#
@@ -341,16 +358,25 @@
   (check-fields (hash-ref snapshot "state") state)
   (check-fields (hash-ref snapshot "inputs") available #t)
   (define field (hash-ref (hash-ref snapshot "outputs") port))
-  (define-values (obs ok) (view (hash port field) (make-evaluator state available)))
+  (define-values (obs ok) (view (hash port field) (make-evaluator state available)
+                                (hash-ref snapshot "output_masks" (hash))))
   (define offer (hash-ref obs port))
-  (values (if (observation-care offer) (observation-value offer) (fresh (second (second field)))) ok))
+  (define sort (second (second field)))
+  (define value (observation-value offer))
+  (values (cond
+            [(not (observation-care offer)) (fresh sort)]
+            [(masked-observation? offer)
+             (define mask (masked-observation-mask offer))
+             (bvor (bvand value mask) (bvand (fresh sort) (bvnot mask)))]
+            [else value]) ok))
 
 #| Step explicitly wired old state and inputs, including previously produced successor terms. |#
 (define (spec-edge-at snapshot state inputs)
   (check-fields (hash-ref snapshot "state") state)
   (check-fields (hash-ref snapshot "inputs") inputs)
   (define run (make-evaluator state inputs))
-  (define-values (outputs out-ok) (view (hash-ref snapshot "outputs") run))
+  (define-values (outputs out-ok) (view (hash-ref snapshot "outputs") run
+                                       (hash-ref snapshot "output_masks" (hash))))
   (define-values (events event-ok) (view (hash-ref snapshot "events") run))
   (define-values (next next-ok)
     (for/fold ([after state] [ok #t]) ([(name expr) (hash-ref snapshot "updates")])

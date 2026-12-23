@@ -2,8 +2,31 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 (require rackunit (only-in racket/base [eq? host-eq?])
+         "decode-test.rhm" "../spec-engine.rkt" (only-in "../spec.rhm" spec_snapshot)
          "../refinement-terms.rkt" "../transaction-induction.rkt"
          (rename-in "../refinement.rkt" [check-refinement-phase! check-phase]))
+
+(test-case "synthesis freedom survives composition, while substitution preserves concrete output bits"
+  (define (check-output word mask [simulate? #f])
+    (prove-leaf partially_cared (masked_result word mask) (lambda (_) (hash))
+                (lambda (pins inputs state)
+                  (values (hash "result" (observation #t (hash-ref pins "result"))) (hash)))
+                #:check-rsim? simulate?))
+  (call-with-refinement-solver
+   (lambda ()
+     (check-not-exn (lambda () (check-output 0 6 #t)))
+     (check-not-exn (lambda () (check-output 1 6)))
+     (check-exn #rx"rsim/result" (lambda () (check-output 1 6 #t)))
+     (check-exn exn:fail:counterexample? (lambda () (check-output 2 6)))
+     (check-exn exn:fail:counterexample? (lambda () (check-output 0 7 #t)))))
+  (define model (spec_snapshot (masked_result 0 6)))
+  (define (possible? selector value)
+    (define-values (wire ok) (spec-pin-at model "result" (hash) (hash "selector" (bv selector 3))))
+    (sat? (solve (assert (&& ok (bveq wire (bv value 3)))))))
+  (check-true (possible? 0 0))
+  (check-true (possible? 0 1))
+  (check-false (possible? 0 2))
+  (check-false (possible? 1 1)))
 
 (test-case "packed projections commute with nested choices and preserve live-slot comparisons"
   (define-symbolic* a b c (bitvector 16))

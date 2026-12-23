@@ -258,7 +258,7 @@ fun inspect(contracts :: List, kernels :: MutableMap, sources :: MutableMap, sit
       def outputs = clocked_pin_schema(top)[2]
       def missing = outputs.keys().filter(~keep: fun (k): !model.outputs.has_key(k))
       def conditional = for List ((k, observation) in model.outputs):
-        keep_when observation.care.op != "literal" || observation.care.datum != #true
+        keep_when observation.mask || observation.care.op != "literal" || observation.care.datum != #true
         k
       /* Publish a replacement only after the proof and lowering both succeeded. */
       fun finish(kernel :: maybe(RsimKernel)):

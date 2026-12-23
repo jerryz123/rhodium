@@ -367,7 +367,10 @@ Build expressions using `literal`, `input_ref`, `state_ref`, Boolean `bool_not` 
 deterministic `choose_if`, and `seq_empty`, `seq_full`, `seq_count`, `seq_at_least`, `seq_front`,
 `seq_tail`, `seq_append`, `seq_any`, and `seq_contains`. Model construction checks the names and types of
 references on both sides of conditionals, even in inactive branches. Output
-and event maps contain `Observed(value, care)` fields; care defaults to true.
+and event maps contain `Observed(value, care)` fields with care defaulting to
+true. A packed output can also specify `~mask: mask` with a word of the same
+width. Each one bit promises equality on that bit when the output is cared.
+Concrete execution returns the complete value.
 
 `step_spec(model, state, inputs)` takes exact bindings and returns three maps:
 pre-edge `outputs`, the joint `events` on that edge, and `next_state`. False care
@@ -494,7 +497,9 @@ Every use of the same result sees the same word within a sample. Separate
 instances, samples and sides of an equivalence check have independent choices.
 For example, XORing a free word with itself always gives zero. Comparing two
 copies of a circuit that directly exposes the word can yield a counterexample.
-The engine still checks operation domains for
+When only part of a packed pin is specified, use an
+[RSPECL output mask](../../rspecl/README.md#packed-output-masks) to state
+the guarantee explicitly. The engine still checks operation domains for
 every possible choice.
 
 ## Scope limits and fail-closed behavior

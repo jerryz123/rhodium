@@ -1557,6 +1557,13 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
        def $scope = boundary.capture_events(fun (_in, _out): {})
        parameterize {current_monitor_scope: $scope}:
          with_sampled_ports(bound, ($getter)) ($pin, ..., $out, ...) ($ep, ...) ($arr, ...): $expr'
+  /* The optional mask describes packed output freedom only. A cycle still
+     computes a concrete value for all bits, including those outside the mask. */
+  fun output_observation(rhs :: Syntax):
+    match rhs
+    | '$v ... ~mask: $m ...': 'ir.Observed(operand($v ...), ~mask: ($m ...))'
+    | ~else: observation(rhs)
+
   /* Ordinary expressions stay local; either emitted events or outputs require full cycle checking. */
   fun cycle_line(line :: Syntax):
     match line
@@ -1567,7 +1574,7 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
         add_event('($key ...)', observation('$rhs ...'))
     | 'next $(id :: Identifier)[$i ...] = $rhs ...': update('$id[$i ...]', '($rhs ...)')
     | 'observe $path ... = $rhs ...':
-        add_output(iterated_path('$path ...'), observation('$rhs ...'))
+        add_output(iterated_path('$path ...'), output_observation('$rhs ...'))
     | ~else: line
   /* Test only the head of a declaration, leaving its expressions in lexical scope. */
   fun has_head(entry :: Syntax, names :: Set):
@@ -1631,8 +1638,8 @@ defn.macro 'declared_spec $name($family, $sync) ($ordinary, ...) ($cfg, ...) ($o
     | 'for ($(args :: Group), ...): $items; ...': model_clause(elaboration_loop(clause, cycle_line, ~updates: #true))
     | 'input $n ...: $t': syntax_meta.error("inputs come from the RTL declaration", clause)
     | 'ignore $n ...': ignored := ignored ++ [field_name('$n ...')]
-    | 'observe $n ... = $v ...': record(outputs, field_name('$n ...'), observation('$v ...'), clause)
-    | 'output $n ... = $v ...': record(outputs, field_name('$n ...'), observation('$v ...'), clause)
+    | 'observe $n ... = $v ...': record(outputs, field_name('$n ...'), output_observation('$v ...'), clause)
+    | 'output $n ... = $v ...': record(outputs, field_name('$n ...'), output_observation('$v ...'), clause)
     | 'event $(id :: Identifier)[$i ...] = $rhs ...': model_clause(cycle_line(clause))
     | 'event $n ... = $v ...': record(events, field_name('$n ...'), observation('$v ...'), clause)
     | 'assume $(n :: Identifier) = $v ...': record(assumptions, field_name(n), 'operand($v ...)', clause)

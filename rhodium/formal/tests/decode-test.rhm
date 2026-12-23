@@ -5,6 +5,9 @@
 import:
   "../../../rhodium/core/main.rhm" open
   "../../../rhodium/formal/main.rhm" open
+  "../spec.rhm" as spec
+
+export partially_cared masked_result
 
 fun flat_decode_module(name, cases, default_value = 0b111, default_care = 0b111):
   def design = Design()
@@ -74,6 +77,19 @@ def partially_cared:
                      0b111)
 
 def partial_result = check_equivalent(partially_cared, partially_cared)
+
+// Only bit zero is free, and only on selector zero.
+fun masked_result(value, on_match):
+  def word = spec.SpecBits(3)
+  def hit = spec.bits_equal(spec.input_ref("selector", word), spec.literal(word, 0))
+  def payload = spec.choose_if(hit, spec.literal(word, value), spec.literal(word, 0))
+  def mask = spec.choose_if(hit, spec.literal(word, on_match), spec.literal(word, 7))
+  spec.make_spec({"selector": word}, {}, {}, {"result": spec.Observed(payload, ~mask: mask)}, {}, {})
+
+def word = spec.literal(spec.SpecBits(3), 1)
+check:
+  spec.Observed(word, ~mask: spec.literal(spec.SpecBits(2), 1)) ~throws "packed value width"
+  spec.make_spec({}, {}, {}, {}, {"x": spec.Observed(word, ~mask: word)}, {}) ~throws "only output"
 
 check:
   equivalent_result.equivalent() ~is #true

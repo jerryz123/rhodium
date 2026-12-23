@@ -36,7 +36,9 @@ the formal engine.
 Use fresh symbolic completions for synthesis don't-cares in proofs. The
 occurrence's value memo shares each completion across fanout. Replay a
 counterexample with the recorded choices for its side. Zero completion is
-the rsim convention for concrete evaluation.
+the rsim convention for concrete evaluation. For a masked combinational
+replacement, prove the full rsim result in addition to the universal
+synthesis obligation.
 
 ### Native specification execution
 
@@ -509,7 +511,7 @@ their schemas to lower the parent's relation. Require a shared clock and
 reset for clocked children. [Prove conditional inputs](#discharging-a-conditional-childs-inputs)
 on the same wiring before relying on the fully connected edge.
 `wired-edge-at` settles outputs in dependency order and shares each uncared
-pin across its fanout. Allocate fresh state per occurrence and for the
+bit across its fanout. Include dependencies of the mask in the schedule. Allocate fresh state per occurrence and for the
 parent's own registers. Check reset from arbitrary legal child states and
 arbitrary local bits, then preservation from related states. Definedness,
 successor legality, output care and event agreement are goals.

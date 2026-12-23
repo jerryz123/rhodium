@@ -83,8 +83,8 @@ at `.` for the top and use `/` between child names. The target loads trusted
 adjacent `.rspl` modules and matches contracts by circuit identity. A row's
 `status` is `unspecified`, `transaction-only`, `cycle` or `failed`. For a cycle
 model, inspect `assumptions`, `conditional_outputs` and `missing_outputs` before
-interpreting coverage. Any care expression other than literal true counts
-as conditional. A discovery failure supplies a `message` and a warning.
+interpreting coverage. An explicit packed mask or a care expression other
+than literal true counts as conditional. A discovery failure supplies a `message` and a warning.
 In every case the target continues inspecting descendants.
 
 ### Execute a certified cycle model inside rsim
@@ -1060,6 +1060,23 @@ are unconstrained. Delays must be nonnegative and shorter than the interval.
 Histories are proof obligations, not additional RTL or executable model state.
 The result is a theorem for any repetition of legal intervals after reset,
 not a transaction seal or an unconditional child transition.
+
+## Packed output masks
+
+A cycle output can specify which bits of a packed value the RTL must
+guarantee. For a 33-bit record with a leading validity bit, the
+compressed expander uses
+
+```rhombus
+def mask = mux(decoded.valid, !Bits(33)(0), Bits(33)(2 ** 32))
+observe expansion = decoded ~mask: mask
+```
+
+The mask has the width of the packed output. A one requires equality.
+Here the proof always checks validity and checks the lower 32 bits only
+when the spec predicts a valid expansion. The pin's whole-output care
+condition remains true. Parent proofs see arbitrary values on unpromised
+bits, shared across consumers. Execution still computes the entire word.
 
 ## Prove a leaf or a parent
 
