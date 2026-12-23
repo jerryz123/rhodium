@@ -202,10 +202,16 @@ def rotated = fold_active(requests, held_mask, fun (a, i): requests)
 def pending = choose_if(clear, requests.type(0), rotated)
 def pass = choose_if(show, data, data)
 def required = guard_sample(ok, requests, "required")
+// A small shared DAG has exponentially many paths. Visit each node once
+// and still reject a partial operand encountered after the shared portion.
+def mutable shared_rows = requests
+for (i in 0..35):
+  shared_rows := mask_binary("bits-or", shared_rows, shared_rows)
 def shortcuts = spec_snapshot(make_spec(
   {"show": flag, "data": word, "ok": flag, "clear": flag, "requests": requests.type},
   {"held": requests.type}, {"held": 0},
-  {"pass": Observed(pass), "partial": Observed(mask_binary("bits-and", requests, required))},
+  {"pass": Observed(pass), "shared": Observed(shared_rows),
+   "partial": Observed(mask_binary("bits-and", shared_rows, required))},
   {}, {"held": pending}))
 fun shortcut(model, name): packed_shortcut(spec_snapshot(model)["outputs"][name][1])
 check:
@@ -213,6 +219,7 @@ check:
   shortcut(folding, "columns")[0] ~is Set{"rows"}
   shortcut(folding, "inverted")[0] ~is Set{"rows", "enabled"}
   shortcut(folding, "last") ~is #false
+  packed_shortcut(shortcuts["outputs"]["shared"][1])[0] ~is Set{"requests"}
   packed_shortcut(shortcuts["outputs"]["partial"][1]) ~is #false
   packed_shortcut(shortcuts["outputs"]["pass"][1]) ~is [Set{}, PairList["input", PairList["bits", 13], "data"]]
   packed_shortcut(shortcuts["updates"]["held"]) ~is [Set{"clear", "requests"}, PairList["state", PairList["bits", 65], "held"]]

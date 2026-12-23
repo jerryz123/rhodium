@@ -369,40 +369,20 @@ fun word_width(word :: Expr):
   unless word.type is_a SpecBits && !(word.type is_a SpecEnum) | error("expected a packed word")
   word.type.width
 
-/* Assemble low-first Boolean lanes from existing typed IR, including a single-bit result. */
-fun build_bits(width :: PosInt, lane :: Function.of_arity(1)):
-  def mutable result = #false
-  for (i in 0..width):
-    def b = choose_if(lane(i), SpecBits(1)(1), SpecBits(1)(0))
-    result := if result | bits_concat(b, result) | b
-  result
-
-/* Keep lane sets packed across operations. Ordinary words retain their
-   Boolean decomposition so predicate-level simplification still applies. */
+/* Keep strict word operations packed in the solver and native simulator.
+   Mask operations preserve lane indexing. Other words return plain bits,
+   as if assembled from individual Boolean lanes. */
 fun packed_op(op :: String, left :: Expr, right :: Expr = left):
   cond
   | left.type is_a SpecMask || right.type is_a SpecMask:
       if op == "not" | mask_not(left) | mask_binary("bits-" ++ op, left, right)
-  | ~else: packed_word_op(op, left, right)
-
-/* Expand a word operator into strict, checked bit operations. */
-fun packed_word_op(op :: String, left :: Expr, right :: Expr):
-  def n = word_width(left)
-  unless word_width(right) == n | error("expected equal-width packed words")
-  build_bits(n, fun (i):
-                  def a = left.test(i)
-                  def b = right.test(i)
-                  match op
-                  | "not": bool_not(a)
-                  // Even the constant arm must demand b. Keep the formula Boolean
-                  // so mask checks simplify together with logical predicates.
-                  | "and":
-                      def off = SpecBool()(#false)
-                      choose_if(a, b, choose_if(b, off, off))
-                  | "or":
-                      def on = SpecBool()(#true)
-                      choose_if(a, choose_if(b, on, on), b)
-                  | "xor": bool_not(scalar_equal(a, b)))
+  | ~else:
+      def n = word_width(left)
+      unless word_width(right) == n | error("expected equal-width packed words")
+      def word = SpecBits(n)
+      match op
+      | "not": Expr("bits-xor", word, [left, word(2 ** n - 1)])
+      | "and" || "or" || "xor": Expr("bits-" ++ op, word, [left, right])
 
 /* Set or clear one bit, using the same checked selectors as a vector of Booleans. */
 fun change_bit(mask :: Expr, index :: Nat || Expr, on :: Boolean):

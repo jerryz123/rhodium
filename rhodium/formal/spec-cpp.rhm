@@ -482,9 +482,18 @@ fun assume(facts :: Map, e :: PairList, truth :: Boolean):
 /* Outputs-only edges may omit an event only when it cannot fail. A sampled
    output has already passed its own checks on the proven-present branch. */
 fun total_event(e :: PairList, ~hoist: hoist :: Boolean = #false):
-  // A sampled pin is safe at the event, but is not populated at transition entry.
-  !(e[0] in ["front", "tail", "append", "guarded"]) && !(hoist && e[0] == "sampled")
-    && (for all (arg in e.drop(3)): total_event(arg, ~hoist: hoist))
+  def seen = MutableSet.by(===){}
+  /* Snapshots are DAGs. A repeated dependency already passed the same
+     check or the first failing path stopped this traversal. */
+  fun visit(node :: PairList):
+    cond
+    | node in seen: #true
+    | ~else:
+        seen.add(node)
+        // A sampled pin is populated at the event, after transition entry.
+        !(node[0] in ["front", "tail", "append", "guarded"]) && !(hoist && node[0] == "sampled")
+          && (for all (arg in node.drop(3)): visit(arg))
+  visit(e)
 
 /* Reuse sampled outputs for events only where the corresponding care holds.
    Keep the left operand of a false conjunction when evaluating it can fail. */

@@ -218,6 +218,9 @@ check:
   read_result(Bits(4)(12) & !Bits(4)(5)) ~is 8
   read_result(Bits(4)(10) ||| Bits(4)(5)) ~is 15
   read_result(Bits(4)(10) ^ 3) ~is 9
+  // The high partial byte must survive packed logic without setting padding.
+  read_result(!Bits(65)(2 ** 64)) ~is (2 ** 64 - 1)
+  read_result((Bits(65)(2 ** 64) ||| 7) ^ 5) ~is (2 ** 64 + 2)
   // Packed operators demand both operands, unlike logical short-circuiting.
   read_result(Bits(8)(0) & rom[Bits(2)(3)]) ~throws "vector index out of range"
   read_result(Bits(8)(255) ||| rom[Bits(2)(3)]) ~throws "vector index out of range"
