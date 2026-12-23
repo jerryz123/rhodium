@@ -1,0 +1,50 @@
+#lang rspecl
+/* Accumulates both vector hazard masks by visiting live owners and outstanding writes. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "row-hazards.rhdl" as rtl
+  lib("riscv/isa/vector.rhm").VectorRegisterCount
+
+/* Expand every claimed register pair to its physical rows. Trim each run
+   independently so even discontiguous masks have a defined interpretation. */
+fun claimed_rows(claim :: SpecExpr, rows_per_register :: PosInt):
+  def pairs = Mask(VectorRegisterCount div 2)(claim.pairs)
+  def registers = for List (regno in 0..VectorRegisterCount):
+    def pair = regno div 2
+    def included = cond
+    | regno mod 2 == 0: !claim.skip_first_even || (if pair == 0 | #false | pairs[pair - 1])
+    | ~else: !claim.skip_last_odd || (if pair + 1 == pairs.type.width | #false | pairs[pair + 1])
+    pairs[pair] && included
+
+  def depth = VectorRegisterCount * rows_per_register
+  Mask(depth)(for List (row in 0..depth): registers[row div rows_per_register])
+
+spec for rtl.VectorRowHazards:
+  cycle:
+    def Rows = Mask(VectorRegisterCount * rows_per_register)
+    def Hazards = Record:
+      foreign: Rows
+      older: Rows
+    def splat_age = splat_owner - drain_owner
+    def include_rows = fun (prior, owner, rows):
+      Hazards(~foreign: mux(owner =/= current_owner, prior.foreign ||| rows, prior.foreign),
+              ~older: mux((owner - drain_owner) < splat_age, prior.older ||| rows, prior.older))
+
+    def add_intent = fun (prior, i):
+      def claim = claimed_rows(destinations[i], rows_per_register)
+      // Negating a one-hot row produces the suffix starting there. An
+      // out-of-range frontier selects zero and leaves no rows pending.
+      def suffix = Rows(-Rows.from_index(frontier[i]))
+      include_rows(prior, i, mux(Mask(owners)(progressive)[i], claim & suffix, claim))
+
+    def add_write = fun (prior, s):
+      include_rows(prior, slot_owner[s], Rows.from_index(write_address[s]))
+
+    def intents = fold_active(Mask(owners)(pending), Hazards(0), add_intent)
+    observe hazards = fold_active(Mask(slot_count)(writes), intents, add_write)
+
+  transactions:
+    monitor:
+      guarantee idle = hazards === 0 when (pending === 0) && (writes === 0)
+      guarantee oldest = hazards.older === 0 when splat_owner === drain_owner

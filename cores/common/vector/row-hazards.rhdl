@@ -1,0 +1,56 @@
+#lang rhodium
+/* Computes vector register-row conflicts from destination claims and outstanding slot writes. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "dependencies.rhdl".VectorDestinationClaim
+  lib("rhodium/std/bits.rhdl").Pow2Int
+  lib("riscv/isa/vector.rhm").VectorRegisterCount
+
+/* The sequencer excludes its own writes. A splat only waits for older instructions. */
+bundle VectorRowMasks(row_count :: PosInt):
+  foreign: Mask(row_count)
+  older: Mask(row_count)
+
+/* Compare each physical row against the pending owners and exact slot addresses in parallel.
+   Age is measured modulo the owner ring, independently of the number of completion slots. */
+circuit VectorRowHazards(rows_per_register :: Pow2Int, owners :: Pow2Int, slot_count :: Pow2Int):
+  def row_count = VectorRegisterCount * rows_per_register
+  def Owner = Bits(index_width(owners))
+  input(current_owner, drain_owner, splat_owner): Owner
+  input pending: Mask(owners)
+  input destinations: Vec(owners, VectorDestinationClaim())
+  input progressive: Mask(owners)
+  input frontier: Vec(owners, Bits(index_width(row_count + 1)))
+  input writes: Mask(slot_count)
+  input slot_owner: Vec(slot_count, Owner)
+  input write_address: Vec(slot_count, Bits(index_width(row_count)))
+  output hazards: VectorRowMasks(row_count)
+
+  def splat_age = splat_owner - drain_owner
+  def other_owner = for List (i in 0..owners): Owner(i) =/= current_owner
+  def older_owner = for List (i in 0..owners): (Owner(i) - drain_owner) < splat_age
+  def other_slot = for List (s in 0..slot_count): slot_owner[s] =/= current_owner
+  def older_slot = for List (s in 0..slot_count): (slot_owner[s] - drain_owner) < splat_age
+
+  def conflicts = for List (row in 0..row_count):
+    def intents = for List (i in 0..owners):
+      def future = !progressive[i] ||| (Bits(index_width(row_count + 1))(row) >= frontier[i])
+      pending[i] & destinations[i].contains(row div rows_per_register) & future
+
+    def exact = for List (s in 0..slot_count):
+      writes[s] & (write_address[s] === Bits(index_width(row_count))(row))
+
+    /* Both age queries share the same intent and address comparators. */
+    fun blocked(owner_filter :: List.of(Bool), slot_filter :: List.of(Bool)):
+      def claimed = any(for List (i in 0..owners): intents[i] & owner_filter[i])
+      def outstanding = any(for List (s in 0..slot_count): exact[s] & slot_filter[s])
+      claimed ||| outstanding
+
+    [blocked(other_owner, other_slot), blocked(older_owner, older_slot)]
+
+  hazards <== VectorRowMasks(row_count):
+    foreign: vec(for List ([other, _] in conflicts): other).into(Mask(row_count))
+    older: vec(for List ([_, older] in conflicts): older).into(Mask(row_count))
+
+export VectorRowHazards

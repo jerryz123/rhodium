@@ -56,6 +56,14 @@ omit the first pair's even register or the last pair's odd register. Interior
 pairs always claim both. Owner age, progressive row release, and exact
 outstanding writes still decide whether a particular read must wait.
 
+`VectorInstructions` owns the lifetimes and qualifies pending claims and
+slot writes. [VectorRowHazards](row-hazards.rhdl) compares those claims
+against every row, sharing matches across two queries. The sequencer
+excludes its own writes. Splat only waits for older owners, with ages
+measured from the drain cursor. Keep the separate packed and splat row
+inputs at the caller. The [cycle spec](row-hazards.rspl) accumulates both
+masks by visiting active owners and slots.
+
 The issue descriptor keeps the integer base or scalar separate from a single
 `stride_or_fpr` word. Memory takes the stride, including its sign; FP scalar
 instructions take raw FPR bits without unboxing. Superscalar selects at EX
@@ -407,7 +415,7 @@ RV3Wide trace and compare cycles to the unmodified run.
 | `bundles.rhdl`, `packed-bundles.rhdl` | Descriptor, beat, response, and packed transport contracts |
 | `pipeline.rhdl` | Execution composition, shared-service scheduling, and register-port arbitration |
 | `sequencer.rhdl`, `operand-fetch.rhdl` | Single descriptor cursor/checkpoint and fixed-latency operand capture |
-| `instructions.rhdl`, `dependencies.rhdl` | Persistent instruction owners and register-row hazards |
+| `instructions.rhdl`, `dependencies.rhdl`, `row-hazards.rhdl` | Persistent instruction owners, destination claims and register-row hazards |
 | `completion.rhdl`, `slots.rhdl` | Result writeback, accepted ownership, and ordered metadata reclamation |
 | `register-file.rhdl`, `packing.rhdl`, `mask.rhdl`, `execute.rhdl` | VRF with dedicated v0 read and packed SIMD operand/result shaping |
 | `packed-load.rhdl` | Shared packed/checked memory metadata, packed response assembly, and retained carry |
@@ -578,6 +586,15 @@ The generic host clock/response scoreboard helper lives in
 `../tests/rsim/driver.hpp`; named-core memory encodings remain with their caller.
 
 ## Validation
+
+For row hazards, prove the physical geometry and compare substituted C++
+against ordinary rsim. The three arguments count rows per register,
+instruction owners and completion slots.
+
+```sh
+tools/rspecl-prove prove --design cores/common/vector/row-hazards.rhdl --entry VectorRowHazards 2 4 8
+tools/run-racket-tests.sh cores/common/vector/tests/row-hazards-mixed.rhm
+```
 
 Run `vector-completion-row-rv32` and `vector-completion-row-rv64` when changing
 completion-slot row ownership. They check writeback under backpressure, an
