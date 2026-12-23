@@ -13,6 +13,7 @@ export:
   FormalAssumption
   FormalAssignment
   FormalDifference
+  FormalChoice
   FormalDiagnostic
   FormalInputAssumption
   FormalOneHotAssumption
@@ -26,6 +27,9 @@ interface FormalAssumption
 class FormalAssignment(port :: String,
                        type :: HardwareType,
                        packed_value :: Nat)
+
+/* Identifies a free RTL completion in one side of a counterexample. */
+class FormalChoice(side :: String, module_path :: String, operation_id :: Nat, packed_value :: Nat)
 
 /* Records both concrete output values at a mismatching port. */
 class FormalDifference(port :: String,
@@ -59,7 +63,8 @@ class FormalResult(status :: String,
                    assignments :: List.of(FormalAssignment) = [],
                    differences :: List.of(FormalDifference) = [],
                    diagnostic :: maybe(FormalDiagnostic) = #false,
-                   assumptions :: List.of(FormalAssumption) = []):
+                   assumptions :: List.of(FormalAssumption) = [],
+                   choices :: List.of(FormalChoice) = []):
   /* Test whether all paired outputs agree under the query assumptions. */
   method equivalent(): status == "equivalent"
   method counterexample(): status == "counterexample"
@@ -200,11 +205,14 @@ fun convert_engine_result(raw :: satisfying(engine.formal_engine_result),
                          entry_value(entry, "right"))
     )
 
+  def choices = for List (entry in engine.engine_result_choices(raw)):
+    FormalChoice(to_string(entry_value(entry, "side")), to_string(entry_value(entry, "path")),
+                 entry_value(entry, "id"), entry_value(entry, "value"))
   FormalResult(status,
                assignments,
                differences,
                convert_diagnostic(engine.engine_result_diagnostic(raw)),
-               query.assumptions)
+               query.assumptions, choices)
 
 /* Compare verified tops over shared inputs and replay any counterexample. */
 fun check_equivalent(left :: DesignElaboration || Module || Design,

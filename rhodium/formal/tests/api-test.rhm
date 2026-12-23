@@ -38,7 +38,18 @@ def free_module = free_builder.module("Free")
 def free_output = free_builder.output(free_module, "result", Bits(4))
 free_builder.drive(free_output, free_builder.dont_care(free_module, Bits(4)))
 def finished_free = free_builder.finish(free_module)
-def unsupported_result = check_equivalent(finished_free, finished_free)
+// One occurrence has a single value shared by both reads. Different
+// instances of the same child retain independent synthesis freedom.
+fun free_pair(shared):
+  def top = free_builder.module(if shared | "Shared" | "Independent")
+  def x = free_builder.instance(top, finished_free, "first")
+  def y = if shared | x | free_builder.instance(top, finished_free, "second")
+  def out = free_builder.output(top, "y", Bits(4))
+  free_builder.drive(out, free_builder.bit_xor(top, x.output("result"), y.output("result")))
+  free_builder.finish(top)
+def shared = free_pair(#true)
+def independent = free_pair(#false)
+def free_result = check_equivalent(finished_free, finished_free)
 
 def narrow_design = Design()
 def narrow_builder = Builder(narrow_design)
@@ -62,13 +73,17 @@ check:
   counterexample_result.assignments.length() ~is 2
   counterexample_result.differences.length() ~is 1
   counterexample_result.differences[0].left_value != counterexample_result.differences[0].right_value ~is #true
-  unsupported_result.unsupported() ~is #true
-  unsupported_result.diagnostic.opcode ~is "rtl.dont_care"
-  unsupported_result.diagnostic.operation_id is_a Int ~is #true
-  unsupported_result.diagnostic.location is_a String ~is #true
-  unsupported_result.diagnostic.origin is_a String ~is #true
+  free_result.counterexample() ~is #true
+  free_result.assignments ~is []
+  free_result.choices.length() ~is 2
+  free_result.choices.map(fun (c): c.side).sort() ~is ["left", "right"]
+  free_result.choices[0].packed_value != free_result.choices[1].packed_value ~is #true
   type_result.unsupported() ~is #true
   type_result.diagnostic.message.contains("different Rhodium types") ~is #true
   unknown_result.unknown() ~is #true
   unknown_result.describe().contains("solver returned unknown") ~is #true
   check_equivalent(add.design, add_reversed.design) ~throws "must identify an explicit top module"
+
+check:
+  check_equivalent(shared, shared).equivalent() ~is #true
+  check_equivalent(shared, independent).counterexample() ~is #true

@@ -4,6 +4,7 @@
 import:
   "transition-fixture.rhm" as fixture
   "transition-checks.rkt".#{check-transitions}
+  "transition-checks.rkt".#{check-capture}
   "transition-checks.rkt".#{check-memory}
   "transition-checks.rkt".#{check-watched-memory}
   lib("rhodium/std/sync-ram.rhdl").SyncRam1RW
@@ -15,6 +16,7 @@ import:
   "../snapshot.rhm".formal_snapshot
 
 #{check-transitions}(fixture.snapshot, fixture.partial_snapshot, fixture.two_clock_snapshot)
+#{check-capture}(fixture.free_snapshot)
 #{check-vectors}(fixture.vector_snapshot)
 for (depth in 1..6):
   #{check-watched-memory}(formal_snapshot(elaborate(SyncRam1RW(depth, Bits(5), 3))), depth)

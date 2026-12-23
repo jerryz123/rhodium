@@ -3,7 +3,18 @@
 ;; SPDX-License-Identifier: Apache-2.0
 (require rackunit racket/list racket/string "../engine.rkt")
 (require (only-in "../spec-engine.rkt" watched-address))
-(provide check-transitions check-memory check-watched-memory check-vectors transition-trace-lines)
+(provide check-transitions check-memory check-watched-memory check-vectors check-capture transition-trace-lines)
+
+;; A register must capture the very same free value a pin exposes on this
+;; edge. The next sample can differ even in the absence of data inputs.
+(define (check-capture snapshot)
+  (define plan (prepare_transition_snapshot snapshot "clock"))
+  (define first (step_transition plan (symbolic_transition_state plan) (hash)))
+  (define second (step_transition plan (transition_step_state first) (hash)))
+  (define word (hash-ref (transition_step_outputs first) "sample"))
+  (define pins (transition_step_outputs second))
+  (check-true (unsat? (solve (assert (! (bveq (hash-ref pins "previous") word))))))
+  (check-true (sat? (solve (assert (! (bveq (hash-ref pins "sample") word)))))))
 
 ;; Every full-bank edge projects to a watched edge including disabled and invalid accesses.
 (define (check-watched-memory snapshot depth)

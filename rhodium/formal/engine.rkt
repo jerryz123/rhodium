@@ -2,7 +2,7 @@
 #| Interprets packed RTL for combinational equivalence and explicit single-clock register steps. |#
 ;; SPDX-License-Identifier: Apache-2.0
 
-(require racket/list
+(require racket/list racket/promise
          racket/match
          racket/set
          (rename-in "preflight.rhm" [indexed_row indexed-row]
@@ -26,11 +26,12 @@
          engine_result_status
          engine_result_message
          engine_result_inputs
+         engine_result_choices
          engine_result_differences
          engine_result_diagnostic
          formal_engine_result)
 
-(struct formal-engine-result (status message inputs differences diagnostic) #:transparent)
+(struct formal-engine-result (status message inputs differences diagnostic choices) #:transparent)
 (struct exn:fail:formal:unsupported exn:fail (diagnostic) #:transparent)
 (struct validity-obligation (condition module operation path) #:transparent)
 (struct transition-step (outputs state obligations) #:transparent)
@@ -50,6 +51,10 @@
 (define (engine_result_inputs result)
   (formal-engine-result-inputs result))
 
+#| Keep synthesis witnesses separate from user-driven input ports. |#
+(define (engine_result_choices result)
+  (formal-engine-result-choices result))
+
 #| Return paired output values that disagree on replay. |#
 (define (engine_result_differences result)
   (formal-engine-result-differences result))
@@ -68,7 +73,7 @@
 #| Report unsupported semantics before starting a solver query. |#
 (define (preflight_snapshot snapshot)
   (define d (snapshot_diagnostic snapshot))
-  (and d (formal-engine-result "unsupported" (hash-ref d "message") '() '() d)))
+  (and d (formal-engine-result "unsupported" (hash-ref d "message") '() '() d '())))
 
 #| Read the type's canonical bitvector width. |#
 (define (type-width type)
@@ -141,8 +146,16 @@
 ;; Bind its drivers first, then follow individual outputs through those bindings.
 (struct occurrence (outputs check-domains))
 
+#| Each operation result has one arbitrary completion per occurrence and sample.
+   The value memo shares it across fanout. Independent designs never share it. |#
+(define (fresh-completion path id width)
+  (constant (gensym 'free) (bitvector width)))
+
+#| The two-state rsim backend fills every unspecified bit with zero. |#
+(define (zero-completion path id width) (bv 0 width))
+
 #| Bind one occurrence without evaluating its inputs, outputs or partial operations. |#
-(define (bind-module modules module input-values path obligations ancestors)
+(define (bind-module modules module input-values path obligations ancestors completion)
   (define module-id (required module "id" "module"))
   (when (set-member? ancestors module-id)
     (error 'rhodium-formal "recursive module hierarchy at ~a" path))
@@ -200,7 +213,7 @@
       (define instance-name (operation-attribute operation "name"))
       (define bound
         (bind-module modules child child-values (string-append path "." instance-name)
-                     obligations (set-add ancestors module-id)))
+                     obligations (set-add ancestors module-id) completion))
       (define result-ids (required operation "results" "instance"))
       (define output-ports (required child "outputs" "child module"))
       (unless (= (length result-ids) (length output-ports))
@@ -234,6 +247,7 @@
        (eval-value (required (module-place module place-id) "driver" "wire place"))]
       ["rtl.instance" (eval-instance operation result-id)]
       ["rtl.constant" (bv (operation-attribute operation "value") result-width)]
+      ["rtl.dont_care" (completion path (hash-ref operation "id") result-width)]
       ["rtl.not" (bvnot (car operands))]
       ["rtl.and" (bvand (first operands) (second operands))]
       ["rtl.or" (bvor (first operands) (second operands))]
@@ -285,15 +299,25 @@
        (define selector (first operands))
        (define selector-id (first (required operation "operands" "decode")))
        (define selector-width (value-width (module-value module selector-id)))
-       (define default (bv (operation-attribute operation "default_value") result-width))
+       ;; Rows are disjoint. Only the selected pattern consumes the free bits,
+       ;; so one word covers every possible completion on this sample.
+       (define free (delay (completion path (hash-ref operation "id") result-width)))
+       #| Validation guarantees that value is zero outside the care mask. |#
+       (define (decode-word value care)
+         (define fixed (bv value result-width))
+         (if (= care (sub1 (arithmetic-shift 1 result-width)))
+             fixed
+             (bvor fixed (bvand (force free) (bvnot (bv care result-width))))))
+       (define default (decode-word (operation-attribute operation "default_value")
+                                    (operation-attribute operation "default_care")))
        (for/fold ([selected default])
                  ([row (in-list (operation-attribute operation "cases"))])
          (define input-value (first row))
          (define input-care (second row))
-         (define output-value (third row))
+         (define candidate (decode-word (third row) (fourth row)))
          (if (bveq (bvand selector (bv input-care selector-width))
                    (bv input-value selector-width))
-             (bv output-value result-width)
+             candidate
              selected))]
       ["rtl.onehot_mux"
        (define selector (first operands))
@@ -365,13 +389,13 @@
    check-domains))
 
 #| Evaluate the top occurrence on the supplied bitvector inputs. |#
-(define (interpret-top-bv index inputs [obligations #f])
+(define (interpret-top-bv index inputs [obligations #f] [completion fresh-completion])
   (define modules (hash-ref index "modules"))
   (define top (hash-ref modules (hash-ref index "top")))
   (define drivers
     (for/hash ([(name value) (in-hash inputs)])
       (values name (lambda () value))))
-  (define root (bind-module modules top drivers (required top "name" "top module") obligations (set)))
+  (define root (bind-module modules top drivers (required top "name" "top module") obligations (set) completion))
   (when obligations ((occurrence-check-domains root)))
   (for/hash ([(name read-output) (in-hash (occurrence-outputs root))])
     (values name (read-output))))
@@ -433,7 +457,7 @@
 
 #| Normalize missing differences to an empty list in non-witness results. |#
 (define (make-equivalence-result status message inputs differences diagnostic)
-  (formal-engine-result status message inputs (or differences '()) diagnostic))
+  (formal-engine-result status message inputs (or differences '()) diagnostic '()))
 
 #| Establish feasibility and partial-operation domains before solving the mismatch. |#
 (define (solve-under-contract top assumptions assumption obligations solve-query
@@ -496,8 +520,18 @@
 (define (run-equivalence-query left-index right-index assumptions solve-query left-top left-inputs left-outputs)
   (define symbolic-inputs (make-symbolic-inputs left-inputs))
   (define obligations (box '()))
-  (define left-values (interpret-top-bv left-index symbolic-inputs obligations))
-  (define right-values (interpret-top-bv right-index symbolic-inputs obligations))
+  (define choices (make-hash))
+  #| Key each synthesis choice by side and occurrence so concrete replay does
+     not depend on the evaluator visiting expressions in symbolic order. |#
+  (define (record-choice side)
+    (lambda (path id width)
+      (define key (list side path id))
+      (when (hash-has-key? choices key) (error 'rhodium-formal "ambiguous synthesis choice ~a" key))
+      (define term (fresh-completion path id width))
+      (hash-set! choices key term)
+      term))
+  (define left-values (interpret-top-bv left-index symbolic-inputs obligations (record-choice "left")))
+  (define right-values (interpret-top-bv right-index symbolic-inputs obligations (record-choice "right")))
   (define ordered-obligations (reverse (unbox obligations)))
   (define mismatches
     (for/list ([port (in-list left-outputs)])
@@ -511,8 +545,9 @@
   (define (counterexample-result solution)
     (define assignments (model-assignments left-inputs symbolic-inputs solution))
     (define concrete-inputs (assignments->inputs assignments input-map))
-    (define concrete-left-values (interpret-top-bv left-index concrete-inputs))
-    (define concrete-right-values (interpret-top-bv right-index concrete-inputs))
+    (define witness (for/hash ([(key term) choices]) (values key (model-natural term solution))))
+    (define concrete-left-values (interpret-top-bv left-index concrete-inputs #f (replay-choice witness "left")))
+    (define concrete-right-values (interpret-top-bv right-index concrete-inputs #f (replay-choice witness "right")))
     (define differences
       (for/list ([port (in-list left-outputs)]
                  #:when
@@ -525,7 +560,10 @@
               "type" (required port "type" "output port")
               "left" (bitvector->natural (hash-ref concrete-left-values name))
               "right" (bitvector->natural (hash-ref concrete-right-values name)))))
-    (formal-engine-result "counterexample" #f assignments differences #f))
+    (when (null? differences) (error 'rhodium-formal "counterexample did not reproduce"))
+    (formal-engine-result "counterexample" #f assignments differences #f
+      (for/list ([(key value) witness])
+        (hash "side" (first key) "path" (second key) "id" (third key) "value" value))))
   (solve-under-contract left-top assumptions assumption ordered-obligations solve-query
                         mismatch "equivalent" counterexample-result make-equivalence-result))
 
@@ -539,7 +577,7 @@
                       (exn-message exception)
                       '()
                       '()
-                      (exn:fail:formal:unsupported-diagnostic exception)))])
+                      (exn:fail:formal:unsupported-diagnostic exception) '()))])
     ;; Keep fail-closed preflight outside Rosette's verification-condition
     ;; exception wrapper so unsupported IR remains a typed formal result.
     (define left-index (validate-and-index left-snapshot))
@@ -556,8 +594,19 @@
       [(normal? isolated) (result-value isolated)]
       [else (raise (result-value isolated))])))
 
-#| Evaluate a concrete combinational assignment and return packed natural outputs. |#
-(define (interpret_snapshot snapshot concrete-inputs)
+#| Reproduce free bits from the chosen side of a solver witness. |#
+(define (replay-choice witness side)
+  (lambda (path id width) (bv (hash-ref witness (list side path id)) width)))
+
+#| Use rsim completion for concrete inputs unless replaying a specific counterexample. |#
+(define (interpret_snapshot snapshot concrete-inputs #:choices [choices #f] #:side [side "left"])
+  (define completion
+    (if choices
+        (replay-choice
+         (for/hash ([c choices])
+           (values (list (hash-ref c "side") (hash-ref c "path") (hash-ref c "id")) (hash-ref c "value")))
+         side)
+        zero-completion))
   (define index (validate-and-index snapshot))
   (define-values (_top inputs _outputs) (interfaces index))
   (define bitvector-inputs
@@ -568,7 +617,7 @@
         (hash-ref concrete-inputs name
                   (lambda () (error 'rhodium-formal "missing concrete input ~a" name))))
       (values name (if (bitvector? value) value (bv value width)))))
-  (for/hash ([(name value) (in-hash (interpret-top-bv index bitvector-inputs))])
+  (for/hash ([(name value) (in-hash (interpret-top-bv index bitvector-inputs #f completion))])
     (values name (bitvector->natural value))))
 
 #| Adapt concrete single-clock lowering diagnostics to the engine's result protocol. |#
@@ -625,12 +674,12 @@
 
 #| Sample a clockless RTL hierarchy with exact pins and return outputs plus domain obligations.
    Combinational preflight rejects state and effects; no dummy clock or reset is introduced. |#
-(define (combinational_sample snapshot inputs)
+(define (combinational_sample snapshot inputs #:rsim? [rsim? #f])
   (define index (validate-and-index snapshot))
   (define-values (_top ports _outputs) (interfaces index))
   (define pins (packed-bindings ports inputs "inputs" "name" 'combinational_sample))
   (define collected (box '()))
-  (define outputs (interpret-top-bv index pins collected))
+  (define outputs (interpret-top-bv index pins collected (if rsim? zero-completion fresh-completion)))
   (transition-step outputs (hash) (domain-obligations collected)))
 
 #| Observe pre-edge outputs and compute next state. A relational caller may couple

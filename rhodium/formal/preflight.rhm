@@ -44,7 +44,7 @@ fun reject_diagnostic(d :: Map, reject :: Function.of_arity(1)):
 def shapes:
   def result = MutableMap{}
   for ((shape, ops) in {
-    [0, 1, 0]: ["input_port", "constant"], [0, 0, 1]: ["output_port"], [0, 1, 1]: ["wire"],
+    [0, 1, 0]: ["input_port", "constant", "dont_care"], [0, 0, 1]: ["output_port"], [0, 1, 1]: ["wire"],
     [1, 0, 1]: ["drive"], [0, #false, #false]: ["instance"],
     [1, 1, 0]: ["not", "cast", "decode", "extract", "zext", "sext", "trunc", "record_get", "vector_get"],
     [2, 1, 0]: ["and", "or", "xor", "add", "mul", "sub", "urem", "shl", "shru", "shrs", "eq", "ult", "slt"],
@@ -76,8 +76,8 @@ fun validate_type(t :: Map, mod :: Map, reject :: Function.of_arity(1)):
 fun pattern_valid(v :~ matching(_), c :~ matching(_), w :: Int):
   v is_a NonnegInt && c is_a NonnegInt && bits.length(c) <= w && v == (v bits.and c)
 
-/* Validate row shape and disjointness before classifying partial outputs as unsupported. */
-fun validate_decode(attrs :: Map, iw :: Int, ow :: Int, reject_partial :: Function.of_arity(0)):
+/* Check row shape, canonical masked values and disjointness, including partial results. */
+fun validate_decode(attrs :: Map, iw :: Int, ow :: Int):
   def rows = required(attrs, "cases", "decode attributes")
   def d = required(attrs, "default_value", "decode attributes")
   def c = required(attrs, "default_care", "decode attributes")
@@ -92,8 +92,6 @@ fun validate_decode(attrs :: Map, iw :: Int, ow :: Int, reject_partial :: Functi
     for (b in rows, j in 0..):
       when j > i && ((a[0] bits.xor b[0]) bits.and a[1] bits.and b[1]) == 0
       | error("decode cases " ++ to_string(i) ++ " and " ++ to_string(j) ++ " overlap")
-  def full = 2 ** ow - 1
-  when c != full || rows.find(fun (row): row[3] != full) | reject_partial()
 
 /* Check each operation's arity, attributes and cross-references. */
 fun validate_op(mod :: Map, op :: Map, ids :: Set, reject :: Function.of_arity(1)):
@@ -128,8 +126,7 @@ fun validate_op(mod :: Map, op :: Map, ids :: Set, reject :: Function.of_arity(1
       for (id in args.rest):
         unless width(id) == w | error("one-hot mux snapshot choice width does not match result")
   | "rtl.decode":
-      validate_decode(attrs, width(args[0]), width(results[0]),
-                      fun (): reject_diagnostic(diagnostic(mod, op, "formal milestone 1 supports rtl.decode only when every output bit is cared"), reject))
+      validate_decode(attrs, width(args[0]), width(results[0]))
   | "rtl.any" || "rtl.all":
       unless n > 0 && width(results[0]) == 1 | error("reduction requires operands and a one-bit result")
   | "rtl.concat":

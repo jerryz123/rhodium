@@ -1,5 +1,5 @@
 #lang rhombus
-// Checks fully cared decode equivalence, counterexamples, aggregates, and fail-closed output freedom.
+// Checks fully cared decode equivalence, counterexamples, aggregates, and independent synthesis choices.
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -73,7 +73,7 @@ def partially_cared:
                      0b000,
                      0b111)
 
-def unsupported_result = check_equivalent(partially_cared, partially_cared)
+def partial_result = check_equivalent(partially_cared, partially_cared)
 
 check:
   equivalent_result.equivalent() ~is #true
@@ -81,6 +81,9 @@ check:
   counterexample_result.assignments.length() ~is 1
   counterexample_result.differences.length() ~is 1
   aggregate_result.equivalent() ~is #true
-  unsupported_result.unsupported() ~is #true
-  unsupported_result.diagnostic.opcode ~is "rtl.decode"
-  unsupported_result.diagnostic.message.contains("every output bit is cared") ~is #true
+  partial_result.counterexample() ~is #true
+  partial_result.assignments[0].packed_value ~is 0
+  partial_result.differences[0].left_value < 2 ~is #true
+  partial_result.differences[0].right_value < 2 ~is #true
+  check_equivalent(partially_cared, partially_cared,
+                   FormalQuery([FormalInputAssumption("selector", 1)])).equivalent() ~is #true

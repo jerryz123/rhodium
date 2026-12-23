@@ -33,6 +33,11 @@ malformed snapshots are errors. [`engine.rkt`](engine.rkt) interprets only RTL;
 the symbolic spec interpreter consumes a separate format. Core, frontend, and backend packages must not import
 the formal engine.
 
+Use fresh symbolic completions for synthesis don't-cares in proofs. The
+occurrence's value memo shares each completion across fanout. Replay a
+counterexample with the recorded choices for its side. Zero completion is
+the rsim convention for concrete evaluation.
+
 ### Native specification execution
 
 [spec.rhm](spec.rhm) constructs typed expressions, validates bindings, and

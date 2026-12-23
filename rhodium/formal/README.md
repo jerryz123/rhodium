@@ -4,7 +4,7 @@
 # Rhodium formal engine
 
 The formal engine is an optional, solver-backed consumer of verified public
-Rhodium IR. It checks deterministic combinational behavior with Rosette
+Rhodium IR. It checks combinational behavior with Rosette
 fixed-width bitvectors; it does not participate in elaboration, change Rhodium
 semantics, or get imported by `#lang rhodium`.
 For the author-facing language and proof-driver API, start with the
@@ -438,10 +438,13 @@ SMT's chosen zero-divisor value as an RTL guarantee.
 
 ### Result statuses
 
-An `equivalent` result means no permitted input produces a difference. A
-`counterexample` retains the assumptions, complete input assignment and all
-differing outputs. Contradictory assumptions yield `vacuous`; an incompatible
-interface or unsupported operation yields `unsupported`; solver uncertainty yields
+An `equivalent` result means the outputs agree for every permitted input and
+every independent choice of synthesis don't-care bits. A `counterexample`
+retains the assumptions, complete input assignment and differing outputs.
+Its `choices` list records the side, module path, operation ID and packed
+completion word for each free value used in replay. Contradictory assumptions
+yield `vacuous`. An incompatible interface or unsupported operation yields
+`unsupported`. Solver uncertainty yields
 `unknown`. None of the latter three is a proof.
 
 Inputs omitted from a partial solver model are completed with zero. The engine
@@ -463,17 +466,17 @@ bits; vector element zero occupies the least-significant element-width bits.
 Frontend-defined flat types need no solver special case. Strict interface
 checks still use Rhodium type equality rather than packed width alone.
 
-The implemented deterministic operation contract is:
+The engine supports these operations.
 
 | Category | Supported operations |
 | --- | --- |
 | Structure | `rtl.input_port`, `rtl.output_port`, `rtl.wire`, `rtl.drive`, `rtl.instance` |
-| Constants and bitwise | `rtl.constant`, `rtl.not`, `rtl.and`, `rtl.or`, `rtl.xor`, `rtl.any`, `rtl.all` |
+| Constants and bitwise | `rtl.constant`, `rtl.dont_care`, `rtl.not`, `rtl.and`, `rtl.or`, `rtl.xor`, `rtl.any`, `rtl.all` |
 | Modular arithmetic | `rtl.add`, `rtl.mul`, `rtl.sub` |
 | Unsigned remainder | `rtl.urem` when query assumptions prove the divisor nonzero |
 | Shifts | `rtl.shl`, `rtl.shru`, `rtl.shrs`, including unequal operand widths and overshifts |
 | Comparisons | `rtl.eq`, `rtl.ult`, `rtl.slt` |
-| Selection | total `rtl.mux_lookup`; non-overlapping `rtl.decode` with every output bit cared in every case and the default; `rtl.onehot_mux` when query assumptions prove its selector exactly one-hot |
+| Selection | total `rtl.mux_lookup`; non-overlapping `rtl.decode` with input patterns and output care masks on rows and the default; `rtl.onehot_mux` when query assumptions prove its selector exactly one-hot |
 | Packing and widths | `rtl.cast`, `rtl.concat`, `rtl.extract`, `rtl.zext`, `rtl.sext`, `rtl.trunc` |
 | Aggregates | `rtl.record_create`, `rtl.record_get`, `rtl.vector_create`, `rtl.vector_get` |
 
@@ -481,16 +484,27 @@ Shifts include Rhodium's unequal value/amount-width normalization and defined
 overshift behavior. Hierarchy is interpreted compositionally through driven
 instance ports. Equal-width casts preserve the packed representation.
 
+### Synthesis don't-cares
+
+An `rtl.dont_care` result is an arbitrary word. For `rtl.decode`, the selected
+row or default fixes each bit whose output care bit is one. Other bits are
+arbitrary. An input wildcard only affects which row matches.
+
+Every use of the same result sees the same word within a sample. Separate
+instances, samples and sides of an equivalence check have independent choices.
+For example, XORing a free word with itself always gives zero. Comparing two
+copies of a circuit that directly exposes the word can yield a counterexample.
+The engine still checks operation domains for
+every possible choice.
+
 ## Scope limits and fail-closed behavior
 
-The equivalence query never invents values or assumptions for unspecified behavior.
 Structural exclusions are rejected during preflight. When assumptions are
 present, their feasibility is checked first; operation validity is then proved
 before the requested query.
 
 | Unsupported category | Current stop condition |
 |---|---|
-| Free or partial values | `rtl.dont_care`; any `rtl.decode` row or default with an uncared output bit |
 | Unproved partial selection | Any `rtl.onehot_mux` whose exactly-one selector condition is not implied by the query |
 | Unproved remainder domain | Any `rtl.urem` whose nonzero-divisor condition is not implied by the query |
 | Sequential behavior | Registers, reset behavior, every memory form, and memory writes |

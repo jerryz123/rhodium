@@ -5,7 +5,19 @@ import:
   "../../core/main.rhm" open
   "../snapshot.rhm".formal_snapshot
 
-export program snapshot partial_snapshot two_clock_snapshot vector_snapshot
+export program snapshot partial_snapshot two_clock_snapshot vector_snapshot free_snapshot
+
+def free_snapshot:
+  def builder = Builder(Design())
+  def m = builder.module("Capture")
+  def clk = builder.input(m, "clock", Clock)
+  def q = builder.register(m, "q", Bits(3), clk)
+  def word = builder.dont_care(m, Bits(3))
+  builder.drive(q.next, word)
+  builder.drive(builder.output(m, "sample", Bits(3)), word)
+  builder.drive(builder.output(m, "previous", Bits(3)), q.current)
+  builder.finish(m)
+  formal_snapshot(m)
 
 def vector_snapshot:
   def b = Builder(Design())

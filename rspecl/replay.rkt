@@ -99,7 +99,8 @@
   (lambda (row)
     (check-inputs ins row)
     (define packed (pack-pins il row))
-    (define edge (if plan (step_transition plan registers packed) (combinational_sample snapshot packed)))
+    (define edge (if plan (step_transition plan registers packed)
+                     (combinational_sample snapshot packed #:rsim? #t)))
     (when plan (set! registers (transition_step_state edge)))
     (define outputs (unpack-pins ol (transition_step_outputs edge)))
     (define pins

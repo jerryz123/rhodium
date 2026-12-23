@@ -566,8 +566,7 @@
 (check-not-equal? (hash-ref (interpret_snapshot decode-snapshot decode-replay-inputs) "y")
                   (hash-ref (interpret_snapshot defective-decode decode-replay-inputs) "y"))
 
-(for ([opcode (in-list '("rtl.dont_care"
-                          "rtl.register" "rtl.memory" "rtl.memory_write"
+(for ([opcode (in-list '("rtl.register" "rtl.memory" "rtl.memory_write"
                           "verif.assert" "sim.dpi_call" "unknown.operation"))])
   (define rejected
     (preflight_snapshot
@@ -579,8 +578,8 @@
 (define solver-called? #f)
 (define unsupported-query-result
   (check_equivalent_snapshots
-   (operation-design "rtl.dont_care" (list (flat-type 1)) (flat-type 1))
-   (operation-design "rtl.dont_care" (list (flat-type 1)) (flat-type 1))
+   (operation-design "unknown.operation" (list (flat-type 1)) (flat-type 1))
+   (operation-design "unknown.operation" (list (flat-type 1)) (flat-type 1))
    #:solve (lambda (_mismatch) (set! solver-called? #t) 'forced-unknown)))
 (check-equal? (engine_result_status unsupported-query-result) "unsupported")
 (check-false solver-called?)
@@ -593,19 +592,23 @@
   (operation-design
    "rtl.decode" (list (flat-type 1)) (flat-type 1)
    (decode-attributes (list (list 0 1 0 1)) 0 0)))
-(for ([snapshot (in-list (list partial-case-decode partial-default-decode))])
-  (define rejected (preflight_snapshot snapshot))
-  (check-equal? (engine_result_status rejected) "unsupported")
-  (check-equal? (hash-ref (engine_result_diagnostic rejected) "opcode") "rtl.decode")
-  (check-true (regexp-match? #rx"every output bit is cared"
-                             (engine_result_message rejected))))
-(define decode-solver-called? #f)
-(define unsupported-decode-query-result
-  (check_equivalent_snapshots
-   partial-case-decode partial-case-decode
-   #:solve (lambda (_mismatch) (set! decode-solver-called? #t) 'forced-unknown)))
-(check-equal? (engine_result_status unsupported-decode-query-result) "unsupported")
-(check-false decode-solver-called?)
+(define free-word (operation-design "rtl.dont_care" '() (flat-type 5)))
+(for ([snapshot (in-list (list partial-case-decode partial-default-decode free-word))])
+  (check-false (preflight_snapshot snapshot))
+  ;; Strict equivalence quantifies over independent completions on the two sides.
+  (define result (check_equivalent_snapshots snapshot snapshot))
+  (check-equal? (engine_result_status result) "counterexample")
+  (define inputs (for/hash ([entry (engine_result_inputs result)])
+                   (values (hash-ref entry "port") (hash-ref entry "value"))))
+  (define witness (engine_result_choices result))
+  (define difference (first (engine_result_differences result)))
+  (check-equal? (length witness) 2)
+  (for ([side '("left" "right")])
+    (check-equal? (hash-ref (interpret_snapshot snapshot inputs #:choices witness #:side side) "y")
+                  (hash-ref difference side)))
+  (check-equal? (hash-ref (interpret_snapshot snapshot inputs) "y") 0))
+(check-exn #rx"malformed snapshot arity"
+           (lambda () (preflight_snapshot (operation-design "rtl.dont_care" (list (flat-type 1)) (flat-type 1)))))
 
 (for ([attributes+message
        (in-list
