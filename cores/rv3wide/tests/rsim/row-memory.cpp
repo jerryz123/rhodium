@@ -3272,6 +3272,48 @@ int main() {
       watch_memory_owner=remap_exact=refuse_page=false; precheck_safe=1;
     }
 
+    // Five allocations per pass rotate the checked fault through all four
+    // owners. A queued checker must not stop an older multi-row writer.
+    unsigned fault_owners=0;
+    for(unsigned pass=0;pass<4;++pass) {
+      cycle_limit=cycles+300;
+      const unsigned before_fault=faults, before_fin=finishes;
+      stride=8; precheck_safe=0; refuse_page=true; watch_memory_owner=true;
+      stored[0xeff0]={0,0,0x21u+pass,0}; stored[0xf000]={0x51u+pass,0,0,0};
+      writes_alu.clear(); memory_issues.clear(); load_write_cycles.clear();
+      state(0,2,0,128); send(op(0,8,1,3,16));
+      state(0,0,0,2); block_returns=true;
+      send(load(16)|strided_encoding,0xeff8,false);
+      while(pending.empty()) step();
+      CHECK(writes_alu.size()==8 && pending.front().address==0xeff0);
+      for(unsigned i=0;i<8;++i) step();
+      CHECK(faults==before_fault && load_write_cycles.empty());
+      block_returns=false; drain();
+      CHECK(faults==before_fault+1 && finishes==before_fin+1 && last_vstart==1);
+      CHECK(last_fault==0xf000 && last_cause==13 && load_write_cycles.size()==1);
+      CHECK(memory_issues.size()==1 && memory_issues[0].checked);
+      fault_owners|=1u<<memory_issues[0].owner;
+
+      // Retry just the suffix. Authorization permits WB to offer a dependent
+      // add, but its VRF read must wait for the delayed checked writeback.
+      refuse_page=false; block_returns=true; reads_alu.clear();
+      state(0,0,last_vstart,2); send(load(16)|strided_encoding,0xeff8,false);
+      while(pending.empty()) step();
+      CHECK(pending.front().address==0xf000);
+      state(0,0,0,2); send(op(0,16,1,3,24));
+      for(unsigned i=0;i<8;++i) step();
+      CHECK(reads_alu.empty() && finishes==before_fin+1 && load_write_cycles.size()==1);
+      block_returns=false; drain();
+      CHECK(load_write_cycles.size()==2 && reads_alu.size()==1 && reads_alu[0].first>load_write_cycles.back());
+      CHECK(memory_issues.size()==2 && memory_issues[1].checked);
+      CHECK(memory_issues[1].owner==(memory_issues[0].owner+1)%4);
+      watch_memory_owner=false; precheck_safe=1;
+      send(store(24),out); drain();
+      CHECK((stored.at(out)[0]&0xffff)==0x5222u+pass*0x101u);
+      CHECK(finishes==before_fin+4 && faults==before_fault+1);
+    }
+    CHECK(fault_owners==0xf);
+
     // Hold the first live destination row behind the integer divider. A writer
     // to a skipped move source or the register next to the scan mask must pass.
     for(bool scan:{false,true}) for(bool conflict:{false,true}) {

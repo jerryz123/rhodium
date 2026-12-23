@@ -11,7 +11,6 @@ import:
   lib("riscv/isa/vector.rhm") open
   lib("cores/common/vector-layout.rhm").VectorRegisterLayout
 
-def RegisterSet = Bits(VectorRegisterCount)
 def PhysicalRows = VectorRegisterCount * DistributedRowsPerRegister
 def RowAddress = Bits(index_width(PhysicalRows))
 def RowSet = Bits(PhysicalRows)
@@ -177,7 +176,7 @@ bundle ReturnedRow(vlen :: VectorLength, Owner :: DataType):
   credit: RowCredit(vlen, Owner)
   data: Bits(vector_dlen(vlen))
 
-export RegisterSet PhysicalRows RowAddress RowSet RegisterRowIndex PredicateSet group_row MemoryRowCredits MemoryRequestEntries MemoryStoreAckEntries MemoryPendingCount
+export PhysicalRows RowAddress RowSet RegisterRowIndex PredicateSet group_row MemoryRowCredits MemoryRequestEntries MemoryStoreAckEntries MemoryPendingCount
 export PreparedRow PreparedBeat CheckedIndexElement OwnedRow RowCredit ReturnedRow native_row_layout ExecuteSources VectorRowRead VectorRowOperands
 export VectorPredicateTap ScatterOperand IndexOperandRow
 export SplatPosition SpecialRow SpecialRead PermutedRow

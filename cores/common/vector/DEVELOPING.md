@@ -350,8 +350,16 @@ Keep every reserved destination in `fp_rows` through its VRF write, including
 fully masked rows and multiple fragments of the same destination. Only the
 head can publish its flags or finish the instruction.
 
-A checked macro waits for precision at the VXDQ head; its resolved address
-commands use VMDQ. A queued launch and a same-page continuation share one
+A checked macro reserves dispatch at allocation. Older work must still
+issue; younger nonempty work cannot allocate until the checker finishes.
+Empty owners may precomplete but cannot reclaim out of order. Start the
+checker only when its owner is oldest and the memory paths have drained.
+Authorization can precede the last VRF write, so it must not release this
+barrier. Scalar ordering covers the following reclaim cycle as well.
+This serialization and in-order VXDQ installation let the scoreboard use
+only live row claims, including booked writes and delayed service results.
+
+Resolved checker address commands use VMDQ. A queued launch and a same-page continuation share one
 pre-issue slot. The last physical fragment frees that slot, including for
 same-edge replacement; older replies can still be outstanding. There are no
 per-sequencer input FIFOs.
