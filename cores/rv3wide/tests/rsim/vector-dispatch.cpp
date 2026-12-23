@@ -16,7 +16,7 @@ int main() {
       d.pcontrol.pdispatch_ukind=mem ? (store ? 3 : 2) : 1;
       eval();
     };
-    auto probe=[&](unsigned page,unsigned offset,bool store=false) {
+    auto probe=[&](std::uint64_t page,unsigned offset,bool store=false) {
       scalar_probe_in.pvalid=1; auto& s=scalar_probe_in.pbits;
       s={}; s.pstore=store; s.ppages[0]=page; s.pfirst=s.plast=offset;
       eval(); return bool(scalar_conflict);
@@ -44,5 +44,36 @@ int main() {
       CHECK(work_out.pbits.pdirect==(i<2)); tick_model();
     }
     eval(); CHECK(!work_out.pvalid && !address_out.pvalid);
+    // Physical aliases use the inclusive certified envelope, not the base
+    // or the upper VA bits. Keep both queues stalled and replace all inputs.
+    for (unsigned mode : {1u,2u,3u}) { // strided, unordered and ordered ei8
+      address_in.pready=work_in.pready=0;
+      offer(mode,true,true);
+      auto& d=ingress_in.pbits.pchecked.pdescriptor;
+      const unsigned first=mode==1 ? 0x340 : 0x704;
+      const unsigned last=mode==1 ? 0x37f : 0x807;
+      const auto page=(1ull<<35)+mode;
+      d.pprecertified=1;
+      d.pcontrol.pmemory_uaddressing=mode;
+      d.pscalar=0x12345000+(mode==1 ? 0x378 : first);
+      d.pstride_uor_ufpr=mode==1 ? -8ull : 0;
+      d.pcertificate.pppn=d.pcertificate.plast_uppn=page;
+      d.pcertificate.prange.pfirst=0x12345000+first;
+      d.pcertificate.prange.plast=0x12345000+last;
+      d.pcertificate.prange.pstore=1;
+      eval(); CHECK(ingress_out.pready); tick_model();
+      ingress_in={}; direct=0; window_pages[0]=mode;
+      for (unsigned stall=0;stall<3;++stall) {
+        CHECK(probe(page,first) && probe(page,last));
+        CHECK(!probe(page,first-1) && !probe(page,last+1) && !probe(mode,first));
+        CHECK(work_out.pvalid && address_out.pvalid && work_out.pbits.pdirect);
+        const auto& saved=work_out.pbits.pentry.pchecked.pdescriptor;
+        CHECK(saved.pprecertified && saved.pcertificate.pppn==page);
+        CHECK((saved.pcertificate.prange.pfirst&4095)==first && (saved.pcertificate.prange.plast&4095)==last);
+        tick_model();
+      }
+      address_in.pready=work_in.pready=1;
+      eval(); tick_model(); eval(); CHECK(!address_out.pvalid && !work_out.pvalid);
+    }
   });
 }

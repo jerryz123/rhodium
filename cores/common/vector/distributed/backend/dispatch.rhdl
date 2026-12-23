@@ -29,6 +29,10 @@ bundle VectorDatapathDispatch(xlen :: XLen, slots :: Pow2Int):
 sync_circuit DistributedVectorDispatch(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int):
   def Entry = VectorDispatchEntry(xlen, slots)
   def Work = VectorDatapathDispatch(xlen, slots)
+  bundle QueuedWork():
+    checked: DistributedCheckedDescriptor(xlen)
+    owner: Bits(index_width(slots))
+    direct: Bool
   def Command = MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width())
   interface ingress(Decoupled(Entry), ~role: consumer)
   input direct: Bool
@@ -37,13 +41,25 @@ sync_circuit DistributedVectorDispatch(xlen :: XLen, vlen :: VectorLength, slots
   interface checked_address(Decoupled(Command), ~role: consumer)
   interface address(Decoupled(Command), ~role: producer)
   inst vmdq(Queue(Command, 1, ~pipe: #true))
-  inst vxdq(Queue(Work, 4, ~flow: #true))
+  inst vxdq(Queue(QueuedWork(), 4, ~flow: #true))
   def Array(registers, memory) = ingress |> atomic_fork(2)
-  (registers |> map_flow(e => VectorDatapathDispatch(xlen, slots)):
-     entry: e
+  (registers |> map_flow(e => QueuedWork()):
+     checked:
+       DistributedCheckedDescriptor(xlen):
+         descriptor: distributed_descriptor(xlen, e.checked.descriptor)
+         certified: e.checked.certified
+         owns_window: e.checked.owns_window
+     owner: e.owner
      direct: direct
   ) |> vxdq.ingress
-  vxdq.egress |> work
+  def queued :: DistributedCheckedDescriptor(xlen) = vxdq.egress.bits.checked
+  (vxdq.egress |> map_flow(e => VectorDatapathDispatch(xlen, slots)):
+     entry:
+       VectorDispatchEntry(xlen, slots):
+         checked: queued.expand()
+         owner: e.owner
+     direct: e.direct
+  ) |> work
   /* Snapshot the certificate before dispatch can advance the translation window. */
   fun physical_command(e :: VectorDispatchEntry(xlen, slots)) :~ MemoryLaunch(xlen, vlen, slots, VectorPageNumber.packed_width()):
     def d = e.checked.descriptor

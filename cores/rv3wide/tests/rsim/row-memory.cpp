@@ -3472,10 +3472,22 @@ int main() {
     for (unsigned t=0;t<16;++t) step();
     CHECK(pending.size()==4 && load_write_cycles.empty());
     CHECK((addresses==std::vector<Word>{src,src+64,src+128,src+192}));
+    // All four owners are live. The next accepted load must remain in
+    // admission with its original mapping while the input changes.
+    const Word held=0x735d0;
+    stored[held].fill(0xabcdef12);
+    send(load(12),held);
+    scalar=0x125d0; certificate_valid=0; instruction=store(8);
+    for (unsigned t=0;t<6;++t) {
+      step();
+      CHECK(!request_ready && pending.size()==4 && addresses.size()==4);
+    }
     block_returns=false; drain();
-    for (unsigned i=0;i<4;++i) send(store(8+i),out+64*i);
+    CHECK(addresses.size()==5 && addresses.back()==held);
+    for (unsigned i=0;i<5;++i) send(store(8+i),out+64*i);
     drain();
     for (unsigned i=0;i<4;++i) CHECK(stored.at(out+64*i)==stored.at(src+64*i));
+    CHECK(stored.at(out+256)==stored.at(held));
 
     // The signed stride and first VPN parity belong to the issued address slot,
     // not a younger same-kind command admitted while its first beat is stalled.

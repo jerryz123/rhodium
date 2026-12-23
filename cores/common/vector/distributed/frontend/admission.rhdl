@@ -6,6 +6,7 @@ import:
   "../../outcome.rhdl".publish_vector_outcome
   "../../bundles.rhdl" open
   "../../precheck.rhdl" open
+  "../common/memory-route.rhdl" open
   lib("cores/common/mmu/vector.rhdl") open
   lib("riscv/isa/xlen.rhm") open
   lib("riscv/isa/vector.rhm") open
@@ -39,15 +40,15 @@ sync_circuit DistributedVectorAdmission(xlen :: XLen, vlen :: VectorLength, slot
     if depth == 0
     | block:
         queued_count <== Bits(count_width)(0)
-        interface_link(Decoupled(VectorCheckedDescriptor(xlen)))
+        interface_link(Decoupled(DistributedCheckedDescriptor(xlen)))
     | block:
-        inst checked_queue(Queue(VectorCheckedDescriptor(xlen), depth, ~pipe: pipe, ~flow: #true))
+        inst checked_queue(Queue(DistributedCheckedDescriptor(xlen), depth, ~pipe: pipe, ~flow: #true))
         queued_count <== checked_queue.count
         InterfaceHandle(checked_queue.ingress, checked_queue.egress)
   def ingress = checked_path.left
   def egress = checked_path.right
   reg occupied(~init: Bool(#false))
-  reg held_descriptor(VectorDescriptor(xlen))
+  reg held_descriptor(DistributedDescriptor(xlen))
   reg waiting_retirement(~init: Bool(#false))
   reg uncertified_memory(~init: Bool(#false))
   reg check_started(~init: Bool(#false))
@@ -62,22 +63,24 @@ sync_circuit DistributedVectorAdmission(xlen :: XLen, vlen :: VectorLength, slot
 
   /* Advance when dispatch or its optional buffer takes the checked descriptor.
      A range proof never changes the independent WB physical-address certificate. */
-  def head = mux(occupied, held_descriptor, request.bits)
+  def offered = distributed_descriptor(xlen, request.bits)
+  def selected :: DistributedDescriptor(xlen) = mux(occupied, held_descriptor, offered)
+  def head = selected.expand()
   def head_valid = occupied ||| (request.valid & !waiting_retirement)
   def footprint = vector_footprint(xlen, vlen, head, head.pointer_masking)
   def needs_check = head.control.memory & !footprint.empty & footprint.eligible & !head.precertified
   def head_certified = !head.control.memory ||| footprint.empty ||| head.precertified ||| (check_complete & certified)
   def certification_ready = !needs_check ||| check_complete
   ingress.valid <== head_valid & certification_ready
-  ingress.bits <== VectorCheckedDescriptor(xlen):
-    descriptor: head
+  ingress.bits <== DistributedCheckedDescriptor(xlen):
+    descriptor: selected
     certified: head_certified
     owns_window: needs_check & (!Bool(release_declined) ||| certified)
 
-  def next = egress.bits
+  def next :: DistributedCheckedDescriptor(xlen) = egress.bits
   def operation = next.descriptor
   def can_dispatch = !operation.control.memory ||| operation.precertified ||| requests_idle
-  egress |> gate_flow(can_dispatch) |> dispatch
+  egress |> gate_flow(can_dispatch) |> map_flow(_entry => next.expand()) |> dispatch
   precheck.request.valid <== (occupied ||| request.fire()) & needs_check & !check_started
   precheck.request.bits <== footprint.range.updated(~first: footprint.range.first.align_down(xlen.width / 8), ~last: footprint.range.last ||| Bits(64)(xlen.width / 8 - 1))
   def checked = precheck.response |> gate_flow(check_started & !check_complete) |> to_valid()
@@ -117,7 +120,7 @@ sync_circuit DistributedVectorAdmission(xlen :: XLen, vlen :: VectorLength, slot
   def capture = request.fire() & !ingress.fire()
   when capture:
     occupied <== Bool(#true)
-    held_descriptor <== request.bits
+    held_descriptor <== offered
   elsewhen (ingress.fire()):
     occupied <== Bool(#false)
 

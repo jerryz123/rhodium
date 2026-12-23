@@ -295,6 +295,16 @@ A displaced prefix can enter the merger without its suffix; a completed row
 needs only the fair VRF grant, never a later cache reply. Keep every accepted
 load in the [pending count](distributed/mem/load-return.rhdl) until the merger
 consumes its beat, including replies still held by L1D.
+
+WB validates the full translation context and range. Distributed admission
+and VXDQ store only the two physical pages and inclusive page offsets in
+[`DistributedMapping`](distributed/common/memory-route.rhdl). The shared
+descriptor view after admission exposes offsets, not complete virtual
+addresses, in the certificate range. Strided and bounded indexed alias
+checks use those offsets. Contiguous ranges and precise checks use the
+original base, stride, and vector state. Only `precertified` authorizes the
+saved pages; a successful precheck instead uses the pinned MMU window.
+
 At ordered dispatch a direct memory operation takes one VXDQ entry and the
 one-entry pipelined VMDQ on the same edge. VMDQ captures the translation;
 include its footprint in scalar alias probes until VLAQ/VSAQ accepts it.

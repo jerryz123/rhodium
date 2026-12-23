@@ -13,7 +13,85 @@ import:
   "../../precheck.rhdl".vector_bounded_index
   lib("riscv/isa/xlen.rhm").XLen
   lib("riscv/isa/vector.rhm").VectorLength
+  lib("riscv/rtl/vector.rhdl").RiscvVectorState
+  lib("riscv/rtl/pointer-masking.rhdl").PointerMaskControl
+  lib("hardfloat/main.rhdl").RoundingMode
   lib("rhodium/std/bits.rhdl") open
+
+/* WB has consumed the translation context. Keep both independent pages and
+   the inclusive offsets used for strided and indexed physical conflicts. */
+bundle DistributedMapping():
+  pages: VectorWindowPages
+  first: Bits(VectorPageOffsetBits)
+  last: Bits(VectorPageOffsetBits)
+
+/* Storage form shared by the admission latch and the register dispatch queue.
+   The architectural base and stride are independent of the optional mapping. */
+bundle DistributedDescriptor(xlen :: XLen):
+  pc: Bits(xlen.width)
+  precertified: Bool
+  mapping: DistributedMapping()
+  instruction: Bits(32)
+  state: RiscvVectorState(xlen)
+  control: VectorControl()
+  scalar: Bits(xlen.width)
+  stride_or_fpr: Bits(xlen.width)
+  masked: Bool
+  rounding_mode: RoundingMode
+  pointer_masking: PointerMaskControl()
+
+  /* Present the shared execution interface without inventing a new WB proof.
+     Only the pages and page offsets are meaningful in this certificate view. */
+  method expand(d) :: VectorDescriptor(xlen):
+    def unused :: VectorFastCertificate(xlen) = dont_care(VectorFastCertificate(xlen))
+    def span = VectorRange():
+      first: d.mapping.first.zext(64)
+      last: d.mapping.last.zext(64)
+      store: d.control.store
+    VectorDescriptor(xlen):
+      pc: d.pc
+      precertified: d.precertified
+      certificate: unused.updated(~ppn: d.mapping.pages[0], ~last_ppn: d.mapping.pages[1], ~range: span)
+      instruction: d.instruction
+      state: d.state
+      control: d.control
+      scalar: d.scalar
+      stride_or_fpr: d.stride_or_fpr
+      masked: d.masked
+      rounding_mode: d.rounding_mode
+      pointer_masking: d.pointer_masking
+
+/* Project the checked endpoints without deriving either page from the other. */
+fun distributed_descriptor(xlen :: XLen, d :: VectorDescriptor(xlen)) :: DistributedDescriptor(xlen):
+  DistributedDescriptor(xlen):
+    pc: d.pc
+    precertified: d.precertified
+    mapping:
+      DistributedMapping():
+        pages: d.certificate.pages()
+        first: d.certificate.range.first[0..VectorPageOffsetBits]
+        last: d.certificate.range.last[0..VectorPageOffsetBits]
+    instruction: d.instruction
+    state: d.state
+    control: d.control
+    scalar: d.scalar
+    stride_or_fpr: d.stride_or_fpr
+    masked: d.masked
+    rounding_mode: d.rounding_mode
+    pointer_masking: d.pointer_masking
+
+/* A prechecked window and a WB mapping have distinct release rules. */
+bundle DistributedCheckedDescriptor(xlen :: XLen):
+  descriptor: DistributedDescriptor(xlen)
+  certified: Bool
+  owns_window: Bool
+
+  /* Restore the dispatch interface after either queue's bypass or retained read. */
+  method expand(entry) :: VectorCheckedDescriptor(xlen):
+    VectorCheckedDescriptor(xlen):
+      descriptor: entry.descriptor.expand()
+      certified: entry.certified
+      owns_window: entry.owns_window
 
 hardware_enum MemoryRoute:
   Empty
@@ -120,4 +198,5 @@ fun inline_index_issue(kind :: MemoryIssueKind) :~ Bool:
 fun autonomous_rows(kind :: MemoryIssueKind, masked :: Bool, nf :: Bits(3)) :~ Bool:
   (kind === MemoryIssueKind.Contiguous) & !masked & !nf.any()
 
+export DistributedDescriptor DistributedCheckedDescriptor distributed_descriptor
 export autonomous_rows MemoryOperandWork operand_work operand_geometry MemoryRoute MemoryIssueKind MemoryIssue MemoryLaunch MemoryEvent memory_route direct_memory_issue resolved_issue_kind resolved_issue inline_index_issue
