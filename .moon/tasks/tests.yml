@@ -34,6 +34,7 @@ fileGroups:
     - "noc/tests/allocator-mixed.rhm"
     - "riscv/rtl/tests/compressed-mixed.rhm"
     - "cores/common/vector/tests/row-hazards-mixed.rhm"
+    - "cores/common/bpred/tests/btb-select-mixed.rhm"
   test-formal-spec:
     - "rhodium/formal/tests/concrete-plan-test.rhm"
     - "rhodium/formal/tests/native-tick-test.rhm"

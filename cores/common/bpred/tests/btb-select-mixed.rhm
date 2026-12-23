@@ -1,0 +1,22 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+import:
+  rhombus/meta open
+  rhombus/runtime_path
+  lib("racket/base.rkt") as r
+  lib("rspecl/tests/fixtures.rhm").run_model
+  lib("rhodium/backend/rsim-target.rhm").rsim_target
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rspecl/rspecsim-target.rhm").RspecsimTarget
+  "../btb-select.rhdl" as rtl
+  "../btb-select.rspl" as spec
+
+runtime_path.def driver: "btb-select-mixed.cpp"
+def program = elaborate(rtl.BtbSelect(32, 8))
+def result = compile_program(program, RspecsimTarget([spec.BtbSelect]))
+check:
+  elaborate(rtl.BtbSelect(32, 6)) ~throws "fetch bytes must be four or eight"
+  result.diagnostics ~is []
+  result.report.definitions.map(fun (row): row.execution) ~is ["spec"]
+  r.#{string=?}(run_model(result, driver), run_model(compile_program(program, rsim_target), driver)) ~is #true

@@ -1,0 +1,24 @@
+#lang rhodium
+/* Selects the earliest matching halfword in a BTB fetch window. */
+// SPDX-License-Identifier: Apache-2.0
+
+/* A nonempty halfword position overrides later positions. If no aligned
+   candidate exists, retain the original mask for entry-order priority. */
+circuit BtbSelect(entry_count :: PosInt, fetch_bytes :: PosInt):
+  unless fetch_bytes == 4 || fetch_bytes == 8
+  | error(~who: #'BtbSelect, "fetch bytes must be four or eight")
+
+  def Offset = Bits(index_width(fetch_bytes))
+  input candidates: Mask(entry_count)
+  input offsets: Vec(entry_count, Offset)
+  output selected: Bits(index_width(entry_count))
+
+  def positions = for List (halfword in 0..(fetch_bytes / 2)):
+    vec(for List (i in 0..entry_count): candidates[i] & (offsets[i] === Offset(halfword * 2)))
+
+  def mutable earliest = candidates.as_bits().as_vec(Bool)
+  for (position :: Vec(entry_count, Bool) in positions.reverse()):
+    earliest := mux(position.any(), position, earliest)
+  selected <== priority_encoder(earliest)
+
+export BtbSelect

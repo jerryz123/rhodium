@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  "btb-select.rhdl".BtbSelect
   "protocol.rhdl" open
   "../../../riscv/isa/xlen.rhm" open
   lib("rhodium/std/bits.rhdl") open
@@ -107,15 +108,10 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
       cursor_fits & entry.valid & pages[entry.target_page].valid & block_matches & at_or_after_cursor & predicted_taken
   )
 
-  def offsets = for List (offset in 0..(fetch_bytes / 2)):
-    vec(for List (index in 0..entry_count): candidates[index] & (entries[index].pc_low[0..offset_bits] === Bits(offset_bits)(offset * 2)))
-
-  def mutable earliest = candidates
-  // Visit later offsets first so an earlier nonempty offset wins the fold.
-  for (offset :: Vec(entry_count, Bool) in offsets.reverse()):
-    earliest := mux(offset.any(), offset, earliest)
-
-  def selected = entries[priority_encoder(earliest)]
+  inst chooser(BtbSelect(entry_count, fetch_bytes))
+  chooser.candidates <== candidates.into(Mask(entry_count))
+  chooser.offsets <== vec(for List (i in 0..entry_count): entries[i].pc_low[0..offset_bits])
+  def selected = entries[chooser.selected]
   prediction <== BranchPrediction(xlen, xlen.width):
     valid: candidates.any() & !invalidate_all.valid
     pc: expand_address(pages[selected.pc_page].tag ++ selected.pc_low)

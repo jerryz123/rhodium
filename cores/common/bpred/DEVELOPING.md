@@ -51,6 +51,7 @@ contract without allocating return-stack state.
 | `protocol.rhdl` | Target/direction predictions, shared next-PC accuracy status, saved-index training, and RAS event payloads |
 | `statistics.rhdl` | Pure failure classification and passive count declarations; callers qualify the winning recovery |
 | `btb.rhdl` | Associative low-address entries, shared upper tags, local counters, discovery, and replacement |
+| [btb-select.rhdl](btb-select.rhdl), [btb-select.rspl](btb-select.rspl) | Parallel halfword selection and its cycle spec over matching entries |
 | `l1-btb.rhdl` | Position-banked backing targets, registered lookup, valid maps, and tag-checked removal |
 | `counter-table.rhdl` | Single-write-port banked counter storage and reset-only row sweep shared by the direction predictors |
 | `bht.rhdl` | Standalone BHT with its own reset sweep and saved-index training |
@@ -70,6 +71,12 @@ Lookup supports four- and eight-byte windows. Compare the full block address,
 exclude offsets before the cursor, then choose the first matching halfword
 position independently of entry allocation order. Four bytes remains the
 default, preserving RV5Stage timing and selection. RV2Wide selects eight bytes.
+Keep candidate qualification and prediction validity in `Btb`. `BtbSelect`
+returns an entry index. Equal offsets prefer the lowest index. With no
+aligned match, choose the lowest candidate index, or zero for an empty mask.
+The spec checks every nonempty mask, including arbitrary odd byte offsets.
+The mixed simulator separately proves that its zero completion also matches
+RTL for the empty mask.
 Do not add compatibility forwarding modules under the old named-core paths.
 Keep prediction classification separate from functional recovery. The statistics
 helper partitions failure causes; core arbitration supplies the actual recovery
@@ -78,6 +85,14 @@ RV2Wide classifies its selected MEM owner. No counter may influence issue or rec
 The public names and baseline policy live in [simulation statistics](../../../sims/README.md#rtl-statistics).
 
 ## Validation
+
+For selection changes, prove the RV2Wide geometry and check the substituted
+model against rsim. The arguments count entries and bytes per fetch.
+
+```sh
+tools/rspecl-prove prove --design cores/common/bpred/btb-select.rhdl --entry BtbSelect 32 8
+tools/run-racket-tests.sh cores/common/bpred/tests/btb-select-mixed.rhm
+```
 
 Run the direct behavioral fixtures through the managed Racket/rsim runner:
 
