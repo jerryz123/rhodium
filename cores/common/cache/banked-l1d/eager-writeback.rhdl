@@ -37,17 +37,18 @@ sync_circuit L1DEagerWriteback(cache :: CacheConfig, width :: PosInt, tag_width 
 
   inst hints(Queue(SetIndex, 4))
   hint |> offer_decoupled() |> hints.ingress
-  // Probes are pipelined hints. A returned hint loses if the previous one took the slot.
-  reg checking(~init: Bool(#false))
   hints.egress |> gate_flow(probe_allowed) |> probe
-  checking <== probe.fire()
-  awaiting_result <== checking
-  reg set(SetIndex)
-  when (probe.fire()): set <== probe.bits
-  checked_set <== set
+
+
+  /* Capture the FIFO head every cycle. Only a granted probe owns the next
+     metadata return, and a preceding clean may already have taken the slot. */
+
+  def checked = observe_transfer(probe) |> valid_pipe(1)
+  awaiting_result <== checked.valid
+  checked_set <== checked.bits
 
   def way = plru_victim(ways, current_plru)
-  def line = (result.bits.tags[way] ++ set ++ Bits(alignment_bits(CacheLineBytes))(0)).zext(width)
+  def line = (result.bits.tags[way] ++ checked.bits ++ Bits(alignment_bits(CacheLineBytes))(0)).zext(width)
   // Drain accounting must not depend on quiesce, allocation ready, or a younger access.
   reserving <== result.valid & set_eligible & result.bits.unique_dirty.as_vec(Bool)[way]
   allocate.valid <== reserving & probe_allowed & !mutation_busy

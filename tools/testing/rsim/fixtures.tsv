@@ -435,6 +435,7 @@ cache-compack	cores-cache	cores/common/cache/tests/rsim/emit-cache-compack.rhm	p
 cache-wide-l1d	cores-cache	cores/common/cache/tests/rsim/emit-wide-l1d.rhm	program	cores/common/cache/tests/rsim/wide-l1d.cpp
 cache-snoop-gather	cores-cache	cores/common/cache/tests/rsim/emit-wide-l1d.rhm	gather	cores/common/cache/tests/rsim/snoop-gather.cpp
 cache-eager-writeback	cores-cache	cores/common/cache/tests/rsim/emit-eager-l1d.rhm	program	cores/common/cache/tests/rsim/eager-writeback.cpp	target	rheg/runtime/rheg.cc
+cache-eager-probe	cores-cache	cores/common/cache/tests/rsim/emit-eager-l1d.rhm	cleaner	cores/common/cache/tests/rsim/eager-probe.cpp
 cache-banked-l1d	cores-cache	cores/common/cache/tests/rsim/emit-banked-l1d.rhm	program	cores/common/cache/tests/rsim/banked-l1d.cpp	target	rheg/runtime/rheg.cc
 cache-banked-l1d-rv32	cores-cache	cores/common/cache/tests/rsim/emit-banked-l1d.rhm	rv32	cores/common/cache/tests/rsim/banked-l1d-rv32.cpp
 cache-demand-window	cores-cache	cores/common/cache/tests/rsim/emit-demand-window.rhm	program	cores/common/cache/tests/rsim/demand-window.cpp

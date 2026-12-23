@@ -343,7 +343,9 @@ at the same offset in the high region.
 
 [`L1DEagerWriteback`](eager-writeback.rhdl) owns the four-entry FIFO of set
 indices and pairs each granted hint probe with its one-cycle metadata return.
-A hint leaves the FIFO on probe grant, not MSHR grant. The result rechecks
+A hint leaves the FIFO on probe grant, not MSHR grant. The one-stage
+`ValidPipe` samples the head unconditionally. Only `awaiting_result` qualifies
+`checked_set` and routes the shared bank return to the cleaner. The result rechecks
 the current PLRU victim and resource availability; if a preceding probe claimed
 the clean slot in the meantime, the hint is discarded rather than retried. The
 cache supplies live set hazards and arbitrates the shared tag port: a
@@ -376,7 +378,10 @@ grant for a still-UniqueDirty line changes local permission to UniqueClean.
 Use the dirty clear port, not a full permission replacement: ownership
 does not change, and another way can hit on the grant edge.
 The granted line remains protected until the last data packet transfers;
-release neither invalidates the way nor starts a refill. The
+release neither invalidates the way nor starts a refill.
+
+Run `cache-eager-probe` for denied probes, consecutive grants to different
+sets and a return losing the slot to its predecessor. The
 `cache-eager-writeback` rsim fixture exercises a racing
 store, a pre-grant invalidation, and revalidation after another set's clean.
 It also holds one clean in flight while five more sets nominate victims: all

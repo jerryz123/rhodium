@@ -4,11 +4,14 @@ import:
   lib("riscv/isa/xlen.rhm").XLen
   "../../geometry.rhdl".CacheConfig
   "../../banked-l1d/cache.rhdl".BankedL1DCache
+  "../../banked-l1d/eager-writeback.rhdl".L1DEagerWriteback
   "../params.rhdl".test_cache_chi_config
   lib("rhodium/event/tests/rsim/trace-sites.rhm").traced_target
   lib("rhodium/event/main.rhm").EventInstrumentationConfig
 
-def program = elaborate(BankedL1DCache(XLen.X64, CacheConfig(8, 2), ~chi: test_cache_chi_config, ~mshr_count: 4,
+def cache = CacheConfig(8, 2)
+def cleaner = elaborate(L1DEagerWriteback(cache, 64, 24))
+def program = elaborate(BankedL1DCache(XLen.X64, cache, ~chi: test_cache_chi_config, ~mshr_count: 4,
                                        ~beat_bytes: 16, ~context: Bits(8)))
 fun site_header(manifest):
   def sites = for List (site in manifest.sites, i in 0..manifest.sites.length()):
@@ -21,4 +24,4 @@ fun site_header(manifest):
   "constexpr unsigned WritebackSites[] = {" ++ String.join(sites, "") ++ "};\n" ++ String.join(constants, "")
 
 def target = traced_target(site_header, EventInstrumentationConfig(~partial: #true))
-export program target
+export program target cleaner
