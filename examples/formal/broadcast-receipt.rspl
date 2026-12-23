@@ -17,15 +17,9 @@ spec for rtl.BroadcastReceipt:
     observe receipt = !reset && finished
 
     refinement:
-      pin rst from reset
-      care ingress.ready = !rst
-      care receipt = #true
       for (i in 0..n):
         register bit(rtl.due_site(i)): Bool
         invariant matches[i] = bit === (!fanout.slot[i].empty())
-        pin offered from egress[i].valid
-        care egress[i].valid = !rst
-        care egress[i].bits = !rst && offered
 
   transactions:
     events:

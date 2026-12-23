@@ -56,12 +56,6 @@ spec for rtl.ArbiterQueue:
       relate priority = start
       invariant legal_priority = start <= (lanes - 1)
       relate pending = shift_queue_stage.q
-      pin rst from reset
-      pin offered from egress.valid
-      care egress.valid = !rst
-      care egress.bits = !rst && offered
-      for (i in 0..ingress.length()):
-        care ingress[i].ready = !rst
 
   transactions:
     // The cycle model predicts the pins above. The FIFO monitor tracks only words that actually cross them.

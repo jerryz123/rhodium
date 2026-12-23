@@ -16,13 +16,6 @@ spec for rtl.AtomicFork:
       observe egress[i].valid = offered
       observe egress[i].bits = ingress.bits when offered
 
-    refinement:
-      care ingress.ready = #true
-      for (i in 0..n):
-        pin offered from egress[i].valid
-        care egress[i].valid = #true
-        care egress[i].bits = offered
-
   transactions:
     events transfers:
       event accepted = ingress.bits when ingress.fire()

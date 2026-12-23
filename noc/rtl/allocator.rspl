@@ -58,7 +58,6 @@ spec for rtl.RouterAllocator:
       register positions("matcher.next_priorities"): cursors
       relate priority = positions
       invariant legal = legal_positions(positions, input_count)
-      care grants = #true
 
   transactions:
     monitor:

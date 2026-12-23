@@ -50,13 +50,8 @@ spec for rtl.Broadcast:
       register payload: word
       // A pending bit owns a copy of the shared payload; a cleared bit owes nothing, regardless of stale data.
       def copy = vacant.append(payload)
-      pin rst from reset
-      care ingress.ready = !rst
       for (i in 0..n):
         relate slot[i] = mux(pending[i], copy, vacant)
-        pin offered from egress[i].valid
-        care egress[i].valid = !rst
-        care egress[i].bits = !rst && offered
 
   transactions:
     events transfers:

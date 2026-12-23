@@ -82,18 +82,6 @@ spec for rtl.CHIRamOperationScheduler:
       relate reserved_w = write_completions.reserved
       relate pending_r = read_completions.responses
       relate pending_w = write_completions.responses
-      pin rst from reset
-      pin sent from issue.valid
-      pin offered_r from read_response.valid
-      pin offered_w from write_response.valid
-      care read_request.ready = !rst
-      care write_request.ready = !rst
-      care issue.valid = !rst
-      care issue.bits = !rst && sent
-      care read_response.valid = !rst
-      care write_response.valid = !rst
-      care read_response.bits = !rst && offered_r
-      care write_response.bits = !rst && offered_w
 
   transactions:
     // Returns spend a prior credit of their own direction; latency and payload are unconstrained.
@@ -159,10 +147,6 @@ spec for rtl.CHIRamReturnPath:
       register valid("valid_pipe_stage.stage_valid"): Bits(1)
       register word("valid_pipe_stage.stage_bits"): op
       relate flight = mux(valid === 1, vacant.append(word), vacant)
-      pin rst from reset
-      pin offered from completed.valid
-      care completed.valid = !rst
-      care completed.bits = !rst && offered
 
   transactions:
     monitor:
@@ -233,19 +217,6 @@ spec for rtl.CHIRamScheduledBackend:
       relate reserved_w = scheduler.reserved_w
       relate pending_r = scheduler.pending_r
       relate pending_w = scheduler.pending_w
-      pin rst from reset
-      pin sent from issue.valid
-      pin offered_r from read_response.valid
-      pin offered_w from write_response.valid
-      care read_request.ready = !rst
-      care write_request.ready = !rst
-      care issue.valid = !rst
-      care issue.bits = !rst && sent
-      care read_response.valid = !rst
-      care write_response.valid = !rst
-      care read_response.bits = !rst && offered_r
-      care write_response.bits = !rst && offered_w
-      care returning = !rst
 
   transactions:
     requires monitor request_tags(reset, read_request, write_request)

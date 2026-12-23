@@ -38,38 +38,28 @@ spec for rtl.Pipe:
       register stage_bits: Bits(stages * lane_width(ingress))
       for (i in 0..stages):
         relate slots[i] = stored(ingress, stage_valid, stage_bits, i)
-      pin rst from reset
-      pin offered from egress.valid
-      care ingress.ready = !rst
-      care egress.valid = !rst
-      care egress.bits = !rst && offered
   transactions:
     guarantees irrevocable(egress, reset)
 
-export fixed_latency
-
-/* A flush discards the next contents, not a delivery visible on the flush edge.
-   Invalid data is deliberately unconstrained in both capture modes. */
-fun fixed_latency(reset :: SpecExpr, ingress :: Endpoint, egress :: Endpoint, stages :: PosInt, flush :: SpecExpr || Boolean):
-  def word = ingress.bits.type
-  def vacant = Seq(word, 1)([])
-  monitor:
-    state slots[stages]: Seq(word, 1) initially []
-    let due = slots[stages - 1]
-    when (!reset):
-      guarantee exact-valid = egress.valid === !due.empty()
-      guarantee delayed-word = egress.bits === due.front() when !due.empty()
-    for (i in 0..stages):
-      def incoming = if i == 0 | mux(ingress.valid, vacant.append(ingress.bits), vacant) | slots[i - 1]
-      next slots[i] = mux(reset || flush, vacant, incoming)
+/* Flush empties every slot on the edge. It preserves the current delivery.
+   A bubble carries no payload, independent of the physical capture policy. */
+fun shifted(ingress :: Endpoint, slots :: List, clear :: SpecExpr):
+  def vacant = Seq(ingress.bits.type, 1)([])
+  def first = mux(ingress.valid, vacant.append(ingress.bits), vacant)
+  for List (i in 0..slots.length()):
+    mux(clear, vacant, (if i == 0 | first | slots[i - 1]))
 
 spec for rtl.ValidPipe:
   optional input flush
-  def word = ingress.bits.type
-  transactions:
-    monitor fixed_latency(reset, ingress, egress, stages, (if flushable | flush | #false))
+  cycle:
+    state slots[stages]: Seq(ingress.bits.type, 1) initially []
+    let due = slots[stages - 1]
+    observe egress.valid = !due.empty() when !reset
+    observe egress.bits = due.front() when !reset && !due.empty()
+    def after = shifted(ingress, slots, (if flushable | reset || flush | reset))
+    for (i in 0..stages): next slots[i] = after[i]
     refinement:
-      local (stage_valid): Bits(stages)
-      local (stage_bits): Bits(stages * lane_width(ingress))
+      register stage_valid: Bits(stages)
+      register stage_bits: Bits(stages * lane_width(ingress))
       for (i in 0..stages):
         relate slots[i] = stored(ingress, stage_valid, stage_bits, i)

@@ -20,8 +20,6 @@ spec for rtl.GatedCapture:
 
     refinement:
       relate held = lanes.last_word
-      pin rst from reset
-      care selected = !rst
 
   transactions:
     events samples:
@@ -44,8 +42,6 @@ spec for rtl.ArbitratedCapture:
 
     refinement:
       relate saved = gate.held
-      pin rst from reset
-      care selected = !rst
 
   transactions:
     events samples:

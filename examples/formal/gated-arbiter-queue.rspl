@@ -36,12 +36,6 @@ spec for rtl.GatedArbiterQueue:
       register gate_open: Bool
       relate admitting = gate_open
       relate pending = queue.pending
-      pin rst from reset
-      pin offered from egress.valid
-      care egress.valid = !rst
-      care egress.bits = !rst && offered
-      for (i in 0..ingress.length()):
-        care ingress[i].ready = !rst
 
   transactions:
     events transfers = fifo_events(reset, ingress, egress)

@@ -77,13 +77,8 @@ spec for rtl.LoggedTwoTagROB:
       pin issued_b from grant_b
       pin offered from retire.valid
       pin saved from has_commit
-      care grant_a = !rst
-      care grant_b = !rst
       care issue_gen = !rst && (issued_a || issued_b)
-      care retire.valid = !rst
-      care retire.bits = !rst && offered
       care retire_result = !rst && offered
-      care has_commit = #true
       care last_tag = saved
       care last_payload = saved
       pin old_tag from last_tag

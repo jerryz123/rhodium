@@ -35,11 +35,6 @@ spec for rtl.OfferQueue:
     refinement:
       relate latest = mux(offer.live, empty_slot.append(offer.stored), empty_slot)
       relate queued = fifo.q
-      pin rst from reset
-      pin offered from egress.valid
-      care handoff_ready = !rst
-      care egress.valid = !rst
-      care egress.bits = !rst && offered
 
   transactions:
     events:

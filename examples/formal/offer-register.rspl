@@ -24,10 +24,6 @@ spec for rtl.OfferRegister:
       register payload: word
       relate live = occupied
       relate stored = payload when occupied
-      pin rst from reset
-      pin valid from egress.valid
-      care egress.valid = !rst
-      care egress.bits = !rst && valid
 
   transactions:
     // Sample the actual offer, including stalls; a simultaneous update is a separate event.

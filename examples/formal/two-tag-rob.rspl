@@ -104,11 +104,7 @@ spec for rtl.TwoTagROB:
       pin issued_a from grant_a
       pin issued_b from grant_b
       pin offered from retire.valid
-      care grant_a = !rst
-      care grant_b = !rst
       care issue_gen = !rst && (issued_a || issued_b)
-      care retire.valid = !rst
-      care retire.bits = !rst && offered
       care retire_result = !rst && offered
       // Even on a reset edge the physical banks follow their write enables.
       successor after_a from saved_a

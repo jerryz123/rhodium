@@ -66,10 +66,7 @@ fun fixed_policy(only_transfers :: Boolean):
         pin word from egress.bits
         for (i in 0..count):
           pin grant from ingress[i].ready
-          care ingress[i].ready = #true
           event accepted[i] = ingress[i].bits when ingress[i].valid && grant
-        care egress.valid = #true
-        care egress.bits = offered
         care chosen = offered
         event out = word when offered && egress.ready
 

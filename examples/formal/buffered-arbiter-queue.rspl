@@ -35,13 +35,6 @@ spec for rtl.BufferedArbiterQueue:
       relate output_valid = !tail_fifo.q.empty()
       relate pending = tail_fifo.q.concat(front.pending)
 
-      pin rst from reset
-      pin offered from egress.valid
-      care egress.valid = !rst
-      care egress.bits = !rst && offered
-      for (i in 0..ingress.length()):
-        care ingress[i].ready = !rst
-
   transactions:
     events transfers = fifo_events(reset, ingress, egress)
     monitor = fifo_monitor(depth + 1, width, transfers)

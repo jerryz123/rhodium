@@ -46,8 +46,6 @@ spec for raw.RawCapture:
 
     refinement:
       relate saved = gate.held
-      pin rst from reset
-      care selected = !rst
 
   transactions:
     monitor = parent_events
@@ -91,10 +89,6 @@ spec for raw.HighGrant:
   cycle:
     assume enabled = enable
     observe grant = #true
-
-    refinement:
-      care grant = #true
-
   transactions:
     monitor:
       guarantee always-grants = grant
@@ -106,9 +100,7 @@ spec for raw.CircularGrants:
   // Each child promises a constant, but only if the other child already granted.
   cycle:
     observe granted = #true
-    refinement:
-      care granted = #true
-
+  // Check the transaction and timing admission rules independently.
   transactions:
     monitor:
       guarantee always-grants = granted

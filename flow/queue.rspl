@@ -54,12 +54,6 @@ spec for rtl.Queue:
         def values(contents, end) = circular_sequence(storage, rd, occupancy)
         invariant pointer_distance = (rd <= (depth - 1)) && (occupancy <= depth) && (wr === end)
         relate q = contents
-      pin rst from reset
-      pin live from egress.valid
-      care ingress.ready = !rst
-      care egress.valid = !rst
-      care egress.bits = !rst && live
-      care count = !rst
 
   transactions:
     guarantees irrevocable(egress, reset)

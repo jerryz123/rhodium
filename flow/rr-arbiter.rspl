@@ -28,10 +28,6 @@ spec for rtl.RRArbiter:
       invariant legal_priority = next_priority <= (n - 1)
       pin rst from reset
       pin offered from egress.valid
-      for (i in 0..n):
-        care ingress[i].ready = !rst
-      care egress.valid = !rst
-      care egress.bits = !rst && offered
       care chosen = !rst && offered
 
   transactions:

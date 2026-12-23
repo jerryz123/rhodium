@@ -12,37 +12,18 @@ spec for rtl.LaneSelector:
     assume exclusive = !(enable_a && enable_b)
     observe selected = mux(enable_a, word_a, mux(enable_b, word_b, 0))
 
-    refinement:
-      care selected = #true
-
-  transactions:
-    monitor:
-      guarantee selected-lane = selected === mux(enable_a, word_a, mux(enable_b, word_b, 0))
-
 spec for rtl.GrantedSelector:
   child arb: Arbiter
   child lanes: LaneSelector
 
   cycle:
-    def winner = priority_encoder_oh(Mask(2)([request_a, request_b]))
-    observe selected = mux(accept, winner.mux([word_a, word_b], ~default: 0), 0)
-
-    refinement:
-      care selected = #true
-
-  transactions:
-    monitor:
-      guarantee grant-word = selected === mux(accept && request_a, word_a, mux(accept && request_b, word_b, 0))
+    observe selected = mux(accept && request_a, word_a, mux(accept && request_b, word_b, 0))
 
 spec for rtl.LaneRouter:
   cycle:
     assume exclusive = !(grant_a && grant_b)
     observe route_a = mux(swap, grant_b, grant_a)
     observe route_b = mux(swap, grant_a, grant_b)
-
-    refinement:
-      care route_a = #true
-      care route_b = #true
 
   transactions:
     monitor:
@@ -60,15 +41,6 @@ spec for rtl.RoutedSelector:
     let active = accept && (request_a || request_b)
     let select_a = mux(swap, !request_a, request_a)
     observe selected = mux(active, mux(select_a, word_a, word_b), 0)
-
-    refinement:
-      care selected = #true
-
-  transactions:
-    monitor:
-      let enabled = accept && (request_a || request_b)
-      let choose_a = mux(swap, !request_a, request_a)
-      guarantee routed-word = selected === mux(enabled, mux(choose_a, word_a, word_b), 0)
 
 spec for rtl.RegisteredLaneSelector:
   def w = word_a.type.width
@@ -88,8 +60,6 @@ spec for rtl.RegisteredLaneSelector:
     refinement:
       register captured: Bits(w)
       relate last_word = captured
-      pin rst from reset
-      care selected = !rst
 
   transactions:
     events samples:
@@ -112,8 +82,6 @@ def continuous_readback:
       refinement:
         register captured: Bits(width)
         relate previous = captured
-        pin rst from reset
-        care selected = !rst
 
     transactions:
       monitor:
@@ -139,8 +107,6 @@ spec for rtl.RegisteredRoutedSelector:
     refinement:
       // The routed selector exposes the previous capture even on idle edges.
       relate retained = lanes.previous
-      pin rst from reset
-      care selected = !rst
 
   transactions:
     monitor:

@@ -110,7 +110,6 @@ spec for rtl.BufferedStallConsumer:
       relate first = sink.first when sink.stalled
       pin rst from reset
       pin offered from valid
-      care valid = !rst
       care word = !rst && offered
       care remembered = !rst && sink.stalled
 

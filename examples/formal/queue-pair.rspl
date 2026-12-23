@@ -27,11 +27,6 @@ spec for rtl.QueuePair:
     refinement:
       relate upstream = a.q
       relate downstream = b.q
-      pin rst from reset
-      pin offered from egress.valid
-      care ingress.ready = !rst
-      care egress.valid = !rst
-      care egress.bits = !rst && offered
 
   transactions:
     events transfers = fifo_events(reset, ingress, egress)

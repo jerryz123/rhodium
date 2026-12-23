@@ -47,12 +47,6 @@ spec for rtl.QueuePairSeries:
       relate c = back.upstream.count()
       relate d = back.downstream.count()
 
-      pin rst from reset
-      pin offered from egress.valid
-      care egress.valid = !rst
-      care egress.bits = !rst && offered
-      care ingress.ready = !rst
-
   transactions:
     events transfers = fifo_events(reset, ingress, egress)
     monitor = fifo_monitor(capacity, width, transfers)

@@ -29,10 +29,6 @@ spec for rtl.CompletionProducer:
       register pending: Bool
       register word: Bits(response_width)
       relate saved = mux(pending, vacant.append(word), vacant)
-      pin rst from reset
-      pin offered from completed.valid
-      care completed.valid = !rst
-      care completed.bits = !rst && offered
 
   transactions:
     events exchange:
@@ -85,17 +81,6 @@ spec for rtl.CompletionSystem:
       let queued = bridge.responses.count()
       invariant space = producer.saved.empty() || !bridge.responses.full()
       invariant balance_ok = bridge.reserved === mux(producer.saved.empty(), queued, queued + 1)
-      pin rst from reset
-      pin started from issue.valid
-      pin finished from completion.valid
-      pin live from response.valid
-      care request.ready = !rst
-      care issue.valid = !rst
-      care issue.bits = !rst && started
-      care completion.valid = !rst
-      care completion.bits = !rst && finished
-      care response.valid = !rst
-      care response.bits = !rst && live
 
   transactions:
     monitor bridge_monitor(reset, request, issue, completion, response, depth, pipe)

@@ -35,13 +35,6 @@ spec for rtl.GrantCrossbar:
       // Payload-dependent readiness can inspect even an invalid operand.
       observe egress[j].bits = selected.mux(data, ~default: data[0])
 
-    refinement:
-      for (i in 0..input_count):
-        care ingress[i].ready = #true
-      for (j in 0..output_count):
-        care egress[j].valid = #true
-        care egress[j].bits = #true
-
   transactions:
     monitor:
       def targets = Mask(output_count)

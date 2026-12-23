@@ -54,12 +54,7 @@ spec for rtl.ShiftQueue:
       // The proof must show the RTL never leaves a hole; then reading the live slots in order gives the model's queue.
       invariant occupied_prefix = compact
       relate q = contents
-      pin rst from reset
-      pin offered from egress.valid
-      care ingress.ready = !rst
-      care egress.valid = !rst
       // There is no promised payload during reset or when valid is low.
-      care egress.bits = !rst && offered
 
   transactions:
     events transfers = fifo_events(reset, ingress, egress)

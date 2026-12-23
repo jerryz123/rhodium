@@ -22,16 +22,9 @@ spec for rtl.DistributionReceipt:
     observe receipt_word = data when !reset && finished
 
     refinement:
-      pin rst from reset
       pin pulse from receipt
-      care receipt = #true
       care receipt_word = pulse
-      for (i in 0..lanes):
-        care ingress[i].ready = !rst
       for (i in 0..recipients):
-        pin offered from egress[i].valid
-        care egress[i].valid = !rst
-        care egress[i].bits = !rst && offered
         // Every buffered word is still owed in addition to this lane's old copy.
         let owed = distribution.slot[i].concat(distribution.pending)
         for (level in 0..capacity):

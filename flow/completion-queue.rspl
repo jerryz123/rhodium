@@ -64,14 +64,6 @@ spec for rtl.CompletionQueue:
       register outstanding: Count(depth)
       relate reserved = outstanding
       relate responses = completed.q
-      pin rst from reset
-      pin issued from issue.valid
-      pin offered from response.valid
-      care request.ready = !rst
-      care issue.valid = !rst
-      care issue.bits = !rst && issued
-      care response.valid = !rst
-      care response.bits = !rst && offered
 
   transactions:
     guarantees irrevocable(response, reset)
