@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  rhombus/meta open
+  lib("racket/base.rkt") as r
+  lib("racket/file.rkt") as f
+  lib("racket/system.rkt") as proc
+  lib("racket/port.rkt") as port
   lib("rhodium/frontend/foundation.rhm").elaborate
   lib("rhodium/frontend/kernel.rhm").materialize_circuit
   lib("rspecl/rtl-boundary.rhm").interface_prefixes
   lib("rhodium/formal/wiring.rhm").leaf_layout
 
-export elaborate_cases elaborate_group pin_layout interface_prefixes
+export run_model elaborate_cases elaborate_group pin_layout interface_prefixes
 
 // Evidence is tied to definition identity. Share one elaboration only among the related variants.
 fun elaborate_group(make :: Function):
@@ -30,3 +35,19 @@ fun elaborate_cases(make :: Function):
     circuits[circuits.keys()[0]]
   elaborate(build())
   modules
+
+// Run the same driver against either side of a mixed-simulation comparison.
+fun run_model(compiled, driver):
+  def dir = f.#{make-temporary-file}("mixed~a", #'directory)
+  try:
+    for (artifact in compiled.artifacts):
+      f.#{display-to-file}(artifact.content, r.#{build-path}(dir, artifact.name))
+    def exe = r.#{build-path}(dir, "test")
+    def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")
+    unless proc.#{system*}(cxx, "-std=c++20", "-O2", "-I", dir, driver,
+                           r.#{build-path}(dir, compiled.manifest.top ++ ".cpp"), "-o", exe)
+    | error("mixed simulation compilation failed")
+    port.#{with-output-to-string}(
+      fun ():
+        unless proc.#{system*}(exe) | error("mixed simulation mismatch"))
+    ~finally: f.#{delete-directory/files}(dir)

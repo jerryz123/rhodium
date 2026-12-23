@@ -4,9 +4,7 @@ import:
   rhombus/meta open
   rhombus/runtime_path
   lib("racket/base.rkt") as r
-  lib("racket/file.rkt") as f
-  lib("racket/system.rkt") as proc
-  lib("racket/port.rkt") as port
+  lib("rspecl/tests/fixtures.rhm").run_model
   lib("rhodium/compile/program.rhm").compile_program
   lib("rhodium/frontend/foundation.rhm").elaborate
   lib("rspecl/rspecsim-target.rhm").RspecsimTarget
@@ -36,26 +34,11 @@ check:
   fallback.diagnostics ~is []
   fallback.report.definitions.find(fun (row): row.family == "GrantCrossbar").execution ~is "rtl"
 
-fun run(compiled, driver):
-  def dir = f.#{make-temporary-file}("mixed~a", #'directory)
-  try:
-    for (artifact in compiled.artifacts):
-      f.#{display-to-file}(artifact.content, r.#{build-path}(dir, artifact.name))
-    def exe = r.#{build-path}(dir, "test")
-    def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")
-    unless proc.#{system*}(cxx, "-std=c++20", "-O2", "-I", dir, driver,
-                           r.#{build-path}(dir, compiled.manifest.top ++ ".cpp"), "-o", exe)
-    | error("mixed simulation compilation failed")
-    port.#{with-output-to-string}(
-      fun ():
-        unless proc.#{system*}(exe) | error("mixed simulation mismatch"))
-    ~finally: f.#{delete-directory/files}(dir)
-
 // The fallback is the ordinary RTL schedule. Use identical stimulus on the
 // two repeated router sites, including contention, stalls and mid-run resets.
 runtime_path.def router_driver: "router-mixed.cpp"
-def expected = run(fallback, router_driver)
-def actual = run(result, router_driver)
+def expected = run_model(fallback, router_driver)
+def actual = run_model(result, router_driver)
 check:
   // The captured strings are mutable. Compare their contents.
   r.#{string=?}(actual, expected) ~is #true
@@ -68,4 +51,4 @@ for ([n, m] in [[1, 2], [5, 7], [11, 7], [12, 12]]):
   check:
     compiled.diagnostics ~is []
     compiled.report.definitions[0].execution ~is "spec"
-  run(compiled, driver)
+  run_model(compiled, driver)

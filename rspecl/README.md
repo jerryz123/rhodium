@@ -112,6 +112,16 @@ A row with `execution == "spec"` uses the certified model at every occurrence.
 Select `~bind_sv: #true` for the [SV-hosted model](../sims/README.md).
 The default coverage target never loads a solver.
 
+A stateless combinational leaf with no input assumptions can run independently
+as the root or under an RTL parent.
+For a [masked output](#packed-output-masks) the target additionally checks
+the complete executable value against rsim with zero-filled don't-cares.
+This extra check is available for combinational replacements. Clocked
+replacements require unmasked outputs.
+For an expensive, total function of one small input, the generated C++ may
+build a read-only lookup table on first use. Each specialization shares one
+table across instances and uses at most 512 KiB for its entries.
+
 A clocked producer must have one fully observed packed output, one
 zero-initialized packed state field mapped directly to a reset register,
 and plain packed inputs. Each occurrence keeps its own rsim register.
@@ -126,7 +136,7 @@ on that connection for arbitrary producer state and inputs, including
 stalls. The crossbar alone stays in RTL because its grants could violate
 the one-to-one constraint.
 
-Both adapters require complete, unconditional output observations and
+These adapters require complete, unconditional output observations and
 exclude cycle events. Unsupported models keep `execution == "rtl"`.
 Check `result.diagnostics` for discovery or proof failures.
 

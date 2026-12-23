@@ -150,9 +150,10 @@
   (values observe (and relation project) (and side checks)))
 
 #| Only leaves open an RTL transition and name its register bank. |#
-(define (prove-rtl-cycle top root cycle view hints)
+(define (prove-rtl-cycle top root cycle view hints #:check-rsim? [check-rsim? #f])
   (define-values (observe project checks) (cycle-adapters cycle view hints root))
-  (prove-leaf top cycle interface_prefixes observe #:projection project #:checks checks))
+  (prove-leaf top cycle interface_prefixes observe #:projection project #:checks checks
+              #:check-rsim? check-rsim?))
 
 #| Issue just the exact leaf transition for simulation. The register mapping
    must be an unconditional identity, not a derived relation or history.
@@ -172,8 +173,9 @@
       (cons (cons "producer-defined" defined)
             (hash->list (spec-input-assumptions model inputs)))))
 
-  #| Check a direct storage projection or a combinational leaf with a
-     certified driver. Physical care must cover every bit on every edge. |#
+  #| Check a direct storage projection or a stateless leaf. Only a
+     certified driver may discharge input assumptions. Physical care must
+     cover every bit on every edge. |#
   (define (certified-packed-leaf top plan producer pin)
     (match plan
       [(list "leaf" root cycle view _ (and hints (list relation physical)))
@@ -182,6 +184,8 @@
        (define projection
          (cond
            [producer (and (not relation) (null? cells) pin)]
+           [(and (not relation) (null? cells)
+                 (zero? (hash-count (hash-ref model "assumptions")))) #t]
            [(and relation (= 1 (length cells))
                  (zero? (hash-count (hash-ref model "assumptions")))
                  (equal? 0 (hash-ref (hash-ref model "initial") (car cells))))
@@ -191,6 +195,7 @@
               [_ #f])]
            [else #f]))
        (and projection
+            (or (not relation) (zero? (hash-count (hash-ref model "output_masks"))))
             (zero? (hash-count (hash-ref model "events")))
             (for/and ([(key observation) (hash-ref model "outputs")])
               (and (equal? (first observation) '("literal" ("bool") #t))
@@ -199,7 +204,7 @@
             (call-with-refinement-solver
              (lambda ()
                (when producer (check-link producer pin model))
-               (prove-rtl-cycle top root cycle view hints)))
+               (prove-rtl-cycle top root cycle view hints #:check-rsim? #t)))
             (list model projection))]
       [_ #f])))
 

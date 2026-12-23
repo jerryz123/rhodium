@@ -285,8 +285,8 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
           cuts[index] := [kernel, site]
           successors[start] := index
       | ~else:
-          unless index != 0 && state_sites.length() == start
-          | error(~who: #'rsim, "expected a stateless child for a linked kernel")
+          unless state_sites.length() == start
+          | error(~who: #'rsim, "expected a stateless module for a combinational kernel")
           cuts[index] := [kernel, #false]
 
     index
@@ -401,10 +401,9 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
     RsimStep("rtl.cast", type, [ref], {}, index)
 
   /* The root and register sinks do not have an enclosing instance operation. */
-  fun invoke_sink(index :: Nat, update :: Boolean, type :: HardwareType) :: Nat:
-    def cast = invoke(index, update, type)
+  fun sink(step :: RsimStep) :: Nat:
     def ref = steps.length()
-    steps.add(cast)
+    steps.add(step)
     ref
 
   /* Demand one port member at a time. A payload selector stays in the
@@ -530,7 +529,19 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
     RsimPort(port.name, port.type, ref)
 
   def outputs = for List (port in rtl.top.outputs):
-    def ref = if cuts.has_key(0) | invoke_sink(0, #false, port.type) | schedule(0, port.place.driver)
+    def ref:
+      cond
+      | !cuts.has_key(0): schedule(0, port.place.driver)
+      | cuts[0][1]: sink(invoke(0, #false, port.type))
+      | ~else:
+          def results = cuts[0][0].outputs
+          if results.has_key([port.name, []])
+          | sink(member(0, results[[port.name, []]], port.type))
+          | block:
+              def fields = port.type.fields.map(fun (field): field.name)
+              def members = for List (field in port.type.fields):
+                sink(member(0, results[[port.name, [field.name]]], field.type))
+              sink(RsimStep("rtl.record_create", port.type, members, {"fields": fields}, 0))
     RsimPort(port.name, port.type, ref)
 
   def registers = for List (site in state_sites, slot in 0..):
@@ -538,7 +549,7 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
     def op = site[1]
     def replaced = successors.has_key(slot)
     def next_value = if replaced
-    | invoke_sink(successors[slot], #true, op.results[0].type)
+    | sink(invoke(successors[slot], #true, op.results[0].type))
     | schedule(index, op.places[0].driver)
     // A kernel computes the complete transition, including synchronous reset.
     def has_reset = !replaced && op.opcode == "rtl.register_reset"
