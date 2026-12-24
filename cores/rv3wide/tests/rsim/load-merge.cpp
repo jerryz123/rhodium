@@ -193,21 +193,22 @@ static void segment_skip_and_grant(bool final_field) {
 
 // Check the interleaved byte stream independently of how the two cursors
 // cut it at logical row, physical beat, and signed-stride boundaries.
-static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked,int stride) {
+static void segmented_access(bool store,unsigned fields,unsigned eew,bool masked,IssueKind kind,int stride,unsigned first_element=0) {
   using Data=std::array<unsigned char,bytes>;
   const unsigned size=1u<<eew, count=2*bytes/size-1;
   const unsigned base=0x4800+(masked ? bytes-size : 0), ppn=0x60;
-  const unsigned predicate=masked ? 0x55555555u : ~0u;
+  const unsigned predicate=masked ? (first_element ? 0x4924924fu : 0x55555555u) : ~0u;
   launch_0_in={}; launch_1_in={}; prepare_in={}; memory_in={}; read_result_in={};
   chain_in={}; store_reads_in={}; mask_0_in={}; mask_1_in={};
   auto& first=store ? launch_1_in : launch_0_in;
   auto& d=first.pbits.pdescriptor;
-  d.pcontrol.pmemory_uaddressing=1; d.pcontrol.pstore=store; d.pcontrol.pmemory_udata_ueew=eew;
+  d.pcontrol.pmemory_uaddressing=kind==stride_kind; d.pcontrol.pstore=store; d.pcontrol.pmemory_udata_ueew=eew;
+  d.pstate.pvstart=first_element;
   d.pcontrol.pmemory_unf=fields-1; d.pstate.pvtype=eew<<3; d.pstate.pvl=count;
   d.pstride_uor_ufpr=stride; d.pscalar=base; d.pmasked=masked;
   d.pinstruction=(8u<<7)|(1u<<20); d.pprecertified=1; d.pcertificate.pppn=ppn;
   d.pcertificate.prange.pfirst=0x4000; d.pcertificate.prange.plast=0x4fff;
-  first.pbits.pkind=stride_kind; first.pbits.powner=1;
+  first.pbits.pkind=kind; first.pbits.powner=1;
   auto& tap=store ? mask_1_in : mask_0_in;
   std::memcpy(&tap.pdata,&predicate,sizeof(predicate));
   prepare_in.pbits=first.pbits;
@@ -218,16 +219,17 @@ static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked
   auto source=[](unsigned f,unsigned off){return (41*f+13*off+1)&255;};
   struct Part { unsigned address,mask; Data data; };
   std::vector<Part> expected;
-  for(unsigned i=0;i<count;++i) if(predicate>>i&1) {
+  for(unsigned i=first_element;i<count;++i) if(predicate>>i&1) {
     for(unsigned f=0;f<fields;++f) for(unsigned b=0;b<size;++b) {
       const unsigned address=pa(i,f,b), row=address&~(bytes-1), lane=address%bytes;
-      if((!f && !b) || row!=expected.back().address || ((i*fields+f)*size+b)%bytes==0)
+      const bool boundary=kind==stride_kind && ((!f && !b) || ((i*fields+f)*size+b)%bytes==0);
+      if(expected.empty() || row!=expected.back().address || boundary)
         expected.push_back({row,0,{}});
       expected.back().mask|=1u<<lane;
       expected.back().data[lane]=store ? source(f,i*size+b) : byte_at(address);
     }
   }
-  if(fields==8 && !masked)
+  if(kind==stride_kind && fields==8 && !masked)
     CHECK(expected.size()==count*((fields*size+bytes-1)/bytes));
 
   unsigned sent=0,replies=0,done=0,read_row=0,stalls=0;
@@ -260,17 +262,20 @@ static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked
         CHECK(reinterpret_cast<const unsigned char*>(&req.pdata)[b]==part.data[b]);
       if(memory_in.prequest.pready) ++sent; else ++stalls;
     }
-    if(write_out.pvalid && write_in.pready) {
+    if(write_out.pvalid) {
       const auto& w=write_out.pbits;
       const unsigned f=(w.paddress-16)/2;
       CHECK(!store && f<fields && w.paddress==16+2*(field_rows%fields)+field_rows/fields);
-      ++field_rows;
-      for(unsigned b=0;b<bytes;++b) if(reinterpret_cast<const unsigned char*>(&w.pmask)[b]) {
+      for(unsigned b=0;b<bytes;++b) {
         const unsigned off=(w.paddress%2)*bytes+b, i=off/size;
-        CHECK(i<count && (predicate>>i&1) && !(written[f]>>off&1));
+        const bool active=i>=first_element && i<count && (predicate>>i&1);
+        CHECK(reinterpret_cast<const unsigned char*>(&w.pmask)[b]==(active ? 255 : 0));
+        if(!active) continue;
+        CHECK(!(written[f]>>off&1));
         CHECK(reinterpret_cast<const unsigned char*>(&w.pdata)[b]==byte_at(pa(i,f,off%size)));
-        written[f]|=1u<<off;
+        if(write_in.pready) written[f]|=1u<<off;
       }
+      field_rows+=write_in.pready;
     }
     replies+=memory_in.presponse.pvalid && memory_out.presponse.pready;
     done+=finished_out.pvalid; tick_model();
@@ -278,7 +283,7 @@ static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked
   CHECK(done && stalls && sent==expected.size() && replies==sent);
   CHECK(field_rows==2*fields);
   if(!store) for(unsigned f=0;f<fields;++f) for(unsigned b=0;b<count*size;++b)
-    CHECK((written[f]>>b&1)==(predicate>>(b/size)&1));
+    CHECK((written[f]>>b&1)==(b/size>=first_element && (predicate>>(b/size)&1)));
 }
 
 // A certified stride uses a physical envelope for ordering and the original
@@ -626,8 +631,13 @@ int main() {
     for(bool store:{false,true}) for(int stride:{6,-6}) for(bool masked:{false,true})
       strided_peer(store,stride,masked);
     for(bool store:{false,true}) for(unsigned e=0;(1u<<e)<=bytes/2;++e) {
-      strided_segments(store,8,e,false,64);
-      for(unsigned n=2;n<=8;++n) strided_segments(store,n,e,true,-int((n+1)<<e));
+      segmented_access(store,8,e,false,stride_kind,64);
+      for(unsigned n=2;n<=8;++n) {
+        segmented_access(store,n,e,true,stride_kind,-int((n+1)<<e));
+        // Restart in a displaced first group. The other bank has a different
+        // sparse predicate and a partial tail, including split tuples.
+        segmented_access(store,n,e,true,contiguous,n<<e,1);
+      }
     }
     segmented_groups(2,0,true);
     for(bool final_field:{false,true}) segment_skip_and_grant(final_field);

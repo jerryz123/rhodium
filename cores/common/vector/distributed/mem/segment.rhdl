@@ -57,35 +57,45 @@ fun segment_field_mask(dlen :: PosInt, layout :: SegmentLayout(), field :: Bits(
     Bits(dlen)(starts) << (field.zext(index_width(dlen)) << layout.eew)
   by_shape(dlen, layout, shape)
 
-/* Data and byte enables always cross the same permutation. */
+/* One field row or one interleaved logical beat at the buffer boundary. */
 bundle SegmentRow(dlen :: PosInt):
   data: Bits(dlen)
   enabled: Bits(vector_row_bytes(dlen))
 
+/* All N fields of an element share its predicate. Repeating each field-row
+   byte enable N times therefore gives the stream mask at every EEW. */
+fun store_enables(nf :: Bits(3), index :: Bits(3), mask :: Bits) :~ Bits(mask.type.packed_width()):
+  def choices = for List (n in 2..(MaxFields+1)):
+    def beats = expand_mask(mask, n).as_vec(mask.type)
+    [n-1, beats[index[0..index_width(n)]]]
+  mux_lookup(nf, ~default: mask, choices)
+
+/* Invert that repetition after load alignment: stream byte i*N represents
+   field-row byte i. Each slot owns disjoint bits, including zero padding.
+   All slots arrive before seal, so a reused bank needs no clearing pass. */
+fun load_enables(nf :: Bits(3), slot :: Bits(3), saved :: Bits, incoming :: Bits(saved.type.packed_width())) :~ Bits(saved.type.packed_width()):
+  def bytes = saved.type.packed_width()
+  def choices = for List (n in 2..(MaxFields+1)):
+    def sample = vec.tabulate(bytes, i => incoming[(i*n) mod bytes]).as_bits()
+    def owned = vec.tabulate(bytes, i => slot === Bits(3)((i*n) div bytes)).as_bits()
+    [n-1, masked_merge(saved, sample, owned)]
+  mux_lookup(nf, ~default: incoming, choices)
+
 /* The interleaved slot of field f, element e is e*N+f. Generate the
    inverse wiring for loads at elaboration, not a dynamic crossbar. */
-fun transpose_rows(dlen :: PosInt, layout :: SegmentLayout(), rows :: Vec(MaxFields, SegmentRow(dlen)), pack :: Boolean) :~ Vec(MaxFields, SegmentRow(dlen)):
-  def Row = SegmentRow(dlen)
-  /* Route complete elements, including their enables, between the two layouts. */
+fun transpose_rows(dlen :: PosInt, layout :: SegmentLayout(), rows :: Vec(MaxFields, Bits(dlen)), pack :: Boolean) :~ Vec(MaxFields, Bits(dlen)):
+  /* Route complete elements between the two layouts. */
   fun shape(n :: PosInt, bytes :: PosInt):
     def lanes = dlen div (8*bytes)
     def shuffled = for List (r in 0..MaxFields):
       if r >= n
-      | dont_care(Row)
+      | dont_care(Bits(dlen))
       | block:
-          /* Select an input element for this constant output position. */
-          fun source(i :: Nat):
-            def slot = r*lanes + i
-            if pack | values(slot mod n, slot div n) | values((i*n+r) div lanes, (i*n+r) mod lanes)
           def elements = for List (i in 0..lanes):
-            def values(f, e) = source(i)
-            rows[f].data[e*bytes*8..(e+1)*bytes*8]
-          def enables = for List (i in 0..lanes):
-            def values(f, e) = source(i)
-            rows[f].enabled[e*bytes..(e+1)*bytes]
-          SegmentRow(dlen):
-            data: vec(elements).as_bits()
-            enabled: vec(enables).as_bits()
+            def slot = r*lanes + i
+            def values(f, e) = if pack | values(slot mod n, slot div n) | values((i*n+r) div lanes, (i*n+r) mod lanes)
+            rows[f][e*bytes*8..(e+1)*bytes*8]
+          vec(elements).as_bits()
     vec(shuffled)
   by_shape(dlen, layout, shape)
 
@@ -99,7 +109,8 @@ sync_circuit VectorSegmentBuffer(dlen :: PosInt, ~pack: pack :: Boolean):
   input truncate: Bool
   output last: Bool
   output room_after_capture: Bool
-  reg banks(Vec(2, Vec(MaxFields, Row)))
+  reg banks(Vec(2, Vec(MaxFields, Bits(dlen))))
+  reg masks(Vec(2, Bits(vector_row_bytes(dlen))))
   reg occupied(~init: Bits(2)(0))
   reg fill(~init: Bits(1)(0))
   reg drain(~init: Bits(1)(0))
@@ -110,7 +121,9 @@ sync_circuit VectorSegmentBuffer(dlen :: PosInt, ~pack: pack :: Boolean):
   ingress.ready <== !occupied.as_vec(Bool)[fill]
   egress.valid <== occupied.as_vec(Bool)[drain]
   def rows = transpose_rows(dlen, layout, banks[drain], pack)
-  egress.bits <== rows[index]
+  egress.bits <== SegmentRow(dlen):
+    data: rows[index]
+    enabled: if pack | store_enables(layout.nf, index, masks[drain]) | masks[drain]
   def push = ingress.fire() & seal
   def pop = egress.fire() & last
   room_after_capture <== !seal ||| !occupied.any() ||| pop
@@ -118,7 +131,12 @@ sync_circuit VectorSegmentBuffer(dlen :: PosInt, ~pack: pack :: Boolean):
   def clear = pop.as_bits().zext(2) << drain
   occupied <== (occupied & !clear) ||| acquired
   when (ingress.fire()):
-    banks[fill] <== banks[fill].updated(slot, ingress.bits)
+    banks[fill] <== banks[fill].updated(slot, ingress.bits.data)
+    if pack
+    | block:
+        when (slot === Bits(3)(0)): masks[fill] <== ingress.bits.enabled
+        when (slot.any()): assert(ingress.bits.enabled === masks[fill], "segment_store_fields_share_enables")
+    | masks[fill] <== load_enables(layout.nf, slot, masks[fill], ingress.bits.enabled)
     slot <== mux(seal, Bits(3)(0), slot + Bits(3)(1))
     when seal: fill <== !fill
   when (egress.fire()):

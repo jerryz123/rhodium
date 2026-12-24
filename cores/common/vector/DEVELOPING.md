@@ -291,8 +291,13 @@ segments in the ordinary physical row bitmaps. Release a store claim on
 capture and a load claim on its field grant or empty-row skip at bank exit.
 A skipped input beat supplies padding, not a destination release; it can
 coincide with an older group's field grant.
-Transpose byte enables with data, padding inactive stream rows at both ends
-and inserting masked holes without consuming returns.
+Keep one field-row byte mask per bank. Every field of an element has the
+same predicate and restart/tail bounds. For N fields, stores repeat each
+mask bit N times to form the logical stream. Loads recover bit i from
+logical byte i*N after alignment; padding and skipped beats contribute
+zeros. Fill every slot before sealing, even when a slot needs no memory
+response, so bank reuse cannot expose an old mask. Checked single-field
+accesses bypass the transpose banks.
 
 The beat packer stops at the next row or segment boundary, whichever comes
 first. Retain its field index across logical rows and the AQ base across
