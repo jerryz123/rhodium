@@ -25,6 +25,9 @@ import:
 sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X64):
   def vlen = 128
   input(base, vl, vstart, vtype): Bits(64)
+  input stride: Bits(xlen.width)
+  input block_sources: Bool
+  output source_reads: Bits(2)
   input nf: Bits(3)
   input eew: Bits(2)
   input mode: VectorMemoryMode
@@ -52,7 +55,9 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
   def issue_path = issue_link.right
   sequencer.packed_memory <== Bool(#true)
   sequencer.cancel.valid <== Bool(#false)
-  sequencer.blocked_rows <== Bits(VectorRegisterLayout(vlen, xlen.width).depth)(0).as_vec(Bool)
+  def RowMask = Bits(VectorRegisterLayout(vlen, xlen.width).depth)
+  sequencer.blocked_rows <== mux(block_sources, !RowMask(0), RowMask(0)).as_vec(Bool)
+  source_reads <== sequencer.prepare_reads[2].valid.as_bits() ++ sequencer.prepare_reads[0].valid.as_bits()
   engine.closed_owners <== vec([!sequencer.active, Bool(#true)])
   reg tail(~init: Bits(index_width(slots))(0))
   reg head(~init: Bits(index_width(slots))(0))
@@ -103,9 +108,10 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
             vxrm: Bits(2)(0)
             vxsat: Bool(#false)
 
-        control: control.updated(~memory: Bool(#true), ~store: store, ~memory_data_eew: eew, ~memory_nf: nf, ~memory_mode: mode)
+        control: control.updated(~memory: Bool(#true), ~store: store, ~memory_data_eew: eew, ~memory_nf: nf, ~memory_mode: mode,
+                                 ~memory_addressing: mux(stride.any(), VectorMemoryAddressing.Strided, VectorMemoryAddressing.UnitStride))
         scalar: base[0..xlen.width]
-        stride_or_fpr: Bits(xlen.width)(0)
+        stride_or_fpr: stride
         masked: masked
         rounding_mode: RoundingMode.NearEven
         pointer_masking:
@@ -224,7 +230,7 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
     check_next <== Bool(#false)
   elsewhen sequenced:
     expected_next <== sequence_address + Bits(xlen.width)(xlen.width / 8)
-    check_next <== !offered_layout.last
+    check_next <== !offered_layout.last & (!stride.any() ||| (offered_layout.before.element === offered_layout.after.element))
 
   when (sequenced & check_next):
     assert(sequence_address === expected_next, "packed_next_address_is_one_word_ahead")

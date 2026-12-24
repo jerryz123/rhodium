@@ -89,9 +89,12 @@ its write; a move from element zero to a GPR or FPR still runs. Keep the
 comparison ahead of any narrowing to the sequencer's cursor width.
 
 The sequencer keeps two independent XLEN addresses: the speculative issue
-address and the retry address. Packed mode initializes both to the
-aligned word containing `vstart`. Issue advances one word per transfer;
-authorization advances one word per accepted beat, even for a partial word.
+address and the retry address. Contiguous packed mode initializes both to
+the aligned word containing `vstart` and advances one word per transfer.
+For a certified strided segment each address instead holds a segment base.
+Align the current field address for transport, stop at the segment boundary,
+and add the signed stride only when that frontier crosses the boundary.
+Recompute the leading lane from the next base, including for negative strides.
 For ordinary non-indexed transfers these are element bases: both step from the
 scalar base to `vstart`, then advance by the element step after the last segment
 field at their respective frontiers.
@@ -112,15 +115,20 @@ authorization initializes both addresses for the new mode.
 
 The sequencer selects the address owner of each general VRF read port before
 launch. Packed store preparation owns port 0 in its registered `Read` phase;
-a vector-index gather owns port 1 for its VS1 index. All other reads, including
-both direct packed-store reads and every port-2 read, belong to operand fetch.
+a vector-index gather owns port 1 for its VS1 index. For strided segment
+stores, ports 0 and 2 fill one row per field in pairs. A beat may issue as
+soon as its own fields are present. Retain the rows across word and segment
+boundaries until the element advances to a new VRF row; discard them on
+retry, cancellation or tail transfer. All other reads, including both
+direct packed-store reads, belong to operand fetch.
 Keep hazards, cancellation, and issue readiness on read validity. Route the
 one-cycle result by the client that launched it, not by the current owner.
 
 Packed preparation keeps one byte mask per offered beat. The low v0 read
 supplies the low row's live lanes; the high read fills only lanes outside that
 row. When both reads name the same row, the second contributes nothing.
-An unmasked segmented store instead uses the live lanes captured at Map.
+An unmasked unit-stride segment store captures live lanes at Map; a strided
+one uses the held layout directly.
 Keep the completed mask stable through store gathering and issue stalls.
 
 Ordinary mask operations keep only the beat's bounds across the VRF read.

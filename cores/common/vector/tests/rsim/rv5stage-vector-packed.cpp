@@ -35,6 +35,7 @@ bool all_masked = 0;
 bool hold_write_port = false;
 int expected_stalled_mask = -1;
 bool hold_issue = false;
+int field_reads = 0;
 
 std::uint64_t memory_word(int address) {
   std::uint64_t value = {};
@@ -43,6 +44,7 @@ std::uint64_t memory_word(int address) {
   return value;
 }
 void tick() {
+  block_sources = !reset && store && stride && cycle % 5 == 1;
   issue_ready = !exercise_stalls || cycle % 7 != 2;
   alignment_available = !exercise_alignment_stalls || cycle % 7 >= 3;
   // A fast-store VRF read reserves its next-cycle issue and align path.
@@ -76,6 +78,8 @@ void tick() {
       attempt_out.pbits.pbyte_umask, retry, store, written_out.pvalid,
       written_out.pbits.paddress, written_out.pbits.pmask);
   if (!reset) {
+    if (block_sources) CHECK(!source_reads);
+    field_reads += (source_reads & 1) + (source_reads >> 1);
     CHECK(issued == (prior_sequence && !retry));
     if (issued)
       CHECK(token.paddress == prior_sequence_address);
@@ -169,11 +173,12 @@ void tick() {
 void run_case(std::uint8_t writing, int offset, int size, int fields, int start,
               std::uint8_t masking, std::uint8_t replaying,
               std::uint8_t delayed, int transfer_mode = 0, int lm = 1,
-              int length = -1) {
+              int length = -1, int step = 0) {
   int count, element_bytes, register_stride, first, last, expected_beats;
   tests++;
   store = writing;
-  base = ((256 + offset) & low_mask(64));
+  base = (step < 0 ? 2048 : 256) + offset;
+  stride = step;
   eew = ((size)&low_mask(2));
   nf = ((fields - 1) & low_mask(3));
   if (fields > 4 && transfer_mode == 0)
@@ -239,7 +244,8 @@ void run_case(std::uint8_t writing, int offset, int size, int fields, int start,
           bit_slice(bank[element / 64], element % 64, 1))
         for (int b = 0; b < element_bytes; b++) {
           int address, position, row, lane;
-          address = int(base) + (element * fields + field) * element_bytes + b;
+          address = int(base) + element * (step ? step : fields * element_bytes)
+                    + field * element_bytes + b;
           position =
               8 * 16 + field * register_stride + element * element_bytes + b;
           row = position / 8;
@@ -254,6 +260,13 @@ void run_case(std::uint8_t writing, int offset, int size, int fields, int start,
   first = int(base) + start * fields * element_bytes;
   last = int(base) + count * fields * element_bytes;
   expected_beats = start >= count ? 1 : (last + 8 - 1) / 8 - first / 8;
+  if (step && start < count) {
+    expected_beats = 0;
+    for (int i = start; i < count; ++i) {
+      const int address = int(base) + i * step;
+      expected_beats += (address % 8 + fields * element_bytes + 7) / 8;
+    }
+  }
   request_valid = 1;
   settle();
   CHECK(request_ready);
@@ -330,6 +343,18 @@ void stimulus() {
     run_case(1, 3, 0, 4, 1, 1, 1, 1); // masked segments, retry, and reordered responses
     run_case(1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0); // empty store
     hold_write_port = false;
+    // Each of the eight source fields is fetched once per VRF row, even
+    // when the row pair is temporarily unavailable.
+    field_reads = 0;
+    run_case(1, 0, 0, 8, 0, 0, 0, 1, 0, 0, 16, 16);
+    CHECK(field_reads == 8 * (16 / 8));
+    // Signed segment steps, shared boundary words, changing leading lanes,
+    // and a retry in the middle of a multiword segment.
+    for (int writing = 0; writing < 2; ++writing) {
+      run_case(writing, 1, 0, 3, 0, 0, 1, 1, 0, 0, 13, 5);
+      run_case(writing, 2, 1, 3, 0, 1, 1, 1, 0, 0, 8, -10);
+      run_case(writing, 0, 2, 8, 0, 0, 1, 1, 0, 0, 4, 64);
+    }
     // A nonzero restart skews the first VRF byte from the first memory lane.
     // Retry the two-row direct path with a partial tail at every rotation.
     for (int offset = 0; offset < 8; ++offset)

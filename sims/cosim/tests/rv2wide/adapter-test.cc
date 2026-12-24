@@ -169,7 +169,7 @@ void vector_fault(unsigned seed) {
       calls.push_back([]{ rhodium_vector_admission(0); });
     }
     if (cycle==1) calls.push_back([]{ rhodium_vector_dispatch(0,0,0x1000,0,instruction,0); });
-    if (cycle==2) calls.push_back([]{ rhodium_vector_issue(0,0,0,0,8,0,1,0,0x1000,0x1000,0,0,1,0); });
+    if (cycle==2) calls.push_back([]{ rhodium_vector_issue(0,0,0,0,8,0,1,0,0x1000,0x1000,0,0,1,0,0,0); });
     if (cycle==3) {
       calls.push_back([]{ rhodium_vector_fault(0,0,0x1000); });
       calls.push_back([]{ rhodium_vector_drain(0,0); });

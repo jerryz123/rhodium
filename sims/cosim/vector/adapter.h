@@ -16,7 +16,7 @@ struct Service { Word allocated, owner, tag, divide, multiply_launch, multiply_t
 struct FpService { Word allocated, owner, tag, launch, launch_tag, returned, return_tag, flags_valid, flags; };
 struct Dispatch { Word owner, base, eew, instruction, vtype; };
 // Raw address preserves packed element identity; effective address owns faults/VA.
-struct Issue { Word owner, tag, first, destination, packed, enabled, store, address, effective_address, physical, precertified, mask, data; };
+struct Issue { Word owner, tag, first, destination, packed, enabled, store, address, effective_address, physical, precertified, mask, data, field = 0, leading = 0; };
 struct Write { Word address, mask, data, local, packed, splat, local_owner, packed_owner, splat_owner; };
 struct RowWrite { Word owner, row, chunk, data, mask, flags_valid, flags; };
 struct RowRequest { Word owner, store, va, pa; };
@@ -100,7 +100,7 @@ void rhodium_vector_service(std::int64_t instance, std::int64_t allocated, std::
 void rhodium_vector_admission(std::int64_t instance) noexcept;
 void rhodium_vector_cycle(std::int64_t instance, std::int64_t xlen, std::int64_t vlen, std::int64_t slots, std::int64_t owners, std::int64_t dispatch_depth, std::int64_t pipeline_valid, std::int64_t pipeline_address, std::int64_t split, std::int64_t has_fragments, std::int64_t replay) noexcept;
 void rhodium_vector_dispatch(std::int64_t instance, std::int64_t owner, std::int64_t base, std::int64_t eew, std::int64_t instruction, std::int64_t vtype) noexcept;
-void rhodium_vector_issue(std::int64_t instance, std::int64_t owner, std::int64_t tag, std::int64_t first, std::int64_t destination, std::int64_t packed, std::int64_t enabled, std::int64_t store, std::int64_t address, std::int64_t effective_address, std::int64_t physical, std::int64_t precertified, std::int64_t mask, std::int64_t data) noexcept;
+void rhodium_vector_issue(std::int64_t instance, std::int64_t owner, std::int64_t tag, std::int64_t first, std::int64_t destination, std::int64_t packed, std::int64_t enabled, std::int64_t store, std::int64_t address, std::int64_t effective_address, std::int64_t physical, std::int64_t precertified, std::int64_t mask, std::int64_t data, std::int64_t field, std::int64_t leading) noexcept;
 void rhodium_vector_write(std::int64_t instance, std::int64_t address, std::int64_t mask, std::int64_t data, std::int64_t local, std::int64_t packed, std::int64_t splat, std::int64_t local_owner, std::int64_t packed_owner, std::int64_t splat_owner) noexcept;
 void rhodium_vector_direct(std::int64_t instance, std::int64_t tag, std::int64_t data) noexcept;
 void rhodium_vector_complete(std::int64_t instance, std::int64_t tag, std::int64_t data) noexcept;

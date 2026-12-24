@@ -26,6 +26,60 @@ hardware_enum VectorPreparePhase:
   Align
   Issue
 
+/* Each pair of VRF reads supplies two fields for a group of adjacent
+   elements. Consume the returned pairs in order, retaining their bytes
+   until the last transport of that group transfers. */
+sync_circuit VectorSegmentStoreRows(xlen :: XLen, vlen :: VectorLength):
+  def Address = Bits(index_width(VectorRegisterLayout(vlen, xlen.width).depth))
+  def bytes = vector_word_bytes(xlen)
+  input(enable, advance): Bool
+  input layout: VectorPackedLayout(xlen, vlen)
+  input fields: Vec(bytes, Bits(3))
+  input blocked_rows: Vec(VectorRegisterLayout(vlen, xlen.width).depth, Bool)
+  interface reads[2](Valid(Address), ~role: producer)
+  interface results[2](Valid(Bits(xlen.width)), ~role: consumer)
+  output ready: Bool
+  output data: Bits(xlen.width)
+
+  def g = layout.geometry
+  def row_shift = bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
+  reg rows(Vec(8, Bits(xlen.width)))
+  reg loaded(~init: Bits(3)(0))
+  reg returning(~init: Bool(#false))
+  def next_pair = loaded + returning.as_bits().zext(3)
+  def first = next_pair[0..2] ++ Bits(1)(0)
+  def second = first ||| Bits(3)(1)
+  /* Fields live in consecutive EMUL-sized register groups. */
+  fun field_row(field :: Bits(3)):
+    g.base + ((field.zext(Address.width) << g.group_shift) << row_shift)
+
+  def even = field_row(first)
+  def odd = field_row(second)
+  def both = second <= g.nf
+  def pending = next_pair <= g.nf[1..3].zext(3)
+  def read = enable & pending & !blocked_rows[even] & (!both ||| !blocked_rows[odd])
+  reads[0].valid <== read
+  reads[0].bits <== even
+  reads[1].valid <== read & both
+  reads[1].bits <== odd
+
+  def new_element = layout.after.element =/= layout.before.element
+  def next_offset = layout.after.element[0..vector_byte_offset_width(xlen)] << g.eew
+  def release = advance & (layout.last ||| (new_element & !next_offset.any()))
+  returning <== read & !release
+  when (!enable ||| release):
+    loaded <== Bits(3)(0)
+  elsewhen returning:
+    loaded <== loaded + Bits(3)(1)
+    for (i in 0..8):
+      when ((loaded === Bits(3)(i div 2)) & (Bits(3)(i) <= g.nf)):
+        assert(results[i mod 2].valid, "packed_segment_field_matches_read")
+        rows[i] <== results[i mod 2].bits
+
+  // No beat needs to wait for fields used only by a later word.
+  ready <== !vec.tabulate(bytes, lane => layout.live[lane].into(Bool) & (fields[lane][1..3].zext(3) >= loaded)).as_bits().any()
+  data <== vec.tabulate(bytes, lane => rows[fields[lane]].as_vec(Bits(8))[layout.offsets[lane]]).as_bits()
+
 /* Forms byte-to-row layouts from the sequencer's cursor and phase.
    Unmasked loads and direct stores use the common read schedule; masked/segmented
    preparation retains scratch data but never advances an independent issue cursor. */
@@ -35,8 +89,9 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   def Layout = VectorPackedLayout(xlen, vlen)
   input instruction: VectorSequencedInstruction(xlen, Context)
   input cursor: VectorPackedCursor(xlen, vlen)
+  input next_segment_leading: Bits(vector_byte_offset_width(xlen))
   input prepare: VectorPreparePhase
-  input(enable, alignment_available): Bool
+  input(enable, advance, alignment_available): Bool
   input aligned: Bits(xlen.width)
   input blocked_rows: Vec(VectorRegisterLayout(vlen, xlen.width).depth, Bool)
   output next_phase: VectorPreparePhase
@@ -48,6 +103,8 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   output read_addresses: Vec(3, Address)
   interface store_read(Valid(Address), ~role: producer)
   interface store_result(Valid(Bits(xlen.width)), ~role: consumer)
+  interface second_read(Valid(Address), ~role: producer)
+  interface second_result(Valid(Bits(xlen.width)), ~role: consumer)
   interface mask_read(Valid(Bits(index_width(VectorRegisterLayout(vlen, xlen.width).rows_per_register))), ~role: producer)
   interface mask_result(Valid(Bits(xlen.width)), ~role: consumer)
   interface alignment(Valid(VectorAlignment(xlen)), ~role: producer)
@@ -73,6 +130,7 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   def eew = mux(mask_transfer, Bits(2)(0), descriptor.control.memory_data_eew)
   def nf = mux(whole ||| mask_transfer, Bits(3)(0), descriptor.control.memory_nf)
   def segmented = nf.any()
+  def strided = descriptor.control.memory_addressing === VectorMemoryAddressing.Strided
   def geometry = descriptor.state.geometry(vlen)
   def emul = geometry.lmul.into(SInt(3)).sext(5) + eew.zext(5).into(SInt(5)) - geometry.sew.zext(5).into(SInt(5))
   def group_shift = mux(emul < SInt(5)(0), Bits(3)(0), emul.as_bits()[0..3])
@@ -93,9 +151,12 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   def mutable row_values = []
   def mutable offset_values = []
   def mutable element_values = []
+  def mutable field_values = []
   def mutable live_values = []
   for (lane in 0..bytes):
-    def live = (Bits(vector_byte_offset_width(xlen))(lane) >= cursor.leading) & (element < limit)
+    // Never use padding at the end of a strided segment for the next one.
+    def in_segment = !strided ||| (element === cursor.element)
+    def live = (Bits(vector_byte_offset_width(xlen))(lane) >= cursor.leading) & (element < limit) & in_segment
     def register = vd + (field.zext(5) << group_shift)
     def position = (element.zext(index_width(vlen + 1) + 3) << eew) + byte.zext(index_width(vlen + 1) + 3)
     def register_base = register.zext(index_width(VectorRegisterLayout(vlen, xlen.width).depth)) << bits.length(VectorRegisterLayout(vlen, xlen.width).rows_per_register - 1)
@@ -103,6 +164,7 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
     row_values := row_values ++ [register_base + register_row]
     offset_values := offset_values ++ [position[0..vector_byte_offset_width(xlen)]]
     element_values := element_values ++ [element]
+    field_values := field_values ++ [field]
     live_values := live_values ++ [live]
     def end_byte = byte === ((Bits(vector_lane_count_width(xlen))(1) << eew) - Bits(vector_lane_count_width(xlen))(1))[0..vector_byte_offset_width(xlen)]
     def end_field = field === nf
@@ -136,7 +198,7 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
         element: element
         field: field
         byte: byte
-        leading: Bits(vector_byte_offset_width(xlen))(0)
+        leading: mux(strided & (element =/= cursor.element), next_segment_leading, Bits(vector_byte_offset_width(xlen))(0))
 
     rows: vec(row_values)
     offsets: vec(offset_values)
@@ -149,11 +211,23 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
 
   def fast_load = !store & !masked
   def direct_store = store & !masked & !segmented
+  def buffered = strided & store
+  inst segments(VectorSegmentStoreRows(xlen, vlen))
+  segments.enable <== enable & buffered & layout.live.any()
+  segments.advance <== advance
+  segments.layout <== layout
+  segments.fields <== vec(field_values)
+  segments.blocked_rows <== blocked_rows
+  segments.reads[1] |> second_read
+  second_result |> segments.results[1]
+  def Array(first_result, gathered_result) = store_result |> fork_valid(2)
+  first_result |> segments.results[0]
+  def direct = fast_load ||| direct_store ||| (buffered & !masked)
   candidate <== layout
-  candidate_mask <== mux(fast_load ||| direct_store, layout.live, byte_mask.as_bits())
-  candidate_data <== store_data
+  candidate_mask <== mux(direct, layout.live, byte_mask.as_bits())
+  candidate_data <== mux(buffered, segments.data, store_data)
   fast_store <== direct_store
-  ready <== fast_load ||| direct_store ||| (prepare === VectorPreparePhase.Issue)
+  ready <== (direct ||| (prepare === VectorPreparePhase.Issue)) & (!buffered ||| segments.ready)
   sources_ready <== !vec.tabulate(bytes, lane => layout.live[lane].into(Bool) & blocked_rows[layout.rows[lane]]).as_bits().any()
 
 
@@ -183,8 +257,9 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   read_addresses <== vec([layout.rows[first_store_lane], last_store_row, source_row])
   def store_read_pending = store & store_remaining.any()
   def read_step_ready = !store ||| !store_remaining.any() ||| !blocked_rows[source_row]
-  store_read.valid <== !direct_store & enable & (prepare === VectorPreparePhase.Read) & store_read_pending & !blocked_rows[source_row]
-  store_read.bits <== source_row
+  def gather = !buffered & !direct_store & enable & (prepare === VectorPreparePhase.Read) & store_read_pending & !blocked_rows[source_row]
+  def gather_read = inject_interface(Valid(Address), ~valid: gather, ~bits: source_row)
+  Array(segments.reads[0], gather_read) |> valid_arbiter() |> store_read
 
   def store_group = vec.tabulate(bytes, lane => store_remaining[lane].into(Bool) & (layout.rows[lane] === read_row)).as_bits()
   def store_rotation = layout.offsets[read_lane] - read_lane
@@ -216,18 +291,18 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
     VectorPreparePhase.Map: first_phase
     VectorPreparePhase.MaskLow: mux(masks_ready, VectorPreparePhase.MaskHigh, prepare)
     VectorPreparePhase.MaskHigh: mux(masks_ready, VectorPreparePhase.MaskDone, prepare)
-    VectorPreparePhase.MaskDone: VectorPreparePhase.Read
+    VectorPreparePhase.MaskDone: mux(buffered, VectorPreparePhase.Issue, VectorPreparePhase.Read)
     VectorPreparePhase.Read: mux(read_step_ready, phase_after_read, prepare)
-    VectorPreparePhase.ReadDone: mux(store_result.valid, VectorPreparePhase.Align, prepare)
+    VectorPreparePhase.ReadDone: mux(gathered_result.valid, VectorPreparePhase.Align, prepare)
     VectorPreparePhase.Align: mux(slow_store_alignment, phase_after_alignment, prepare)
 
-  next_phase <== mux(!enable ||| fast_load ||| direct_store, prepare, prepared_next_phase)
+  next_phase <== mux(!enable ||| direct, prepare, prepared_next_phase)
 
 
   /* Preparation scratch updates
      Initialize byte masks for each beat, then capture predicate and store data as reads return. */
 
-  when (enable & !fast_load & !direct_store):
+  when (enable & !direct):
     // Each lane captures exactly its own v0 return, even when both reads name the same row.
     for (lane in 0..bytes):
       def capture = mux(high_lanes[lane].into(Bool), prepare === VectorPreparePhase.MaskDone, (prepare === VectorPreparePhase.MaskHigh) & masks_ready)
@@ -244,8 +319,8 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
         read_row <== source_row
         read_lane <== source_lane
     elsewhen (prepare === VectorPreparePhase.ReadDone):
-      when (store_result.valid):
-        read_data <== store_result.bits
+      when (gathered_result.valid):
+        read_data <== gathered_result.bits
     elsewhen (slow_store_alignment):
       def mask = vec.tabulate(bytes, lane => mux(if lane < bytes | store_group[lane].into(Bool) | Bool(#false), !Bits(8)(0), Bits(8)(0))).as_bits()
       store_data <== store_data.masked_merge(gathered_word, mask)

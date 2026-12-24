@@ -190,5 +190,23 @@ int main() {
       eval();
       CHECK(dispatch_out.pvalid && !packed_memory && !precheck_out.prequest.pvalid);
     }
+    // The strided fast proof only changes beat geometry for segments.
+    for (unsigned kind : {1u, 2u}) {
+      auto segment = descriptor(kind);
+      segment.pstate.pvstart = 0;
+      segment.pcontrol.pmemory_uaddressing = 1;
+      segment.pstride_uor_ufpr = 32;
+      segment.pcontrol.pmemory_unf = 7;
+      request_in = {1, segment};
+      eval();
+      CHECK(dispatch_out.pvalid && packed_memory);
+      request_in.pbits.pcontrol.pmemory_unf = 0;
+      eval();
+      CHECK(dispatch_out.pvalid && !packed_memory);
+      segment.pprecertified = 0;
+      request_in = {1, segment};
+      eval();
+      CHECK(dispatch_out.pvalid && !packed_memory && !precheck_out.prequest.pvalid);
+    }
   });
 }

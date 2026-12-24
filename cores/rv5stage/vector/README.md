@@ -164,10 +164,11 @@ drain. Empty memory bodies certify at dispatch. Contiguous unit-stride memory
 macros and encoded-`rs2=x0` non-segmented strided loads can certify after a
 page-level precheck of at most two 4 KiB pages. The latter check only the one
 element's aligned transfer word and retain their single-read splat execution.
-Naturally aligned, non-segmented dynamic-stride `vlse`/`vsse` with `vstart=0`
+Naturally aligned dynamic-stride operations with `vstart=0`
 may instead certify in MEM when a conservative power-of-two stride envelope
-fits entirely within one page. This includes negative and zero runtime strides;
-failure to prove the bound leaves the existing elementwise fallback unchanged.
+fits entirely within one page. For segments the bound includes all fields of
+the final segment and the absolute stride must cover a full segment. Negative
+strides are eligible; zero and overlapping segment strides use the field path.
 EX computes the first address, including the `vstart` byte offset for contiguous
 operations. MEM probes the first page; for ordinary unmasked, single-field
 unit-stride accesses with pointer masking disabled, WB can probe a second
@@ -187,11 +188,10 @@ Certification requires natural element alignment, no address wrap, and full-page
 ordinary cacheable read-idempotent PMA coverage with the required permissions.
 It never accesses the vector data itself. A failed precheck keeps the original
 execution path: one-read splat for encoded zero stride, element-wise for ordinary
-unit stride. All dynamic-stride transfers remain elementwise even when certified;
-the bound changes translation admission, not transfer geometry or rate. Larger
-ranges, indexed operations, and fault-only-first operations use the fallback
-path. In particular, a
-conservative check of a masked-off page must not create an architectural exception.
+unit stride. Single-field dynamic-stride transfers remain elementwise even when
+certified. Larger ranges, indexed operations, and fault-only-first operations
+use the fallback path. A conservative check of a masked-off page must not
+create an architectural exception.
 
 After certification, independent scalar work can execute and retire while
 the vector sequencer remains active. Vector/state observers, fences, translation
@@ -799,7 +799,7 @@ observers and interrupts wait for this tail. Subsequent vector instructions
 wait for issue ownership and actual register dependencies instead.
 Final completion clears `vstart`; inactive and tail bits remain undisturbed.
 
-## Unit-stride memory
+## Packed memory transfers
 
 The vector path executes naturally aligned `vle8/16/32.v` and
 `vse8/16/32.v` on both XLENs, plus the EEW64 forms on RV64. Encoded EEW determines both the
@@ -811,9 +811,10 @@ Certified contiguous accesses use aligned XLEN-sized LSU beats, with byte
 enables preserving masks, tails, and the pre-`vstart` prefix. This includes
 unit-stride segments, whole-register transfers, and packed-mask transfers.
 The certificate covers the aligned transport envelope within ordinary,
-idempotent, cacheable memory. Dynamic-stride operations retain elementwise
-execution even when certified. Uncertified, indexed, and fault-only-first
-operations also execute elementwise and retain precise element fault reporting.
+idempotent, cacheable memory. MEM-certified `vlsseg` and `vssseg` also pack
+fields into aligned words, stopping at each segment boundary. A store reuses
+the same source rows across adjacent elements. Uncertified, indexed, and
+fault-only-first operations execute elementwise and retain precise fault reporting.
 Misaligned elements bypass the speculative cache lookup and use the shared WB
 slow path. A cross-word element is split only after every touched page and
 physical word is authorized; its completion still belongs to one vector element.

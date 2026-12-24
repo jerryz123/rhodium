@@ -6,7 +6,6 @@ import:
   "outcome.rhdl".publish_vector_outcome
   "bundles.rhdl" open
   "precheck.rhdl" open
-  "decode.rhdl".VectorMemoryAddressing
   lib("cores/common/mmu/vector.rhdl") open
   lib("riscv/isa/xlen.rhm") open
   lib("riscv/isa/vector.rhm") open
@@ -67,7 +66,8 @@ sync_circuit VectorAdmission(xlen :: XLen, vlen :: VectorLength, slots :: Pow2In
       descriptor: descriptor
   ) |> gate_flow(certification_ready & memory_dispatch_ready) |> dispatch
 
-  packed_memory <== head_certified & head.bits.control.memory & (head.bits.control.memory_addressing === VectorMemoryAddressing.UnitStride)
+  def candidate :: VectorDescriptor(xlen) = head.bits
+  packed_memory <== candidate.packed_memory(head_certified)
   precheck.request.valid <== head.valid & needs_check & !check_started
   precheck.request.bits <== footprint.range.updated(~first: footprint.range.first.align_down(xlen.width / 8), ~last: footprint.range.last ||| Bits(64)(xlen.width / 8 - 1))
   def checked = precheck.response |> gate_flow(check_started & !check_complete) |> to_valid()

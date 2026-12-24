@@ -207,7 +207,13 @@ void VectorAdapter::resolve(observation::Collector& collector, Word instance, Ha
       // Identity uses the raw schedule, while fragment offsets and compared VAs
       // use the RTL-normalized address. No pointer-mask policy lives in C++.
       const Word within_field = (va - issue.effective_address) & address_mask;
-      const Word offset = (issue.address - instruction.base + within_field) & address_mask;
+      // A packed strided word covers only one segment. Physical displacement
+      // includes gaps (or goes backwards), so use its captured logical cursor.
+      const bool segment = issue.packed && instruction.elementwise_memory;
+      if (segment) require(byte >= issue.leading && issue.field < instruction.fields, "invalid packed segment cursor");
+      const Word offset = segment
+          ? ((issue.first * instruction.fields + issue.field) << instruction.eew) + byte - issue.leading
+          : (issue.address - instruction.base + within_field) & address_mask;
       const Word access = issue.packed ? offset >> instruction.eew : token.access;
       const Word within = issue.packed ? offset & element_mask : within_field;
       emit(issue.owner, MemoryEffect{access, within, issue.store ? AccessKind::Store : AccessKind::Load,
@@ -347,9 +353,9 @@ extern "C" void rhodium_vector_dispatch(std::int64_t instance, std::int64_t owne
     adapter.capture(collector.sample(), Word(instance), collector.epoch(Word(instance)), Dispatch{Word(owner), Word(base), Word(eew), Word(instruction), Word(vtype)});
   });
 }
-extern "C" void rhodium_vector_issue(std::int64_t instance, std::int64_t owner, std::int64_t tag, std::int64_t first, std::int64_t destination, std::int64_t packed, std::int64_t enabled, std::int64_t store, std::int64_t address, std::int64_t effective_address, std::int64_t physical, std::int64_t precertified, std::int64_t mask, std::int64_t data) noexcept {
+extern "C" void rhodium_vector_issue(std::int64_t instance, std::int64_t owner, std::int64_t tag, std::int64_t first, std::int64_t destination, std::int64_t packed, std::int64_t enabled, std::int64_t store, std::int64_t address, std::int64_t effective_address, std::int64_t physical, std::int64_t precertified, std::int64_t mask, std::int64_t data, std::int64_t field, std::int64_t leading) noexcept {
   observation::dpi_receive_adapter<VectorAdapter>([&](VectorAdapter& adapter, observation::Collector& collector) {
-    adapter.capture(collector.sample(), Word(instance), collector.epoch(Word(instance)), Issue{Word(owner), Word(tag), Word(first), Word(destination), Word(packed), Word(enabled), Word(store), Word(address), Word(effective_address), Word(physical), Word(precertified), Word(mask), Word(data)});
+    adapter.capture(collector.sample(), Word(instance), collector.epoch(Word(instance)), Issue{Word(owner), Word(tag), Word(first), Word(destination), Word(packed), Word(enabled), Word(store), Word(address), Word(effective_address), Word(physical), Word(precertified), Word(mask), Word(data), Word(field), Word(leading)});
   });
 }
 extern "C" void rhodium_vector_row_write(std::int64_t instance, std::int64_t owner, std::int64_t row, std::int64_t chunk, std::int64_t data, std::int64_t mask, std::int64_t flags_valid, std::int64_t flags) noexcept {

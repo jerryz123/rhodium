@@ -864,6 +864,8 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
     "memory_issue": issue.fire() & issue.bits.memory,
     "memory_owner": issue_owner,
     "memory_first": operand_fetch.issue.bits.beat.first.zext(xlen.width),
+    "memory_field": operand_fetch.issue.bits.packed_entry.checkpoint.before.field,
+    "memory_leading": operand_fetch.issue.bits.packed_entry.checkpoint.before.leading,
     "memory_destination": operand_fetch.issue.bits.beat.destination,
     "memory_packed": operand_fetch.issue.bits.packed,
     "memory_token": issue.bits,

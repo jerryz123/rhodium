@@ -315,7 +315,7 @@ void address_domains(Word raw_base, Word effective_base, bool packed, bool fault
   const Word offset = fault ? 7 : 8;
   begin();
   rhodium_vector_issue(0,0,0,2,8,packed,1,store,raw_base+offset,
-                              effective_base+offset,0x2000+offset,!fault,packed ? 255 : 15,0x8877665544332211);
+                              effective_base+offset,0x2000+offset,!fault,packed ? 255 : 15,0x8877665544332211,0,0);
   test_rv5stage_vector_decision(0,0,0,0);
   if (fault) test_rv5stage_vector_fragment_start(0,0,0x2007);
   end();
@@ -345,6 +345,48 @@ void address_domains(Word raw_base, Word effective_base, bool packed, bool fault
     require(memory.result==(fault && byte ? AccessResult::Fault : AccessResult::Success));
     if (memory.result==AccessResult::Success) require(memory.physical_address==0x2000+offset+byte);
     ++byte;
+  }
+  collector.finish();
+}
+
+// Three 32-bit fields at element 2, base 0x1044 and stride -32. The first
+// word has four padding bytes; the second begins with field 1.
+void packed_strided_segment(bool store) {
+  Collector collector; collector.reset(0,0,reset_state()); DpiBinding binding(collector);
+  const Word code = (segmented | (2U<<26) | (1U<<20)) | (store ? 0x20 : 0);
+  Word cycle = 0;
+  auto begin = [&] {
+    collector.begin_sample(cycle++);
+    test_rv5stage_vector_cycle(0,0,64,128,2,0,0,0,0,0);
+  };
+  auto end = [&] { binding.check(); return collector.end_sample(); };
+  begin();
+  collector.instruction(0,{0,0},instruction(0x8000,code));
+  test_rv5stage_vector_allocate(0,0,0,1,1,code);
+  test_rv5stage_vector_dispatch(0,0,0,0x1044,2,code,16);
+  end();
+  for (Word tag : {0,1}) {
+    begin();
+    Word va = 0x1000 + 8*tag;
+    rhodium_vector_issue(0,0,tag,2,8,1,1,store,va,va,va+0x1000,1,
+                         tag ? 255 : 240,0,tag,tag ? 0 : 4);
+    end();
+  }
+  for (Word tag : {1,0}) {
+    begin();
+    test_rv5stage_vector_complete(0,0,tag,0);
+    end();
+  }
+  begin();
+  collector.retire(0,{0,0},{0x8004,{3,false}});
+  test_rv5stage_vector_drain(0,0,0);
+  const auto records = end();
+  require(records.size()==1 && records.front().effects.size()==12);
+  for (const auto& [_,effect] : records.front().effects) {
+    const auto& mem = std::get<MemoryEffect>(effect);
+    const Word offset = mem.virtual_address - 0x1004;
+    require(offset < 12 && mem.access_id == 6 + offset/4);
+    require(mem.fragment_offset == offset%4 && mem.physical_address == mem.virtual_address+0x1000);
   }
   collector.finish();
 }
@@ -607,6 +649,7 @@ static void simultaneous_scalar_banks(bool reverse) {
 }
 
 int main() {
+  for (bool store : {false,true}) packed_strided_segment(store);
   for(bool reverse:{false,true}) simultaneous_scalar_banks(reverse);
   for (unsigned xlen : {32u,64u}) for (bool store : {false,true}) {
     elementwise_row_transfer(xlen,store,2,1);

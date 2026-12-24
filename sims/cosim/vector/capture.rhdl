@@ -40,7 +40,8 @@ dpi_import procedure rhodium_vector_dispatch(instance: Bits(64), owner: Bits(64)
 /* Captures raw scheduling, effective virtual, and certified physical addresses separately. */
 dpi_import procedure rhodium_vector_issue(
   instance: Bits(64), owner: Bits(64), tag: Bits(64), first: Bits(64), destination: Bits(64), packed: Bits(64), enabled: Bits(64),
-  store: Bits(64), address: Bits(64), effective_address: Bits(64), physical: Bits(64), precertified: Bits(64), mask: Bits(64), data: Bits(64)
+  store: Bits(64), address: Bits(64), effective_address: Bits(64), physical: Bits(64), precertified: Bits(64), mask: Bits(64), data: Bits(64),
+  field: Bits(64), leading: Bits(64)
 )
 
 /* Captures write signals for native settled-cycle interpretation. */
@@ -177,6 +178,7 @@ fun cosim_vector(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, owners ::
         issued.enabled.as_bits().zext(64), issued.store.as_bits().zext(64), capture_lane(issued.address), lane("vector_backend_execution_memory_effective_address"),
         capture_lane(issued.physical_address), issued.precertified.as_bits().zext(64),
         capture_lane(issued.byte_mask), capture_lane(issued.store_data),
+        lane("vector_backend_execution_memory_field"), lane("vector_backend_execution_memory_leading"),
         ~enable: active & flag("vector_backend_execution_memory_issue")
       )
 

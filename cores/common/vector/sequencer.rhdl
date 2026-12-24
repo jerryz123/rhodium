@@ -130,14 +130,18 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   def beat_last = empty ||| ((end === limit) & last_field)
 
 
-  /* Each address advances at its own frontier. Packed beats step one transport
-     word; ordinary non-indexed transfers step only on the last segment field. */
+  /* Contiguous packed beats step one word. Strided beats keep the segment
+     base at each frontier until the last field, even across word boundaries. */
 
   def fields = descriptor.control.memory_nf.zext(4) + Bits(4)(1)
   def fields_per_element = mux(whole_register_memory, Bits(4)(1), fields)
   def unit_stride_step = fields_per_element.zext(xlen.width) << descriptor.control.memory_data_eew
-  def memory_element_step = mux(descriptor.control.memory_addressing === VectorMemoryAddressing.Strided, descriptor.operand_word, unit_stride_step)
-  def address_step = mux(packed_mode, Bits(xlen.width)(vector_word_bytes(xlen)), memory_element_step)
+  def strided = descriptor.control.memory_addressing === VectorMemoryAddressing.Strided
+  def memory_element_step = mux(strided, descriptor.operand_word, unit_stride_step)
+  def address_step = mux(packed_mode & !strided, Bits(xlen.width)(vector_word_bytes(xlen)), memory_element_step)
+  def next_address = issue_address + address_step
+  def packed_offset = issue_cursor.field.zext(xlen.width) << descriptor.control.memory_data_eew
+  def packed_address = mux(strided, (issue_address + packed_offset).align_down(vector_word_bytes(xlen)), issue_address)
 
 
   /* Scheduled VRF address geometry
@@ -257,13 +261,15 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   // A vector gather reserves VS1 for index preparation throughout the macro;
   // its scheduled data beat reads VS2 on a different port.
   def prepare_gather = !packed_mode & gather_vector
-  prepare_owns_read <== vec([packed_phase === VectorPreparePhase.Read, prepare_gather, Bool(#false)])
+  def segment_reads = packed_mode & strided & descriptor.control.store
+  prepare_owns_read <== vec([(packed_phase === VectorPreparePhase.Read) ||| segment_reads, prepare_gather, segment_reads])
   prepare_reads[1].valid <== prepare_gather & occupied & !all_issued & !clear & !gather_index_valid & !gather_pending & !ordinary_source_blocked.any()
   prepare_reads[1].bits <== second_address
   gather_pending <== prepare_reads[1].valid
 
   preparation.instruction <== instruction
   preparation.cursor <== issue_cursor
+  preparation.next_segment_leading <== next_address[0..vector_byte_offset_width(xlen)]
   preparation.prepare <== packed_phase
   preparation.enable <== occupied & packed_mode & !all_issued & !clear
   preparation.blocked_rows <== blocked_rows
@@ -271,8 +277,8 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   preparation.aligned <== aligned
   preparation.store_read |> prepare_reads[0]
   prepare_results[0] |> preparation.store_result
-  prepare_reads[2].valid <== Bool(#false)
-  prepare_reads[2].bits <== dont_care(Address)
+  preparation.second_read |> prepare_reads[2]
+  prepare_results[2] |> preparation.second_result
 
   preparation.mask_read |> prepare_mask_read
   prepare_mask_result |> preparation.mask_result
@@ -309,7 +315,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
     end: mux(packed_mode, preparation.candidate.after.element, end)
     last: mux(packed_mode, preparation.candidate.last, beat_last)
     empty: mux(packed_mode, !preparation.candidate.live.any(), empty)
-    address: mux(packed_mode, issue_address, memory_effective_address)
+    address: mux(packed_mode, packed_address, memory_effective_address)
     destination: mux(segmented_memory, memory_register, vd)
 
   def ordinary_read_enables = vec([!empty & first_source, !empty & second_source & !gather_vector, !empty & destination_source]).as_bits()
@@ -359,6 +365,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   sequence_transfer |> sequence_request
   suffix.ready <== sequence_offer.left.ready & occupied & !clear
   def launch = sequence_request.fire()
+  preparation.advance <== launch
   when (launch & descriptor.precertified & descriptor.control.memory & !sequence_request.bits.context.beat_control.empty):
     def address = apply_pointer_mask(xlen, sequence_request.bits.context.beat_control.address, descriptor.pointer_masking).zext(65)
     def bytes = mux(packed_mode, Bits(65)(vector_word_bytes(xlen)), Bits(65)(1) << memory_data_eew)
@@ -392,15 +399,16 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
     assert(packed_mode ||| (feedback.bits.end <= limit), "vector_retry_stays_within_active_body")
 
 
-  /* Both frontiers start at the same address. Packed mode starts in the word
-     containing vstart and skips its leading bytes; ordinary mode walks from base. */
+  /* Packed strided certificates start at element zero. Preserve the low
+     bits of the base across segments; align only the offered LSU address. */
 
   def incoming :: VectorDescriptor(xlen) = request.bits.descriptor
   def incoming_whole = incoming.control.memory_mode === VectorMemoryMode.WholeRegister
   def incoming_mask = incoming.control.memory_mode === VectorMemoryMode.Mask
   def incoming_eew = mux(incoming_mask, Bits(2)(0), incoming.control.memory_data_eew)
   def origin = incoming.scalar.zext(68) + vector_field_extent(incoming.state.vstart.zext(68) << incoming_eew, mux(incoming_whole ||| incoming_mask, Bits(3)(0), incoming.control.memory_nf))
-  def initial_address = mux(packed_memory, origin[0..xlen.width].align_down(vector_word_bytes(xlen)), incoming.scalar)
+  def contiguous = incoming.control.memory_addressing === VectorMemoryAddressing.UnitStride
+  def initial_address = mux(packed_memory & contiguous, origin[0..xlen.width].align_down(vector_word_bytes(xlen)), incoming.scalar)
 
 
   /* Ordinary cursor and authorization updates
@@ -476,7 +484,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
     when (memory_setup_remaining.any()):
       memory_setup_remaining <== memory_setup_remaining - Bits(index_width(vlen + 1))(1)
       authorized_address <== authorized_address + memory_element_step
-    elsewhen (authorized_event & descriptor.control.memory & (packed_mode ||| (!indexed_memory & authorized_last_field))):
+    elsewhen (authorized_event & descriptor.control.memory & mux(packed_mode, !strided ||| (feedback.bits.first =/= feedback.bits.end), !indexed_memory & authorized_last_field)):
       authorized_address <== authorized_address + address_step
 
     when launch:
@@ -538,9 +546,10 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
       packed_phase <== mux(launch, VectorPreparePhase.Map, preparation.next_phase)
       when launch:
         issue_cursor <== preparation.candidate.after
-        issue_address <== issue_address + Bits(xlen.width)(vector_word_bytes(xlen))
+        when (!strided ||| (preparation.candidate.before.element =/= preparation.candidate.after.element)):
+          issue_address <== next_address
     elsewhen (memory_setup_remaining.any() ||| (launch & descriptor.control.memory & !indexed_memory & last_field)):
-      issue_address <== issue_address + memory_element_step
+      issue_address <== next_address
 
 export:
   VectorSequencer

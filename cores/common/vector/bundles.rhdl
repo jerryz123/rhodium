@@ -161,6 +161,13 @@ bundle VectorDescriptor(xlen :: XLen):
   rounding_mode: RoundingMode
   pointer_masking: PointerMaskControl()
 
+  /* The fast proof covers complete, nonoverlapping strided segments. A
+     pinned contiguous window alone only authorizes unit-stride packing. */
+  method packed_memory(d, certified :: Bool) :: Bool:
+    def mode = d.control.memory_addressing
+    def strided = (mode === VectorMemoryAddressing.Strided) & d.control.memory_nf.any() & d.precertified
+    certified & d.control.memory & ((mode === VectorMemoryAddressing.UnitStride) ||| strided)
+
   /* Keeps only the word that later beats consume; the original base seeds the
      two memory frontiers at admission and is not a sequenced operand. */
   method for_sequencing(descriptor) :: VectorSequenceDescriptor(xlen):
@@ -240,10 +247,6 @@ bundle VectorCheckedDescriptor(xlen :: XLen):
   descriptor: VectorDescriptor(xlen)
   certified: Bool
   owns_window: Bool
-
-  /* Packed sequencing is safe only for certified unit-stride memory. */
-  method packed_memory(entry) :: Bool:
-    entry.certified & entry.descriptor.control.memory & (entry.descriptor.control.memory_addressing === VectorMemoryAddressing.UnitStride)
 
 /* Names a checked instruction in the ordered macro ring, not a completion slot. */
 bundle VectorDispatchEntry(xlen :: XLen, slots :: Pow2Int):
