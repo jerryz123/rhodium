@@ -90,9 +90,12 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
   // Use the returning beat's bounds, even if the sequencer has advanced or replayed.
   // Widen before adding the lane so an out-of-range element cannot wrap into the mask.
   def position_width = index_width(vlen + 1) + 1
-  def active_elements = vec(for List (lane in 0..xlen.width):
-                              def element = beat_control.first.zext(position_width) + Bits(position_width)(lane)
-                              !beat_control.empty & (element >= minimum.zext(position_width)) & (element < beat_control.end.zext(position_width))).as_bits()
+  def active_elements = vec.tabulate(
+    xlen.width,
+    fun (lane):
+      def element = beat_control.first.zext(position_width) + Bits(position_width)(lane)
+      !beat_control.empty & (element >= minimum.zext(position_width)) & (element < beat_control.end.zext(position_width))
+  ).as_bits()
 
   def descriptor :: VectorSequenceDescriptor(xlen) = instruction.descriptor
   def packed = read_context.packed
@@ -198,7 +201,7 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
       byte: layout.before.byte
       leading: layout.before.leading
       rotation: start - layout.before.leading
-      first_row: vec(for List (offset in 0..bytes): Bits(offset_width)(offset) >= start).into(Mask(bytes))
+      first_row: Mask(bytes).tabulate(offset => Bits(offset_width)(offset) >= start)
   ) |> context_pipe.ingress
   context_pipe.flush <== clear
   def launch = request.fire()
@@ -237,8 +240,9 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
      bytes keep their element-local position because the offset is SEW-aligned. */
 
   def slide_insert_index = mux(slide_moves_up(descriptor.control.permutation), Bits(index_width(vlen + 1))(0), limit - Bits(index_width(vlen + 1))(1))
-  def slide_source = vec(
-    for List (byte in 0..vector_word_bytes(xlen)):
+  def slide_source = vec.tabulate(
+    vector_word_bytes(xlen),
+    fun (byte):
       def high = Bits(vector_byte_offset_width(xlen))(byte) < slide_offset
       def valid = mux(high, read_context.slide_valid[byte + vector_word_bytes(xlen)], read_context.slide_valid[byte]).into(Bool)
       def source_byte = mux(high, results[1].bits[byte * 8..byte * 8 + 8], results[0].bits[byte * 8..byte * 8 + 8])
@@ -254,11 +258,11 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
       mux(insert, scalar_byte, source)
   ).as_bits()
 
-  def slide_enabled = vec(
-    for List (lane in 0..vector_word_bytes(xlen)):
+  def slide_enabled = Mask(vector_word_bytes(xlen)).tabulate(
+    fun (lane):
       def destination_element = beat_control.first.zext(xlen.width + 2) + Bits(xlen.width + 2)(lane)
       (descriptor.control.permutation =/= VectorPermutationKind.SlideUp) ||| (destination_element >= slide_distance.zext(xlen.width + 2))
-  ).into(Mask(vector_word_bytes(xlen)))
+  )
 
 
   /* Element placement and compute operand selection */
@@ -337,14 +341,14 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
 
   inst compactor(SimdCompress(xlen.width))
   def compress_mask = results[1].bits >> beat_control.first[0..vector_bit_offset_width(xlen)]
-  def compress_selected = vec(
-    for List (lane in 0..vector_word_bytes(xlen)):
+  def compress_selected = Mask(vector_word_bytes(xlen)).tabulate(
+    fun (lane):
       def position = beat_control.first.zext(index_width(vlen + 1) + 1) + Bits(index_width(vlen + 1) + 1)(lane)
       def lane_exists = Bits(index_width(vlen + 1))(lane) < lanes
       def before_end = position < beat_control.end.zext(index_width(vlen + 1) + 1)
       def selected = compress_mask[lane].into(Bool)
       !beat_control.empty & lane_exists & before_end & selected
-  ).into(Mask(vector_word_bytes(xlen)))
+  )
 
   compactor.data <== results[0].bits
   compactor.element_width <== format
@@ -429,8 +433,7 @@ sync_circuit VectorOperandFetch(xlen :: XLen, vlen :: VectorLength, Context :: D
   /* A packed load carries metadata through this stage with every read disabled.
      A direct store consumes the two scheduled rows and the shared alignment slot. */
 
-  def packed_source = vec(for List (offset in 0..bytes):
-                            mux(response.bits.first_row[offset], results[0].bits[offset * 8..offset * 8 + 8], results[1].bits[offset * 8..offset * 8 + 8])).as_bits()
+  def packed_source = vec.tabulate(bytes, offset => mux(response.bits.first_row[offset], results[0].bits[offset * 8..offset * 8 + 8], results[1].bits[offset * 8..offset * 8 + 8])).as_bits()
 
   alignment.valid <== response.valid & packed & read_context.packed_store_read & !clear
   alignment.bits <== VectorAlignment(xlen):

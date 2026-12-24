@@ -20,7 +20,7 @@ sync_circuit RRArbiter(T :: DataType, n :: PosInt):
   def width = index_width(n)
   reg next_priority(~init: Bits(width)(0))
   assert(next_priority <= Bits(width)(n - 1), "rr_priority_in_range")
-  def requests = vec(for List (index in 0..n): ingress[index].valid)
+  def requests = vec.tabulate(n, index => ingress[index].valid)
   def choice :: CircularPriorityChoice(n, width) = circular_priority_onehot(requests, next_priority)
   def grant = choice.grant
 
@@ -50,7 +50,7 @@ sync_circuit CtrlRRArbiter(n :: PosInt):
   def width = index_width(n)
   reg next_priority(~init: Bits(width)(0))
   assert(next_priority <= Bits(width)(n - 1), "ctrl_rr_priority_in_range")
-  def requests = vec(for List (index in 0..n): ingress[index].valid)
+  def requests = vec.tabulate(n, index => ingress[index].valid)
   def choice :: CircularPriorityChoice(n, width) = circular_priority_onehot(requests, next_priority)
   def grant = choice.grant
 

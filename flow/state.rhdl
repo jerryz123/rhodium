@@ -35,7 +35,7 @@ sync_circuit StateChangeSource(T :: DataType,
                                initial :: HardwareLiteral):
   def initial_value = require_state_initial(T, initial, #'StateChangeSource)
   def state_index_width = index_width(count)
-  def initial_values = vec(for List (_ in 0..count): initial_value)
+  def initial_values = vec.fill(count, initial_value)
 
   input current: Vec(count, T)
   interface egress(Irrevocable(IndexedState(T, count)), ~role: producer)
@@ -57,10 +57,7 @@ sync_circuit StateChangeSource(T :: DataType,
     published.updated(held_index, held_value),
     published
   )
-  def dirty = vec(
-    for List (index in 0..count):
-      !(current[index].as_bits() === effective_published[index].as_bits())
-  )
+  def dirty = vec.tabulate(count, index => !(current[index].as_bits() === effective_published[index].as_bits()))
 
   def choice :: CircularPriorityChoice(count, state_index_width) = circular_priority_onehot(dirty, next_priority)
   def capture = choice.valid & (!held_valid ||| transfer)

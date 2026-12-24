@@ -20,13 +20,14 @@ circuit RV2WideIssue(xlen :: XLen):
   output instructions: Vec(2, SuperscalarIssueInstruction())
   output decision: SuperscalarIssueDecision(2)
 
-  def traits :: Vec(2, SuperscalarIssueTraits()) = vec(for List (lane in 0..2): superscalar_issue_traits(xlen, candidates[lane]))
+  def traits :: Vec(2, SuperscalarIssueTraits()) = candidates.map(candidate => superscalar_issue_traits(xlen, candidate))
   reads <== superscalar_issue_reads(xlen, 2, candidates)
   def pairing = superscalar_pairing(vec(candidates[0].control, candidates[1].control), vec(candidates[0].decodable, candidates[1].decodable), candidates[0].rd, vec(candidates[1].rs1, candidates[1].rs2), vec(candidates[0].instruction, candidates[1].instruction), traits[0].deferred, ~forwarded: reads.forwarded[1])
   instructions <== superscalar_issue_instructions(xlen, 2, candidates, pairing)
   def pair = superscalar_issue_pair_hazards(xlen, candidates[0], candidates[1], traits[0], traits[1], pairing.unresolved.any(), resources.fixed_returns_collide)
-  def hazards = vec(
-    for List (lane in 0..2):
+  def hazards = vec.tabulate(
+    2,
+    fun (lane):
       def blocked = any(for List (source in 0..2): reads.needed[lane][source] & !(Bool(lane == 1) & pairing.replaced()[source]) & read_blocked[reads.ports[lane][source]])
       def training = resources.training_pending + (if lane == 0 | Bits(4)(0) | traits[0].branch.as_bits().zext(4))
       superscalar_issue_lane_hazards(xlen, candidates[lane], traits[lane], status[lane], resources, blocked, training)

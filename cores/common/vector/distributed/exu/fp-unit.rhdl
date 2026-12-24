@@ -144,7 +144,7 @@ fun fp_half_row(row :: Bits, upper :: Bool) :~ Bits(row.type.packed_width() div 
    reading old vd. The sequencer provides the corresponding bit enables. */
 fun fp_narrow_row(data :: Bits, width :: PosInt, upper :: Bool) :~ Bits(data.type.packed_width()):
   def dlen = data.type.packed_width()
-  def fragment = vec(for List (i in 0..(dlen div width)): data[i*width..i*width+width div 2]).as_bits()
+  def fragment = vec.tabulate((dlen div width), i => data[i*width..i*width+width div 2]).as_bits()
   mux(upper, fragment ++ Bits(dlen div 2)(0), Bits(dlen div 2)(0) ++ fragment)
 
 /* Mixed conversions use exactly the specified integer width for saturation,

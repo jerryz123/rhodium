@@ -73,7 +73,7 @@ sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, cache :: Ca
   reg read_valid(~init: Bool(#false))
   read_valid <== reading
   port.response.valid <== read_valid
-  port.response.bits <== vec(for List (lane in 0..(ways * beat_bytes)): rows[lane div beat_bytes][lane % beat_bytes])
+  port.response.bits <== vec.tabulate((ways * beat_bytes), lane => rows[lane div beat_bytes][lane % beat_bytes])
 
 /* Suppress a colliding dirty read. Its reader forwards the store mark or
    cleaner clear on return instead of using the disabled SRAM output. */
@@ -124,7 +124,7 @@ sync_circuit BankResidentStates(depth :: PosInt, ways :: PosInt):
     address: req.address
     write: req.write
     mask: req.mask
-    data: vec(for List (way in 0..ways): req.data[way].into(CHICacheState).is_unique())
+    data: vec.tabulate(ways, way => req.data[way].into(CHICacheState).is_unique())
   port.response.valid <== permissions.port.response.valid
   port.response.bits.ownership <== permissions.port.response.bits
   def read = port.request.valid & !req.write

@@ -91,9 +91,7 @@ sync_circuit Aclint(config :: AclintConfig):
   def data_bytes = p.data_bytes
   def lane_width = alignment_bits(data_bytes)
   def hart_index_width = index_width(hart_count)
-  def initial_mtimecmp = vec(
-    for List (_index in 0..hart_count): !Bits(64)(0)
-  )
+  def initial_mtimecmp = vec.fill(hart_count, !Bits(64)(0))
 
   input identity: AclintIdentity(p)
   input tick: Bool
@@ -109,9 +107,7 @@ sync_circuit Aclint(config :: AclintConfig):
   def request = transaction.device.write.request
   reg mtime(~init: Bits(64)(0))
   reg mtimecmp(Vec(hart_count, Bits(64)), ~init: initial_mtimecmp)
-  reg msip(Vec(hart_count, Bool), ~init: vec(
-    for List (_index in 0..hart_count): Bool(#false)
-  ))
+  reg msip(Vec(hart_count, Bool), ~init: vec.fill(hart_count, Bool(#false)))
 
   def incoming = transaction.device.decode.candidate
   def incoming_opcode :: CHIReqOpcode = incoming.opcode
@@ -190,9 +186,7 @@ sync_circuit Aclint(config :: AclintConfig):
   time_update.valid <== mtime_write ||| tick
   time_update.bits <== mux(mtime_write, written_mtime, incremented_mtime)
   machine_software <== msip
-  machine_timer <== vec(
-    for List (index in 0..hart_count): mtime >= mtimecmp[index]
-  )
+  machine_timer <== vec.tabulate(hart_count, index => mtime >= mtimecmp[index])
 
 
 export:

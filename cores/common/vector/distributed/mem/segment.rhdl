@@ -81,7 +81,7 @@ fun segment_field_lanes(dlen :: PosInt, layout :: SegmentLayout(), ordinal :: Bi
   /* Byte strobes at every Nth element, relative to the first occurrence. */
   fun stripes(n :: PosInt, size :: PosInt):
     def lanes = dlen div (8*size)
-    expand_mask(vec(for List (i in 0..lanes): Bool(i mod n == 0)).as_bits(), size)
+    expand_mask(vec.tabulate(lanes, i => Bool(i mod n == 0)).as_bits(), size)
   def shift = ordinal.zext(index_width(dlen div 8)+1) << layout.eew
   by_shape(dlen, layout, stripes) << shift
 
@@ -98,7 +98,7 @@ fun segment_predicate(dlen :: PosInt, layout :: SegmentLayout(), stream :: Bits(
     def lanes = bytes div size
     def expanded = expand_mask(pred[0..lanes], n*size)
     def phases = expanded.as_vec(Bits(bytes))
-    def phase = vec(for List (i in 0..MaxBeats): Bits(3)(i mod n))[stream[0..index_width(MaxBeats)]]
+    def phase = vec.tabulate(MaxBeats, i => Bits(3)(i mod n))[stream[0..index_width(MaxBeats)]]
     if n == 1 | phases[0] | phases[phase[0..index_width(n)]]
   by_shape(dlen, layout, repeated)
 
@@ -123,12 +123,12 @@ sync_circuit VectorSegmentClaims(xlen :: XLen, vlen :: VectorLength):
     /* Only beats containing this field can create a row obligation. */
     fun presence(n :: PosInt, bytes :: PosInt):
       def lanes = dlen div (8*bytes)
-      vec(for List (i in 0..MaxBeats): Bool(f < n && ((f - i*lanes) mod n) < lanes)).as_bits()
+      vec.tabulate(MaxBeats, i => Bool(f < n && ((f - i*lanes) mod n) < lanes)).as_bits()
     def present = by_shape(dlen, incoming, presence)
     def accepted = mux(visit.valid & (visit.bits.field === Bits(3)(f)), Beats(1) << visit.bits.stream, Beats(0))
     pending[f] <== mux(install.valid, present & range, pending[f] & !(skipped ||| accepted))
     def counts = for List (n in 2..(MaxFields+1)):
-      [n-1, vec(for List (i in 0..((MaxBeats+n-1) div n)): pending[f][i*n..math.min((i+1)*n,MaxBeats)].any()).as_bits().zext(MaxBeats)]
+      [n-1, vec.tabulate(((MaxBeats+n-1) div n), i => pending[f][i*n..math.min((i+1)*n,MaxBeats)].any()).as_bits().zext(MaxBeats)]
     def groups = mux_lookup(layout.nf, ~default: pending[f], counts)
     groups.zext(PhysicalRows) << segment_base(layout, Bits(3)(f))
   claims <== tree_reduce(rows, fun (a,b): a ||| b)

@@ -120,10 +120,10 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
   /* Assemble one destination row. Slides merge before rotating; irregular
      gathers deposit only the current element into the row accumulator. */
 
-  def merged = vec(for List (b in 0..bytes): mux(Bits(lanes)(b) < rotation, buffer[high[0]].data, buffer[low[0]].data)[8*b..8*b+8]).as_bits()
+  def merged = vec.tabulate(bytes, b => mux(Bits(lanes)(b) < rotation, buffer[high[0]].data, buffer[low[0]].data)[8*b..8*b+8]).as_bits()
   def rotated = ((merged ++ merged) >> (rotation ++ Bits(3)(0)))[0..dlen]
-  def inside = vec(for List (b in 0..bytes): origin + Offset(b) < capacity).as_bits()
-  def prefix = vec(for List (b in 0..bytes): cursor + Offset(b) >= distance).as_bits()
+  def inside = vec.tabulate(bytes, b => origin + Offset(b) < capacity).as_bits()
+  def prefix = vec.tabulate(bytes, b => cursor + Offset(b) >= distance).as_bits()
   def insert_at = mux(up, Offset(0), limit - distance)
   // Slide-one holds its scalar in the low bytes; gather and compress build a row instead.
   reg assembled(Bits(dlen))
@@ -135,7 +135,7 @@ sync_circuit VectorPermuteCursor(xlen :: XLen, vlen :: VectorLength):
     def scalar_byte = mux_lookup(sew, ~default: assembled[0..8], byte_cases)
     mux(slide_one & (pos >= insert_at) & (pos < insert_at + distance), scalar_byte, mux(inside[b].into(Bool), rotated[8*b..8*b+8], Bits(8)(0)))
   def value = mux(valid_source, pick(buffer[1].data, target, sew), Bits(element_bits)(0))
-  def broadcast = mux_lookup(sew, ~default: Bits(dlen)(0), for List (n in 0..(bits.length(element_bits div 8 - 1)+1)): [n, vec(for List (_ in 0..(dlen div (8 << n))): value[0..(8 << n)]).as_bits()])
+  def broadcast = mux_lookup(sew, ~default: Bits(dlen)(0), for List (n in 0..(bits.length(element_bits div 8 - 1)+1)): [n, vec.fill((dlen div (8 << n)), value[0..(8 << n)]).as_bits()])
   def next_element = element + Count(1)
   def dest_byte = element.zext(Offset.packed_width()) << sew
   def next_byte = next_element.zext(Offset.packed_width()) << sew

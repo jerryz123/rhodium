@@ -190,9 +190,12 @@ circuit SimdShifterBank(width :: PosInt):
   retained <== vec(for List (shift :: Bits(width) in shifts): shift[0]).as_bits()
   def packed = for List (format in 0..format_count):
     def sew = 8 * (2 ** format)
-    vec(for List (lane in 0..(width div sew)):
-          def shifted :: Bits(width) = shifts[lane]
-          shifted[0..sew]).as_bits()
+    vec.tabulate(
+      (width div sew),
+      fun (lane):
+        def shifted :: Bits(width) = shifts[lane]
+        shifted[0..sew]
+    ).as_bits()
   result <== mux_lookup(element_width, ~default: packed[0], for List (format in 1..format_count): [widths[format], packed[format]])
 
 /* Identify byte boundaries of the selected element width in a SIMD slice. */

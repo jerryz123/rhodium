@@ -261,7 +261,7 @@ sync_circuit L1DMSHRs(count :: Int.in(2 ..= 2047), width :: PosInt, retained_wid
   when (allocate.fire()):
     next_slot <== mux(cleaner_selected, Bits(index_width(count))(0), wrap_increment(chosen.index, count))
 
-  def returns = data |> demux_flow(count, dat => priority_encoder(vec(for List (i in 0..count): dat.txn_id === Bits(12)(cache_mshr_txn_id(i)))))
+  def returns = data |> demux_flow(count, dat => priority_encoder(vec.tabulate(count, i => dat.txn_id === Bits(12)(cache_mshr_txn_id(i)))))
   // Only the SRAM reader is serialized. Once selected, its slot owns
   // the row cursor, including stalled DAT, through victim invalidation.
   wire needed: Vec(count, Bool)

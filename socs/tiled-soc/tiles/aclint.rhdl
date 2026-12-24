@@ -45,8 +45,9 @@ sync_circuit AclintTile(params :: AclintTileParams):
   aclint.port <=> router.sn_local[0]
   aclint.time_update <=> time_sweeper.update
   time_sweeper.egress <=> time_beat
-  interrupt_source.current <== vec(
-    for List (index in 0..params.aclint.hart_count):
+  interrupt_source.current <== vec.tabulate(
+    params.aclint.hart_count,
+    fun (index):
       TiledHartInterrupts():
         machine_software: aclint.machine_software[index]
         machine_timer: aclint.machine_timer[index]

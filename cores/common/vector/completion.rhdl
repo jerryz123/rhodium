@@ -393,14 +393,17 @@ sync_circuit VectorCompletionUnit(xlen :: XLen, vlen :: VectorLength, vector_com
   allocate_slot <== allocate_cursor
   drain_slot <== drain_cursor
   accept_slot <== accept_cursor
-  state <== vec(for List (s in 0..vector_completion_slots):
-                 VectorSlotState(xlen, vlen, owners):
-                   allocated: allocated[s]
-                   accepted: authorized_slots[s]
-                   packed: entry_packed[s]
-                   owner: entry_owner[s]
-                   write_address: entry_write_address[s]
-                   writes: entry_writes[s] & !completed[s])
+  state <== vec.tabulate(
+    vector_completion_slots,
+    fun (s):
+      VectorSlotState(xlen, vlen, owners):
+        allocated: allocated[s]
+        accepted: authorized_slots[s]
+        packed: entry_packed[s]
+        owner: entry_owner[s]
+        write_address: entry_write_address[s]
+        writes: entry_writes[s] & !completed[s]
+  )
 
 export:
   VectorCompletionUnit

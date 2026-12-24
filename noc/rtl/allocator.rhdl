@@ -19,14 +19,11 @@ sync_circuit RouterAllocator(input_count :: PosInt,
   input accepts: Vec(target_count, Bool)
   output grants: Vec(input_count, Vec(target_count, Bool))
 
-  def eligible_requests = vec(
-    for List (input_index in 0..input_count):
-      def adaptive_ready = vec(
-        for List (target_index in 0..target_count):
-          requests[input_index][target_index] & !fallback_requests[input_index][target_index] & target_available[target_index]
-      )
-
-      mux(adaptive_ready.any(), adaptive_ready, fallback_requests[input_index])
+  def eligible_requests = requests.zip_with(
+    fallback_requests,
+    fun (row :: Vec(target_count, Bool), fallback :: Vec(target_count, Bool)):
+      def adaptive_ready = row.map_indexed(fun (i, request): request & !fallback[i] & target_available[i])
+      mux(adaptive_ready.any(), adaptive_ready, fallback)
   )
 
   inst matcher(OutputGreedyRoundRobinMatcher(input_count, target_count))

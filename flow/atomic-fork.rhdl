@@ -16,9 +16,7 @@ circuit AtomicFork(T :: DataType, n :: PosInt):
   interface ingress(Decoupled(T), ~role: consumer)
   interface egress[n](Decoupled(T), ~role: producer)
 
-  def ready_reduction = and_exclusion_reduce(vec(
-    for List (index in 0..n): egress[index].ready
-  ))
+  def ready_reduction = and_exclusion_reduce(vec.tabulate(n, index => egress[index].ready))
 
   ingress.ready <== ready_reduction.all
   for (index in 0..n):
@@ -34,9 +32,7 @@ circuit SelectiveAtomicFork(T :: DataType, n :: PosInt):
   input selection: Mask(n)
   interface egress[n](Decoupled(T), ~role: producer)
 
-  def ready_reduction = and_exclusion_reduce(vec(
-    for List (index in 0..n): !selection[index] ||| egress[index].ready
-  ))
+  def ready_reduction = and_exclusion_reduce(vec.tabulate(n, index => !selection[index] ||| egress[index].ready))
 
   ingress.ready <== ready_reduction.all
   for (index in 0..n):
@@ -50,9 +46,7 @@ circuit CtrlAtomicFork(n :: PosInt):
   interface ingress(DecoupledCtrl(), ~role: consumer)
   interface egress[n](DecoupledCtrl(), ~role: producer)
 
-  def ready_reduction = and_exclusion_reduce(vec(
-    for List (index in 0..n): egress[index].ready
-  ))
+  def ready_reduction = and_exclusion_reduce(vec.tabulate(n, index => egress[index].ready))
 
   ingress.ready <== ready_reduction.all
   for (index in 0..n):

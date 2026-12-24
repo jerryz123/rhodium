@@ -300,8 +300,8 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   def states = banks.prefetch_states.response
   prefetch_result.valid <== banks.prefetch_tags.response.valid
   prefetch_result.bits.tags <== banks.prefetch_tags.response.bits
-  prefetch_result.bits.unique_dirty <== vec(for List (w in 0..ways): states.valid & (states.bits[w].into(CHICacheState) === CHICacheState.UniqueDirty)).as_bits()
-  prefetch_result.bits.clean <== vec(for List (w in 0..ways): states.valid & !states.bits[w].into(CHICacheState).is_dirty()).as_bits()
+  prefetch_result.bits.unique_dirty <== vec.tabulate(ways, w => states.valid & (states.bits[w].into(CHICacheState) === CHICacheState.UniqueDirty)).as_bits()
+  prefetch_result.bits.clean <== vec.tabulate(ways, w => states.valid & !states.bits[w].into(CHICacheState).is_dirty()).as_bits()
   (inject_interface(Valid(Tag), ~valid: probe.fire(), ~bits: tag_read.updated(~address: probe.bits))
     |> trace_valid_event("dcache/snoop.tags", ~fields: r):
          index: r.address
@@ -318,7 +318,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   def tag_write = ReadWriteRequest(set_bits, Bits(tag_width), ways):
     address: publish.bits.set
     write: Bool(#true)
-    data: vec(for List (_w in 0..ways): publish.bits.tag)
+    data: vec.fill(ways, publish.bits.tag)
     mask: cache_way_mask(cache, publish.bits.way)
   (inject_interface(Valid(Tag), ~valid: publish.fire(), ~bits: tag_write)
     |> trace_valid_event("dcache/install.tags", ~fields: r):
@@ -330,7 +330,7 @@ sync_circuit L1DResourceScheduler(xlen :: XLen, cache :: CacheConfig, tag_width 
   banks.change_state.request.bits <== ReadWriteRequest(set_bits, CHICacheState, ways):
     address: mux(update.fire(), update.bits.set, publish.bits.set)
     write: Bool(#true)
-    data: vec(for List (_w in 0..ways): mux(update.fire(), update.bits.state, publish.bits.state))
+    data: vec.fill(ways, mux(update.fire(), update.bits.state, publish.bits.state))
     mask: cache_way_mask(cache, mux(update.fire(), update.bits.way, publish.bits.way))
 
   /* A held CHI packet does not hold a row bank. Only a read handshake

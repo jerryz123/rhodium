@@ -146,10 +146,7 @@ sync_circuit CHIBootROM(config :: CHIBootROMConfig):
   def beat_address = chi_data_address(request.address, selected_data_id, p)
   def relative_beat_address :: Bits(p.request_address_width) = beat_address - identity.base_address
   def relative_index = relative_beat_address[0..window_address_width]
-  def response_bytes = vec(
-    for List (lane in 0..p.data_bytes):
-      contents[relative_index + Bits(window_address_width)(lane)]
-  )
+  def response_bytes = vec.tabulate(p.data_bytes, lane => contents[relative_index + Bits(window_address_width)(lane)])
 
   port.rsp.valid <== Bool(#false)
   port.rsp.bits <== literal(CHIRspFlit(p), 0)

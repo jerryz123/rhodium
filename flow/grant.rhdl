@@ -45,10 +45,7 @@ circuit GrantDemux(T :: DataType, output_count :: PosInt):
   input grants: MaybeOneHot(output_count)
   interface egress[output_count](Decoupled(T), ~role: producer)
 
-  ingress.ready <== any(vec(
-    for List (output_index in 0..output_count):
-      grants[output_index] & egress[output_index].ready
-  ))
+  ingress.ready <== any(vec.tabulate(output_count, output_index => grants[output_index] & egress[output_index].ready))
 
   for (output_index in 0..output_count):
     def selected = grants[output_index]
@@ -66,9 +63,7 @@ circuit GrantMerge(T :: DataType, input_count :: PosInt):
   interface egress(Decoupled(T), ~role: producer)
 
   def active = grants.mask(
-    vec(
-      for List (input_index in 0..input_count): ingress[input_index].valid
-    ).into(Mask(input_count))
+    Mask(input_count).tabulate(input_index => ingress[input_index].valid)
   )
 
   for (input_index in 0..input_count):

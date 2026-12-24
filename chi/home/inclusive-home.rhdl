@@ -169,15 +169,11 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def DirectoryEntry = CHIInclusiveDirectoryEntry(line_address_width, resident_count)
   inst directory(CHIInclusiveDirectory(sets, ways, line_address_width, resident_count, slots))
   def home_active = directory.initialized
-  def empty_slots = vec(for List (_index in 0..slots): Bool(#false))
-  def empty_data_ids = vec(for List (_index in 0..slots): Mask(4)(0))
-  def empty_snoop_targets = vec(
-    for List (_slot in 0..slots): vec(for List (_resident in 0..resident_count): Bool(#false))
-  )
+  def empty_slots = vec.fill(slots, Bool(#false))
+  def empty_data_ids = vec.fill(slots, Mask(4)(0))
+  def empty_snoop_targets = vec.fill(slots, vec.fill(resident_count, Bool(#false)))
 
-  def empty_snoop_data_ids = vec(
-    for List (_slot in 0..slots): vec(for List (_resident in 0..resident_count): Mask(4)(0))
-  )
+  def empty_snoop_data_ids = vec.fill(slots, vec.fill(resident_count, Mask(4)(0)))
 
   input identity: CHIHNFIdentity(p)
 
@@ -219,7 +215,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
   /* Select the encoded way within this LLC, producing an empty mask for unused index encodings. */
   fun way_mask(way :: Bits(way_width)) :: Mask(ways):
-    vec(for List (index in 0..ways): way === Bits(way_width)(index)).into(Mask(ways))
+    Mask(ways).tabulate(index => way === Bits(way_width)(index))
 
   /* Encode a demand slot as its Home subordinate transaction identifier. */
   fun slot_txn_id(slot :: Bits(slot_width)):
@@ -230,9 +226,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
    * identifier.
    */
   fun snoop_txn_id(slot :: Bits(slot_width), target :: Bits(resident_width)):
-    slot_txn_id(slot) + vec(
-      for List (index in 0..resident_count): Bits(12)(index * slots)
-    )[target]
+    slot_txn_id(slot) + vec.tabulate(resident_count, index => Bits(12)(index * slots))[target]
 
   /* Carry snoop-source validity with its decoded resident and demand-slot indices. */
   bundle SnoopOwner():
@@ -243,17 +237,15 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   /* Decode the source ID and its reserved transaction range together.
      Callers retain their own invalid-slot default and admission policy. */
   fun decode_snoop_owner(source_id :: Bits(p.node_id_width), txn_id :: Bits(12)) :~ SnoopOwner():
-    def matches = vec(
-      for List (index in 0..resident_count):
+    def matches = vec.tabulate(
+      resident_count,
+      fun (index):
         def range_base = index * slots
         (source_id === Bits(p.node_id_width)(residents[index].node_id)) & ((txn_id - Bits(12)(range_base)) < Bits(12)(slots))
     )
 
     def resident = priority_encoder(matches)
-    def local_slots = vec(
-      for List (index in 0..resident_count):
-        (txn_id - Bits(12)(index * slots))[0..slot_width]
-    )
+    def local_slots = vec.tabulate(resident_count, index => (txn_id - Bits(12)(index * slots))[0..slot_width])
 
     SnoopOwner():
       valid: matches.any()
@@ -279,13 +271,13 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
      A slot retains its set, selected line, and protocol progress until directory commit. */
 
   reg occupied(~init: empty_slots)
-  reg phases(~init: vec(for List (_index in 0..slots): CHIInclusiveHNFPhase.Idle))
+  reg phases(~init: vec.fill(slots, CHIInclusiveHNFPhase.Idle))
   reg requests(Vec(slots, CHIReqFlit(p)))
   reg comp_ack_slots(Vec(slots, Bits(comp_ack_slot_width)))
   reg pending_grant_sets(Vec(comp_ack_entries, Bits(set_width)))
-  reg pending_grants(~init: vec(for List (_index in 0..comp_ack_entries): Bool(#false)))
+  reg pending_grants(~init: vec.fill(comp_ack_entries, Bool(#false)))
   reg requester_write_data(Vec(slots, Vec(line_packets, CHIDatFlit(p))))
-  reg requester_write_line_valids(~init: vec(for List (_index in 0..slots): Bits(line_packets)(0)))
+  reg requester_write_line_valids(~init: vec.fill(slots, Bits(line_packets)(0)))
   reg received_requester_data_ids(~init: empty_data_ids)
   reg selected_sets(Vec(slots, Bits(set_width)))
   reg selected_ways(Vec(slots, Bits(way_width)))
@@ -298,14 +290,14 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   reg snoop_retains_copies(~init: empty_snoop_targets)
   reg received_fill_data_ids(~init: empty_data_ids)
   reg remaining_response_data_ids(~init: empty_data_ids)
-  reg subordinate_dbids(~init: vec(for List (_index in 0..slots): Bits(12)(0)))
-  reg victim_data_beats(~init: vec(for List (_index in 0..slots): Bits(2)(0)))
+  reg subordinate_dbids(~init: vec.fill(slots, Bits(12)(0)))
+  reg victim_data_beats(~init: vec.fill(slots, Bits(2)(0)))
   reg maintenance_hits(~init: empty_slots)
   reg maintenance_dirty(~init: empty_slots)
-  reg completion_errors(~init: vec(for List (_index in 0..slots): CHIRespErr.OK))
+  reg completion_errors(~init: vec.fill(slots, CHIRespErr.OK))
   reg maintenance_dbid_seen(~init: empty_slots)
   reg maintenance_comp_seen(~init: empty_slots)
-  reg copyback_states(~init: vec(for List (_index in 0..slots): Bits(3)(0)))
+  reg copyback_states(~init: vec.fill(slots, Bits(3)(0)))
   reg victim_writebacks_pending(~init: empty_slots)
 
 
@@ -313,7 +305,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
   reg directory_entries(Vec(slots, DirectoryEntry))
   reg directory_modified(~init: empty_slots)
-  reg replacement_state(~init: vec(for List (_set in 0..sets): plru_initial_state(ways)))
+  reg replacement_state(~init: vec.fill(sets, plru_initial_state(ways)))
   inst lines(SyncRam1RW(sets, Bits(512), ways))
   reg lookup_owner(Bits(slot_width))
   reg lookup_next_priority(~init: Bits(slot_width)(0))
@@ -358,7 +350,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
     assert(occupied[incoming_requester_data_slot], "chi_inclusive_hnf_requester_data_slot_occupied")
     assert(incoming_requester_data_phase_valid, "chi_inclusive_hnf_requester_data_phase")
 
-  def free_slots = vec(for List (index in 0..slots): !occupied[index])
+  def free_slots = occupied.map(busy => !busy)
   def allocation_available = free_slots.any()
   def allocation_slot = priority_encoder(free_slots)
   def set_conflict = any(
@@ -407,7 +399,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
     expected_ids: chi_transfer_data_ids(Bits(p.request_address_width)(0), CHITransferSize.Bytes64, p)
     received_ids: received_fill_data_ids[fill_slot]
   def next_fill_receipt = fill_receipt.record(fill_response.bits.data_id)
-  def fills_complete = vec(for List (index in 0..slots): received_fill_data_ids[index] === fill_receipt.expected_ids)
+  def fills_complete = received_fill_data_ids.map(ids => ids === fill_receipt.expected_ids)
   def writeback_completion_slot = victim_writebacks.completion.bits.parent_slot
   def writeback_completion_phase = phases[writeback_completion_slot]
   def writeback_completion_error = victim_writebacks.completion.bits.error
@@ -419,10 +411,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   /* A received fill owns its slot until installation. It competes for a
      line-array port, not for the protocol scheduler's work turn. */
 
-  def completed_fills = vec(
-    for List (index in 0..slots):
-      occupied[index] & (phases[index] === CHIInclusiveHNFPhase.ReceiveFillData) & fills_complete[index] & !victim_writebacks_pending[index]
-  )
+  def completed_fills = vec.tabulate(slots, index => occupied[index] & (phases[index] === CHIInclusiveHNFPhase.ReceiveFillData) & fills_complete[index] & !victim_writebacks_pending[index])
   def fill_choice :: CircularPriorityChoice(slots, slot_width) = circular_priority_onehot(completed_fills, fill_next_priority)
   def requester_data_pending = requester_data.valid
   def requester_response_pending = requester_response.valid & !incoming_comp_ack
@@ -458,28 +447,19 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   /* Rotating work selection
      Lookup, autonomous progress, and requester DAT use separate circular selectors. */
 
-  def autonomous_slots = vec(
-    for List (index in 0..slots):
-      home_active & occupied[index] & autonomous_phase(phases[index])
-  )
+  def autonomous_slots = vec.tabulate(slots, index => home_active & occupied[index] & autonomous_phase(phases[index]))
 
-  def lookup_issue_slots = vec(
-    for List (index in 0..slots): occupied[index] & (phases[index] === CHIInclusiveHNFPhase.IssueLookup)
-  )
+  def lookup_issue_slots = vec.tabulate(slots, index => occupied[index] & (phases[index] === CHIInclusiveHNFPhase.IssueLookup))
 
   def lookup_choice :: CircularPriorityChoice(slots, slot_width) = circular_priority_onehot(lookup_issue_slots, lookup_next_priority)
   def lookup_issue_slot = lookup_choice.index
-  def response_data_slots = vec(
-    for List (index in 0..slots): occupied[index] & (phases[index] === CHIInclusiveHNFPhase.SendCachedData)
-  )
+  def response_data_slots = vec.tabulate(slots, index => occupied[index] & (phases[index] === CHIInclusiveHNFPhase.SendCachedData))
 
   def response_data_choice :: CircularPriorityChoice(slots, slot_width) = circular_priority_onehot(response_data_slots, response_data_next_priority)
   response_data_selection.candidate <== response_data_choice.grant
   def response_data_slot = response_data_selection.selected.index
 
-  def locked_advance_slots = vec(
-    for List (index in 0..slots): autonomous_slots[index] & (advance_owner === Bits(slot_width)(index))
-  )
+  def locked_advance_slots = vec.tabulate(slots, index => autonomous_slots[index] & (advance_owner === Bits(slot_width)(index)))
 
   def advance_slots = mux(advance_locked, locked_advance_slots, autonomous_slots)
   def advance_choice :: CircularPriorityChoice(slots, slot_width) = circular_priority_onehot(advance_slots, advance_next_priority)
@@ -606,9 +586,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def next_requester_receipt = requester_receipt.record(requester_data.bits.data_id)
   def final_requester_data = next_requester_receipt.complete()
   def requester_write_line_packet = chi_transfer_beat(requester_data.bits.data_id, p)[0..packet_index_width]
-  def requester_write_line_data_mask = vec(
-    for List (packet in 0..line_packets): requester_write_line_packet === Bits(packet_index_width)(packet)
-  ).as_bits()
+  def requester_write_line_data_mask = vec.tabulate(line_packets, packet => requester_write_line_packet === Bits(packet_index_width)(packet)).as_bits()
 
   when requester_write_data_fire:
     assert(requester_data.bits.opcode === mux(copyback, CHIDatOpcode.CopyBackWriteData, CHIDatOpcode.NonCopyBackWriteData), "chi_inclusive_hnf_requester_write_opcode")
@@ -714,10 +692,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   // Pending slots take priority. A newly classified miss uses an otherwise
   // idle slot port; if stalled, the original transaction slot holds the flit.
   wire lookup_can_request_fill: Bool
-  def backing_pending = vec(
-    for List (index in 0..slots):
-      occupied[index] & phases[index].is_one_of(CHIInclusiveHNFPhase.SendFillRequest, CHIInclusiveHNFPhase.SendVictimWriteRequest)
-  )
+  def backing_pending = vec.tabulate(slots, index => occupied[index] & phases[index].is_one_of(CHIInclusiveHNFPhase.SendFillRequest, CHIInclusiveHNFPhase.SendVictimWriteRequest))
   def backing_choice :: CircularPriorityChoice(slots, slot_width) = circular_priority_onehot(backing_pending, backing_request_next_priority)
   def backing_slot = priority_mux(~default: lookup_owner):
     backing_request_locked: backing_request_owner
@@ -853,12 +828,12 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   /* Assemble requester and snoop updates before arbitrating the single line-data port. */
 
   def requester_write_valids = requester_write_line_valids[work_slot].as_vec(Bool)
-  def merged_line = vec(
-    for List (packet in 0..line_packets):
-      block:
-        def packet_data = requester_write_data[work_slot][packet]
-        def merged_packet = selected_line[packet].masked_merge(packet_data.data, packet_data.byte_enable.expand_mask(8))
-        mux(requester_write_valids[packet], merged_packet, selected_line[packet])
+  def merged_line = vec.tabulate(
+    line_packets,
+    fun (packet):
+      def packet_data = requester_write_data[work_slot][packet]
+      def merged_packet = selected_line[packet].masked_merge(packet_data.data, packet_data.byte_enable.expand_mask(8))
+      mux(requester_write_valids[packet], merged_packet, selected_line[packet])
   )
 
   def snoop_line_packet = chi_transfer_beat(requester_data.bits.data_id, p)[0..packet_index_width]
@@ -926,7 +901,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
 
   directory.lookup_valid <== lookup_choice.valid & !work_writes_line & !(prefer_fill & fill_needs_port)
   directory.lookup_set <== lookup_issue_set
-  directory.commit_valid <== vec(for List (index in 0..slots): occupied[index] & (phases[index] === CHIInclusiveHNFPhase.AwaitDirectoryCommit))
+  directory.commit_valid <== vec.tabulate(slots, index => occupied[index] & (phases[index] === CHIInclusiveHNFPhase.AwaitDirectoryCommit))
   def directory_commits = for List (index in 0..slots):
     CHIInclusiveDirectoryCommit(sets, ways, line_address_width, resident_count):
       set: selected_sets[index]
@@ -938,7 +913,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   lines.port.request.bits <== ReadWriteRequest(set_width, Bits(512), ways):
     address: mux(issue_lookup, lookup_issue_set, mux(write_filled_line, install_set, selected_set))
     write: write_line
-    data: vec(for List (_way in 0..ways): line_write_data.as_bits())
+    data: vec.fill(ways, line_write_data.as_bits())
     mask: mux(write_line, way_mask(mux(write_filled_line, install_way, selected_way)), Mask(ways)(0))
 
   when issue_lookup:
@@ -951,11 +926,8 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   def lookup_request = requests[lookup_owner]
   def lookup_set = cache_set(lookup_request.address)
   def lookup_line_address = line_address(lookup_request.address)
-  def lookup_valids :: Mask(ways) = vec(for List (way in 0..ways): directory.response.bits[way].valid).into(Mask(ways))
-  def lookup_matches = vec(
-    for List (way in 0..ways):
-      lookup_valids[way] & (directory.response.bits[way].line_address === lookup_line_address)
-  )
+  def lookup_valids :: Mask(ways) = directory.response.bits.where(entry => entry.valid)
+  def lookup_matches = vec.tabulate(ways, way => lookup_valids[way] & (directory.response.bits[way].line_address === lookup_line_address))
 
   def lookup_selection = priority_encoder_oh(lookup_matches)
   def allocation_way = plru_replacement_way(ways, lookup_valids.as_vec(Bool), replacement_state[lookup_set])
@@ -976,19 +948,19 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
      Demand hits select peers with relevant permissions; allocating misses
      evict every resident of the selected victim, including the requester. */
 
-  def lookup_snoop_targets = vec(
-    for List (index in 0..resident_count):
-      block:
-        def endpoint = residents[index]
-        def resident = lookup_entry.valid & lookup_entry.residents[index]
-        def peer = lookup_request.src_id =/= Bits(p.node_id_width)(endpoint.node_id)
-        def maintenance_target = lookup_selection.valid & (peer ||| lookup_request.excl_snoop_me_cah)
-        def demand_hit_target = chi_request_snoops_caches(lookup_request.opcode) & peer & (!lookup_read_needs_writer ||| lookup_entry.may_write[index])
-        def target = priority_mux(~default: lookup_installs_miss):
-          lookup_maintenance: maintenance_target
-          lookup_selection.valid: demand_hit_target
+  def lookup_snoop_targets = vec.tabulate(
+    resident_count,
+    fun (index):
+      def endpoint = residents[index]
+      def resident = lookup_entry.valid & lookup_entry.residents[index]
+      def peer = lookup_request.src_id =/= Bits(p.node_id_width)(endpoint.node_id)
+      def maintenance_target = lookup_selection.valid & (peer ||| lookup_request.excl_snoop_me_cah)
+      def demand_hit_target = chi_request_snoops_caches(lookup_request.opcode) & peer & (!lookup_read_needs_writer ||| lookup_entry.may_write[index])
+      def target = priority_mux(~default: lookup_installs_miss):
+        lookup_maintenance: maintenance_target
+        lookup_selection.valid: demand_hit_target
 
-        resident & target
+      resident & target
   )
 
   def lookup_has_snoop_targets = lookup_snoop_targets.any()
@@ -1019,9 +991,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
       replacement_state[set_index] <== lookup_recency
 
   def responder_index = mux(requester_response_fire, requester_response_target, requester_data_snoop_target)
-  def responder_mask = vec(
-    for List (index in 0..resident_count): responder_index === Bits(resident_width)(index)
-  ).into(Mask(resident_count))
+  def responder_mask = Mask(resident_count).tabulate(index => responder_index === Bits(resident_width)(index))
 
   def work_requester_mask = vec(
     for List (endpoint in residents): request.src_id === Bits(p.node_id_width)(endpoint.node_id)
@@ -1102,7 +1072,7 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
   /* Directory edit and commit ownership
      Capture or edit each slot once per cycle; freeze modified metadata until its SRAM commit. */
 
-  def modified_after_events = vec(for List (index in 0..slots): directory_modified[index] ||| (directory_work_update & (work_slot === Bits(slot_width)(index))) ||| (grant_copy & (response_data_slot === Bits(slot_width)(index))))
+  def modified_after_events = vec.tabulate(slots, index => directory_modified[index] ||| (directory_work_update & (work_slot === Bits(slot_width)(index))) ||| (grant_copy & (response_data_slot === Bits(slot_width)(index))))
   for (index in 0..slots):
     def index_tag = Bits(slot_width)(index)
     def capture = lookup_response_valid & (lookup_owner === index_tag)
@@ -1169,20 +1139,14 @@ sync_circuit CHIInclusiveHNF(config :: CHIInclusiveHNFConfig):
       maintenance_hits[index] <== lookup_selection.valid
       maintenance_dirty[index] <== lookup_selection.valid & directory.response.bits[lookup_way].dirty
       pending_snoop_targets[index] <== mux(lookup_copyback,
-                                           vec(for List (_resident in 0..resident_count): Bool(#false)),
+                                           vec.fill(resident_count, Bool(#false)),
                                            lookup_snoop_targets)
 
-      outstanding_snoop_targets[index] <== vec(
-        for List (_resident in 0..resident_count): Bool(#false)
-      )
+      outstanding_snoop_targets[index] <== vec.fill(resident_count, Bool(#false))
 
-      received_snoop_data_ids[index] <== vec(
-        for List (_resident in 0..resident_count): Mask(4)(0)
-      )
+      received_snoop_data_ids[index] <== vec.fill(resident_count, Mask(4)(0))
 
-      snoop_retains_copies[index] <== vec(
-        for List (_resident in 0..resident_count): Bool(#false)
-      )
+      snoop_retains_copies[index] <== vec.fill(resident_count, Bool(#false))
 
       when lookup_copyback:
         assert(!copyback_states[index][2].into(Bool) ||| lookup_selection.valid, "chi_inclusive_hnf_dirty_copyback_has_entry")

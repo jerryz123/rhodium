@@ -32,12 +32,10 @@ circuit GrantCrossbar(T :: DataType,
     input_stage.grants <== grants[input_index].into(MaybeOneHot(output_count))
     input_stage
 
+  def columns = grants.transpose()
   for (output_index in 0..output_count):
     inst output_stage(GrantMerge(T, input_count))
-    output_stage.grants <== vec(
-      for List (input_index in 0..input_count):
-        grants[input_index][output_index]
-    ).into(MaybeOneHot(input_count))
+    output_stage.grants <== columns[output_index].into(MaybeOneHot(input_count))
 
     for (input_index in 0..input_count):
       input_stages[input_index].egress[output_index]

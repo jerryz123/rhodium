@@ -100,7 +100,7 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   /* Select the oldest nonempty lane mask in ring order. Fully masked rows
      keep their write position without consuming a request or response. */
   fun oldest(masks :: Vec(depth, Bits(chunks))) :~ Bits(index_width(depth)):
-    def active = vec(for List (i in 0..depth): masks[i].any()).as_bits()
+    def active = vec.tabulate(depth, i => masks[i].any()).as_bits()
     def suffix = active & (!Bits(depth)(0) << head)
     priority_encoder_oh(mux(suffix.any(), suffix, active)).index
 
@@ -141,12 +141,12 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   fun format_write(data :: Bits(dlen)) :~ Bits(dlen):
     if xlen == XLen.X64
     | block:
-        def comparisons = vec(for List (i in 0..(dlen div 64)): data[64*i]).as_bits()
+        def comparisons = vec.tabulate((dlen div 64), i => data[64*i]).as_bits()
         mux(packed_destination, comparisons.zext(dlen) << base, mux(narrowed, fp_narrow_row(data, 64, high_half), data))
     | data
   def mask_cases = for List (n in 1..(if width == 64 | 3 | 2)):
     def stride = 1 << n
-    def lanes = vec(for List (i in 0..(chunks div stride)): lanes_at_head[stride*i]).as_bits()
+    def lanes = vec.tabulate((chunks div stride), i => lanes_at_head[stride*i]).as_bits()
     [n, expand_mask(lanes, 16*stride)]
   def lane_mask = mux_lookup(element_format.as_bits(), ~default: expand_mask(lanes_at_head, 16), mask_cases)
   write.bits <== VectorRegisterWrite(dlen, vlen):
@@ -167,7 +167,7 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
     if xlen == XLen.X64
     | block:
         def fragment = fp_half_row(row, upper).as_vec(Bits(32))
-        def lanes = vec(for List (i in 0..(dlen div 64)): fragment[i].zext(64)).as_bits()
+        def lanes = vec.tabulate((dlen div 64), i => fragment[i].zext(64)).as_bits()
         mux(small, lanes, row)
     | row
   when capture:

@@ -50,9 +50,7 @@ sync_circuit OutputGreedyRoundRobinMatcher(input_count :: PosInt,
   output grants: Vec(input_count, Vec(output_count, Bool))
 
   def priority_width = index_width(input_count)
-  def initial_priorities = vec(
-    for List (_ in 0..output_count): Bits(priority_width)(0)
-  )
+  def initial_priorities = vec.fill(output_count, Bits(priority_width)(0))
 
   reg next_priorities(~init: initial_priorities)
 
@@ -66,10 +64,7 @@ sync_circuit OutputGreedyRoundRobinMatcher(input_count :: PosInt,
     assert(next_priorities[output_index] <= Bits(priority_width)(input_count - 1),
            String.append("output_greedy_round_robin_matcher_priority_in_range_",
                          to_string(output_index)))
-    def eligible = vec(
-      for List (input_index in 0..input_count):
-        requests[input_index][output_index] & !input_taken[input_index]
-    )
+    def eligible = vec.tabulate(input_count, input_index => requests[input_index][output_index] & !input_taken[input_index])
 
     def choice :: CircularPriorityChoice(input_count, priority_width) = circular_priority_onehot(eligible, next_priorities[output_index])
     def selected_row = choice.grant
@@ -78,17 +73,20 @@ sync_circuit OutputGreedyRoundRobinMatcher(input_count :: PosInt,
     for (input_index in 0..input_count):
       input_taken[input_index] := input_taken[input_index] ||| selected_row[input_index]
 
-  grants <== vec(
-    for List (input_index in 0..input_count):
-      vec(
-        for List (output_index in 0..output_count):
+  grants <== vec.tabulate(
+    input_count,
+    fun (input_index):
+      vec.tabulate(
+      output_count,
+      fun (output_index):
           def output_grant :: MaybeOneHot(input_count) = output_grant_rows[output_index]
           output_grant[input_index]
       )
   )
 
-  next_priorities <== vec(
-    for List (output_index in 0..output_count):
+  next_priorities <== vec.tabulate(
+    output_count,
+    fun (output_index):
       def choice :: Hardware.packable = output_choices[output_index]
       def following_index = wrap_increment(choice.index, input_count)
       mux(choice.valid & accepts[output_index],

@@ -62,7 +62,7 @@ sync_circuit CHIInclusiveDirectory(sets :: Pow2Int, ways :: PosInt, line_width :
   def sweep = running & !swept
   def selected = commits[choice.index]
   def zero_entry = Bits(Entry.packed_width())(0).into(Entry)
-  def write_mask = vec(for List (way in 0..ways): selected.way === Bits(index_width(ways))(way)).into(Mask(ways))
+  def write_mask = Mask(ways).tabulate(way => selected.way === Bits(index_width(ways))(way))
 
 
   /* Single read/write SRAM port.
@@ -77,12 +77,12 @@ sync_circuit CHIInclusiveDirectory(sets :: Pow2Int, ways :: PosInt, line_width :
   storage.port.request.bits <== ReadWriteRequest(set_width, Entry, ways):
     address: storage_set
     write: sweep ||| write
-    data: vec(for List (_way in 0..ways): mux(sweep, zero_entry, selected.entry))
+    data: vec.fill(ways, mux(sweep, zero_entry, selected.entry))
     mask: mux(sweep, !Mask(ways)(0), write_mask)
 
   initialized <== ready
   lookup_accepted <== read
-  commit_accepted <== vec(for List (slot in 0..slots): write & choice.grant[slot]).into(Mask(slots))
+  commit_accepted <== Mask(slots).tabulate(slot => write & choice.grant[slot])
   response.valid <== ready & storage.port.response.valid
   response.bits <== storage.port.response.bits
 

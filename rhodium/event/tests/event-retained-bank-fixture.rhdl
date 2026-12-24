@@ -11,7 +11,7 @@ sync_circuit RetainedBank(intrinsic :: Boolean, residency :: Boolean, invalid ::
   input release: Vec(3, Bool)
   input selection: Vec(2, Bits(2))
   input emit: Vec(2, Bool)
-  reg occupied(~init: vec(for List (_ in 0..3): Bool(#false)))
+  reg occupied(~init: vec.fill(3, Bool(#false)))
   reg payload(Vec(3, Bits(8)))
   def admitted = if residency | command |> trace_event("resident", ~residency: "owners", ~payload: #true) | command
   admitted.ready <== (allocation < Bits(2)(3)) & (!occupied[allocation] ||| release[allocation])

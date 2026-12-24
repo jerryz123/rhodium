@@ -82,9 +82,7 @@ sync_circuit CacheLineRefill(Context :: DataType,
      The command owner persists through request retries, data receipt, and CompAck. */
 
   inst control(CHIRetryableTransactionControl(p, CacheRefillResponses))
-  reg received_packets(~init: vec(
-    for List (_index in 0..packet_count): Bool(#false)
-  ))
+  reg received_packets(~init: vec.fill(packet_count, Bool(#false)))
 
   reg acknowledgement_sent(~init: Bool(#false))
   reg opcode(~init: CHIReqOpcode.ReadClean)
@@ -235,9 +233,7 @@ sync_circuit CacheLineRefill(Context :: DataType,
      A new command resets receipt state; packet transfer captures data before acknowledgement. */
 
   when command_fire:
-    received_packets <== vec(
-      for List (_index in 0..packet_count): Bool(#false)
-    )
+    received_packets <== vec.fill(packet_count, Bool(#false))
 
     acknowledgement_sent <== Bool(#false)
     opcode <== command.bits.opcode
@@ -277,18 +273,18 @@ sync_circuit CacheRefillRetryRouter(p :: CHIFlitParams, slots :: PosInt):
   def key = rsp.src_id ++ rsp.pcrd_type
   def is_credit = rsp.opcode === CHIRspOpcode.PCrdGrant
   def direct = incoming.valid & !is_credit
-  def owner = priority_encoder(vec(for List (i in 0..count): rsp.txn_id === Bits(12)(if i < slots | cache_mshr_txn_id(i) | cache_copyback_txn_id(i - slots, slots))))
+  def owner = priority_encoder(vec.tabulate(count, i => rsp.txn_id === Bits(12)(if i < slots | cache_mshr_txn_id(i) | cache_copyback_txn_id(i - slots, slots))))
   /* Selects an escrowed grant only after the named retry identifies its class. */
   fun matching(slot :: Nat):
-    vec(for List (i in 0..count): waiting[slot] & occupied[i] & (needs[slot] === credits[i]))
-  def match_rows = vec(for List (i in 0..count): matching(i))
-  def clients = priority_encoder_oh(vec(for List (i in 0..count): match_rows[i].any()))
+    vec.tabulate(count, i => waiting[slot] & occupied[i] & (needs[slot] === credits[i]))
+  def match_rows = vec.tabulate(count, i => matching(i))
+  def clients = priority_encoder_oh(vec.tabulate(count, i => match_rows[i].any()))
   def client = clients.index
   def entry = priority_encoder(match_rows[client])
   def grant = clients.valid
   def available = priority_encoder_oh(!occupied.as_bits())
   def out_slot = mux(direct, owner, client)
-  def out_ready = vec(for List (i in 0..count): outgoing[i].ready)[out_slot]
+  def out_ready = vec.tabulate(count, i => outgoing[i].ready)[out_slot]
   def deliver = !direct & grant & out_ready
   incoming.ready <== mux(is_credit, available.valid, out_ready)
   def store = incoming.fire() & is_credit

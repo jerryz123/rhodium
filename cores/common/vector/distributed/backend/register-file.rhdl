@@ -47,7 +47,7 @@ sync_circuit DistributedVectorRegisterView(vlen :: VectorLength):
   when (execute_read.fire() & execute_read.bits.reads_v0): execute_predicate <== bank.shadow_rows[execute_read.bits.mask_row]
   execute_result.valid <== granted
   execute_result.bits <== VectorRowOperands(dlen):
-    data: vec(for List (port in 0..3): bank.results[port].bits)
+    data: vec.tabulate(3, port => bank.results[port].bits)
     predicate: execute_predicate
   for (port in 0..2):
     bank.reads[port].valid <== execute_read.fire() & (if port == 0 | sources.vector_lhs | sources.uses_second())

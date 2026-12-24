@@ -14,7 +14,7 @@ circuit BtbSelect(entry_count :: PosInt, fetch_bytes :: PosInt):
   output selected: Bits(index_width(entry_count))
 
   def positions = for List (halfword in 0..(fetch_bytes / 2)):
-    vec(for List (i in 0..entry_count): candidates[i] & (offsets[i] === Offset(halfword * 2)))
+    vec.tabulate(entry_count, i => candidates[i] & (offsets[i] === Offset(halfword * 2)))
 
   def mutable earliest = candidates.as_bits().as_vec(Bool)
   for (position :: Vec(entry_count, Bool) in positions.reverse()):

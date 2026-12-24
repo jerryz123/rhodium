@@ -133,7 +133,7 @@ sync_circuit VectorExecuteSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   def value = d.scalar_operand(64)
   def broadcasts = for List (n in 0..3):
     def width = 8 * 2 ** n
-    [n, vec(for List (_ in 0..(64 div width)): value[0..width]).as_bits()]
+    [n, vec.fill((64 div width), value[0..width]).as_bits()]
   /* The final active beat also consumes a truncated row. Check each source
      separately: the same register can appear twice at different EEWs. */
   fun last_part(lag :: Bits(2)) :~ Bool:

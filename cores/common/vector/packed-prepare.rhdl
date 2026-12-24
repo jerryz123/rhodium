@@ -154,7 +154,7 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   candidate_data <== store_data
   fast_store <== direct_store
   ready <== fast_load ||| direct_store ||| (prepare === VectorPreparePhase.Issue)
-  sources_ready <== !vec(for List (lane in 0..bytes): layout.live[lane].into(Bool) & blocked_rows[layout.rows[lane]]).as_bits().any()
+  sources_ready <== !vec.tabulate(bytes, lane => layout.live[lane].into(Bool) & blocked_rows[layout.rows[lane]]).as_bits().any()
 
 
   /* The dedicated mask read remains independent of the three general VRF read ports. */
@@ -166,10 +166,8 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   def masks_ready = !blocked_rows[start_mask_row] & !blocked_rows[end_mask_row]
   mask_read.valid <== enable & masks_ready & prepare.is_one_of(VectorPreparePhase.MaskLow, VectorPreparePhase.MaskHigh)
   mask_read.bits <== mux(prepare === VectorPreparePhase.MaskHigh, end_mask, start_mask)[0..index_width(VectorRegisterLayout(vlen, xlen.width).rows_per_register)]
-  def returned_bytes = layout.live & vec(for List (lane in 0..bytes):
-                                           mask_result.bits.as_vec(Bool)[layout.elements[lane][0..vector_bit_offset_width(xlen)]]).as_bits()
-  def high_lanes = vec(for List (lane in 0..bytes):
-                         (layout.elements[lane] >> vector_bit_offset_width(xlen)) =/= start_mask).as_bits()
+  def returned_bytes = layout.live & vec.tabulate(bytes, lane => mask_result.bits.as_vec(Bool)[layout.elements[lane][0..vector_bit_offset_width(xlen)]]).as_bits()
+  def high_lanes = vec.tabulate(bytes, lane => (layout.elements[lane] >> vector_bit_offset_width(xlen)) =/= start_mask).as_bits()
 
 
   /* Store-row selection and shared alignment */
@@ -188,7 +186,7 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
   store_read.valid <== !direct_store & enable & (prepare === VectorPreparePhase.Read) & store_read_pending & !blocked_rows[source_row]
   store_read.bits <== source_row
 
-  def store_group = vec(for List (lane in 0..bytes): store_remaining[lane].into(Bool) & (layout.rows[lane] === read_row)).as_bits()
+  def store_group = vec.tabulate(bytes, lane => store_remaining[lane].into(Bool) & (layout.rows[lane] === read_row)).as_bits()
   def store_rotation = layout.offsets[read_lane] - read_lane
   def slow_store_alignment = enable & store & !direct_store & (prepare === VectorPreparePhase.Align) & alignment_available
   alignment.valid <== slow_store_alignment
@@ -197,8 +195,9 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
     bytes: store_rotation
 
   masks_ready_out <== masks_ready
-  def gathered_word = vec(
-    for List (lane in 0..bytes):
+  def gathered_word = vec.tabulate(
+    bytes,
+    fun (lane):
       def index = layout.offsets[lane] - store_rotation
       mux(segmented, aligned.as_vec(Bits(8))[index], aligned[lane * 8..lane * 8 + 8])
   ).as_bits()
@@ -248,7 +247,7 @@ sync_circuit VectorPackedPrepare(xlen :: XLen, vlen :: VectorLength, Context :: 
       when (store_result.valid):
         read_data <== store_result.bits
     elsewhen (slow_store_alignment):
-      def mask = vec(for List (lane in 0..bytes): mux(if lane < bytes | store_group[lane].into(Bool) | Bool(#false), !Bits(8)(0), Bits(8)(0))).as_bits()
+      def mask = vec.tabulate(bytes, lane => mux(if lane < bytes | store_group[lane].into(Bool) | Bool(#false), !Bits(8)(0), Bits(8)(0))).as_bits()
       store_data <== store_data.masked_merge(gathered_word, mask)
       store_remaining <== store_remaining & !store_group
 

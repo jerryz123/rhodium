@@ -73,7 +73,7 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
   operand_fetch.feedback.valid <== Bool(#false)
   operand_fetch.feedback.bits <== dont_care(operand_fetch.feedback.bits.type)
   engine.accepted_slots <== slots_owner.accepted
-  engine.slot_owners <== vec(for List (_ in 0..slots): Bits(1)(0))
+  engine.slot_owners <== vec.fill(slots, Bits(1)(0))
   engine.drain_enable <== Bool(#true)
   engine.alignment_available <== alignment_available & !operand_fetch.alignment.valid & !sequencer.prepare_alignment.valid
   engine.write_available <== write_available
@@ -264,7 +264,7 @@ sync_circuit VectorPackedFixture(slots :: Pow2Int, ~xlen: xlen :: XLen = XLen.X6
     for (index in 0..16):
       def delta = (index % 8) * rows + index div 8
       def row = launched_layout.geometry.base + Bits(index_width(32 * rows))(delta)
-      def matches = vec(for List (lane in 0..bytes): launched_layout.rows[lane] === row).as_bits()
+      def matches = vec.tabulate(bytes, lane => launched_layout.rows[lane] === row).as_bits()
       assert(entry.placement.claims[index].into(Bool) === (launched_mask & matches).any(), "packed_launch_exact_row_claims")
 
   reg rejected_layout(VectorPackedLayout(xlen, vlen))

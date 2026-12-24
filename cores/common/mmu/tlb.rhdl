@@ -154,7 +154,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: polic
   fun address_valid(request :: RiscvTlbLookup()) :~ Bool:
     if host_root_epoch | request.virtual_address.sv39_canonical() | tlb_tag_address_valid(request)
 
-  def matches = vec(for List (index in 0..entry_count): entry_matches(index, lookup))
+  def matches = vec.tabulate(entry_count, index => entry_matches(index, lookup))
   def selected_index = priority_encoder(matches)
   def selected = entries[selected_index]
 
@@ -205,7 +205,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: polic
 
   /* Prefetch shares the bank but deliberately does not require A/D bits. */
 
-  def probe_matches = vec(for List (index in 0..entry_count): entry_matches(index, probe))
+  def probe_matches = vec.tabulate(entry_count, index => entry_matches(index, probe))
   def probe_index = priority_encoder(probe_matches)
   def probe_entry = entries[probe_index]
   def probe_vs = probe.context.vs_mode === RiscvVSMode.Sv39
@@ -278,7 +278,7 @@ sync_circuit RiscvTranslationTlb(entry_count :: Pow2Int = 8, ~root_policy: polic
   /* Fill replacement and invalidation
      Only successful mappings enter the bank; invalidation wins at the state-update edge. */
 
-  def fill_matches = vec(for List (index in 0..entry_count): entry_matches(index, fill.bits.request))
+  def fill_matches = vec.tabulate(entry_count, index => entry_matches(index, fill.bits.request))
   def fill_index = mux(fill_matches.any(), priority_encoder(fill_matches), replacement)
   def base_ppn = sv39_base_ppn(fill.bits.result.physical_address[12..56], fill.bits.result.page_size)
   def ppn = base_ppn[0..ppn_width]

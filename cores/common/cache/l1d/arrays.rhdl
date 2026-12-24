@@ -22,13 +22,13 @@ sync_circuit CacheWayDataRam(depth :: PosInt, beat_bytes :: Pow2Int, ways :: Pos
     bank.port.request.bits <== ReadWriteRequest(address_width, Bits(8), beat_bytes):
       address: port.request.bits.address
       write: port.request.bits.write
-      data: vec(for List (byte in 0..beat_bytes): port.request.bits.data[way * beat_bytes + byte])
+      data: vec.tabulate(beat_bytes, byte => port.request.bits.data[way * beat_bytes + byte])
       mask: mask.into(Mask(beat_bytes))
 
     if way == 0 | port.response.valid <== bank.port.response.valid | #void
     for List (byte in 0..beat_bytes): bank.port.response.bits[byte]
 
-  port.response.bits <== vec(for List (lane in 0..(ways * beat_bytes)): rows[lane div beat_bytes][lane % beat_bytes])
+  port.response.bits <== vec.tabulate((ways * beat_bytes), lane => rows[lane div beat_bytes][lane % beat_bytes])
 
 /* Stores one way's dirty bits. Only a mark-dirty store can coincide with a
    lookup; forward that set bit without relying on SRAM collision behavior. */
@@ -63,7 +63,7 @@ sync_circuit CacheResidentStates(cache :: CacheConfig):
     address: req.address
     write: req.write
     mask: req.mask
-    data: vec(for List (way in 0..cache.ways): req.data[way].into(CHICacheState).is_unique())
+    data: vec.tabulate(cache.ways, way => req.data[way].into(CHICacheState).is_unique())
   port.response.valid <== permissions.port.response.valid
   def read = port.request.valid & !req.write
   def replace = port.request.valid & req.write

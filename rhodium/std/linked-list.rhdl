@@ -15,9 +15,9 @@ sync_circuit LinkedListTracker(entries :: PosInt, queues :: PosInt, ~ports: port
   output(head, tail): Vec(queues, Id)
   output count: Vec(queues, Count)
 
-  reg first(~init: vec(for List (_ in 0..queues): Id(0)))
-  reg last(~init: vec(for List (_ in 0..queues): Id(0)))
-  reg sizes(~init: vec(for List (_ in 0..queues): Count(0)))
+  reg first(~init: vec.fill(queues, Id(0)))
+  reg last(~init: vec.fill(queues, Id(0)))
+  reg sizes(~init: vec.fill(queues, Count(0)))
   mem successor(entries, Id)
   reg owned(~init: Bits(entries)(0).as_vec(Bool))
   head <== first
@@ -36,13 +36,13 @@ sync_circuit LinkedListTracker(entries :: PosInt, queues :: PosInt, ~ports: port
     def removed = any(for List (q in 0..queues): pop[q] & (first[q] === Id(i)))
     owned[i] <== (owned[i] & !removed) ||| added
 
-  def survivors = vec(for List (q in 0..queues): sizes[q] - mux(pop[q], Count(1), Count(0)))
+  def survivors = vec.tabulate(queues, q => sizes[q] - mux(pop[q], Count(1), Count(0)))
   for (q in 0..queues):
     def remaining = survivors[q]
     when (pop[q]):
       assert(sizes[q].any(), "linked_list_nonempty_" ++ to_string(q))
 
-    def arrivals = vec(for List (i in 0..ports): append[i] & (destinations[i] === Queue(q)))
+    def arrivals = vec.tabulate(ports, i => append[i] & (destinations[i] === Queue(q)))
     def chosen = priority_encoder_oh(arrivals)
     when (!remaining.any() & arrivals.any()):
       first[q] <== chosen.mux(for List (i in 0..ports): ids[i], ~default: ids[0])
@@ -54,7 +54,7 @@ sync_circuit LinkedListTracker(entries :: PosInt, queues :: PosInt, ~ports: port
   /* One successor write port per append, independent of queue count. Each
      port sees earlier same-cycle appends to its destination as predecessors. */
   def mutable tails :: Vec(queues, Id) = last
-  def mutable present :: Vec(queues, Bool) = vec(for List (q in 0..queues): survivors[q].any())
+  def mutable present :: Vec(queues, Bool) = survivors.map(remaining => remaining.any())
   for (i in 0..ports):
     def q = destinations[i]
     successor.write(tails[q], ids[i], ~enable: append[i] & present[q])

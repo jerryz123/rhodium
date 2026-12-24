@@ -1,0 +1,78 @@
+#lang rhodium
+// SPDX-License-Identifier: Apache-2.0
+
+bundle Item():
+  value: Bits(2)
+  method live(item) :: Bool:
+    item.value =/= Bits(2)(0)
+
+circuit Collections():
+  input data: Bits(6)
+  input enable: Mask(3)
+  output hits: Mask(3)
+  output full_count: Bits(3)
+  output first_item: Bits(2)
+  output(singleton, singleton_valid): Bool
+  output(some, every, member, present): Bool
+  output(total, first, winner, minimum, serial, balanced): Bits(2)
+  output(changed, zipped, columns, rotated, indexed): Bits(6)
+
+  def Row = Vec(3, Bits(2))
+  def lanes = Row.tabulate(i => data[2 * i..2 * i + 2])
+  def items = Vec(3, Item()).tabulate(fun (i): Item(): value: lanes[i])
+  hits <== items.where(item => item.live())
+  first_item <== items.find(item => item.live(), ~default: literal(Item(), 0)).value
+  full_count <== vec.fill(4, enable[0]).count(x => x)
+  def only = Mask(1).tabulate(_i => enable[1]).argmin(i => lanes[i])
+  singleton <== only.index.into(Bool)
+  singleton_valid <== only.valid
+  some <== lanes.any(x => x === Bits(2)(2))
+  every <== lanes.all(x => x =/= Bits(2)(3))
+  member <== lanes.contains(Bits(2)(1))
+  total <== lanes.count(x => x =/= Bits(2)(0))
+  first <== lanes.find(fun (x): x =/= Bits(2)(0), ~default: Bits(2)(3))
+  def best = enable.argmin(i => lanes[i])
+  present <== best.valid
+  winner <== best.index
+  minimum <== lanes.argmin(x => x).index
+  serial <== lanes.fold(Bits(2)(1), fun (a, x): a - x)
+  balanced <== lanes.reduce_tree(fun (a, x): a + x)
+  changed <== lanes.update_where(fun (x): x === Bits(2)(1), fun (x): !x).as_bits()
+  def inc = Row.fill(Bits(2)(1))
+  zipped <== lanes.zip_with(inc, fun (x, y): x + y).as_bits()
+  def rows = lanes.map(x => x.into(Mask(2)))
+  columns <== rows.transpose().as_bits()
+  def nested = lanes.map(x => x.as_vec(Bool))
+  rotated <== nested.transpose().as_bits()
+  indexed <== lanes.map_indexed(fun (i, x): mux(enable[i], x, Bits(2)(i))).as_bits()
+
+def program = elaborate(Collections())
+export program
+
+sync_circuit CollectionState():
+  input select: Bits(2)
+  output value: Bits(2)
+  reg saved(~init: vec.fill(3, literal(Item(), 0)))
+  saved <== saved
+  value <== saved[select].value
+
+circuit InvalidCollection(mode :: String):
+  input xs: Vec(2, Bits(2))
+  output y: Bool
+  match mode
+  | "predicate": y <== xs.any(x => x)
+  | "tabulate": y <== Vec(2, Bool).tabulate(i => xs[i]).any()
+  | "zip": y <== xs.zip_with(vec.fill(1, Bool(#false)), fun (x, _): x).any()
+  | "accumulator": y <== xs.fold(Bool(#false), fun (_, x): x).any()
+  | "rank": y <== xs.argmin(x => x.any()).valid
+  | "transpose": y <== xs.transpose().any()
+
+def row = Vec(3, Bits(2))
+def cells = row.tabulate(i => Bits(2)(i))
+def ordered = for List ([i, lane] in cells.enumerate()): [i, lane.packed_value()]
+def packed = cells.packed_value()
+def fill_bits = row.fill(Bits(2)(2)).packed_value()
+def mask = Mask(3)
+def packed_mask = mask.tabulate(i => Bool(i == 1 || i == 2)).packed_value()
+
+export CollectionState InvalidCollection ordered packed fill_bits packed_mask

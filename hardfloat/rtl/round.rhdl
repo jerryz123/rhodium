@@ -10,7 +10,7 @@ import:
 
 /* Replicates a hardware Boolean into every lane of a fixed-width bit mask. */
 fun repeat_bool(value :: Bool, count :: PosInt) :~ Bits(count):
-  vec(for List (_index in 0..count): value).as_bits()
+  vec.fill(count, value).as_bits()
 
 /* Computes magnitude increment from sign, retained parity, guard, and sticky
    bits for nearest and directed modes; truncation and odd do not increment. */

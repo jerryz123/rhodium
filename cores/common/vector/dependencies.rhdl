@@ -31,7 +31,7 @@ fun vector_vd_vs3_registers(xlen :: XLen, vlen :: VectorLength, descriptor :: Ve
 
   def vector_group = !vector_writes_gpr(control) & !vector_writes_fpr(control)
   def vd = instruction_field(riscv_fields.rd, descriptor.instruction)
-  def registers = vec(for List (r in 0..32): vector_group & (Bits(6)(r) >= vd.zext(6)) & (Bits(6)(r) < vd.zext(6) + count)).as_bits()
+  def registers = vec.tabulate(32, r => vector_group & (Bits(6)(r) >= vd.zext(6)) & (Bits(6)(r) < vd.zext(6) + count)).as_bits()
   def scan = scan_geometry(xlen, vlen, descriptor)
   priority_mux(~default: registers):
     control.memory: memory_data_registers(vlen, memory_operand_geometry(xlen, vlen, descriptor), vd)
@@ -136,7 +136,7 @@ fun destination_bounds(control :: VectorControl(), instruction :: Bits(32), vtyp
 /* The sequencer tests all destinations combinationally; no decoded mask is stored here. */
 fun vector_destination_registers(xlen :: XLen, vlen :: VectorLength, descriptor :: VectorDescriptor(xlen) || VectorSequenceDescriptor(xlen)) :~ Bits(32):
   def (vd :~ Bits(5), end :~ Bits(6), writes :~ Bool) = destination_bounds(descriptor.control, descriptor.instruction, descriptor.state.vtype[0..8])
-  vec(for List (r in 0..32): writes & (Bits(6)(r) >= vd.zext(6)) & (Bits(6)(r) < end)).as_bits()
+  vec.tabulate(32, r => writes & (Bits(6)(r) >= vd.zext(6)) & (Bits(6)(r) < end)).as_bits()
 
 /* A contiguous claim intersects a run of register pairs. Only its two ends
    can exclude a member of a covered pair. */

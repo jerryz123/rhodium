@@ -20,7 +20,7 @@ sync_circuit FirFilter(sample_width :: PosInt,
   input sample: SInt(sample_width)
   output filtered: SInt(accumulator_width)
 
-  reg delays(~init: vec(for List (_ in 0..delay_count): sint(0, sample_width)))
+  reg delays(~init: vec.fill(delay_count, sint(0, sample_width)))
   def samples = [sample] ++ (for List (index in 0..delay_count): delays[index])
   delays <== vec(samples.take(delay_count))
 

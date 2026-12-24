@@ -121,9 +121,9 @@ sync_circuit Plic(config :: PlicConfig):
   def context_index_width = index_width(context_count)
   def data_bytes = p.data_bytes
   def lane_width = alignment_bits(data_bytes)
-  def initial_priorities = vec(for List (_source in 0..source_count): Bits(priority_width)(0))
-  def initial_enables = vec(for List (_context in 0..context_count): Mask(source_count)(0))
-  def initial_thresholds = vec(for List (_context in 0..context_count): Bits(priority_width)(0))
+  def initial_priorities = vec.fill(source_count, Bits(priority_width)(0))
+  def initial_enables = vec.fill(context_count, Mask(source_count)(0))
+  def initial_thresholds = vec.fill(context_count, Bits(priority_width)(0))
 
   input identity: PlicIdentity(p)
   input sources: Vec(source_count, Bool)
@@ -207,8 +207,9 @@ sync_circuit Plic(config :: PlicConfig):
     mux(right_wins, right, left)
 
   def pending_bits = pending.as_bits()
-  def winners = vec(
-    for List (context in 0..context_count):
+  def winners = vec.tabulate(
+    context_count,
+    fun (context):
       def context_enables :: Mask(source_count) = enables[context]
       tree_reduce(
         for List (source in 0..source_count):
@@ -225,7 +226,7 @@ sync_circuit Plic(config :: PlicConfig):
   )
 
   def selected_winner = winners[active_context]
-  context_interrupts <== vec(for List (context in 0..context_count): winners[context].valid & (winners[context].priority > thresholds[context]))
+  context_interrupts <== vec.tabulate(context_count, context => winners[context].valid & (winners[context].priority > thresholds[context]))
 
 
   /* Read snapshots and physical byte lanes.
@@ -280,32 +281,32 @@ sync_circuit Plic(config :: PlicConfig):
   /* Independent pending and gateway updates.
      Claim does not release a gateway; a still-high completed source can re-pend on a later edge. */
 
-  def forwarded_sources = vec(for List (source in 0..source_count): !gateway_busy[source] & sources[source])
-  def next_pending = vec(
-    for List (source in 0..source_count):
+  def forwarded_sources = vec.tabulate(source_count, source => !gateway_busy[source] & sources[source])
+  def next_pending = Mask(source_count).tabulate(
+    fun (source):
       def forwarded = forwarded_sources[source]
       def claimed = claim_fire & selected_winner.valid & (
         selected_winner.source_id === Bits(source_id_width)(source + 1)
       )
       (pending[source] ||| forwarded) & !claimed
-  ).into(Mask(source_count))
+  )
 
   // Claim leaves the gateway busy. Completion frees it; a still-high source
   // can forward again on a later edge, independently of the claim context.
-  def next_gateway_busy = vec(
-    for List (source in 0..source_count):
+  def next_gateway_busy = Mask(source_count).tabulate(
+    fun (source):
       def forwarded = forwarded_sources[source]
       def completed = completion_fire & (completion_source_id === Bits(32)(source + 1))
       (gateway_busy[source] ||| forwarded) & !completed
-  ).into(Mask(source_count))
+  )
 
-  def next_enable = vec(
-    for List (source in 0..source_count):
+  def next_enable = Mask(source_count).tabulate(
+    fun (source):
       def source_id = source + 1
       mux(enable_word === Bits(5)(source_id div 32),
           write_value[source_id % 32].into(Bool),
           selected_enable_bits[source].into(Bool))
-  ).into(Mask(source_count))
+  )
 
 
   /* Architectural state commit and assertion-only byte-mask checks. */

@@ -14,9 +14,7 @@ sync_circuit Pipe(T :: DataType, stages :: PosInt):
   interface ingress(Decoupled(T), ~role: consumer)
   interface egress(Irrevocable(T), ~role: producer)
 
-  def initial_valid = vec(
-    for List (_ in 0..stages): Bool(#false)
-  )
+  def initial_valid = vec.fill(stages, Bool(#false))
 
   reg stage_valid(~init: initial_valid)
   reg stage_bits(Vec(stages, T))
@@ -62,7 +60,7 @@ sync_circuit ValidPipe(T :: DataType, stages :: PosInt, ~flushable: flushable ::
         flush
     | Bool(#false)
 
-  def empty = vec(for List (_ in 0..stages): Bool(#false))
+  def empty = vec.fill(stages, Bool(#false))
   reg stage_valid(~init: empty)
   reg stage_bits(Vec(stages, T))
 
@@ -88,9 +86,7 @@ sync_circuit CtrlPipe(stages :: PosInt):
   interface ingress(DecoupledCtrl(), ~role: consumer)
   interface egress(IrrevocableCtrl(), ~role: producer)
 
-  def initial_valid = vec(
-    for List (_ in 0..stages): Bool(#false)
-  )
+  def initial_valid = vec.fill(stages, Bool(#false))
 
   reg stage_valid(~init: initial_valid)
   def valid_sources = [ingress.valid] ++ (

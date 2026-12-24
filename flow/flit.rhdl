@@ -76,9 +76,7 @@ sync_circuit Reassembler(T :: DataType, chunk_width :: PosInt):
   def payload_width = packet_payload_width(T, #'Reassembler)
   def chunk_count = (payload_width + chunk_width - 1) div chunk_width
   def padded_width = chunk_count * chunk_width
-  def initial_chunks = vec(
-    for List (_ in 0..chunk_count): Bits(chunk_width)(0)
-  )
+  def initial_chunks = vec.fill(chunk_count, Bits(chunk_width)(0))
 
   interface ingress(Decoupled(FramedFixedFlit(Bits(chunk_width))), ~role: consumer)
   interface egress(Irrevocable(T), ~role: producer)

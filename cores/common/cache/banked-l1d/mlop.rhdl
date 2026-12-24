@@ -125,7 +125,7 @@ sync_circuit MLOPPrefetcher(line_bits :: Int.in(11 ..)):
 
   // The deciding sample may start predicting on its next cycle, but
   // earlier samples with no learned offsets must not spring to life.
-  def enabled = vec(for List (l in 0..4): effective[l] =/= none).any()
+  def enabled = vec.tabulate(4, l => effective[l] =/= none).any()
   def refresh = port.train.valid & (enabled ||| cold_decision ||| epoch_end)
   when refresh:
     replace_second <== !use_second

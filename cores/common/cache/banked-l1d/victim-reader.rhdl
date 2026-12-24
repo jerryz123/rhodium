@@ -30,7 +30,7 @@ sync_circuit L1DVictimGather(width :: PosInt, ways :: PosInt, row_bytes :: Pow2I
   def word = returned.bits[owner.request.bits.way]
   def remaining = owner.request.bits.index =/= Bits(index_width(packets))(packets - 1)
   owner.packet.valid <== held ||| arriving
-  owner.packet.bits <== vec(for List (i in 0..per_packet): if i == last | mux(arriving, word, words[i]) | words[i]).as_bits()
+  owner.packet.bits <== vec.tabulate(per_packet, i => if i == last | mux(arriving, word, words[i]) | words[i]).as_bits()
 
   read.valid <== owner.request.valid & !owner.request.bits.release & (!(held ||| arriving) ||| (owner.packet.fire() & remaining))
   read.bits <== cursor

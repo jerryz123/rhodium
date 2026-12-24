@@ -71,8 +71,8 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
   /* Shared upper-address pages and low-address branch entries.
      Replacement cursors have independent update events. */
 
-  reg pages(~init: vec(for List (_index in 0..page_count): literal(Page, 0)))
-  reg entries(~init: vec(for List (_index in 0..entry_count): literal(Entry, 0)))
+  reg pages(~init: vec.fill(page_count, literal(Page, 0)))
+  reg entries(~init: vec.fill(entry_count, literal(Entry, 0)))
   reg replacement(~init: Bits(index_bits)(0))
   reg page_replacement(~init: Bits(page_index_bits)(0))
   /* Rejects nonrepresentable source addresses instead of matching or modifying a low-bit alias. */
@@ -89,7 +89,7 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
 
   /* Compares stored upper bits; source users separately qualify representability before any effect. */
   fun page_matches(address :: Bits(xlen.width)) :~ Vec(page_count, Bool):
-    vec(for List (index in 0..page_count): pages[index].valid & (pages[index].tag === page_tag(address)))
+    pages.map(page => page.valid & (page.tag === page_tag(address)))
 
 
   /* Combinational prediction lookup.
@@ -98,9 +98,8 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
 
   def cursor_pages = page_matches(cursor)
   def cursor_fits = source_fits(cursor)
-  def candidates = vec(
-    for List (index in 0..entry_count):
-      def entry = entries[index]
+  def candidates = entries.where(
+    fun (entry :: BtbEntry(match_bits, page_count)):
       def block_matches = cursor_pages[entry.pc_page] & (entry.pc_low[offset_bits..match_bits] === cursor[offset_bits..match_bits])
       def at_or_after_cursor = entry.pc_low[0..offset_bits] >= cursor[0..offset_bits]
       def direction = if external_direction | caller_taken[entry.pc_low[1..offset_bits]] | entry.counter[1].into(Bool)
@@ -109,8 +108,8 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
   )
 
   inst chooser(BtbSelect(entry_count, fetch_bytes))
-  chooser.candidates <== candidates.into(Mask(entry_count))
-  chooser.offsets <== vec(for List (i in 0..entry_count): entries[i].pc_low[0..offset_bits])
+  chooser.candidates <== candidates
+  chooser.offsets <== entries.map(entry => entry.pc_low[0..offset_bits])
   def selected = entries[chooser.selected]
   prediction <== BranchPrediction(xlen, xlen.width):
     valid: candidates.any() & !invalidate_all.valid
@@ -125,11 +124,11 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
   /* Both writers inspect the same pre-edge entries, pages and replacement cursors.
      Empty-row choices and the miss cursor do not depend on either writer. */
 
-  def empty = vec(for List (index in 0..entry_count): !entries[index].valid)
+  def empty = entries.where(entry => !entry.valid)
   def miss_index = mux(empty.any(), priority_encoder(empty), replacement)
-  def empty_pages = vec(for List (index in 0..page_count): !pages[index].valid)
+  def empty_pages = pages.where(page => !page.valid)
   def first_empty_page = priority_encoder(empty_pages)
-  def other_empty_pages = vec(for List (i in 0..page_count): empty_pages[i] & (first_empty_page =/= Bits(page_index_bits)(i)))
+  def other_empty_pages = vec.tabulate(page_count, i => empty_pages[i] & (first_empty_page =/= Bits(page_index_bits)(i)))
   def next_page = wrap_increment(page_replacement, page_count)
 
 
@@ -138,8 +137,7 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
 
   /* Identifies rows which would lose a source or target tag at this page. */
   fun dependents(page :: Bits(page_index_bits)) :~ Mask(entry_count):
-    def refs = vec(for List (i in 0..entry_count): (entries[i].pc_page === page) ||| (entries[i].target_page === page))
-    refs.into(Mask(entry_count))
+    entries.where(row => (row.pc_page === page) ||| (row.target_page === page))
 
   def cursor_dependents = dependents(page_replacement)
   def next_dependents = dependents(next_page)
@@ -169,10 +167,7 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
     def target = prediction_target(xlen, target_width, destination)
     def pc_pages = page_matches(pc)
     def target_pages = page_matches(target)
-    def matches = vec(
-      for List (index in 0..entry_count):
-        entries[index].valid & pc_pages[entries[index].pc_page] & (entries[index].pc_low === pc[0..match_bits])
-    )
+    def matches = entries.where(row => row.valid & pc_pages[row.pc_page] & (row.pc_low === pc[0..match_bits]))
 
     def matched = matches.any()
     def entry_index = mux(matched, priority_encoder(matches), miss_index)
@@ -204,8 +199,8 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
 
     def new_pc = can_write & branch & !pc_found
     def new_target = can_write & branch & !same_page & !target_found
-    def pc_rows = vec(for List (i in 0..page_count): new_pc & (pc_page === Bits(page_index_bits)(i)))
-    def target_rows = vec(for List (i in 0..page_count): new_target & (target_page === Bits(page_index_bits)(i)))
+    def pc_rows = vec.tabulate(page_count, i => new_pc & (pc_page === Bits(page_index_bits)(i)))
+    def target_rows = vec.tabulate(page_count, i => new_target & (target_page === Bits(page_index_bits)(i)))
 
     /* A pair of new pages needs one victim with one free slot, two when
        full. Skip a cursor used by either address or by the last free slot. */
@@ -230,7 +225,7 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
 
     WritePlan():
       entry: entry
-      write_entries: vec(for List (i in 0..entry_count): can_write & (entry_index === Bits(index_bits)(i)))
+      write_entries: vec.tabulate(entry_count, i => can_write & (entry_index === Bits(index_bits)(i)))
       clear_entries: cleared
       write_pc_pages: pc_rows
       write_target_pages: target_rows

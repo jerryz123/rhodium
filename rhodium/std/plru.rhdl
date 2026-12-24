@@ -66,10 +66,7 @@ fun plru_touch(ways :: PosInt,
           | Bool(#false)
 
         def replacement = mux(selected, !right_selected ^ cold, updated[node])
-        updated := vec(
-          for List (index in 0..plru_state_width(ways)):
-            if index == node | replacement | updated[index]
-        )
+        updated := vec.tabulate(plru_state_width(ways), index => if index == node | replacement | updated[index])
 
         update(node * 2 + 1, first, half, selected & !right_selected)
         if split < ways
@@ -84,7 +81,7 @@ fun plru_touch(ways :: PosInt,
 fun plru_replacement_way(ways :: PosInt,
                          valid :: Vec(ways, Bool),
                          state :: PLRUState(ways)) :: Bits(index_width(ways)):
-  def invalid = vec(for List (index in 0..ways): !valid[index])
+  def invalid = vec.tabulate(ways, index => !valid[index])
   def first_invalid = priority_encoder_oh(invalid)
   mux(first_invalid.valid, first_invalid.index, plru_victim(ways, state))
 

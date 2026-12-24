@@ -63,6 +63,7 @@ The shared machinery is intentionally centralized:
 | Support module | Responsibility |
 |---|---|
 | [`../support/fields.rhm`](../support/fields.rhm) | Hardware value, port, field, method, variant, and producer-surface keys; common dot, index, append, cast, and width-method dispatch |
+| [`../support/vector.rhm`](../support/vector.rhm) | Literal and live vector assembly, static lane projection, and adjacent-pair tree construction |
 | [`../support/hardware-methods.rhm`](../support/hardware-methods.rhm) | Receiver-owned method metadata and exact dispatch precedence |
 | [`../support/hardware-types.rhm`](../support/hardware-types.rhm) | `hardware_type` declarations and family annotations |
 | [`../support/hardware-literal.rhm`](../support/hardware-literal.rhm) | Immutable deferred packed descriptions and materialization |
@@ -81,6 +82,15 @@ semantics; empty lists and single alternatives retain their simple forms.
 Backends choose implementations from that existing relation; frontend code
 contains no target selection. `is-one-of-test.rhm` checks relation preservation,
 and the backend's authored membership scoreboard checks native and SV behavior.
+
+Fixed-vector callbacks elaborate in ascending order. Keep descriptor
+construction in `vector.rhm` and `bool.rhm`, with the shared lane machinery
+in [vector support](../support/vector.rhm). Preserve literal-only construction
+and the hardware field fallback for inferred lanes, including reset values
+whose literal constructor carries no element information. Predicate reductions
+feed separate operands to the existing Boolean operations. Selection and
+conditional replacement use the ordinary typed mux builders. Check these
+contracts with `vector-test.rhm` and the `vector-collections` rsim fixture.
 
 Mask indexing is owned by `bool.rhm`. Host indices use the existing checked
 static extraction. Hardware indices must be `Bits`; lower them through a

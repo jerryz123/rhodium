@@ -142,8 +142,8 @@ sync_circuit CHIHNI(params :: CHIHNIParams):
   def writes_waiting_dbid = write_await_dbid.busy.into(Vec(limit, Bool))
   def writes_waiting_data = write_await_data.busy.into(Vec(limit, Bool))
   def writes_waiting_comp = write_await_comp.busy.into(Vec(limit, Bool))
-  reg received_write_data_ids(~init: vec(for List (_index in 0..limit): Mask(4)(0)))
-  reg received_read_data_ids(~init: vec(for List (_index in 0..limit): Mask(4)(0)))
+  reg received_write_data_ids(~init: vec.fill(limit, Mask(4)(0)))
+  reg received_read_data_ids(~init: vec.fill(limit, Mask(4)(0)))
   mem requests(limit, CHIReqFlit(p))
   mem subordinate_ids(limit, Bits(p.node_id_width))
   mem subordinate_dbids(limit, Bits(12))
@@ -152,7 +152,7 @@ sync_circuit CHIHNI(params :: CHIHNIParams):
   /* Admission and downstream request transfer.
      A slot is allocated only when the mapped subordinate accepts its forwarded request. */
 
-  def free_slots = vec(for List (index in 0..limit): !occupied[index])
+  def free_slots = vec.tabulate(limit, index => !occupied[index])
   def allocation_available = free_slots.any()
   def allocation_slot = priority_encoder(free_slots)
   def upstream_request = requester.req.bits
@@ -353,29 +353,29 @@ sync_circuit CHIHNI(params :: CHIHNIParams):
                                response_slot,
                                read_data_slot)
 
-  def next_received_write_data_ids = vec(
-    for List (index in 0..limit):
-      block:
-        def index_bits = Bits(slot_width)(index)
-        def allocate_here = allocate_write & (allocation_slot === index_bits)
-        def data_here = write_data_transfer & (write_data_slot === index_bits)
-        priority_mux(~default: received_write_data_ids[index]):
-          allocate_here: Mask(4)(0)
-          data_here: next_write_receipt.received_ids
+  def next_received_write_data_ids = vec.tabulate(
+    limit,
+    fun (index):
+      def index_bits = Bits(slot_width)(index)
+      def allocate_here = allocate_write & (allocation_slot === index_bits)
+      def data_here = write_data_transfer & (write_data_slot === index_bits)
+      priority_mux(~default: received_write_data_ids[index]):
+        allocate_here: Mask(4)(0)
+        data_here: next_write_receipt.received_ids
   )
 
   when (allocate_write ||| write_data_transfer):
     received_write_data_ids <== next_received_write_data_ids
 
-  def next_received_read_data_ids = vec(
-    for List (index in 0..limit):
-      block:
-        def index_bits = Bits(slot_width)(index)
-        def allocate_here = allocate_read & (allocation_slot === index_bits)
-        def data_here = read_data_transfer & (read_data_slot === index_bits)
-        priority_mux(~default: received_read_data_ids[index]):
-          allocate_here: Mask(4)(0)
-          data_here: next_read_receipt.received_ids
+  def next_received_read_data_ids = vec.tabulate(
+    limit,
+    fun (index):
+      def index_bits = Bits(slot_width)(index)
+      def allocate_here = allocate_read & (allocation_slot === index_bits)
+      def data_here = read_data_transfer & (read_data_slot === index_bits)
+      priority_mux(~default: received_read_data_ids[index]):
+        allocate_here: Mask(4)(0)
+        data_here: next_read_receipt.received_ids
   )
 
   when (allocate_read ||| read_data_transfer):

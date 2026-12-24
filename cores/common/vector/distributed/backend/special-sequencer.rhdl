@@ -60,11 +60,11 @@ sync_circuit VectorSpecialSequencer(xlen :: XLen, vlen :: VectorLength, slots ::
   reg seed_size(Bits(2))
   def memory_install = install.valid & d.control.memory
   def seed_capture = fold & result.valid
-  def fills = vec(for List (i in 0..2): !fold & result.valid & (granted_slot === Bits(1)(i)))
+  def fills = vec.tabulate(2, i => !fold & result.valid & (granted_slot === Bits(1)(i)))
   def size = compute_dest_eew(d.control.width_shape, d.state.sew())
   def lane_signs = for List (n in 0..bits.length(xlen.width div 8)):
     def w = 8 << n
-    [n, vec(for List (_ in 0..(dlen div w)): Bits(w)(1 << (w-1))).as_bits()]
+    [n, vec.fill((dlen div w), Bits(w)(1 << (w-1))).as_bits()]
   def signed_min = mux_lookup(size, ~default: lane_signs[0][1], lane_signs)
   def fill = mux_lookup(d.control.reduction_identity, ~default: Bits(dlen)(0), [
     [VectorReductionIdentity.AllOnes, !Bits(dlen)(0)],

@@ -37,7 +37,7 @@ sync_circuit FreeList(entries :: PosInt, ~allocations: allocations :: Int.in(1 .
   def unavailable = if bypass | retained | owned
   def selected = select_first((!unavailable).into(Vec(entries, Bool)), allocations)
   offered <== selected.count
-  ids <== vec(for List (i in 0..allocations): selected.ordered[i].index)
+  ids <== vec.tabulate(allocations, i => selected.ordered[i].index)
   assert(take <= offered, "free_list_take_offered")
   def allocations_taken = for List (i in 0..allocations):
     mux(take > Count(i), selected.ordered[i].into(Mask(entries)), Mask(entries)(0))

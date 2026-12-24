@@ -16,8 +16,9 @@ circuit Demux(T :: DataType, n :: PosInt):
   input select: Bits(index_width(n))
   interface egress[n](Decoupled(T), ~role: producer)
 
-  def selected_ready = any(vec(
-    for List (index in 0..n):
+  def selected_ready = any(vec.tabulate(
+    n,
+    fun (index):
       def selected = select === Bits(index_width(n))(index)
       egress[index].valid <== ingress.valid & selected
       egress[index].bits <== ingress.bits
@@ -34,8 +35,9 @@ circuit CtrlDemux(n :: PosInt):
   input select: Bits(index_width(n))
   interface egress[n](DecoupledCtrl(), ~role: producer)
 
-  def selected_ready = any(vec(
-    for List (index in 0..n):
+  def selected_ready = any(vec.tabulate(
+    n,
+    fun (index):
       def selected = select === Bits(index_width(n))(index)
       egress[index].valid <== ingress.valid & selected
       selected & egress[index].ready
@@ -54,8 +56,9 @@ fun finish_demux_flow_handle(input_link :: Handle,
   def selector_bits = selector.as_bits()
   def input_endpoint = input_link.right
   def selected_outputs = for List (index in 0..count): selector_bits === Bits(select_width)(index)
-  def selected_ready = any(vec(
-    for List (index in 0..count):
+  def selected_ready = any(vec.tabulate(
+    count,
+    fun (index):
       def output_endpoint = output_links[index].left
       def selected = selected_outputs[index]
       output_endpoint.field("valid") <== input_endpoint.field("valid") & selected

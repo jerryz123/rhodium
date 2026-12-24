@@ -87,7 +87,7 @@ fun requester_transaction_monitor(p :: CHIFlitParams,
                                   rx_dat_valid :: Bool,
                                   rx_dat :: CHIDatFlit(p)):
   def empty = literal(CHIRequesterTransaction(p), 0)
-  def initial = vec(for List (_index in 0..limit): empty)
+  def initial = vec.fill(limit, empty)
   reg entries(Vec(limit, CHIRequesterTransaction(p)), ~init: initial)
   def req_opcode = req.opcode
 
@@ -99,17 +99,11 @@ fun requester_transaction_monitor(p :: CHIFlitParams,
   def rsp_event = rx_rsp_valid & (rsp.opcode =/= CHIRspOpcode.RespLCrdReturn)
   def tx_dat_event = tx_dat_valid & (tx_dat.opcode =/= CHIDatOpcode.DataLCrdReturn)
   def rx_dat_event = rx_dat_valid & (rx_dat.opcode =/= CHIDatOpcode.DataLCrdReturn)
-  def free_entries = vec(
-    for List (index in 0..limit):
-      entries[index].phase === CHIInitialTransactionPhase.Free
-  )
+  def free_entries = entries.where(entry => entry.phase === CHIInitialTransactionPhase.Free)
 
   def allocation_available = free_entries.any()
   def allocation_index = priority_encoder(free_entries)
-  def duplicate_txn = any(
-    for List (index in 0..limit):
-      (entries[index].phase =/= CHIInitialTransactionPhase.Free) & (entries[index].txn_id === req.txn_id)
-  )
+  def duplicate_txn = entries.any(entry => (entry.phase =/= CHIInitialTransactionPhase.Free) & (entry.txn_id === req.txn_id))
 
 
   /* Outstanding-transaction matching
@@ -117,10 +111,7 @@ fun requester_transaction_monitor(p :: CHIFlitParams,
 
   def outgoing_data_id = tx_dat.data_id
   def incoming_data_id = rx_dat.data_id
-  def write_data_matches = vec(
-    for List (index in 0..limit):
-      (entries[index].phase === CHIInitialTransactionPhase.WriteAwaitData) & (entries[index].dbid === tx_dat.txn_id) & (entries[index].completer_id === tx_dat.tgt_id)
-  )
+  def write_data_matches = entries.where(entry => (entry.phase === CHIInitialTransactionPhase.WriteAwaitData) & (entry.dbid === tx_dat.txn_id) & (entry.completer_id === tx_dat.tgt_id))
 
   def dbid_match = any(
     for List (index in 0..limit):
@@ -128,19 +119,12 @@ fun requester_transaction_monitor(p :: CHIFlitParams,
       write_data_matches[index] & entry.receipt.pending(outgoing_data_id)
   )
 
-  def dbid_response_matches = vec(
-    for List (index in 0..limit):
-      (entries[index].phase === CHIInitialTransactionPhase.WriteAwaitDBID) & (entries[index].txn_id === rsp.txn_id)
-  )
+  def dbid_response_matches = entries.where(entry => (entry.phase === CHIInitialTransactionPhase.WriteAwaitDBID) & (entry.txn_id === rsp.txn_id))
 
-  def write_completion_matches = vec(
-    for List (index in 0..limit):
-      (entries[index].phase === CHIInitialTransactionPhase.WriteAwaitComp) & (entries[index].txn_id === rsp.txn_id) & (entries[index].completer_id === rsp.src_id) & (entries[index].dbid === rsp.dbid_or_group_id)
-  )
+  def write_completion_matches = entries.where(entry => (entry.phase === CHIInitialTransactionPhase.WriteAwaitComp) & (entry.txn_id === rsp.txn_id) & (entry.completer_id === rsp.src_id) & (entry.dbid === rsp.dbid_or_group_id))
 
-  def read_completion_matches = vec(
-    for List (index in 0..limit):
-      def entry :: CHIRequesterTransaction(p) = entries[index]
+  def read_completion_matches = entries.where(
+    fun (entry :: CHIRequesterTransaction(p)):
       def owns_packet = (entry.phase === CHIInitialTransactionPhase.ReadPending) & (entry.txn_id === rx_dat.txn_id)
       owns_packet & entry.receipt.pending(incoming_data_id)
   )
@@ -161,10 +145,7 @@ fun requester_transaction_monitor(p :: CHIFlitParams,
       assert(dbid_response_matches.any(), label_prefix ++ "_dbid_response_has_write")
       assert(rsp.resp === Bits(3)(0), label_prefix ++ "_dbid_response_resp_zero")
       assert(rsp.resp_err === CHIRespErr.OK, label_prefix ++ "_dbid_response_ok")
-      def duplicate_dbid = any(
-        for List (index in 0..limit):
-          entries[index].phase.is_one_of(CHIInitialTransactionPhase.WriteAwaitData, CHIInitialTransactionPhase.WriteAwaitComp) & (entries[index].completer_id === rsp.src_id) & (entries[index].dbid === rsp.dbid_or_group_id)
-      )
+      def duplicate_dbid = entries.any(entry => entry.phase.is_one_of(CHIInitialTransactionPhase.WriteAwaitData, CHIInitialTransactionPhase.WriteAwaitComp) & (entry.completer_id === rsp.src_id) & (entry.dbid === rsp.dbid_or_group_id))
 
       assert(!duplicate_dbid, label_prefix ++ "_dbid_unique")
 
@@ -202,21 +183,19 @@ fun requester_transaction_monitor(p :: CHIFlitParams,
           received_ids: Mask(4)(0)
 
   def allocate = req_event & req_opcode.supports_initial_transaction() & (!duplicate_txn & allocation_available)
-  def next_entries = vec(
-    for List (index in 0..limit):
-      block:
-        def entry = entries[index]
-        def next_write_receipt = entry.receipt.record(outgoing_data_id)
-        def next_read_receipt = entry.receipt.record(incoming_data_id)
-        def after_dbid = entry.updated(~phase: CHIInitialTransactionPhase.WriteAwaitData, ~completer_id: rsp.src_id, ~dbid: rsp.dbid_or_group_id)
-        def after_write_data = entry.updated(~phase: mux(next_write_receipt.complete(), CHIInitialTransactionPhase.WriteAwaitComp, CHIInitialTransactionPhase.WriteAwaitData), ~receipt: next_write_receipt)
-        def after_read_data = entry.updated(~phase: CHIInitialTransactionPhase.ReadPending, ~receipt: next_read_receipt)
-        priority_mux(~default: entry):
-          allocate & (allocation_index === Bits(index_width(limit))(index)): allocated
-          rsp_event & (rsp.opcode === CHIRspOpcode.DBIDResp) & dbid_response_matches[index]: after_dbid
-          tx_dat_event & (tx_dat.opcode === CHIDatOpcode.NonCopyBackWriteData) & write_data_matches[index]: after_write_data
-          rsp_event & (rsp.opcode === CHIRspOpcode.Comp) & write_completion_matches[index]: empty
-          rx_dat_event & (rx_dat.opcode === CHIDatOpcode.CompData) & read_completion_matches[index]: mux(next_read_receipt.complete(), empty, after_read_data)
+  def next_entries = entries.map_indexed(
+    fun (index, entry :: CHIRequesterTransaction(p)):
+      def next_write_receipt = entry.receipt.record(outgoing_data_id)
+      def next_read_receipt = entry.receipt.record(incoming_data_id)
+      def after_dbid = entry.updated(~phase: CHIInitialTransactionPhase.WriteAwaitData, ~completer_id: rsp.src_id, ~dbid: rsp.dbid_or_group_id)
+      def after_write_data = entry.updated(~phase: mux(next_write_receipt.complete(), CHIInitialTransactionPhase.WriteAwaitComp, CHIInitialTransactionPhase.WriteAwaitData), ~receipt: next_write_receipt)
+      def after_read_data = entry.updated(~phase: CHIInitialTransactionPhase.ReadPending, ~receipt: next_read_receipt)
+      priority_mux(~default: entry):
+        allocate & (allocation_index === Bits(index_width(limit))(index)): allocated
+        rsp_event & (rsp.opcode === CHIRspOpcode.DBIDResp) & dbid_response_matches[index]: after_dbid
+        tx_dat_event & (tx_dat.opcode === CHIDatOpcode.NonCopyBackWriteData) & write_data_matches[index]: after_write_data
+        rsp_event & (rsp.opcode === CHIRspOpcode.Comp) & write_completion_matches[index]: empty
+        rx_dat_event & (rx_dat.opcode === CHIDatOpcode.CompData) & read_completion_matches[index]: mux(next_read_receipt.complete(), empty, after_read_data)
   )
 
   entries <== next_entries
@@ -237,7 +216,7 @@ fun subordinate_transaction_monitor(p :: CHIFlitParams,
                                     tx_dat_valid :: Bool,
                                     tx_dat :: CHIDatFlit(p)):
   def empty = literal(CHISubordinateTransaction(p), 0)
-  def initial = vec(for List (_index in 0..limit): empty)
+  def initial = vec.fill(limit, empty)
   reg entries(Vec(limit, CHISubordinateTransaction(p)), ~init: initial)
   def req_opcode = req.opcode
 
@@ -249,17 +228,11 @@ fun subordinate_transaction_monitor(p :: CHIFlitParams,
   def rsp_event = tx_rsp_valid & (rsp.opcode =/= CHIRspOpcode.RespLCrdReturn)
   def rx_dat_event = rx_dat_valid & (rx_dat.opcode =/= CHIDatOpcode.DataLCrdReturn)
   def tx_dat_event = tx_dat_valid & (tx_dat.opcode =/= CHIDatOpcode.DataLCrdReturn)
-  def free_entries = vec(
-    for List (index in 0..limit):
-      entries[index].phase === CHIInitialTransactionPhase.Free
-  )
+  def free_entries = entries.where(entry => entry.phase === CHIInitialTransactionPhase.Free)
 
   def allocation_available = free_entries.any()
   def allocation_index = priority_encoder(free_entries)
-  def duplicate_txn = any(
-    for List (index in 0..limit):
-      (entries[index].phase =/= CHIInitialTransactionPhase.Free) & (entries[index].requester_id === req.src_id) & (entries[index].txn_id === req.txn_id)
-  )
+  def duplicate_txn = entries.any(entry => (entry.phase =/= CHIInitialTransactionPhase.Free) & (entry.requester_id === req.src_id) & (entry.txn_id === req.txn_id))
 
 
   /* Outstanding-transaction matching
@@ -267,26 +240,18 @@ fun subordinate_transaction_monitor(p :: CHIFlitParams,
 
   def incoming_write_data_id = rx_dat.data_id
   def outgoing_read_data_id = tx_dat.data_id
-  def dbid_response_matches = vec(
-    for List (index in 0..limit):
-      (entries[index].phase === CHIInitialTransactionPhase.WriteAwaitDBID) & (entries[index].txn_id === rsp.txn_id) & (entries[index].requester_id === rsp.tgt_id)
-  )
+  def dbid_response_matches = entries.where(entry => (entry.phase === CHIInitialTransactionPhase.WriteAwaitDBID) & (entry.txn_id === rsp.txn_id) & (entry.requester_id === rsp.tgt_id))
 
-  def write_data_matches = vec(
-    for List (index in 0..limit):
-      def entry :: CHISubordinateTransaction(p) = entries[index]
+  def write_data_matches = entries.where(
+    fun (entry :: CHISubordinateTransaction(p)):
       def owns_packet = (entry.phase === CHIInitialTransactionPhase.WriteAwaitData) & (entry.dbid === rx_dat.txn_id) & (entry.requester_id === rx_dat.src_id)
       owns_packet & entry.receipt.pending(incoming_write_data_id)
   )
 
-  def write_completion_matches = vec(
-    for List (index in 0..limit):
-      (entries[index].phase === CHIInitialTransactionPhase.WriteAwaitComp) & (entries[index].txn_id === rsp.txn_id) & (entries[index].requester_id === rsp.tgt_id) & (entries[index].dbid === rsp.dbid_or_group_id)
-  )
+  def write_completion_matches = entries.where(entry => (entry.phase === CHIInitialTransactionPhase.WriteAwaitComp) & (entry.txn_id === rsp.txn_id) & (entry.requester_id === rsp.tgt_id) & (entry.dbid === rsp.dbid_or_group_id))
 
-  def read_completion_matches = vec(
-    for List (index in 0..limit):
-      def entry :: CHISubordinateTransaction(p) = entries[index]
+  def read_completion_matches = entries.where(
+    fun (entry :: CHISubordinateTransaction(p)):
       def owns_packet = (entry.phase === CHIInitialTransactionPhase.ReadPending) & (entry.return_txn_id === tx_dat.txn_id) & (entry.return_node_id === tx_dat.tgt_id)
       owns_packet & entry.receipt.pending(outgoing_read_data_id)
   )
@@ -310,10 +275,7 @@ fun subordinate_transaction_monitor(p :: CHIFlitParams,
       assert(dbid_response_matches.any(), label_prefix ++ "_dbid_response_has_write")
       assert(rsp.resp === Bits(3)(0), label_prefix ++ "_dbid_response_resp_zero")
       assert(rsp.resp_err === CHIRespErr.OK, label_prefix ++ "_dbid_response_ok")
-      def duplicate_dbid = any(
-        for List (index in 0..limit):
-          entries[index].phase.is_one_of(CHIInitialTransactionPhase.WriteAwaitData, CHIInitialTransactionPhase.WriteAwaitComp) & (entries[index].requester_id === rsp.tgt_id) & (entries[index].dbid === rsp.dbid_or_group_id)
-      )
+      def duplicate_dbid = entries.any(entry => entry.phase.is_one_of(CHIInitialTransactionPhase.WriteAwaitData, CHIInitialTransactionPhase.WriteAwaitComp) & (entry.requester_id === rsp.tgt_id) & (entry.dbid === rsp.dbid_or_group_id))
 
       assert(!duplicate_dbid, label_prefix ++ "_dbid_unique")
 
@@ -353,21 +315,19 @@ fun subordinate_transaction_monitor(p :: CHIFlitParams,
           received_ids: Mask(4)(0)
 
   def allocate = req_event & req_opcode.supports_initial_transaction() & (!duplicate_txn & allocation_available)
-  def next_entries = vec(
-    for List (index in 0..limit):
-      block:
-        def entry = entries[index]
-        def next_write_receipt = entry.receipt.record(incoming_write_data_id)
-        def next_read_receipt = entry.receipt.record(outgoing_read_data_id)
-        def after_dbid = entry.updated(~phase: CHIInitialTransactionPhase.WriteAwaitData, ~dbid: rsp.dbid_or_group_id)
-        def after_write_data = entry.updated(~phase: mux(next_write_receipt.complete(), CHIInitialTransactionPhase.WriteAwaitComp, CHIInitialTransactionPhase.WriteAwaitData), ~receipt: next_write_receipt)
-        def after_read_data = entry.updated(~phase: CHIInitialTransactionPhase.ReadPending, ~receipt: next_read_receipt)
-        priority_mux(~default: entry):
-          allocate & (allocation_index === Bits(index_width(limit))(index)): allocated
-          rsp_event & (rsp.opcode === CHIRspOpcode.DBIDResp) & dbid_response_matches[index]: after_dbid
-          rx_dat_event & (rx_dat.opcode === CHIDatOpcode.NonCopyBackWriteData) & write_data_matches[index]: after_write_data
-          rsp_event & (rsp.opcode === CHIRspOpcode.Comp) & write_completion_matches[index]: empty
-          tx_dat_event & (tx_dat.opcode === CHIDatOpcode.CompData) & read_completion_matches[index]: mux(next_read_receipt.complete(), empty, after_read_data)
+  def next_entries = entries.map_indexed(
+    fun (index, entry :: CHISubordinateTransaction(p)):
+      def next_write_receipt = entry.receipt.record(incoming_write_data_id)
+      def next_read_receipt = entry.receipt.record(outgoing_read_data_id)
+      def after_dbid = entry.updated(~phase: CHIInitialTransactionPhase.WriteAwaitData, ~dbid: rsp.dbid_or_group_id)
+      def after_write_data = entry.updated(~phase: mux(next_write_receipt.complete(), CHIInitialTransactionPhase.WriteAwaitComp, CHIInitialTransactionPhase.WriteAwaitData), ~receipt: next_write_receipt)
+      def after_read_data = entry.updated(~phase: CHIInitialTransactionPhase.ReadPending, ~receipt: next_read_receipt)
+      priority_mux(~default: entry):
+        allocate & (allocation_index === Bits(index_width(limit))(index)): allocated
+        rsp_event & (rsp.opcode === CHIRspOpcode.DBIDResp) & dbid_response_matches[index]: after_dbid
+        rx_dat_event & (rx_dat.opcode === CHIDatOpcode.NonCopyBackWriteData) & write_data_matches[index]: after_write_data
+        rsp_event & (rsp.opcode === CHIRspOpcode.Comp) & write_completion_matches[index]: empty
+        tx_dat_event & (tx_dat.opcode === CHIDatOpcode.CompData) & read_completion_matches[index]: mux(next_read_receipt.complete(), empty, after_read_data)
   )
 
   entries <== next_entries
@@ -397,7 +357,7 @@ fun home_transaction_monitor(p :: CHIFlitParams,
                              upstream_read_data_event :: Bool,
                              upstream_read_data :: CHIDatFlit(p)):
   def empty = literal(CHIHomeTransaction(p), 0)
-  def initial = vec(for List (_index in 0..limit): empty)
+  def initial = vec.fill(limit, empty)
   reg entries(Vec(limit, CHIHomeTransaction(p)), ~init: initial)
 
 
@@ -418,10 +378,7 @@ fun home_transaction_monitor(p :: CHIFlitParams,
   def read_data_entry = entries[read_data_slot]
   def write_data_id = upstream_write_data.data_id
   def read_data_id = downstream_read_data.data_id
-  def duplicate_request = any(
-    for List (index in 0..limit):
-      (entries[index].phase =/= CHIInitialTransactionPhase.Free) & (entries[index].requester_id === upstream_request.src_id) & (entries[index].requester_txn_id === upstream_request.txn_id)
-  )
+  def duplicate_request = entries.any(entry => (entry.phase =/= CHIInitialTransactionPhase.Free) & (entry.requester_id === upstream_request.src_id) & (entry.requester_txn_id === upstream_request.txn_id))
 
   def response_from_owner = (downstream_response.src_id === response_entry.subordinate_id) & (downstream_response.tgt_id === Bits(p.node_id_width)(home_node_id))
   def read_data_from_owner = (downstream_read_data.src_id === read_data_entry.subordinate_id) & (downstream_read_data.tgt_id === Bits(p.node_id_width)(home_node_id))
@@ -524,37 +481,35 @@ fun home_transaction_monitor(p :: CHIFlitParams,
   def response_pair = downstream_response_event & upstream_response_event & response_slot_valid & response_from_owner
   def write_data_pair = upstream_write_data_event & downstream_write_data_event & write_data_slot_valid & (downstream_write_data.tgt_id === write_data_entry.subordinate_id)
   def read_data_pair = downstream_read_data_event & upstream_read_data_event & read_data_slot_valid & read_data_from_owner
-  def next_entries = vec(
-    for List (index in 0..limit):
-      block:
-        def entry = entries[index]
-        def index_bits = Bits(slot_width)(index)
-        def allocated:
-          CHIHomeTransaction(p):
-            phase: mux(upstream_request_opcode.is_initial_write(), CHIInitialTransactionPhase.WriteAwaitDBID, CHIInitialTransactionPhase.ReadPending)
-            requester_id: upstream_request.src_id
-            requester_txn_id: upstream_request.txn_id
-            requester_return_txn_id: upstream_request.return_txn_id_or_stash_lpid
-            requester_data_target: upstream_request.return_nid_or_stash_nid_or_data_target
-            requester_qos: upstream_request.qos
-            subordinate_id: downstream_request.tgt_id
-            subordinate_dbid: Bits(12)(0)
-            receipt:
-              CHIDataReceipt():
-                expected_ids: chi_transfer_data_ids(upstream_request.address, upstream_request.size(), p)
-                received_ids: Mask(4)(0)
+  def next_entries = entries.map_indexed(
+    fun (index, entry :: CHIHomeTransaction(p)):
+      def index_bits = Bits(slot_width)(index)
+      def allocated:
+        CHIHomeTransaction(p):
+          phase: mux(upstream_request_opcode.is_initial_write(), CHIInitialTransactionPhase.WriteAwaitDBID, CHIInitialTransactionPhase.ReadPending)
+          requester_id: upstream_request.src_id
+          requester_txn_id: upstream_request.txn_id
+          requester_return_txn_id: upstream_request.return_txn_id_or_stash_lpid
+          requester_data_target: upstream_request.return_nid_or_stash_nid_or_data_target
+          requester_qos: upstream_request.qos
+          subordinate_id: downstream_request.tgt_id
+          subordinate_dbid: Bits(12)(0)
+          receipt:
+            CHIDataReceipt():
+              expected_ids: chi_transfer_data_ids(upstream_request.address, upstream_request.size(), p)
+              received_ids: Mask(4)(0)
 
-        def after_dbid = entry.updated(~phase: CHIInitialTransactionPhase.WriteAwaitData, ~subordinate_dbid: downstream_response.dbid_or_group_id)
-        def next_write_receipt = entry.receipt.record(write_data_id)
-        def next_read_receipt = entry.receipt.record(read_data_id)
-        def after_write_data = entry.updated(~phase: mux(next_write_receipt.complete(), CHIInitialTransactionPhase.WriteAwaitComp, CHIInitialTransactionPhase.WriteAwaitData), ~receipt: next_write_receipt)
-        def after_read_data = entry.updated(~phase: CHIInitialTransactionPhase.ReadPending, ~receipt: next_read_receipt)
-        priority_mux(~default: entry):
-          request_pair & (request_slot === index_bits): allocated
-          response_pair & response_dbid & (response_slot === index_bits): after_dbid
-          write_data_pair & (write_data_slot === index_bits): after_write_data
-          response_pair & response_comp & (response_slot === index_bits): empty
-          read_data_pair & (read_data_slot === index_bits): mux(next_read_receipt.complete(), empty, after_read_data)
+      def after_dbid = entry.updated(~phase: CHIInitialTransactionPhase.WriteAwaitData, ~subordinate_dbid: downstream_response.dbid_or_group_id)
+      def next_write_receipt = entry.receipt.record(write_data_id)
+      def next_read_receipt = entry.receipt.record(read_data_id)
+      def after_write_data = entry.updated(~phase: mux(next_write_receipt.complete(), CHIInitialTransactionPhase.WriteAwaitComp, CHIInitialTransactionPhase.WriteAwaitData), ~receipt: next_write_receipt)
+      def after_read_data = entry.updated(~phase: CHIInitialTransactionPhase.ReadPending, ~receipt: next_read_receipt)
+      priority_mux(~default: entry):
+        request_pair & (request_slot === index_bits): allocated
+        response_pair & response_dbid & (response_slot === index_bits): after_dbid
+        write_data_pair & (write_data_slot === index_bits): after_write_data
+        response_pair & response_comp & (response_slot === index_bits): empty
+        read_data_pair & (read_data_slot === index_bits): mux(next_read_receipt.complete(), empty, after_read_data)
   )
 
   entries <== next_entries

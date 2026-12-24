@@ -17,8 +17,10 @@ import:
   "../support/fields.rhm".bool_type
   "../support/fields.rhm".hardware_as_bits
   "../support/fields.rhm".hardware_value_type
+  "../support/hardware-literal.rhm".HardwareLiteral
   "../support/hardware-literal.rhm".packed_literal
   "../support/mask-type.rhm" as mask_support
+  "../support/vector.rhm" as vectors
   "../support/one-hot-selection.rhm" as one_hot_selection
 
 // Preserve the host loop reducers alongside the hardware expression functions.
@@ -43,6 +45,13 @@ export:
   any
   all
   popcount
+  where
+  count
+  contains
+  update_where
+  find
+  transpose
+  argmin
   priority_encoder
   priority_encoder_oh
   enum_valid
@@ -192,7 +201,27 @@ fun mask_index(value :: HardwareEntity, index :: Nat || HardwareEntity) :~ Hardw
   kernel.cast(selected, Bool)
 
 annot.macro 'MaskTypeDescriptor':
-  '_MaskType'
+  let '$(base :: annot_meta.Parsed)' = '_MaskType'
+  def (predicate, infos) = annot_meta.unpack_predicate(base)
+  annot_meta.pack_predicate(predicate, statinfo_meta.and(
+    '(($(statinfo_meta.dot_provider_key), mask_constructor_dot))', infos))
+
+dot.macro 'mask_constructor_dot $left $dot $right':
+  ~tail: '$tail ...'
+  match '$right $tail ...'
+  | 'tabulate($(i :: Identifier) => $body ...) $rest ...':
+      values('tabulate_mask($left, fun ($i): $body ...)', '$rest ...')
+  | 'tabulate($build) $rest ...':
+      values('tabulate_mask($left, $build)', '$rest ...')
+  | ~else: #false
+
+/* Pack lane zero at the low end. Preserve literal masks outside elaboration. */
+fun tabulate_mask(type :: _MaskType, build :: Function.of_arity(1)) :~ MaskValue:
+  def cells = for List (i in 0..type.width): require_predicate(build(i))
+  def lanes = vectors.build_lanes(cells)
+  if lanes is_a HardwareLiteral
+  | packed_literal(type, lanes.packed_value())
+  | kernel.cast(lanes, type)
 
 annot.macro 'Mask($width)':
   let '$(base :: annot_meta.Parsed)' = 'HardwareFields.of(build_mask_type($width))'
@@ -484,20 +513,105 @@ fun reduction_operands(entity :: HardwareEntity || List.of(HardwareEntity),
 
     hardware_as_bits(value, who, spelling ++ " operand", #false, location)
 
+/* Predicate collections count lanes, never the bits of a multi-bit result. */
+fun require_predicate(value :: HardwareEntity):
+  unless bool_type(hardware_value_type(value)) | error("vector predicate must return Bool")
+  value
+
+/* Preserve individual reduction inputs so a backend can gate each predicate. */
+fun lane_tests(source :: HardwareEntity, predicate :: Function.of_arity(1)):
+  for List (x in vectors.vector_lanes(source)): require_predicate(predicate(x))
+
+/* Collect all matching indices without changing their positions. */
+fun where(source :: HardwareEntity, predicate :: Function.of_arity(1)) :~ MaskValue:
+  def lanes = vectors.vector_lanes(source)
+  tabulate_mask(build_mask_type(lanes.length()), fun (i): predicate(lanes[i]))
+
+/* Count matching lanes with the existing capacity-aware adder tree. */
+fun count(source :: HardwareEntity, predicate :: Function.of_arity(1)) :~ HardwareFields:
+  popcount(lane_tests(source, predicate))
+
+/* Membership uses the same nominal scalar equality contract as ===. */
+fun contains(source :: HardwareEntity, item :: HardwareEntity) :~ HardwareFields.of(Bool):
+  def needle = kernel.read(item)
+  any(for List (lane in vectors.vector_lanes(source)): bool_eq(lane, needle))
+
+/* Elaborate each candidate against the original lane, with no inter-lane priority. */
+fun update_where(source :: HardwareEntity, predicate :: Function.of_arity(1),
+                 transform :: Function.of_arity(1)) :~ HardwareFields:
+  vectors.build_lanes(for List (x in vectors.vector_lanes(source)):
+                        build_mux(predicate(x), transform(x), x))
+
+/* Use the first matching lane, with an explicit same-typed fallback on a miss. */
+fun find(source :: HardwareEntity, predicate :: Function.of_arity(1),
+         ~default: fallback :: HardwareEntity) :~ HardwareFields:
+  def cases = for List (x in vectors.vector_lanes(source)): [predicate(x), x]
+  build_priority_mux(cases, fallback)
+
+/* Exchange row and column indices of a rectangular Vec of Vec or Vec of Mask. */
+fun transpose(matrix :: HardwareEntity) :~ HardwareFields:
+  def rows = vectors.vector_lanes(matrix)
+  def row_type = hardware_value_type(rows[0])
+  cond
+  | mask_type(row_type):
+      def column = build_mask_type(rows.length())
+      vectors.build_lanes(for List (j in 0..row_type.width):
+                            tabulate_mask(column, fun (i): mask_index(rows[i], j)))
+  | vector_type(row_type):
+      def cells = rows.map(vectors.vector_lanes)
+      vectors.build_lanes(for List (j in 0..row_type.length):
+                            vectors.build_lanes(for List (row in cells): row[j]))
+  | ~else: error(~who: #'transpose, "expected a Vec of Vec or Mask")
+
+/* Only expose the winning binary index and its presence to callers. */
+class LaneMinimum(valid :: Bool, index :: HardwareFields)
+
+/* Rank all vector elements, or the static indices enabled by a Mask. Carry
+   the winning rank through each level to avoid indexing the input again. */
+fun argmin(source :: HardwareEntity, key :: Function.of_arity(1)) :~ LaneMinimum:
+  def value = kernel.read(source)
+  def masked = mask_type(value.type)
+  def lanes = if masked | #false | vectors.vector_lanes(value)
+  def n = if masked | value.type.width | lanes.length()
+  def index_type = Bits(count_index_width(n))
+  def candidates = for List (i in 0..n):
+    def rank = kernel.read(key(if masked | i | lanes[i]))
+    unless bits_type(rank.type) | error(~who: #'argmin, "key must return unsigned Bits")
+    [if masked | mask_index(value, i) | packed_literal(Bool, 1), rank, kernel.literal(index_type, i)]
+
+  /* Left wins ties, including an all-invalid subtree whose index stays zero at the root. */
+  fun choose(left :: List, right :: List):
+    def lower = unsigned_lt(right[1], left[1])
+    def take:
+      if masked
+      | kernel.bit_and(right[0], kernel.bit_or(kernel.bit_not(left[0]), lower))
+      | lower
+    [if masked | kernel.bit_or(left[0], right[0]) | left[0],
+     build_mux(take, right[1], left[1]), build_mux(take, right[2], left[2])]
+
+  def best = vectors.tree_reduce(candidates, choose)
+  LaneMinimum(best[0], best[2])
+
 /* Preserves any-bit semantics for target lowering; an empty host list is false. */
 fun any(entity :: HardwareEntity || List.of(HardwareEntity),
-        name :: maybe(String) = #false,
+        name_or_test :: maybe(String || Function.of_arity(1)) = #false,
         location :: Location = Location()) :~ HardwareFields:
-  def operands = reduction_operands(entity, #'any, "any", location)
+  def test = name_or_test is_a Function
+  def name = if test | #false | name_or_test
+  def inputs = if test | lane_tests(entity, name_or_test) | entity
+  def operands = reduction_operands(inputs, #'any, "any", location)
   if operands.length() == 0
   | reduction_identity(0, name, location)
   | kernel.cast(kernel.any(operands, #false, location), Bool, name, location)
 
 /* Preserves all-bit semantics for target lowering; an empty host list is true. */
 fun all(entity :: HardwareEntity || List.of(HardwareEntity),
-        name :: maybe(String) = #false,
+        name_or_test :: maybe(String || Function.of_arity(1)) = #false,
         location :: Location = Location()) :~ HardwareFields:
-  def operands = reduction_operands(entity, #'all, "all", location)
+  def test = name_or_test is_a Function
+  def name = if test | #false | name_or_test
+  def inputs = if test | lane_tests(entity, name_or_test) | entity
+  def operands = reduction_operands(inputs, #'all, "all", location)
   if operands.length() == 0
   | reduction_identity(1, name, location)
   | kernel.cast(kernel.all(operands, #false, location), Bool, name, location)

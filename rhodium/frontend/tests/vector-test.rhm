@@ -9,6 +9,7 @@ import:
   lib("rhodium/frontend/foundation.rhm").elaborate
   "../../../examples/rtl/vector.rhdl" as fixture
   "vector-invalid-fixture.rhdl" as invalid
+  "vector-collections.rhdl" as collections
 
 def fixture_design = compile_program(fixture.program, rtl_target).report.design
 def fixture_carry_design = compile_program(fixture.carry_program, rtl_target).report.design
@@ -79,3 +80,18 @@ check:
   elaborate(invalid.MixedVectorElements()) ~throws "wrong hardware type"
   elaborate(invalid.PartialVectorDrive()) ~throws "incomplete element-wise drivers"
   elaborate(invalid.MixedVectorDrive()) ~throws "cannot mix whole-value and element-wise drivers"
+
+def state_design = compile_program(elaborate(collections.CollectionState()), rtl_target).report.design
+
+check:
+  collections.ordered ~is [[0, 0], [1, 1], [2, 2]]
+  collections.packed ~is 0x24
+  collections.fill_bits ~is 0x2a
+  collections.packed_mask ~is 6
+  type_equal(state_design.modules[0].find_output("value").type, Bits(2)) ~is #true
+  elaborate(collections.InvalidCollection("predicate")) ~throws "must return Bool"
+  elaborate(collections.InvalidCollection("tabulate")) ~throws "wrong hardware type"
+  elaborate(collections.InvalidCollection("zip")) ~throws "equal length"
+  elaborate(collections.InvalidCollection("accumulator")) ~throws "accumulator type"
+  elaborate(collections.InvalidCollection("rank")) ~throws "key must return unsigned Bits"
+  elaborate(collections.InvalidCollection("transpose")) ~throws "Vec of Vec or Mask"

@@ -22,7 +22,7 @@ sync_circuit WeightedRRArbiter(T :: DataType, weights :: NonemptyList.of(PosInt)
 
   reg start(~init: Bits(width)(0))
   reg spent(~init: Quota(0))
-  def requests = vec(for List (i in 0..n): ingress[i].valid)
+  def requests = vec.tabulate(n, i => ingress[i].valid)
   def choice :: CircularPriorityChoice(n, width) = circular_priority_onehot(requests, start)
   def grant = choice.grant
   for (i in 0..n):

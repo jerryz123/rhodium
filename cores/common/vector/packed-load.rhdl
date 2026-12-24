@@ -81,8 +81,8 @@ fun drain_lanes(xlen :: XLen, vlen :: VectorLength, slot :: VectorPackedPlacemen
     def row = g.base + ((field.zext(Row.width) << g.group_shift) << row_shift) + byte[width].zext(Row.width)
     row ++ byte[0..width]
   def lanes_by_byte :: Vec(vector_word_bytes(xlen), Bits(Row.width + width)) = vec(lanes)
-  values(vec(for List (i in 0..vector_word_bytes(xlen)): lanes_by_byte[i][width..width + Row.width]),
-         vec(for List (i in 0..vector_word_bytes(xlen)): lanes_by_byte[i][0..width]))
+  values(vec.tabulate(vector_word_bytes(xlen), i => lanes_by_byte[i][width..width + Row.width]),
+         vec.tabulate(vector_word_bytes(xlen), i => lanes_by_byte[i][0..width]))
 
 /* Matches faultable elements at decision and retains packed layouts through ordered
    release. Only the checked path is speculative after the packed authorization edge. */
@@ -161,7 +161,7 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
                                    ~name: "checked-arrivals")
   describe_interface_contract(checked, matched, "checked-arrivals", ~trace_model: interface_trace_queue(~name: "checked-arrivals"))
 
-  def entries :: Vec(slots, VectorPackedPlacement(xlen, vlen)) = vec(for List (slot in 0..slots): metadata[slot].view(Entry.Packed).payload)
+  def entries :: Vec(slots, VectorPackedPlacement(xlen, vlen)) = vec.tabulate(slots, slot => metadata[slot].view(Entry.Packed).payload)
 
   /* Accepted-word and partial-row ownership.
      Completion slots and carry remain live independently of replayable preparation. */
@@ -190,7 +190,7 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
   active <== accepted_slots.as_bits().any() ||| carry_valid
   // A closed issue owner cannot add another fragment. Flush its retained
   // suffix once all accepted words have drained, including a canceled prefix.
-  def carry_has_slots = vec(for List (s in 0..slots): accepted_slots[s] & (slot_owners[s] === carry_owner)).as_bits().any()
+  def carry_has_slots = vec.tabulate(slots, s => accepted_slots[s] & (slot_owners[s] === carry_owner)).as_bits().any()
   def carry_pending = carry_valid & closed_owners[carry_owner.as_bits()] & !carry_has_slots
   wire direct_write: Bool
   wire release_slot: Bool
@@ -213,7 +213,7 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
   def remaining = mux(draining, drain_remaining, entry.mask)
   def target_lane = priority_encoder(remaining)
   def target_row = rows[target_lane]
-  def group = vec(for List (lane in 0..bytes): remaining[lane].into(Bool) & (rows[lane] === target_row)).as_bits()
+  def group = vec.tabulate(bytes, lane => remaining[lane].into(Bool) & (rows[lane] === target_row)).as_bits()
   def rotation = target_lane - offsets[target_lane]
   // Offer the alignment independently of write-port arbitration; only a free
   // write cycle consumes it. This keeps the shared ALU out of its own grant path.
@@ -230,19 +230,18 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
 
   /* Maps selected transport lanes to byte enables at their current row offsets. */
   fun row_byte_mask(lanes :: Bits(bytes)) :~ Bits(xlen.width):
-    vec(
-      for List (offset in 0..bytes):
-        def selected = vec(
-          for List (lane in 0..bytes):
-            lanes[lane].into(Bool) & (offsets[lane] === Bits(vector_byte_offset_width(xlen))(offset))
-        ).as_bits().any()
+    vec.tabulate(
+      bytes,
+      fun (offset):
+        def selected = vec.tabulate(bytes, lane => lanes[lane].into(Bool) & (offsets[lane] === Bits(vector_byte_offset_width(xlen))(offset))).as_bits().any()
 
         mux(selected, !Bits(8)(0), Bits(8)(0))
     ).as_bits()
 
   def aligned_bytes = aligned.as_vec(Bits(8))
-  def piece_data = vec(
-    for List (offset in 0..bytes):
+  def piece_data = vec.tabulate(
+    bytes,
+    fun (offset):
       // Preserve lane order in this priority fold for segmented byte routing.
       def mutable value = Bits(8)(0)
       for (lane in 0..bytes):
@@ -278,7 +277,7 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
   /* Full rows bypass assembly and the ordered metadata head.
      Immediate hits own a scheduled cycle; variable returns wait at their producer. */
 
-  def direct_rows = vec(for List (slot in 0..slots): entries[slot].direct)
+  def direct_rows = entries.map(entry => entry.direct)
   def Array(immediate_hit, retained_hit) = loads.completed[0] |> fork_valid(2)
   retained_hit |> filter_valid(result => !direct_rows[result.tag]) |> retain_hit
   loads.completed[1] |> filter_valid(result => !direct_rows[result.tag]) |> retain_return
@@ -377,7 +376,7 @@ sync_circuit VectorMemoryReturns(xlen :: XLen, vlen :: VectorLength, slots :: Po
   /* Carry, per-word drain cursor, and response state.
      Prefix/suffix updates share an edge; preserve independent slot-completion collision priority. */
 
-  def suffix_byte_enables = vec(for List (lane in 0..bytes): suffix_mask[lane * 8]).into(Mask(bytes))
+  def suffix_byte_enables = Mask(bytes).tabulate(lane => suffix_mask[lane * 8].into(Bool))
   when load_piece:
     assert(expand_mask(combined.byte_enables().as_bits(), 8) === combined.mask, "packed_carry_mask_is_byte_granular")
     assert(expand_mask(suffix_byte_enables.as_bits(), 8) === suffix_mask, "packed_suffix_mask_is_byte_granular")

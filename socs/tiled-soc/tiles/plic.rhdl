@@ -52,8 +52,9 @@ sync_circuit PlicTile(params :: PlicTileParams):
 
   device.identity <== identity.plic
   device.sources <== sources
-  interrupt_source.current <== vec(
-    for List (hart in 0..params.hart_count):
+  interrupt_source.current <== vec.tabulate(
+    params.hart_count,
+    fun (hart):
       TiledExternalInterrupts():
         machine_external: device.context_interrupts[hart * 2]
         supervisor_external: device.context_interrupts[(hart * 2) + 1]

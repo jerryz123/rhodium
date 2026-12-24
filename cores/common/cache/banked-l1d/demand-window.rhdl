@@ -291,7 +291,7 @@ sync_circuit L1DDemandWindow(xlen :: XLen, Context :: DataType, beat_bytes :: Po
   def choice = priority_encoder_oh(vec(candidates))
   def slot = order[choice.index]
   def load :: DemandDescriptor(address_width, Context) = entries[slot]
-  def store_matches = vec(for List (i in 0..DemandEntries): ordinary_stores[i] & (entries[i].address[offset_width..address_width] === load.address[offset_width..address_width]))
+  def store_matches = vec.tabulate(DemandEntries, i => ordinary_stores[i] & (entries[i].address[offset_width..address_width] === load.address[offset_width..address_width]))
   def aliases = for List (i in 0..DemandEntries):
     (Count(i) < choice.index) & store_matches[order[i]]
   row_candidate.valid <== choice.valid & (load.access === CacheOperation.Load) & (load.locality === RiscvMemoryLocality.Default) & !vec(aliases).any()
@@ -409,9 +409,9 @@ fun describe_replay_waits(source :: Endpoint, observed :: Endpoint, completion :
 
   def arrivals = completion |> fork_valid(DemandEntries)
   wire grants: Vec(DemandEntries, Bool)
-  reg waiting(~init: vec(for List (_i in 0..DemandEntries): Bool(#false)))
+  reg waiting(~init: vec.fill(DemandEntries, Bool(#false)))
   reg waiting_set(Vec(DemandEntries, request_set.type))
-  reg saved(~init: vec(for List (_i in 0..DemandEntries): Bool(#false)))
+  reg saved(~init: vec.fill(DemandEntries, Bool(#false)))
   /* Observe a control occurrence without adding a functional interface port. */
   fun pulse(valid :: Bool):
     inject_interface(Valid(Bool), ~valid: valid, ~bits: Bool(#true))

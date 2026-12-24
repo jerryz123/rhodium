@@ -127,7 +127,7 @@ class RiscvPhysicalMemoryMap(address_width :: PosInt,
 
     /* Reduces the matching region's selected host attribute, or false when unmapped. */
     fun permitted(attribute :: Function) :~ Bool:
-      range_fits & vec(for List (index in 0..regions.length()): region_matches[index] & Bool(attribute(regions[index].attributes))).any()
+      range_fits & vec.tabulate(regions.length(), index => region_matches[index] & Bool(attribute(regions[index].attributes))).any()
 
     RiscvPhysicalMemoryLookup():
       mapped: range_fits & region_matches.any()

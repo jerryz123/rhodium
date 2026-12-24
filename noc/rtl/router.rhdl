@@ -203,8 +203,9 @@ fun build_router(Beat :: DataType, config :: SimpleRouterConfig || SimpleRouterF
     for Array (_ in 0..config.input_count): Beat |> queue(2)
   )
 
-  def route_decisions = vec(
-    for List (input_index in 0..config.input_count):
+  def route_decisions = vec.tabulate(
+    config.input_count,
+    fun (input_index):
       def input_buffer = input_buffers[input_index]
       lookup(input_buffer.bits.route_key, Bits(config.route_decoder.origin_width)(input_index))
   )
@@ -213,10 +214,10 @@ fun build_router(Beat :: DataType, config :: SimpleRouterConfig || SimpleRouterF
   /* Gate candidate and escape masks by valid queue and decode offers. */
   fun request_row(index :: Nat, mask :: Mask(config.route_decoder.mask_width)):
     def eligible = input_buffers[index].valid & route_decisions[index].valid
-    vec(for List (lane in 0..config.target_count): eligible & mask[lane])
+    vec.tabulate(config.target_count, lane => eligible & mask[lane])
 
-  def requests = vec(for List (i in 0..config.input_count): request_row(i, route_decisions[i].target_mask))
-  def fallback_requests = vec(for List (i in 0..config.input_count): request_row(i, route_decisions[i].fallback_mask))
+  def requests = vec.tabulate(config.input_count, i => request_row(i, route_decisions[i].target_mask))
+  def fallback_requests = vec.tabulate(config.input_count, i => request_row(i, route_decisions[i].fallback_mask))
 
 
   /* Allocation and traversal.
@@ -225,10 +226,10 @@ fun build_router(Beat :: DataType, config :: SimpleRouterConfig || SimpleRouterF
   inst allocator(RouterAllocator(config.input_count, config.target_count))
   allocator.requests <== requests
   allocator.fallback_requests <== fallback_requests
-  allocator.target_available <== vec(for List (target_index in 0..config.target_count): target[target_index].available)
+  allocator.target_available <== vec.tabulate(config.target_count, target_index => target[target_index].available)
   def traversal = input_buffers |> grant_crossbar(config.target_count, ~grants: allocator.grants)
   for (target_index in 0..config.target_count): traversal[target_index] <=> target[target_index].egress
-  allocator.accepts <== vec(for List (target_index in 0..config.target_count): target[target_index].egress.fire())
+  allocator.accepts <== vec.tabulate(config.target_count, target_index => target[target_index].egress.fire())
 
 /* Queues complete packets per origin with no flow/pipe bypass, then decodes and matches certified
    targets. Actual transfers update allocator priority; payload switching and independent target

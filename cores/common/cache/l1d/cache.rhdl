@@ -186,8 +186,8 @@ sync_circuit L1DCache(xlen :: XLen,
      Metadata, reservations, mutation, miss ownership, and gathering span
      transactions rather than fixed core pipeline stages. */
 
-  reg valid_lines(~init: vec(for List (_set in 0..sets): Bits(ways)(0).as_vec(Bool)))
-  reg replacement_state(~init: vec(for List (_set in 0..sets): plru_initial_state(ways)))
+  reg valid_lines(~init: vec.fill(sets, Bits(ways)(0).as_vec(Bool)))
+  reg replacement_state(~init: vec.fill(sets, plru_initial_state(ways)))
   reg snoop_way(~init: Bits(way_width)(0))
   // Fixed microarchitectural budget, not an ISA promise about cycle counts.
   // Give local LR/SC a turn, then admit probes even if the core is stalled.
@@ -275,7 +275,7 @@ sync_circuit L1DCache(xlen :: XLen,
   def s1_set = pipeline.request.bits.address[offset_width..(offset_width + set_width)]
   def s1_tag = pipeline.request.bits.address[(offset_width + set_width)..physical_width]
   def s1_address_fits = cache_chi_address_fits(pipeline.request.bits.address, p)
-  def s1_tag_matches = vec(for List (way in 0..ways): s1_address_fits & valid_lines[s1_set][way] & (arrays.tags.response.bits[way] === s1_tag))
+  def s1_tag_matches = vec.tabulate(ways, way => s1_address_fits & valid_lines[s1_set][way] & (arrays.tags.response.bits[way] === s1_tag))
   def s1_hit_way = priority_encoder_oh(s1_tag_matches)
   def s1_row = s1_hit_way.mux(for List (way in 0..ways): s1_array_words[way], ~default: Bits(beat_width)(0))
   s1_load_gen.data <== s1_row
@@ -429,7 +429,7 @@ sync_circuit L1DCache(xlen :: XLen,
   def s3_set = s3_address[offset_width..(offset_width + set_width)]
   def s3_tag = s3_address[(offset_width + set_width)..physical_width]
   def s3_valids = valid_lines[s3_set]
-  def s3_matches = vec(for List (way in 0..ways): s3_valids[way] & (arrays.tags.response.bits[way] === s3_tag))
+  def s3_matches = vec.tabulate(ways, way => s3_valids[way] & (arrays.tags.response.bits[way] === s3_tag))
   def s3_hit_way = priority_encoder_oh(s3_matches)
   def s3_state = s3_hit_way.mux(for List (way in 0..ways): arrays.states.response.bits[way], ~default: CHICacheState.Invalid).into(CHICacheState)
   def s3_allocation_way = plru_replacement_way(ways, s3_valids, replacement_state[s3_set])
@@ -600,10 +600,7 @@ sync_circuit L1DCache(xlen :: XLen,
   def install_offset = if rows_per_packet == 1 | Bits(1)(0) | refill_row[0..packet_offset_bits]
   def refill_install_bytes = backing_packet[install_offset].as_vec(Bits(8))
   def mutate_refill_word = refill_mutation & (refill_row === refill_word_index)
-  def merged_refill_word = vec(
-    for List (byte_index in 0..beat_bytes):
-      mux(refill_store_byte_mask[byte_index], refill_store_word_data[byte_index], refill_install_bytes[byte_index])
-  )
+  def merged_refill_word = vec.tabulate(beat_bytes, byte_index => mux(refill_store_byte_mask[byte_index], refill_store_word_data[byte_index], refill_install_bytes[byte_index]))
 
   def refill_install_data = priority_mux(~default: refill_install_bytes):
     refill_access.is_cache_block_zero(): Bits(beat_width)(0).as_vec(Bits(8))
@@ -626,7 +623,7 @@ sync_circuit L1DCache(xlen :: XLen,
   // Compare the full CHI tag: an RV32 hart must miss snoops above its address space.
   def snoop_tag = snoop_address[(offset_width + set_width)..snoop_width]
   def snoop_valids = valid_lines[snoop_set]
-  def snoop_matches = vec(for List (way in 0..ways): snoop_valids[way] & (arrays.tags.response.bits[way].zext(snoop_width - offset_width - set_width) === snoop_tag))
+  def snoop_matches = vec.tabulate(ways, way => snoop_valids[way] & (arrays.tags.response.bits[way].zext(snoop_width - offset_width - set_width) === snoop_tag))
   def snoop_selection = priority_encoder_oh(snoop_matches)
   def snoop_line_hit = snoop_selection.valid
   def snoop_lookup_state = snoop_selection.mux(for List (way in 0..ways): arrays.states.response.bits[way], ~default: CHICacheState.Invalid).into(CHICacheState)
@@ -833,7 +830,7 @@ sync_circuit L1DCache(xlen :: XLen,
     )
 
     write: install_refill
-    data: vec(for List (_way in 0..ways): refill_tag)
+    data: vec.fill(ways, refill_tag)
     mask: retained_way_mask
 
   def traced_tag_port = (
@@ -873,7 +870,7 @@ sync_circuit L1DCache(xlen :: XLen,
     )
 
     write: install_refill ||| local_mutation_commit ||| update_snoop_state ||| store_state_write
-    data: vec(for List (_way in 0..ways): state_write_data)
+    data: vec.fill(ways, state_write_data)
     mask: state_write_mask
 
   /* Byte-masked data port.

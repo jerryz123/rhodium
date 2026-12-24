@@ -3,17 +3,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
-  rhombus.bits.(<<) as <<
   rhombus/meta open
   "../../core/types.rhm" open
-  "../kernel.rhm" as kernel
   "../support/fields.rhm".HardwareFields
-  "../support/hardware-literal.rhm" open
+  "../support/fields.rhm".ValueSurfaceFields
+  "../support/fields.rhm".hardware_value_type
+  "../support/vector.rhm" open
 
 export:
   Vec
   VectorType
   VectorLiteral
+  tree_reduce
+  map_indexed
+  zip_with
+  enumerate
+  fold
+  reduce_tree
   vec
 
 /* Constructs a fixed-length vector descriptor with a homogeneous element type. */
@@ -32,12 +38,13 @@ annot.macro 'VectorFields($expected_type, $(element :: annot_meta.Parsed))':
   annot_meta.pack_predicate(predicate, result_infos)
 
 annot.macro 'VectorTypeDescriptor':
-  annot_meta.pack_predicate('fun (value): value is_a VectorType')
+  annot_meta.pack_predicate('fun (value): value is_a VectorType',
+                            '(($(statinfo_meta.dot_provider_key), vector_constructor_dot))')
 
 annot.macro 'VectorElementFields($(element :: expr_meta.Parsed))':
   let '$(base :: annot_meta.Parsed)' = 'HardwareFields'
   def (predicate, base_infos) = annot_meta.unpack_predicate(base)
-  def element_infos = statinfo_meta.gather(element)
+  def element_infos = statinfo_meta.unpack(annot_meta.parse_to_packed_statinfo('HardwareFields.from_value($element)'))
   def result_infos = statinfo_meta.and(
     base_infos,
     '(($(statinfo_meta.index_result_key),
@@ -55,36 +62,6 @@ expr.macro 'Vec($(length :: expr_meta.Parsed), $(element_type :: expr_meta.Parse
    )'
 
 /*
- * Vector element zero occupies the least-significant element-width bits, so
- * recursive literal packing follows the same ordering as core VectorType casts.
- */
-class VectorLiteral(type :: VectorType, elements :: List):
-  implements HardwareLiteral
-  /* Checks the literal element count and exact uniform element type before storing the ordered elements. */
-  constructor (type :: VectorType, elements :: List):
-    unless elements.length() == type.length
-    | error(~who: #'vec, "literal element count must equal vector length")
-
-    for (element in elements):
-      def element_literal = require_hardware_literal(element, #'vec)
-      unless type_equal(element_literal.literal_type(), type.element_type)
-      | error(~who: #'vec, "literal elements must have exactly the same hardware type")
-
-    super(type, elements)
-
-  /* Returns the vector descriptor without elaboration. */
-  override method literal_type(): type
-
-  /* Packs literal elements from low to high, with element zero in the least-significant lane. */
-  override method packed_value():
-    def element_width = type.element_type.packed_width()
-    def mutable packed = 0
-    for (element in elements, index in 0..elements.length()):
-      packed := packed + (element.packed_value() << (index * element_width))
-
-    packed
-
-/*
  * Accepts direct elements or one host List, infers the uniform element type,
  * and delegates construction to the typed elaboration kernel.
  */
@@ -98,15 +75,85 @@ fun build_vec(entity :: HardwareFields || NonemptyList.of(HardwareFields), ...) 
   unless entities.length() >= 1
   | error(~who: #'vec, "vec requires at least one element")
 
-  if for all (element in entities): element is_a HardwareLiteral
-  | VectorLiteral(VectorType(entities.length(), entities[0].literal_type()),
-                  entities)
-  | block:
-      def element_values = entities.map(kernel.read)
-      kernel.vector_create(
-        VectorType(element_values.length(), element_values[0].type),
-        element_values
-      )
+  build_lanes(entities)
+
+/* Use the descriptor's advertised lane surface for typed construction, even
+   when the descriptor is reached through a local alias. */
+dot.macro 'vector_constructor_dot $left $dot $right':
+  ~tail: '$tail ...'
+  match '$right $tail ...'
+  | 'fill($value) $rest ...':
+      values('fill_vector($left, $value) :: ValueSurfaceFields($left)', '$rest ...')
+  | 'tabulate($(i :: Identifier) => $body ...) $rest ...':
+      values('tabulate_vector($left, fun ($i): $body ...) :: ValueSurfaceFields($left)', '$rest ...')
+  | 'tabulate($build) $rest ...':
+      values('tabulate_vector($left, $build) :: ValueSurfaceFields($left)', '$rest ...')
+  | ~else: #false
+
+/* Invoke the builder once per host index in ascending order. */
+fun tabulate_vector(type :: VectorType, build :: Function.of_arity(1)):
+  build_lanes(for List (i in 0..type.length): build(i), type)
+
+/* Replicate a single evaluated value, preserving shared hardware. */
+fun fill_vector(type :: VectorType, item :: HardwareFields):
+  tabulate_vector(type, fun (_): item)
+
+/* Expose static indices alongside their hardware values for host loops. */
+fun enumerate(source :: HardwareFields):
+  def lanes = vector_lanes(source)
+  for List (i in 0..lanes.length()): [i, lanes[i]]
+
+/* Pass the host index first and infer the new uniform lane type. */
+fun map_indexed(source :: HardwareFields, transform :: Function.of_arity(2)) :~ HardwareFields:
+  build_lanes(for List ([i, lane] in enumerate(source)): transform(i, lane))
+
+/* Zip equal-length vectors without truncation. Operand lane types may differ. */
+fun zip_with(left :: HardwareFields, right :: HardwareFields,
+             combine :: Function.of_arity(2)) :~ HardwareFields:
+  def xs = vector_lanes(left)
+  def ys = vector_lanes(right)
+  unless xs.length() == ys.length() | error(~who: #'zip_with, "expected vectors of equal length")
+  build_lanes(for List (x in xs, y in ys): combine(x, y))
+
+/* Check the type of every intermediate result, including internal tree nodes. */
+fun checked_combine(initial :: HardwareFields, combine :: Function.of_arity(2)):
+  def expected = hardware_value_type(initial)
+  fun (a, b):
+    def result = combine(a, b)
+    unless type_equal(expected, hardware_value_type(result))
+    | error("vector reduction changed the accumulator type")
+    result
+
+/* A left fold describes a serial dependency from low to high lanes. */
+fun fold(source :: HardwareFields, initial :: HardwareFields,
+         combine :: Function.of_arity(2)) :~ HardwareFields:
+  def step = checked_combine(initial, combine)
+  def mutable acc = initial
+  for (lane in vector_lanes(source)): acc := step(acc, lane)
+  acc
+
+/* Pair adjacent lanes in a balanced tree. The caller owns associativity. */
+fun reduce_tree(source :: HardwareFields, combine :: Function.of_arity(2)) :~ HardwareFields:
+  def lanes = vector_lanes(source)
+  tree_reduce(lanes, checked_combine(lanes[0], combine))
+
+/* Inferred constructors avoid repeating the type of an existing lane. */
+namespace vec:
+  export expr.macro 'fill($n, $(value :: expr_meta.Parsed))':
+    'replicate($n, $value) :: VectorElementFields($value)'
+  export expr.macro
+  | 'tabulate($n, $(i :: Identifier) => $body ...)':
+      'collect($n, fun ($i): $body ...)'
+  | 'tabulate($n, $build)':
+      'collect($n, $build)'
+
+/* Infer a homogeneous vector from a nonempty range of host indices. */
+fun collect(n :: PosInt, build :: Function.of_arity(1)) :~ HardwareFields:
+  build_lanes(for List (i in 0..n): build(i))
+
+/* Bind the replicated expression once before iterating. */
+fun replicate(n :: PosInt, value :: HardwareFields):
+  collect(n, fun (_): value)
 
 // The first supplied element determines the vector's uniform static element
 // surface, matching the runtime uniform-type inference in build_vec.

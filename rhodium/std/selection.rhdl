@@ -40,7 +40,7 @@ fun ranked_grants(requests :: Hardware.packable, k :: PosInt, start :: maybe(Bit
         (prefixes[i] - below) + mux(upper[i], Count(0), total)
   | prefixes
   def ordered = for List (j in 0..k):
-    vec(for List (i in 0..n): lanes[i] & (ranks[i] === Count(j + 1))).into(MaybeOneHot(n))
+    vec.tabulate(n, i => lanes[i] & (ranks[i] === Count(j + 1))).into(MaybeOneHot(n))
   values(total, ordered)
 
 /* Clamp the grant count, leaving unused slots zero-hot. */

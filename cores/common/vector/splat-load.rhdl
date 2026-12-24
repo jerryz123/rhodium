@@ -84,8 +84,9 @@ sync_circuit VectorSplatLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2In
   // Retain destination writes and unread mask words after sequencing releases.
   // Younger work must not overwrite v0 while this owner still consumes it.
   def destination_base = vd.zext(Row.width) << bits.length(rows_per_register - 1)
-  pending_rows <== vec(
-    for List (r in 0..layout.depth):
+  pending_rows <== vec.tabulate(
+    layout.depth,
+    fun (r):
       def offset = Bits(Row.width)(r) - destination_base
       def destination = (offset >= row) & (offset < row_limit[0..Row.width])
       def mask_source = instruction.masked & Bool(r < rows_per_register)
@@ -97,11 +98,12 @@ sync_circuit VectorSplatLoad(xlen :: XLen, vlen :: VectorLength, slots :: Pow2In
      Empty row masks advance without a write-port booking; blocked rows never advance. */
 
   def replications = for List (format in 0..(vector_format_count(xlen) - 1)):
-    [format, vec(for List (_ in 0..(vector_word_bytes(xlen) >> format)): value[0..(8 << format)]).as_bits()]
+    [format, vec.fill((vector_word_bytes(xlen) >> format), value[0..(8 << format)]).as_bits()]
 
   def repeated = mux_lookup(eew, ~default: value, replications)
-  def byte_mask = vec(
-    for List (byte in 0..vector_word_bytes(xlen)):
+  def byte_mask = vec.tabulate(
+    vector_word_bytes(xlen),
+    fun (byte):
       def element = ((row.zext(geometry_width) << vector_byte_offset_width(xlen)) + Bits(geometry_width)(byte)) >> eew
       def in_body = (element >= start.zext(geometry_width)) & (element < limit.zext(geometry_width))
       def mask_enabled = !instruction.masked ||| (mask_word >> element[0..vector_bit_offset_width(xlen)])[0].into(Bool)

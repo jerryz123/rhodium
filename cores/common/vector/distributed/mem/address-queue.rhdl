@@ -25,7 +25,7 @@ fun physical_span(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ppn_widt
   def command = launch.issue.command
   RowFootprint():
     store: command.store
-    pages: vec(for List (i in 0..2): launch.pages[i].zext(VectorPageNumber.packed_width()))
+    pages: vec.tabulate(2, i => launch.pages[i].zext(VectorPageNumber.packed_width()))
     first: command.first
     last: command.last
     crosses: command.crosses
@@ -82,10 +82,10 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   reg peers(Vec(AddressQueueEntries, EntryMask))
   reg predecessors(Vec(AddressQueueEntries, EntryMask))
   live_mask <== live.as_bits()
-  spans <== vec(for List (i in 0..AddressQueueEntries): physical_span(xlen, vlen, slots, ppn_width, entries[i]))
+  spans <== vec.tabulate(AddressQueueEntries, i => physical_span(xlen, vlen, slots, ppn_width, entries[i]))
   def candidate = enqueue.bits
   def footprint = physical_span(xlen, vlen, slots, VectorPageNumber.packed_width(), candidate)
-  def matches = vec(for List (i in 0..AddressQueueEntries): live[i] & (entries[i].issue.owner === candidate.issue.owner))
+  def matches = vec.tabulate(AddressQueueEntries, i => live[i] & (entries[i].issue.owner === candidate.issue.owner))
   def stream = candidate.issue.kind === MemoryIssueKind.ResolvedStream
   def reuse = stream & matches[drain] & !waiting[drain] & closed[drain]
   room <== !live[alloc]
@@ -97,16 +97,16 @@ sync_circuit VectorAddressQueue(xlen :: XLen, vlen :: VectorLength, slots :: Pow
   // Admission and overlap see the original mapping. Only certified pages enter storage.
   def arrival = observe_transfer(enqueue) |> map_valid(launch => MemoryLaunch(xlen, vlen, slots, ppn_width)):
     issue: launch.issue
-    pages: vec(for List (i in 0..2): launch.pages[i][0..ppn_width])
+    pages: vec.tabulate(2, i => launch.pages[i][0..ppn_width])
     service: launch.service
   when push:
     for (i in 0..2):
       when (Bool(i == 0) ||| candidate.issue.command.crosses):
         assert(arrival.bits.pages[i].zext(VectorPageNumber.packed_width()) === candidate.pages[i], "vector_queue_admitted_page_fits_map")
   def Array(physical_origin, physical_bypass) = arrival |> fork_valid(2)
-  def peer_hits = vec(for List (i in 0..AddressQueueEntries): physical_overlap(footprint, peer_spans[i])).as_bits() & peer_live
+  def peer_hits = vec.tabulate(AddressQueueEntries, i => physical_overlap(footprint, peer_spans[i])).as_bits() & peer_live
   def self_hits = if store
-  | vec(for List (i in 0..AddressQueueEntries): physical_overlap(footprint, spans[i])).as_bits() & live_mask
+  | vec.tabulate(AddressQueueEntries, i => physical_overlap(footprint, spans[i])).as_bits() & live_mask
   | EntryMask(0)
   done.valid <== live[drain] & closed[drain] & !pending[drain].any() & !stream_live & !(enqueue.valid & reuse)
   done.bits <== MemoryEvent(slots):

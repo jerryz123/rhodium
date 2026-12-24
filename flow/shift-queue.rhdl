@@ -29,7 +29,7 @@ sync_circuit ShiftQueue(T :: DataType,
         flush
     | Bool(#false)
 
-  reg occupied(~init: vec(for List (_ in 0..depth): Bool(#false)))
+  reg occupied(~init: vec.fill(depth, Bool(#false)))
   reg payload(Vec(depth, T))
   // Inspection observes the registered window; only mask-qualified entries exist.
   if inspect

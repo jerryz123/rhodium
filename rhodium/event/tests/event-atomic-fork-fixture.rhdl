@@ -23,7 +23,7 @@ sync_circuit EventAtomicForkNetwork(buffered :: Boolean):
 
   fork_valid <== incoming.valid
   fork_ready <== incoming.ready
-  transfers <== vec(for List (index in 0..3): branches[index].fire()).as_bits()
+  transfers <== vec.tabulate(3, index => branches[index].fire()).as_bits()
 
 sync_circuit EventAtomicForkLane(buffered :: Boolean, traced :: Boolean):
   interface ingress(Decoupled(Bits(8)), ~role: consumer)

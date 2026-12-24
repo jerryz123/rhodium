@@ -50,7 +50,7 @@ fun spike_address_response(physical_map :: RiscvPhysicalMemoryMap, request :: Sp
   )
 
   // The validated physical map is nonoverlapping, so at most one grant matches.
-  def selected = priority_encoder_oh(vec(for List (index in 0..physical_map.regions.length()): grants[index].valid))
+  def selected = priority_encoder_oh(vec.tabulate(physical_map.regions.length(), index => grants[index].valid))
   def grant :: SpikeAddressGrant() = selected.mux(for List (index in 0..physical_map.regions.length()): grants[index], ~default: literal(SpikeAddressGrant(), 0))
   def permitted = priority_mux(~default: classified.readable):
     request.execute: classified.executable

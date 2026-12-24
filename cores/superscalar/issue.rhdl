@@ -154,8 +154,9 @@ bundle SuperscalarIssueOperand():
    route at its own position, so later source overwrites cannot change the copied value.
    Non-move dependencies remain uncaptured, including those needing an EX pair rewrite. */
 fun superscalar_issue_reads(xlen :: XLen, group_width :: matching(2) || matching(3), candidates :: Vec(group_width, SuperscalarIssueCandidate(xlen))) :~ SuperscalarReadRouting(group_width):
-  def base = superscalar_read_routing(group_width, vec(
-    for List (lane in 0..group_width):
+  def base = superscalar_read_routing(group_width, vec.tabulate(
+    group_width,
+    fun (lane):
       SuperscalarReadRequest():
         valid: candidates[lane].present & candidates[lane].decodable
         addresses: vec(candidates[lane].rs1, candidates[lane].rs2)
@@ -257,8 +258,9 @@ fun superscalar_issue_width(xlen :: XLen, implementation :: Module || CircuitDef
 /* Emits unchanged instruction bits and controls with the selected first-pair mux settings.
    Other candidates use ordinary datapath routes; no third-lane rewrite is introduced. */
 fun superscalar_issue_instructions(xlen :: XLen, group_width :: matching(2) || matching(3), candidates :: Vec(group_width, SuperscalarIssueCandidate(xlen)), pairing :: SuperscalarPairing()) :~ Vec(group_width, SuperscalarIssueInstruction()):
-  vec(
-    for List (lane in 0..group_width):
+  vec.tabulate(
+    group_width,
+    fun (lane):
       SuperscalarIssueInstruction():
         instruction: candidates[lane].instruction
         control: candidates[lane].control

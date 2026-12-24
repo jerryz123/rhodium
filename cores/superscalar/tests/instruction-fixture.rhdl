@@ -73,12 +73,12 @@ bundle PacketObservation(xlen :: XLen, hypervisor :: Boolean, group_width :: mat
   method captured(packet, accepted :: Bool) :: SuperscalarPacket(xlen, hypervisor, group_width):
     SuperscalarPacket(xlen, hypervisor, group_width):
       count: packet.count
-      entries: vec(for List (lane in 0..group_width): packet.entries[lane].captured(accepted & (packet.count > Bits(2)(lane))))
+      entries: vec.tabulate(group_width, lane => packet.entries[lane].captured(accepted & (packet.count > Bits(2)(lane))))
 
 fun observe_packet(xlen :: XLen, hypervisor :: Boolean, group_width :: matching(2) || matching(3), packet :: SuperscalarPacket(xlen, hypervisor, group_width)) :~ PacketObservation(xlen, hypervisor, group_width):
   PacketObservation(xlen, hypervisor, group_width):
     count: packet.count
-    entries: vec(for List (lane in 0..group_width): observe_instruction(xlen, hypervisor, packet.entries[lane]))
+    entries: vec.tabulate(group_width, lane => observe_instruction(xlen, hypervisor, packet.entries[lane]))
 
 bundle RetirementObservation(xlen :: XLen, hypervisor :: Boolean):
   fetched: InstructionObservation(xlen, hypervisor)

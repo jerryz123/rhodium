@@ -206,10 +206,10 @@ fun fetch_block(xlen :: XLen, hypervisor :: Boolean, pc :: Bits(xlen.width), dat
     direction_row: directions[0].index[2..12]
     prefix_row: prefix_direction.index[2..12]
     history_seed: prefix_direction.history
-    directions: vec(for List (parcel in 0..4): retain_direction(directions[parcel]))
+    directions: vec.tabulate(4, parcel => retain_direction(directions[parcel]))
     prefix_direction: retain_direction(prefix_direction)
 
-  def histories = vec(for List (parcel in 0..4): directions[parcel].history)
+  def histories = vec.tabulate(4, parcel => directions[parcel].history)
   when valid:
     assert(histories.as_bits() === stored.parcel_histories().as_bits(), "superscalar_assembly_parcel_histories")
 

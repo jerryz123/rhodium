@@ -160,9 +160,12 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   def slide_first = slide_origin & !(Bits(xlen.width + 2)(vector_word_bytes(xlen) - 1) >> sew)
   // Every destination cursor is chunk-aligned, including a restarted chunk,
   // so this byte offset is constant throughout the retained macro.
-  def slide_valid = vec(for List (byte in 0..vector_slide_bytes(xlen)):
-                          def element = slide_first + (Bits(xlen.width + 2)(byte) >> sew)
-                          element < geometry.vlmax.zext(xlen.width + 2)).as_bits()
+  def slide_valid = vec.tabulate(
+    vector_slide_bytes(xlen),
+    fun (byte):
+      def element = slide_first + (Bits(xlen.width + 2)(byte) >> sew)
+      element < geometry.vlmax.zext(xlen.width + 2)
+  ).as_bits()
 
   def slide_base = vs2.zext(row_base_width) << register_row_shift
   def slide_address = slide_base + slide_chunk[0..row_base_width]
@@ -216,7 +219,7 @@ sync_circuit VectorSequencer(xlen :: XLen, vlen :: VectorLength, Context :: Data
   def write_base = write_register.zext(row_base_width) << register_row_shift
   def write_address = write_base + write_chunk[0..row_base_width]
   def destination_group = vector_destination_registers(xlen, vlen, descriptor)
-  def compressed_write_wait = vec(for List (row in 0..VectorRegisterLayout(vlen, xlen.width).depth): blocked_rows[row] & destination_group[row div VectorRegisterLayout(vlen, xlen.width).rows_per_register].into(Bool)).as_bits().any()
+  def compressed_write_wait = vec.tabulate(VectorRegisterLayout(vlen, xlen.width).depth, row => blocked_rows[row] & destination_group[row div VectorRegisterLayout(vlen, xlen.width).rows_per_register].into(Bool)).as_bits().any()
   def write_wait = writing & mux(compress, compressed_write_wait, blocked_rows[write_address])
 
 

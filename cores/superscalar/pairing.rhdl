@@ -96,7 +96,7 @@ bundle SuperscalarPairing():
   unresolved: Vec(2, Bool)
   /* Only a selected physical bypass may waive a younger source's ordinary readiness check. */
   method replaced(pairing) :: Vec(2, Bool):
-    vec(for List (source in 0..2): pairing.routes[source] =/= SuperscalarPairRoute.Register)
+    vec.tabulate(2, source => pairing.routes[source] =/= SuperscalarPairRoute.Register)
 
 /* Identifies ordinary ALU writers whose result can feed a same-group consumer. */
 fun superscalar_pair_producer(older :: SuperscalarControl(VectorControl()), valid :: Bool, destination :: Bits(5), deferred :: Bool) :~ Bool:
@@ -117,7 +117,7 @@ fun superscalar_pairing(controls :: Vec(2, SuperscalarControl(VectorControl())),
   def younger :: SuperscalarControl(VectorControl()) = controls[1]
   def writes = valid[0] & older.writeback.enable & destination.any()
   def used = vec(younger.operand.uses_rs1, younger.operand.uses_rs2)
-  def dependency = vec(for List (source in 0..2): valid[1] & writes & used[source] & (destination === sources[source]))
+  def dependency = vec.tabulate(2, source => valid[1] & writes & used[source] & (destination === sources[source]))
   def producer = superscalar_pair_producer(older, valid[0], destination, older_deferred)
   def scalar_memory = younger.memory.access.is_load_or_store()
   def memory_address = superscalar_zero_offset_memory(younger, instructions[1])
@@ -142,8 +142,9 @@ fun superscalar_pairing(controls :: Vec(2, SuperscalarControl(VectorControl())),
      Constants replace ordinary operand capture; only rs1 has immediate composition
      or the address bypass. An ineligible producer retains every ordinary interlock. */
 
-  def routes = vec(
-    for List (source in 0..2):
+  def routes = vec.tabulate(
+    2,
+    fun (source):
       def consumer = if source == 0 | memory_address | store_data
       def memory_route = if source == 0 | SuperscalarPairRoute.MemoryAddress | SuperscalarPairRoute.StoreData
       def selected = priority_mux(~default: SuperscalarPairRoute.Register):
@@ -158,7 +159,7 @@ fun superscalar_pairing(controls :: Vec(2, SuperscalarControl(VectorControl())),
 
   SuperscalarPairing():
     routes: routes
-    unresolved: vec(for List (source in 0..2): dependency[source] & !forwarded[source] & (routes[source] === SuperscalarPairRoute.Register))
+    unresolved: vec.tabulate(2, source => dependency[source] & !forwarded[source] & (routes[source] === SuperscalarPairRoute.Register))
 
 /* Projects the recognized rewrite into datapath mux controls; no operand data enters issue. */
 fun superscalar_pair_control(pairing :: SuperscalarPairing(), older :: SuperscalarControl(VectorControl())) :~ SuperscalarPairControl():
@@ -173,7 +174,7 @@ fun superscalar_pair_control(pairing :: SuperscalarPairing(), older :: Superscal
     memory_address: pairing.routes[0] === SuperscalarPairRoute.MemoryAddress
     late_address: Bool(#false)
     store_data: pairing.routes[1] === SuperscalarPairRoute.StoreData
-    mem_sources: vec(for List (source in 0..2): mux(pairing.routes[source] === SuperscalarPairRoute.BranchOperand, SuperscalarMemSource.First, SuperscalarMemSource.Captured))
+    mem_sources: vec.tabulate(2, source => mux(pairing.routes[source] === SuperscalarPairRoute.BranchOperand, SuperscalarMemSource.First, SuperscalarMemSource.Captured))
     vector_scalar: pairing.routes[0] === SuperscalarPairRoute.VectorScalar
 
 export:

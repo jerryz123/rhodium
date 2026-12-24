@@ -81,7 +81,7 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
      bit advances directly to the next request, including across masked holes. */
   def formats = if width == 64 | [0, 1, 2, 3] | [0, 1, 2]
   def starts = for List (e in formats):
-    [e, vec(for List (i in 0..row_bytes): Bool(i mod (1 << e) == 0)).as_bits()]
+    [e, vec.tabulate(row_bytes, i => Bool(i mod (1 << e) == 0)).as_bits()]
   def live = operands.bits.byte_enables & mux_lookup(operands.bits.sew, ~default: starts[0][1], starts)
   def send = priority_encoder_oh(unsent)
   def send_lane = send.as_bits()
@@ -90,7 +90,7 @@ sync_circuit VectorScalarIntegerRow(xlen :: XLen, vlen :: VectorLength, slots ::
   /* Select the physical XLEN word first; a subword divide also selects its
      byte offset inside that word. Multiplication always uses a whole word. */
   fun word_select(bits :: Bits(row_bytes)) :~ MaybeOneHot(lanes):
-    vec(for List (i in 0..lanes): bits[i*word_bytes..(i+1)*word_bytes].any()).into(MaybeOneHot(lanes))
+    vec.tabulate(lanes, i => bits[i*word_bytes..(i+1)*word_bytes].any()).into(MaybeOneHot(lanes))
   def source = word_select(send_lane)
   def target = word_select(return_lane)
   def left = source.mux(for List (i in 0..lanes): lhs[i], ~default: Word(0))

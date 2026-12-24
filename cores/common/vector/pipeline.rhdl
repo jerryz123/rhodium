@@ -138,10 +138,10 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
   def calendar_span = math.max(8, fp_timing.maximum)
   def calendar_width = index_width(calendar_span + 1)
   inst writeback_calendar(WritebackCalendar(3, calendar_span))
-  def allocated = vec(for List (s in 0..vector_completion_slots): completions.state[s].allocated)
-  def authorized_slots = vec(for List (s in 0..vector_completion_slots): completions.state[s].accepted)
-  def entry_owner = vec(for List (s in 0..vector_completion_slots): completions.state[s].owner)
-  def entry_packed = vec(for List (s in 0..vector_completion_slots): completions.state[s].packed)
+  def allocated = vec.tabulate(vector_completion_slots, s => completions.state[s].allocated)
+  def authorized_slots = vec.tabulate(vector_completion_slots, s => completions.state[s].accepted)
+  def entry_owner = vec.tabulate(vector_completion_slots, s => completions.state[s].owner)
+  def entry_packed = vec.tabulate(vector_completion_slots, s => completions.state[s].packed)
   def drain_slot = completions.drain_slot
   def allocate_slot = completions.allocate_slot
   def drain = completions.drained.valid
@@ -258,7 +258,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
   packed.owner <== current_owner
   packed.slot_owners <== entry_owner
   packed.closed_owners <== instructions.closed
-  packed.accepted_slots <== vec(for List (slot in 0..vector_completion_slots): authorized_slots[slot] & entry_packed[slot])
+  packed.accepted_slots <== vec.tabulate(vector_completion_slots, slot => authorized_slots[slot] & entry_packed[slot])
   packed.head <== drain_slot
   // The packed drain checks retained or same-edge authorization itself.
   packed.drain_enable <== entry_packed[drain_slot]
@@ -339,7 +339,7 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
 
   reg read_element(~init: Bits(3)(0))
   reg mask_element(~init: Bool(#false))
-  read_element <== vec(for List (port in 0..3): operand_fetch.reads[port].valid).as_bits()
+  read_element <== vec.tabulate(3, port => operand_fetch.reads[port].valid).as_bits()
   mask_element <== operand_fetch.mask_read.valid
   for (port in 0..3):
     valid_owner_mux(sequencer.prepare_owns_read[port], sequencer.prepare_reads[port], operand_fetch.reads[port]) |> registers.reads[port]

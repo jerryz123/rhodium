@@ -64,16 +64,19 @@ circuit VectorOperands(xlen :: XLen, vlen :: VectorLength):
     for List (format in 0..vector_format_count(xlen)):
       def width = 8 << format
       def lanes = xlen.width / width
-      def enabled = vec(for List (lane in 0..vector_word_bytes(xlen)):
-                          def element = control.first_element.zext(count_width + 1) + Bits(count_width + 1)(lane)
-                          def in_body = (element >= control.vstart.zext(count_width + 1)) & (element < control.vl.zext(count_width + 1))
-                          def in_group = element < control.vlmax.zext(count_width + 1)
-                          def unmasked = !control.masked ||| source_mask[lane].into(Bool)
-                          Bool(lane < lanes) & in_body & in_group & unmasked)
+      def enabled = vec.tabulate(
+        vector_word_bytes(xlen),
+        fun (lane):
+          def element = control.first_element.zext(count_width + 1) + Bits(count_width + 1)(lane)
+          def in_body = (element >= control.vstart.zext(count_width + 1)) & (element < control.vl.zext(count_width + 1))
+          def in_group = element < control.vlmax.zext(count_width + 1)
+          def unmasked = !control.masked ||| source_mask[lane].into(Bool)
+          Bool(lane < lanes) & in_body & in_group & unmasked
+      )
 
       VectorPackedOperands(xlen, vlen):
         left: left
-        right: mux(control.broadcast_rhs, vec(for List (_ in 0..lanes): scalar_operand[0..width]).as_bits(), right)
+        right: mux(control.broadcast_rhs, vec.fill(lanes, scalar_operand[0..width]).as_bits(), right)
         element_width: widths[format]
         enabled: enabled.as_bits().into(Mask(vector_word_bytes(xlen)))
         first_element: control.first_element

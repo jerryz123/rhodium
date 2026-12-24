@@ -104,13 +104,9 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
 
   /* Resident validity and refill ownership */
 
-  reg valid_lines(~init: vec(
-    for List (_set in 0..sets): Bits(ways)(0).as_vec(Bool)
-  ))
+  reg valid_lines(~init: vec.fill(sets, Bits(ways)(0).as_vec(Bool)))
 
-  reg replacement_state(~init: vec(
-    for List (_set in 0..sets): plru_initial_state(ways)
-  ))
+  reg replacement_state(~init: vec.fill(sets, plru_initial_state(ways)))
 
   reg refill_live(~init: Bool(#false))
   reg refill_installable(~init: Bool(#false))
@@ -160,10 +156,7 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   def lookup_line = lookup_address[offset_width..physical_width]
   def lookup_tag = lookup_address[tag_start..physical_width]
   def lookup_valids = valid_lines[lookup_set]
-  def lookup_matches = vec(
-    for List (way in 0..ways):
-      lookup_fits & lookup_valids[way] & (tags.port.response.bits[way].zext(physical_width - tag_start) === lookup_tag)
-  )
+  def lookup_matches = vec.tabulate(ways, way => lookup_fits & lookup_valids[way] & (tags.port.response.bits[way].zext(physical_width - tag_start) === lookup_tag))
 
   def lookup_selection = priority_encoder_oh(lookup_matches)
   def line_hit = lookup_selection.valid
@@ -314,7 +307,7 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
     |> map_valid(_completion => ReadWriteRequest(set_width, Bits(tag_width), ways)):
          address: completion_set
          write: Bool(#true)
-         data: vec(for List (_way in 0..ways): completion_tag)
+         data: vec.fill(ways, completion_tag)
          mask: install_way_mask
 
   assert(!(tag_read_commands.valid & tag_write_commands.valid), "l1i_tag_ports_exclusive")
@@ -345,16 +338,12 @@ sync_circuit L1ICache(xlen :: XLen, cache :: CacheConfig, ~chi: config :: RiscvH
   def validity_way = mux(refill_start, lookup.egress.bits.way, completion_way)
 
   when (core.invalidate_all):
-    valid_lines <== vec(
-      for List (_set in 0..sets): Bits(ways)(0).as_vec(Bool)
-    )
+    valid_lines <== vec.fill(sets, Bits(ways)(0).as_vec(Bool))
   elsewhen (refill_start ||| install):
     valid_lines <== valid_lines.updated(validity_set, valid_lines[validity_set].updated(validity_way, install))
 
   when (core.invalidate_all):
-    replacement_state <== vec(
-      for List (_set in 0..sets): plru_initial_state(ways)
-    )
+    replacement_state <== vec.fill(sets, plru_initial_state(ways))
   elsewhen install:
     replacement_state <== replacement_state.updated(completion_set, plru_touch(ways, replacement_state[completion_set], completion_way))
   elsewhen s2_hit:

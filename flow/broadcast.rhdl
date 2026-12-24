@@ -14,17 +14,13 @@ sync_circuit Broadcast(T :: DataType, n :: PosInt):
   interface ingress(Decoupled(T), ~role: consumer)
   interface egress[n](Irrevocable(T), ~role: producer)
 
-  def initial_pending = vec(
-    for List (_ in 0..n): Bool(#false)
-  )
+  def initial_pending = vec.fill(n, Bool(#false))
 
   reg pending(~init: initial_pending)
   reg payload(T)
 
   def any_pending = pending.any()
-  def all_pending_ready = all(vec(
-    for List (index in 0..n): !pending[index] ||| egress[index].ready
-  ))
+  def all_pending_ready = all(vec.tabulate(n, index => !pending[index] ||| egress[index].ready))
 
   for (index in 0..n):
     egress[index].valid <== pending[index]
@@ -54,16 +50,12 @@ sync_circuit CtrlBroadcast(n :: PosInt):
   interface ingress(DecoupledCtrl(), ~role: consumer)
   interface egress[n](IrrevocableCtrl(), ~role: producer)
 
-  def initial_pending = vec(
-    for List (_ in 0..n): Bool(#false)
-  )
+  def initial_pending = vec.fill(n, Bool(#false))
 
   reg pending(~init: initial_pending)
 
   def any_pending = pending.any()
-  def all_pending_ready = all(vec(
-    for List (index in 0..n): !pending[index] ||| egress[index].ready
-  ))
+  def all_pending_ready = all(vec.tabulate(n, index => !pending[index] ||| egress[index].ready))
 
   for (index in 0..n):
     egress[index].valid <== pending[index]

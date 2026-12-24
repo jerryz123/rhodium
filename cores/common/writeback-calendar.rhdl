@@ -16,12 +16,12 @@ sync_circuit WritebackCalendar(clients :: PosInt, latency :: PosInt, ~queries: q
   output registered_free: Vec(queries, Bool)
   output prior_claims_available: Vec(queries, Bool)
   reg pending(~init: Bits(latency)(0))
-  def selections = vec(for List (query in 0..queries): Bits(latency + 1)(1) << query_delay[query])
-  def in_range = vec(for List (query in 0..queries): query_delay[query] <= Bits(index_width(latency + 1))(latency))
-  registered_free <== vec(for List (query in 0..queries): in_range[query] & !(pending.zext(latency + 1) & selections[query]).any())
+  def selections = vec.tabulate(queries, query => Bits(latency + 1)(1) << query_delay[query])
+  def in_range = vec.tabulate(queries, query => query_delay[query] <= Bits(index_width(latency + 1))(latency))
+  registered_free <== vec.tabulate(queries, query => in_range[query] & !(pending.zext(latency + 1) & selections[query]).any())
 
   def mutable claimed :: Bits(latency + 1) = pending.zext(latency + 1)
-  def mutable available :: Vec(queries, Bool) = vec(for List (_query in 0..queries): Bool(#false))
+  def mutable available :: Vec(queries, Bool) = vec.fill(queries, Bool(#false))
   // Earlier clients have priority only over new reservations, never an issued
   // operation. Bit zero is the current write cycle; requests name future cycles.
   for (client in 0..clients):
@@ -30,8 +30,9 @@ sync_circuit WritebackCalendar(clients :: PosInt, latency :: PosInt, ~queries: q
     def free = !pause & !(claimed & selection).any()
     reserve[client].ready <== free
     // Snapshot before this client claims: its own and later handshakes are invisible.
-    available := vec(
-      for List (query in 0..queries):
+    available := vec.tabulate(
+      queries,
+      fun (query):
         def selected_client = query_client[query] === Bits(index_width(clients))(client)
         def cycle_free = !(claimed & selections[query]).any()
         available[query] ||| (selected_client & in_range[query] & !pause & cycle_free)

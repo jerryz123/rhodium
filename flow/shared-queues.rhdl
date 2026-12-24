@@ -29,6 +29,6 @@ sync_circuit SharedQueues(T :: DataType, depth :: PosInt, queues :: PosInt):
     egress[q].bits <== data[lists.head[q]]
     pool.release[q].valid <== egress[q].fire()
     pool.release[q].bits <== lists.head[q]
-  lists.pop <== vec(for List (q in 0..queues): egress[q].fire())
+  lists.pop <== vec.tabulate(queues, q => egress[q].fire())
 
 export SharedQueues

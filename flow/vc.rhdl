@@ -59,7 +59,7 @@ sync_circuit VcDemux(T :: DataType, vc_count :: PosInt):
 
   def vc_valid = ingress.bits.vc <= Bits(index_width(vc_count))(vc_count - 1)
   assert(!ingress.valid ||| vc_valid, "vc_flow_index_in_range")
-  vc_ready <== vec(for List (vc_index in 0..vc_count): egress[vc_index].ready)
+  vc_ready <== vec.tabulate(vc_count, vc_index => egress[vc_index].ready)
   def demuxed = ingress |> demux_flow(vc_count, beat => beat.vc)
   def payloads = for Array (vc_index in 0..vc_count): demuxed[vc_index] |> map_flow(beat => beat.payload)
   payloads <=> egress

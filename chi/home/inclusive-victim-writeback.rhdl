@@ -94,20 +94,18 @@ sync_circuit CHIInclusiveVictimWritebackBuffer(p :: CHIFlitParams,
 
   inst occupancy(Scoreboard(entries))
   def occupied = occupancy.busy.into(Vec(entries, Bool))
-  def free_entries = vec(for List (index in 0..entries): !occupied[index])
+  def free_entries = occupied.map(busy => !busy)
   def allocation_available = free_entries.any()
   def allocation_entry = priority_encoder(free_entries)
 
-  reg phases(~init: vec(
-    for List (_index in 0..entries): CHIInclusiveVictimWritebackPhase.Free
-  ))
+  reg phases(~init: vec.fill(entries, CHIInclusiveVictimWritebackPhase.Free))
 
   reg payloads(Vec(entries, Payload))
-  reg subordinate_dbids(~init: vec(for List (_index in 0..entries): Bits(12)(0)))
-  reg data_beats(~init: vec(for List (_index in 0..entries): Bits(2)(0)))
-  reg dbids_seen(~init: vec(for List (_index in 0..entries): Bool(#false)))
-  reg completions_seen(~init: vec(for List (_index in 0..entries): Bool(#false)))
-  reg errors(~init: vec(for List (_index in 0..entries): CHIRespErr.OK))
+  reg subordinate_dbids(~init: vec.fill(entries, Bits(12)(0)))
+  reg data_beats(~init: vec.fill(entries, Bits(2)(0)))
+  reg dbids_seen(~init: vec.fill(entries, Bool(#false)))
+  reg completions_seen(~init: vec.fill(entries, Bool(#false)))
+  reg errors(~init: vec.fill(entries, CHIRespErr.OK))
 
   enqueue.ready <== allocation_available
   def enqueue_fire = enqueue.fire()
@@ -125,7 +123,7 @@ sync_circuit CHIInclusiveVictimWritebackBuffer(p :: CHIFlitParams,
   /* REQ arbitration.
      A stalled offer locks its entry; accepted requests advance circular priority. */
 
-  def request_entries = vec(for List (index in 0..entries): occupied[index] & (phases[index] === CHIInclusiveVictimWritebackPhase.SendRequest))
+  def request_entries = vec.tabulate(entries, index => occupied[index] & (phases[index] === CHIInclusiveVictimWritebackPhase.SendRequest))
   inst request_selection(RetainedSelection(entries))
   reg request_next_priority(~init: Bits(index_width(entries))(0))
   def request_choice :: CircularPriorityChoice(entries, index_width(entries)) = circular_priority_onehot(request_entries, request_next_priority)
@@ -155,7 +153,7 @@ sync_circuit CHIInclusiveVictimWritebackBuffer(p :: CHIFlitParams,
   /* DAT arbitration and packet progress.
      Keep one owner across every packet and any intervening backpressure. */
 
-  def data_entries = vec(for List (index in 0..entries): occupied[index] & (phases[index] === CHIInclusiveVictimWritebackPhase.SendData))
+  def data_entries = vec.tabulate(entries, index => occupied[index] & (phases[index] === CHIInclusiveVictimWritebackPhase.SendData))
   inst data_selection(RetainedSelection(entries))
   reg data_next_priority(~init: Bits(index_width(entries))(0))
   def data_choice :: CircularPriorityChoice(entries, index_width(entries)) = circular_priority_onehot(data_entries, data_next_priority)
@@ -239,7 +237,7 @@ sync_circuit CHIInclusiveVictimWritebackBuffer(p :: CHIFlitParams,
   /* Parent completion and reclamation.
      Return the retained rollback line and error; only accepted completion frees the entry. */
 
-  def complete_entries = vec(for List (index in 0..entries): occupied[index] & (phases[index] === CHIInclusiveVictimWritebackPhase.Complete))
+  def complete_entries = vec.tabulate(entries, index => occupied[index] & (phases[index] === CHIInclusiveVictimWritebackPhase.Complete))
   inst completion_selection(RetainedSelection(entries))
   reg completion_next_priority(~init: Bits(index_width(entries))(0))
   def completion_choice :: CircularPriorityChoice(entries, index_width(entries)) = circular_priority_onehot(complete_entries, completion_next_priority)

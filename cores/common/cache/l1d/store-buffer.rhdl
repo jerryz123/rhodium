@@ -48,7 +48,7 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
   output(word_hazard, line_hazard, queued_word_hazard, queued_line_hazard, empty, full, urgent): Bool
   output count: Bits(count_width)
   reg entries(Vec(depth, T))
-  reg occupied(~init: vec(for List (_ in 0..depth): Bool(#false)))
+  reg occupied(~init: vec.fill(depth, Bool(#false)))
   reg head(~init: Bits(pointer_width)(0))
   reg tail(~init: Bits(pointer_width)(0))
   reg age(~init: Bits(4)(0))
@@ -80,7 +80,7 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
   fun same_line(store :: CacheStoreBufferEntry(row_width, way_width, beat_bytes)):
     store.line_number().zext(query_width - line_offset) === probe_address[line_offset..query_width]
 
-  def matches = vec(for List (index in 0..depth): occupied[index] & overlaps(entries[index]))
+  def matches = vec.tabulate(depth, index => occupied[index] & overlaps(entries[index]))
   def incoming = enqueue.fire() & overlaps(enqueue.bits)
   queued_word_hazard <== matches.any()
   word_hazard <== queued_word_hazard ||| incoming
@@ -89,7 +89,7 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
      tail, then descending slots across wrap. Check coverage only after
      selection so a newer partial store shadows any older full store. */
 
-  def below_tail = vec(for List (i in 0..depth): matches[i] & (Bits(pointer_width)(i) < tail))
+  def below_tail = vec.tabulate(depth, i => matches[i] & (Bits(pointer_width)(i) < tail))
   def eligible = mux(below_tail.any(), below_tail, matches)
   def descending = (for List (i in 0..depth): i).reverse()
   def youngest = priority_encoder_oh(vec([incoming] ++ (for List (i in descending): eligible[i])))
@@ -98,14 +98,14 @@ sync_circuit CacheStoreBuffer(physical_width :: PosInt,
   forward.valid <== youngest.mux(covered, ~default: Bool(#false))
   forward.bits <== youngest.mux(for List (store in sources): store.data, ~default: Bits(8 * beat_bytes)(0))
 
-  queued_line_hazard <== vec(for List (index in 0..depth): occupied[index] & same_line(entries[index])).as_bits().any()
+  queued_line_hazard <== vec.tabulate(depth, index => occupied[index] & same_line(entries[index])).as_bits().any()
   // A speculatively selected victim must not strand a committed store behind
   // its old way. This independent comparison never takes the snoop query port.
   if check_replacement
   | block:
       input replacement_line: Bits(physical_width - line_offset)
       output replacement_pending: Bool
-      replacement_pending <== vec(for List (i in 0..depth): occupied[i] & (entries[i].line_number() === replacement_line)).any()
+      replacement_pending <== vec.tabulate(depth, i => occupied[i] & (entries[i].line_number() === replacement_line)).any()
   | #void
   line_hazard <== queued_line_hazard ||| (enqueue.fire() & same_line(enqueue.bits))
 

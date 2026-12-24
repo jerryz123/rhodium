@@ -28,9 +28,7 @@ sync_circuit CHIHomeCompAckTable(p :: CHIFlitParams,
   inst occupancy(FreeList(entries))
   inst published(Scoreboard(entries))
   def next_slot = occupancy.ids[0]
-  reg requester_ids(~init: vec(
-    for List (_index in 0..entries): Bits(p.node_id_width)(0)
-  ))
+  reg requester_ids(~init: vec.fill(entries, Bits(p.node_id_width)(0)))
 
   available <== occupancy.offered.any()
   allocation_slot <== next_slot

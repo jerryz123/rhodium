@@ -118,10 +118,7 @@ sync_circuit RiscvMisalignedEngine(xlen :: XLen, Context :: DataType):
   def wrapped_lanes = Mask(word_bytes).prefix(offset)
   def previous = data.as_vec(Bits(8))
   def incoming = physical_response.bits.data.as_vec(Bits(8))
-  def assembled = vec(
-    for List (lane in 0..word_bytes):
-      mux(!second ||| wrapped_lanes[lane], incoming[lane], previous[lane])
-  )
+  def assembled = vec.tabulate(word_bytes, lane => mux(!second ||| wrapped_lanes[lane], incoming[lane], previous[lane]))
 
   when capture:
     saved <== start.bits.updated(~data: Bits(width)(0))

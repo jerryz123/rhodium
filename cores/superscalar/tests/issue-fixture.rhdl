@@ -45,8 +45,9 @@ circuit SuperscalarIssueFixture(xlen :: XLen, group_width :: matching(2) || matc
   | error("fixture candidate width must match its supplied issue component")
 
   inst issue(implementation)
-  issue.candidates <== vec(
-    for List (lane in 0..group_width):
+  issue.candidates <== vec.tabulate(
+    group_width,
+    fun (lane):
       def normalized = superscalar_normalize_move(instructions[lane])
       def decoded :: DecodeResult(SuperscalarControl(VectorControl())) = decode(normalized)
       SuperscalarIssueCandidate(xlen):
@@ -65,8 +66,9 @@ circuit SuperscalarIssueFixture(xlen :: XLen, group_width :: matching(2) || matc
   issue.status <== status
   issue.resources <== resources
   issue.read_blocked <== read_blocked
-  def read_paths = vec(
-    for List (port in 0..4):
+  def read_paths = vec.tabulate(
+    4,
+    fun (port):
       SuperscalarOperand(xlen):
         blocked: read_blocked[port]
         data: read_data[port]

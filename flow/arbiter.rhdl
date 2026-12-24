@@ -14,7 +14,7 @@ circuit ValidArbiter(T :: DataType, n :: PosInt):
   interface egress(Valid(T), ~role: producer)
   output chosen: Bits(index_width(n))
 
-  def requests = vec(for List (index in 0..n): ingress[index].valid).into(Mask(n))
+  def requests = Mask(n).tabulate(index => ingress[index].valid)
   def grant = priority_encoder_oh(requests)
 
   egress.valid <== grant.valid
@@ -36,7 +36,7 @@ circuit Arbiter(T :: DataType, n :: PosInt, ~eager_ready: eager_ready :: Boolean
   interface egress(Decoupled(T), ~role: producer)
   output chosen: Bits(index_width(n))
 
-  def requests = vec(for List (index in 0..n): ingress[index].valid).into(Mask(n))
+  def requests = Mask(n).tabulate(index => ingress[index].valid)
   def grant = priority_encoder_oh(requests)
   for (index in 0..n):
     def eligible = cond
@@ -62,7 +62,7 @@ circuit CtrlArbiter(n :: PosInt):
   interface egress(DecoupledCtrl(), ~role: producer)
   output chosen: Bits(index_width(n))
 
-  def requests = vec(for List (index in 0..n): ingress[index].valid).into(Mask(n))
+  def requests = Mask(n).tabulate(index => ingress[index].valid)
   def grant = priority_encoder_oh(requests)
   for (index in 0..n):
     ingress[index].ready <== egress.ready & grant[index]

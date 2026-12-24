@@ -47,7 +47,7 @@ sync_circuit VectorSequencerFixture(xlen :: XLen, vlen :: VectorLength, vector_e
   sequencer.prepare_mask_result.valid <== Bool(#false)
   sequencer.prepare_mask_result.bits <== Bits(xlen.width)(0)
   inst operand_fetch(VectorOperandFetch(xlen, vlen, Bits(xlen.width)))
-  general_reads <== vec(for List (port in 0..3): operand_fetch.reads[port].valid).as_bits()
+  general_reads <== vec.tabulate(3, port => operand_fetch.reads[port].valid).as_bits()
   predicate_read <== operand_fetch.mask_read.valid
   operand_fetch.aligned <== Bits(xlen.width)(0)
   inst bank(VectorRegisterFile(xlen.width, vlen))

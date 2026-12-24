@@ -55,7 +55,7 @@ sync_circuit CacheSnoopGather(row_bytes :: Pow2Int, packet_bytes :: Pow2Int):
   packet.valid <== arriving ||| held
   packet.bits <== CacheLineChunk(packet_bytes):
     index: (previous >> offset_bits)[0..index_width(cache_line_rows(packet_bytes))]
-    data: vec(for List (i in 0..per_packet): if i == last | mux(arriving, returned.bits, words[i]) | words[i]).as_bits()
+    data: vec.tabulate(per_packet, i => if i == last | mux(arriving, returned.bits, words[i]) | words[i]).as_bits()
   read.valid <== active & !last_issued & (!packet.valid ||| packet.ready)
 
   pending <== read.fire()

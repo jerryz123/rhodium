@@ -29,7 +29,7 @@ sync_circuit DisabledBht(row_bits :: PosInt = 10):
   interface update(Valid(BhtUpdate(row_bits)), ~role: consumer)
   output counters: Vec(4, Bits(2))
   output prefix_counter: Bits(2)
-  counters <== vec(for List (_ in 0..4): Bits(2)(1))
+  counters <== vec.fill(4, Bits(2)(1))
   prefix_counter <== Bits(2)(1)
 
 export:

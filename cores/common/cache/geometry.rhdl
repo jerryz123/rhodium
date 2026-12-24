@@ -17,21 +17,18 @@ bundle CacheLineChunk(beat_bytes :: Pow2Int):
 /* Selects real ways matching a binary index; an unused encoded index selects no way. */
 fun cache_way_mask(config :: CacheConfig,
                    way :: Bits(config.way_width)) :: Mask(config.ways):
-  vec(
-    for List (index in 0..config.ways):
-      way === Bits(config.way_width)(index)
-  ).into(Mask(config.ways))
+  Mask(config.ways).tabulate(index => way === Bits(config.way_width)(index))
 
 /* Replicates a lane mask only into the selected way of a way-major packed array. */
 fun cache_lane_mask(config :: CacheConfig,
                     way :: Bits(config.way_width),
                     lanes :: PosInt,
                     lane_mask :: Mask(lanes)) :: Mask(config.ways * lanes):
-  vec(
-    for List (index in 0..(config.ways * lanes)):
+  Mask(config.ways * lanes).tabulate(
+    fun (index):
       def selected_way = way === Bits(config.way_width)(index div lanes)
       selected_way & lane_mask[index % lanes]
-  ).into(Mask(config.ways * lanes))
+  )
 
 export:
   CacheLineBytes

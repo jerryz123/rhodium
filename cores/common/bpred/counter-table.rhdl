@@ -28,7 +28,7 @@ sync_circuit BhtCounterTable(row_bits :: PosInt, cold_value :: Nat):
   output counters: Vec(4, Bits(2))
   output prefix_counter: Bits(2)
 
-  def cold = vec(for List (_ in 0..4): Bits(2)(cold_value))
+  def cold = vec.fill(4, Bits(2)(cold_value))
   mem storage(1 << row_bits, Vec(4, Bits(2)))
   counters <== mux(scrub.valid, cold, storage[row])
   prefix_counter <== mux(scrub.valid, Bits(2)(cold_value), storage[prefix_row][3])

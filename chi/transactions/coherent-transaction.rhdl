@@ -84,12 +84,12 @@ fun coherent_requester_transaction_monitor(p :: CHIFlitParams,
      Reads, snoops, and copybacks retain their own completion obligations. */
 
   def empty_read = literal(CHICoherentReadTransaction(p), 0)
-  def initial_reads = vec(for List (_index in 0..limit): empty_read)
+  def initial_reads = vec.fill(limit, empty_read)
   def empty_snoop = literal(CHISnoopTransaction(p), 0)
-  def initial_snoops = vec(for List (_index in 0..limit): empty_snoop)
+  def initial_snoops = vec.fill(limit, empty_snoop)
   reg reads(Vec(limit, CHICoherentReadTransaction(p)), ~init: initial_reads)
   reg snoops(~init: initial_snoops)
-  reg copybacks(~init: vec(for List (_index in 0..limit): literal(CHICopyBackTransaction(p), 0)))
+  reg copybacks(~init: vec.fill(limit, literal(CHICopyBackTransaction(p), 0)))
 
 
   /* Full-line copyback request, grant, and packet receipt.
@@ -98,25 +98,19 @@ fun coherent_requester_transaction_monitor(p :: CHIFlitParams,
   def copyback_request = tx_req_valid & (req.opcode.is_one_of(CHIReqOpcode.WriteBackFull, CHIReqOpcode.WriteCleanFull))
   def copyback_grant = rx_rsp_valid & (rx_rsp.opcode === CHIRspOpcode.CompDBIDResp)
   def copyback_data = tx_dat_valid & (tx_dat.opcode === CHIDatOpcode.CopyBackWriteData)
-  def free_copybacks = vec(for List (index in 0..limit): !copybacks[index].live)
+  def free_copybacks = copybacks.where(copyback => !copyback.live)
   def copyback_slot = priority_encoder(free_copybacks)
-  def grant_matches = vec(
-    for List (index in 0..limit):
-      copybacks[index].live & !copybacks[index].granted & (copybacks[index].txn_id === rx_rsp.txn_id) & (copybacks[index].home_id === rx_rsp.src_id)
-  )
+  def grant_matches = copybacks.where(copyback => copyback.live & !copyback.granted & (copyback.txn_id === rx_rsp.txn_id) & (copyback.home_id === rx_rsp.src_id))
 
-  def data_matches = vec(
-    for List (index in 0..limit):
-      copybacks[index].live & copybacks[index].granted & (copybacks[index].dbid === tx_dat.txn_id) & (copybacks[index].home_id === tx_dat.tgt_id)
-  )
+  def data_matches = copybacks.where(copyback => copyback.live & copyback.granted & (copyback.dbid === tx_dat.txn_id) & (copyback.home_id === tx_dat.tgt_id))
 
   def copyback_data_id = tx_dat.data_id
   def copyback_receipt = CHIDataReceipt():
     expected_ids: chi_transfer_data_ids(Bits(p.request_address_width)(0), CHITransferSize.Bytes64, p)
     received_ids: Mask(4)(0)
 
-  def live_reads = vec(for List (index in 0..limit): reads[index].phase =/= CHICoherentReadPhase.Free).as_bits()
-  def live_copybacks = vec(for List (index in 0..limit): copybacks[index].live).as_bits()
+  def live_reads = reads.where(read => read.phase =/= CHICoherentReadPhase.Free).as_bits()
+  def live_copybacks = copybacks.where(copyback => copyback.live).as_bits()
   def live_requests = live_reads ++ live_copybacks
   def coherent_read_request = tx_req_valid & req.opcode.is_one_of(CHIReqOpcode.ReadShared, CHIReqOpcode.ReadClean, CHIReqOpcode.ReadUnique)
   def new_retryable_read = coherent_read_request & req.allow_retry
@@ -193,11 +187,11 @@ fun coherent_requester_transaction_monitor(p :: CHIFlitParams,
   /* Read data and CompAck lifetime.
      Keep packet receipt and acknowledgement independent, including a shared-cycle update. */
 
-  def free_reads = vec(for List (index in 0..limit): reads[index].phase === CHICoherentReadPhase.Free)
+  def free_reads = reads.where(read => read.phase === CHICoherentReadPhase.Free)
   def read_allocation_available = free_reads.any()
   def read_allocation_index = priority_encoder(free_reads)
-  def duplicate_read_txn = any(for List (index in 0..limit): (reads[index].phase =/= CHICoherentReadPhase.Free) & (reads[index].txn_id === req.txn_id))
-  def read_data_matches = vec(for List (index in 0..limit): (reads[index].phase === CHICoherentReadPhase.AwaitData) & (reads[index].txn_id === rx_dat.txn_id))
+  def duplicate_read_txn = reads.any(read => (read.phase =/= CHICoherentReadPhase.Free) & (read.txn_id === req.txn_id))
+  def read_data_matches = reads.where(read => (read.phase === CHICoherentReadPhase.AwaitData) & (read.txn_id === rx_dat.txn_id))
   def read_data_expected = any(for List (index in 0..limit): read_data_matches[index] & reads[index].receipt.expected(read_data_id))
   def read_data_duplicate = any(for List (index in 0..limit): read_data_matches[index] & reads[index].receipt.duplicate(read_data_id))
   def read_data_metadata_consistent = any(
@@ -211,13 +205,11 @@ fun coherent_requester_transaction_monitor(p :: CHIFlitParams,
       )
   )
 
-  def comp_ack_matches = vec(
-    for List (index in 0..limit):
-      (reads[index].phase =/= CHICoherentReadPhase.Free) & (
-        reads[index].receipt.received_ids.any()
-      ) & (
-        reads[index].comp_ack_txn_id === tx_rsp.txn_id
-      ) & (reads[index].home_id === tx_rsp.tgt_id)
+  def comp_ack_matches = reads.where(
+    fun (entry :: CHICoherentReadTransaction(p)):
+      (entry.phase =/= CHICoherentReadPhase.Free) & entry.receipt.received_ids.any() & (
+        entry.comp_ack_txn_id === tx_rsp.txn_id
+      ) & (entry.home_id === tx_rsp.tgt_id)
   )
 
   when req_event:
@@ -259,33 +251,31 @@ fun coherent_requester_transaction_monitor(p :: CHIFlitParams,
 
       comp_ack_seen: Bool(#false)
 
-  def next_reads = vec(
-    for List (index in 0..limit):
-      block:
-        def entry = reads[index]
-        def read_data_here = read_data_event & read_data_matches[index]
-        def comp_ack_here = comp_ack_event & comp_ack_matches[index]
-        def next_receipt = mux(read_data_here, entry.receipt.record(read_data_id), entry.receipt)
-        def first_data = !entry.receipt.received_ids.any()
-        def next_comp_ack_seen = entry.comp_ack_seen ||| comp_ack_here
-        def data_complete = next_receipt.complete()
-        def completed = data_complete & next_comp_ack_seen
-        def progressed_read = entry.updated(
-          ~phase: mux(data_complete, CHICoherentReadPhase.AwaitCompAck, CHICoherentReadPhase.AwaitData),
-          ~home_id: mux(read_data_here & first_data, rx_dat.home_nid_or_pbha_or_mismatched_mecid, entry.home_id),
-          ~comp_ack_txn_id: mux(read_data_here & first_data, rx_dat.dbid_or_mecid[0..12], entry.comp_ack_txn_id),
-          ~receipt: next_receipt,
-          ~comp_ack_seen: next_comp_ack_seen
-        )
+  def next_reads = reads.map_indexed(
+    fun (index, entry :: CHICoherentReadTransaction(p)):
+      def read_data_here = read_data_event & read_data_matches[index]
+      def comp_ack_here = comp_ack_event & comp_ack_matches[index]
+      def next_receipt = mux(read_data_here, entry.receipt.record(read_data_id), entry.receipt)
+      def first_data = !entry.receipt.received_ids.any()
+      def next_comp_ack_seen = entry.comp_ack_seen ||| comp_ack_here
+      def data_complete = next_receipt.complete()
+      def completed = data_complete & next_comp_ack_seen
+      def progressed_read = entry.updated(
+        ~phase: mux(data_complete, CHICoherentReadPhase.AwaitCompAck, CHICoherentReadPhase.AwaitData),
+        ~home_id: mux(read_data_here & first_data, rx_dat.home_nid_or_pbha_or_mismatched_mecid, entry.home_id),
+        ~comp_ack_txn_id: mux(read_data_here & first_data, rx_dat.dbid_or_mecid[0..12], entry.comp_ack_txn_id),
+        ~receipt: next_receipt,
+        ~comp_ack_seen: next_comp_ack_seen
+      )
 
-        def updated_read = mux(completed, empty_read, progressed_read)
-        def progressed = mux(read_data_here ||| comp_ack_here,
-                             updated_read,
-                             entry)
-        def allocate_here = allocate_read & (
-          read_allocation_index === Bits(index_width(limit))(index)
-        )
-        mux(allocate_here, allocated_read, progressed)
+      def updated_read = mux(completed, empty_read, progressed_read)
+      def progressed = mux(read_data_here ||| comp_ack_here,
+                           updated_read,
+                           entry)
+      def allocate_here = allocate_read & (
+        read_allocation_index === Bits(index_width(limit))(index)
+      )
+      mux(allocate_here, allocated_read, progressed)
   )
 
   reads <== next_reads
@@ -294,23 +284,16 @@ fun coherent_requester_transaction_monitor(p :: CHIFlitParams,
   /* Snoop and forwarded-data obligations.
      Ordinary responses finish directly; forwarding waits for both response and forwarded data. */
 
-  def free_snoops = vec(for List (index in 0..limit): !snoops[index].live)
+  def free_snoops = snoops.where(snoop => !snoop.live)
   def snoop_allocation_available = free_snoops.any()
   def snoop_allocation_index = priority_encoder(free_snoops)
-  def duplicate_snoop = any(
-    for List (index in 0..limit):
-      snoops[index].live & (snoops[index].txn_id === rx_snp.txn_id) & (
-        snoops[index].home_id === rx_snp.src_id
-      )
-  )
+  def duplicate_snoop = snoops.any(snoop => snoop.live & (snoop.txn_id === rx_snp.txn_id) & (snoop.home_id === rx_snp.src_id))
 
-  def rsp_snoop_matches = vec(for List (index in 0..limit): (snoops[index].txn_id === tx_rsp.txn_id) & (snoops[index].home_id === tx_rsp.tgt_id))
-  def dat_snoop_matches = vec(for List (index in 0..limit): (snoops[index].txn_id === tx_dat.txn_id) & (snoops[index].home_id === tx_dat.tgt_id))
-  def forward_data_matches = vec(
-    for List (index in 0..limit):
-      snoops[index].forward & (
-        snoops[index].forward_txn_id === tx_dat.txn_id
-      ) & (snoops[index].forward_id === tx_dat.tgt_id)
+  def rsp_snoop_matches = snoops.where(snoop => (snoop.txn_id === tx_rsp.txn_id) & (snoop.home_id === tx_rsp.tgt_id))
+  def dat_snoop_matches = snoops.where(snoop => (snoop.txn_id === tx_dat.txn_id) & (snoop.home_id === tx_dat.tgt_id))
+  def forward_data_matches = snoops.where(
+    fun (snoop :: CHISnoopTransaction(p)):
+      snoop.forward & (snoop.forward_txn_id === tx_dat.txn_id) & (snoop.forward_id === tx_dat.tgt_id)
   )
 
   when tracked_snoop_event:
@@ -352,34 +335,32 @@ fun coherent_requester_transaction_monitor(p :: CHIFlitParams,
       response_seen: Bool(#false)
       forward_data_seen: Bool(#false)
 
-  def next_snoops = vec(
-    for List (index in 0..limit):
-      block:
-        def entry = snoops[index]
-        def rsp_here = snoop_rsp_event & rsp_snoop_matches[index]
-        def dat_here = snoop_dat_event & dat_snoop_matches[index]
-        def response_here = rsp_here ||| dat_here
-        def forwarded_response = (
-          rsp_here & (tx_rsp.opcode === CHIRspOpcode.SnpRespFwded)
-        ) ||| (
-          dat_here & (tx_dat.opcode === CHIDatOpcode.SnpRespDataFwded)
-        )
-        def forward_data_here = forward_data_event & forward_data_matches[index]
-        def next_response_seen = entry.response_seen ||| forwarded_response
-        def next_forward_data_seen = entry.forward_data_seen ||| forward_data_here
-        def ordinary_complete = response_here & !forwarded_response
-        def forwarded_complete = entry.forward & next_response_seen & next_forward_data_seen
-        def completes = ordinary_complete ||| forwarded_complete
-        def progressed = entry.updated(
-          ~live: entry.live & !completes,
-          ~response_seen: next_response_seen,
-          ~forward_data_seen: next_forward_data_seen
-        )
+  def next_snoops = snoops.map_indexed(
+    fun (index, entry :: CHISnoopTransaction(p)):
+      def rsp_here = snoop_rsp_event & rsp_snoop_matches[index]
+      def dat_here = snoop_dat_event & dat_snoop_matches[index]
+      def response_here = rsp_here ||| dat_here
+      def forwarded_response = (
+        rsp_here & (tx_rsp.opcode === CHIRspOpcode.SnpRespFwded)
+      ) ||| (
+        dat_here & (tx_dat.opcode === CHIDatOpcode.SnpRespDataFwded)
+      )
+      def forward_data_here = forward_data_event & forward_data_matches[index]
+      def next_response_seen = entry.response_seen ||| forwarded_response
+      def next_forward_data_seen = entry.forward_data_seen ||| forward_data_here
+      def ordinary_complete = response_here & !forwarded_response
+      def forwarded_complete = entry.forward & next_response_seen & next_forward_data_seen
+      def completes = ordinary_complete ||| forwarded_complete
+      def progressed = entry.updated(
+        ~live: entry.live & !completes,
+        ~response_seen: next_response_seen,
+        ~forward_data_seen: next_forward_data_seen
+      )
 
-        def allocate_here = allocate_snoop & (
-          snoop_allocation_index === Bits(index_width(limit))(index)
-        )
-        mux(allocate_here, allocated_snoop, progressed)
+      def allocate_here = allocate_snoop & (
+        snoop_allocation_index === Bits(index_width(limit))(index)
+      )
+      mux(allocate_here, allocated_snoop, progressed)
   )
 
   snoops <== next_snoops

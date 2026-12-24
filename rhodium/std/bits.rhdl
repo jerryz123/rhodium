@@ -167,10 +167,7 @@ fun align_down(value :: Bits,
 
 /* Input bit i controls the consecutive output lane starting at i * lane_width. */
 fun expand_mask(mask :: Bits, lane_width :: PosInt) :~ Bits(mask.type.packed_width() * lane_width):
-  vec(
-    for List (index in 0..mask.type.packed_width()):
-      mux(mask[index].into(Bool), Bits(lane_width)((1 << lane_width) - 1), Bits(lane_width)(0))
-  ).as_bits()
+  vec.tabulate(mask.type.packed_width(), index => mux(mask[index].into(Bool), Bits(lane_width)((1 << lane_width) - 1), Bits(lane_width)(0))).as_bits()
 
 /* Selects replacement bits where mask is one and original bits where it is zero. */
 fun masked_merge(original :: Bits,

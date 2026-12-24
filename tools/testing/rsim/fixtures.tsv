@@ -4,6 +4,7 @@ statistics	language	rhodium/statistics/tests/fixture.rhdl	program	rhodium/statis
 prediction-statistics	cores-components	cores/common/bpred/tests/statistics-fixture.rhdl	program	cores/common/bpred/tests/rsim/statistics.cpp	target	sims/statistics/collector.cc
 compact-pc	cores-components	cores/common/tests/pc-fixture.rhdl	program	cores/common/tests/rsim/pc.cpp
 variant-predicate	language	rhodium/frontend/tests/variant-predicate-fixture.rhdl	program	rhodium/frontend/tests/rsim/variant-predicate.cpp
+vector-collections	language	rhodium/frontend/tests/vector-collections.rhdl	program	rhodium/frontend/tests/rsim/vector-collections.cpp
 width-method	language	rhodium/frontend/tests/width-method-fixture.rhdl	program	rhodium/frontend/tests/rsim/width-method.cpp
 sync-memory-masked	language	examples/rtl/sync-memory-masked.rhdl	program	rhodium/backend/tests/rsim/sync-memory-masked.cpp
 counter	language	examples/rtl/counter.rhdl	program	rhodium/backend/tests/rsim/counter.cpp

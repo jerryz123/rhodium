@@ -38,11 +38,11 @@ sync_circuit EventJoinLane(mode :: Nat, traced :: Boolean):
     | outputs[index] |> egress[index]
 
   first_fire <== first.fire()
-  replicas_fire <== vec(for List (index in 0..2): replicas[index].fire()).as_bits()
+  replicas_fire <== vec.tabulate(2, index => replicas[index].fire()).as_bits()
   rejoin_fire <== rejoined.fire()
   combine_inputs <== vec([stored.fire(), third.fire()]).as_bits()
   combine_fire <== combined.fire()
-  routes_fire <== vec(for List (index in 0..2): routed[index].fire()).as_bits()
+  routes_fire <== vec.tabulate(2, index => routed[index].fire()).as_bits()
 
 sync_circuit EventJoinOccurrences(traced :: Boolean):
   interface ingress(Decoupled(Bits(8)), ~role: consumer)

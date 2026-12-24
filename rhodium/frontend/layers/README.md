@@ -1166,6 +1166,57 @@ Multiple total functional replacements may still be composed explicitly with
 chained `updated` calls. Dynamically selected ordinary vector places remain
 read-only.
 
+#### Fixed-vector collections
+
+A collection callback builds hardware during elaboration. Every fixed lane
+participates, even when a hardware condition will discard its result.
+The examples below use the standard profile. In a custom profile import
+`vector.rhm` for construction, mapping and reductions, and `bool.rhm` for
+masks, queries, conditional replacement and transposition.
+
+```rhombus
+def Word = Bits(8)
+def words = Vec(4, Word).tabulate(i => Word(i + 1))
+def zeros = vec.fill(4, Word(0))
+def requests = Mask(4).tabulate(i => ingress[i].valid)
+def offsets = entries.map(entry => entry.offset)
+def vacant = entries.where(entry => !entry.valid)
+def winner = vacant.argmin(i => offsets[i])
+```
+
+`Vec(n, T).fill(value)` evaluates the value once. `Vec(n, T).tabulate(build)`
+calls `build` with host indices from zero through `n - 1`. The inferred forms
+`vec.fill(n, value)` and `vec.tabulate(n, build)` derive the element type.
+All lanes must have the same hardware type. Literal-only construction works
+outside a circuit, including `Mask(n).tabulate(build)` with hardware `Bool`
+literals. Lane zero always occupies the low end.
+
+| Operation on `v: Vec(n, T)` | Hardware or elaboration result |
+|---|---|
+| `v.enumerate()` | Host list of `[index, lane]` pairs in ascending order |
+| `v.map(f)`, `v.map_indexed(f)` | Uniform vector of `f(lane)` or `f(index, lane)` |
+| `v.zip_with(w, f)` | Pointwise `f(left, right)` for equal lengths. Lane types may differ |
+| `v.where(p)` | `Mask(n)` of matching lanes at their original positions |
+| `v.any(p)`, `v.all(p)` | Boolean reductions of one predicate per lane. Without a predicate these reduce all packed bits |
+| `v.contains(value)` | Any lane equal to the given scalar using the same type rules as `===` |
+| `v.count(p)` | Balanced population count of the predicates in `Bits(index_width(n + 1))` |
+| `v.find(p, ~default: fallback)` | Priority mux choosing the lowest matching lane or the same-typed fallback |
+| `v.update_where(p, f)` | Each matching lane becomes `f(lane)`. All reads use the original vector |
+| `v.fold(init, f)` | Ordered `f(accumulator, lane)` from low to high, retaining the initial type |
+| `v.reduce_tree(f)` | Balanced adjacent pairs with an odd tail carried forward, retaining the lane type |
+| `v.transpose()` | Swap the axes of a rectangular `Vec(n, Vec(m, T))` or `Vec(n, Mask(m))`, preserving the row representation |
+
+Predicates return hardware `Bool`. Use an ordinary function for multi-argument
+operations, for example `v.zip_with(w, fun (x, y): x + y)`. The unary arrow
+form binds the lane with its known field and method information. When using
+an ordinary function, annotate bundle arguments that need their methods.
+
+`v.argmin(key)` ranks elements, while `mask.argmin(key)` ranks host indices
+and considers only enabled lanes. Both build a balanced comparison tree over
+equal-width unsigned `Bits` keys. Ties favor the lowest index. The result
+exposes `.valid` and `.index`. An empty mask yields false and index zero.
+Use `priority_encoder_oh` for simple lowest-lane priority.
+
 ### Wires
 
 `wire temporary: T` creates an internal single-driver connection. Its value is

@@ -49,7 +49,7 @@ fun connect_bank(T :: DataType, depth :: PosInt, pushes :: PosInt, pops :: PosIn
   )
   def visible = mux(count >= Count(pops), Pop(pops), count[0..index_width(pops + 1)])
   egress.sendable <== mux(clear, Pop(0), visible)
-  egress.bits <== vec(for List (i in 0..pops): entries[i])
+  egress.bits <== vec.tabulate(pops, i => entries[i])
   removed <== mux(egress.receivable < egress.sendable, egress.receivable, egress.sendable)
   def room = (Count(depth) - count) + (if index_width(pops + 1) == width | removed | removed.zext(width))
   def capacity = mux(room >= Count(pushes), Push(pushes), room[0..index_width(pushes + 1)])

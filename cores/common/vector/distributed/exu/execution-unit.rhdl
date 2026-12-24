@@ -116,7 +116,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
   def control = ctx.control
   def return_policy = control.route.writeback()
   def width = math.min(64, dlen)
-  def broadcast = vec(for List (_ in 0..(dlen div width)): control.broadcast[0..width]).as_bits()
+  def broadcast = vec.fill((dlen div width), control.broadcast[0..width]).as_bits()
   inst integer(VectorIntegerUnit(dlen))
   integer.vxrm <== control.vxrm
   def neutral :: VectorIntegerRowControl() = literal(VectorIntegerRowControl(), 0)
@@ -185,7 +185,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
     def packed = mask >> ctx.offset
     def half_mask = fp_half_row(mask, upper)
     def narrowing = control.widths.dest_lag.any()
-    vec(for List (i in 0..(dlen div width)): mux(control.mask_fragment, packed[i], mux(narrowing, half_mask[i*(width div 2)], mask[i*width]))).as_bits()
+    vec.tabulate((dlen div width), i => mux(control.mask_fragment, packed[i], mux(narrowing, half_mask[i*(width div 2)], mask[i*width]))).as_bits()
   def fp :: VectorFpControl() = control.fp
   def values(a, b, third) = fp.place_operands(Bits(dlen), operands.bits.data[0], right, old_vd)
   // A local reduction borrows lane zero of the row unit and its normal rounding
@@ -257,7 +257,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
       def enabled = for List (n in 1..(if xlen == XLen.X64 | 4 | 3)):
         def stride = 1 << (n-1)
         def active = active_lanes(16*stride)
-        [n, vec(for List (i in 0..(dlen div 16)): if i mod stride == 0 | active[i div stride] | Bits(1)(0)).as_bits()]
+        [n, vec.tabulate((dlen div 16), i => if i mod stride == 0 | active[i div stride] | Bits(1)(0)).as_bits()]
       shared_fp.live <== mux_lookup(step, ~default: enabled[0][1], enabled)
       shared_fp.precision <== mux_lookup(step, ~default: FloatPrecision.Double, [[1, FloatPrecision.Half], [2, FloatPrecision.Single]])
       shared_fp.offset <== ctx.offset
@@ -329,7 +329,7 @@ sync_circuit VectorExecutionUnit(xlen :: XLen, vlen :: VectorLength, slots :: Po
       fp_flags_valid <== Bool(#false)
   /* Integer service and product masks always select whole bytes. */
   fun byte_enables(bit_mask :: Bits(dlen)) :~ Bits(row_bytes):
-    vec(for List (i in 0..row_bytes): bit_mask[8*i]).as_bits()
+    vec.tabulate(row_bytes, i => bit_mask[8*i]).as_bits()
   // Both routes use one operand store; only a product consumes the MAC factor permutation.
   def dividing = control.route === RowUnit.SharedDivide
   (operands |> filter_valid(_r => !fold_return & (return_policy === RowWriteback.IntegerAdapter)) |> map_valid(r => ScalarIntegerRowOperands(dlen)):

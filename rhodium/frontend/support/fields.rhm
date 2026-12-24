@@ -11,6 +11,7 @@ import:
   "../../core/ir.rhm" open
   "../../core/types.rhm" open
   "../kernel.rhm" as kernel
+  "vector.rhm" as vectors
   "hardware-literal.rhm".HardwareLiteral
   "hardware-literal.rhm".packed_literal
 
@@ -559,18 +560,7 @@ fun hardware_updated(value :: HardwareEntity,
  */
 fun hardware_vector_map(value :: HardwareEntity,
                         transform :: Function.of_arity(1)) :~ HardwareFields:
-  def source = kernel.read(value)
-  unless source.type is_a VectorType
-  | error(~who: #'map, "map receiver must have a VectorType")
-
-  def transformed = for List (index in 0..source.type.length):
-    transform(kernel.vector_get(source, index))
-
-  def first = kernel.read(transformed[0])
-  unless first.type is_a DataType
-  | error(~who: #'map, "map results must have a DataType")
-
-  kernel.vector_create(VectorType(source.type.length, first.type), transformed)
+  vectors.build_lanes(vectors.vector_lanes(value).map(transform))
 
 /*
  * Extends a Bits receiver with zeroes while keeping its static method surface
@@ -735,11 +725,27 @@ meta:
           'hardware_variant_view($left, $variant) :: HardwareVariantViewFields',
           '$rest ...'
         )
+    | 'find($(element :: Identifier) => $body ..., ~default: $fallback) $rest ...':
+        values('$right($left, fun ($element :: HardwareFields.from_value($left[0])): $body ..., ~default: $fallback) :: HardwareFields.from_value($left[0])',
+               '$rest ...')
+    | 'find($predicate, ~default: $fallback) $rest ...':
+        values('$right($left, $predicate, ~default: $fallback) :: HardwareFields.from_value($left[0])',
+               '$rest ...')
+    | 'update_where($test, $transform) $rest ...':
+        values('$right($left, $test, $transform) :: HardwareFields.from_value($left)', '$rest ...')
     | 'map($(element :: Identifier) => $body ...) $rest ...':
         values(
-          'hardware_vector_map($left, fun ($element): $body ...) :: HardwareFields',
+          'hardware_vector_map($left, fun ($element :: HardwareFields.from_value($left[0])): $body ...) :: HardwareFields',
           '$rest ...'
         )
+    | '$(method :: Identifier)($(element :: Identifier) => $body ...) $rest ...':
+        // Arrow callbacks inherit the lane surface. Mask.argmin supplies a
+        // static index instead, so the collection operation checks its input.
+        def arity = statinfo_meta.lookup(method, statinfo_meta.function_arity_key)
+        if arity && statinfo_meta.check_function_arity(arity, 2, [])
+        | values('$method($left, fun ($element :~ HardwareFields.from_value($left[0])): $body ...)',
+                 '$rest ...')
+        | #false
     | 'lookup($(selector :: expr_meta.Parsed),
               ~default: $(default_value :: expr_meta.Parsed)) $rest ...':
         values(

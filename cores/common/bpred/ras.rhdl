@@ -68,7 +68,7 @@ sync_circuit Ras(xlen :: XLen, entry_count :: PosInt = 6, ~target_width: target_
   def index_bits = index_width(entry_count)
   def count_bits = index_width(entry_count + 1)
   def Target = Bits(target_width)
-  def empty_entries = vec(for List (_index in 0..entry_count): literal(Target, 0))
+  def empty_entries = vec.fill(entry_count, literal(Target, 0))
   reg speculative_entries(Vec(entry_count, Target), ~init: empty_entries)
   reg speculative_top(~init: Bits(index_bits)(0))
   reg speculative_count(~init: Bits(count_bits)(0))

@@ -61,10 +61,10 @@ sync_circuit DistributedVectorInstructions(xlen :: XLen, owners :: Pow2Int):
      scan only controls release; it is not on the scalar ordering path. */
 
   active <== macro_valid.as_bits().any()
-  def store_macro_pending = vec(for List (owner in 0..owners): macro_valid[owner] & macro_store[owner]).as_bits().any()
+  def store_macro_pending = vec.tabulate(owners, owner => macro_valid[owner] & macro_store[owner]).as_bits().any()
   stores_pending <== store_barrier
-  loads_pending <== vec(for List (owner in 0..owners): macro_valid[owner] & macro_load[owner]).as_bits().any()
-  fp_pending <== vec(for List (owner in 0..owners): macro_valid[owner] & macro_fp[owner]).as_bits().any()
+  loads_pending <== vec.tabulate(owners, owner => macro_valid[owner] & macro_load[owner]).as_bits().any()
+  fp_pending <== vec.tabulate(owners, owner => macro_valid[owner] & macro_fp[owner]).as_bits().any()
   when store_macro_pending:
     assert(store_barrier, "distributed_live_store_requires_barrier")
 

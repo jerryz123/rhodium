@@ -45,10 +45,7 @@ bundle VectorPackedLayout(xlen :: XLen, vlen :: VectorLength):
 
   /* Recognizes a complete, lane-aligned VRF row that needs no rotation or retained carry. */
   method direct_row(layout, mask :: Bits(xlen.width / 8)) :: Bool:
-    def aligned = vec(
-      for List (lane in 0..vector_transport_bytes(xlen)):
-        (layout.rows[lane] === layout.rows[0]) & (layout.offsets[lane] === Bits(vector_byte_offset_width(xlen))(lane))
-    ).as_bits().all()
+    def aligned = vec.tabulate(vector_transport_bytes(xlen), lane => (layout.rows[lane] === layout.rows[0]) & (layout.offsets[lane] === Bits(vector_byte_offset_width(xlen))(lane))).as_bits().all()
     mask.all() & aligned
 
 /* Each half of the claim mask names one of two adjacent rows across eight

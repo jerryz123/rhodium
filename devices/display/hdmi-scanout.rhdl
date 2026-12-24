@@ -37,7 +37,7 @@ sync_circuit HDMIPixelScanout(mode :: HDMIFixedFramebufferMode, ~rows: rows :: I
   reg dropped(~init: Bool(#true))
   reg starvation(~init: Bool(#false))
   reg failure(~init: Bool(#false))
-  reg full(Vec(rows, Bool), ~init: vec(for List (_ in 0..rows): Bool(#false)))
+  reg full(Vec(rows, Bool), ~init: vec.fill(rows, Bool(#false)))
   reg fill_bank(~init: Bits(bank_width)(0))
   reg read_bank(~init: Bits(bank_width)(0))
   reg fill_word(~init: Bits(word_width)(0))

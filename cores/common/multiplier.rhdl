@@ -148,7 +148,7 @@ fun multiplier_subtotals(width :: Pow2Int, chunk_width :: PosInt, operation :: M
 
 /* Propagates chunk carries across the retained result, dropping overflow at its top. */
 fun finish_multiplier_chunks(count :: PosInt, chunk_width :: PosInt, parts :: Vec(count, Bits(chunk_width + 1)), carry_in :: Bool):
-  def sums = vec(for List (chunk in 0..count): parts[chunk][0..chunk_width])
+  def sums = vec.tabulate(count, chunk => parts[chunk][0..chunk_width])
   def carries = for List (chunk in 0..count):
     if chunk == 0 | carry_in.as_bits().zext(chunk_width) | parts[chunk - 1][chunk_width].zext(chunk_width)
 

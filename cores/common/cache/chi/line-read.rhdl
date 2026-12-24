@@ -53,9 +53,7 @@ sync_circuit CacheLineRead(Context :: DataType, address_width :: PosInt, config 
   interface response_data(Decoupled(CHIDatFlit(p)), ~role: consumer)
 
   inst control(CHIRetryableTransactionControl(p, CacheRefillResponses))
-  reg received_packets(~init: vec(
-    for List (_index in 0..packet_count): Bool(#false)
-  ))
+  reg received_packets(~init: vec.fill(packet_count, Bool(#false)))
 
   reg acknowledgement_sent(~init: Bool(#false))
   reg line_number(~init: Bits(math.max(1, line_bits))(0))
@@ -181,9 +179,7 @@ sync_circuit CacheLineRead(Context :: DataType, address_width :: PosInt, config 
   describe_interface_contract(observe_transfer(response_data), acknowledgements, "line-acknowledgement", ~trace_model: interface_trace_retained(~name: "compack"))
 
   when command_fire:
-    received_packets <== vec(
-      for List (_index in 0..packet_count): Bool(#false)
-    )
+    received_packets <== vec.fill(packet_count, Bool(#false))
 
     acknowledgement_sent <== Bool(#false)
     line_number <== if line_bits == 0 | Bits(1)(0) | command.bits.line_address[offset..(offset + line_bits)]

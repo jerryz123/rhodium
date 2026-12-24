@@ -1,0 +1,89 @@
+#lang rhombus
+/* Shares fixed-lane construction, projection, and ordered reduction across frontend layers. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  rhombus.bits.(<<) as <<
+  "../../core/ir.rhm" open
+  "../kernel.rhm" as kernel
+  "hardware-literal.rhm" open
+
+export:
+  VectorLiteral
+  build_lanes
+  vector_lanes
+  tree_reduce
+
+/*
+ * Vector element zero occupies the least-significant element-width bits, so
+ * recursive literal packing follows the same ordering as core VectorType casts.
+ */
+class VectorLiteral(type :: VectorType, elements :: List):
+  implements HardwareLiteral
+  /* Checks the literal element count and exact uniform element type before storing the ordered elements. */
+  constructor (type :: VectorType, elements :: List):
+    unless elements.length() == type.length
+    | error(~who: #'vec, "literal element count must equal vector length")
+
+    for (element in elements):
+      def element_literal = require_hardware_literal(element, #'vec)
+      unless type_equal(element_literal.literal_type(), type.element_type)
+      | error(~who: #'vec, "literal elements must have exactly the same hardware type")
+
+    super(type, elements)
+
+  /* Returns the vector descriptor without elaboration. */
+  override method literal_type(): type
+
+  /* Packs literal elements from low to high, with element zero in the least-significant lane. */
+  override method packed_value():
+    def element_width = type.element_type.packed_width()
+    def mutable packed = 0
+    for (element in elements, index in 0..elements.length()):
+      packed := packed + (element.packed_value() << (index * element_width))
+
+    packed
+
+/* Preserve pure vectors for reset values and generator arguments. Live vectors
+   are built once, with the same exact lane check as explicit vec construction. */
+fun build_lanes(entities :: NonemptyList.of(HardwareEntity), expected :: maybe(VectorType) = #false):
+  if for all (element in entities): element is_a HardwareLiteral
+  | VectorLiteral(expected || VectorType(entities.length(), entities[0].literal_type()), entities)
+  | block:
+      def elements = entities.map(kernel.read)
+      kernel.vector_create(expected || VectorType(elements.length(), elements[0].type), elements)
+
+/* Read a deferred receiver once. Keep literal cells available outside elaboration. */
+fun vector_lanes(entity :: HardwareEntity):
+  if entity is_a VectorLiteral
+  | entity.elements
+  | block:
+      def source = kernel.read(entity)
+      unless source.type is_a VectorType
+      | error("expected a Vec receiver")
+
+      for List (i in 0..source.type.length): kernel.vector_get(source, i)
+
+/* Reduces a nonempty host list with a balanced binary tree while preserving operand order; combine owns result types and associativity. */
+fun tree_reduce(input_values :: List, combine :: Function.of_arity(2)):
+  unless input_values.length() > 0
+  | error(~who: #'tree_reduce, "expected at least one value")
+
+  /* Combines adjacent pairs, carries an odd final node unchanged, and recurses until one result remains. */
+  fun reduce_level(nodes :: List):
+    if nodes.length() == 1
+    | nodes[0]
+    | block:
+        def pair_count = nodes.length() div 2
+        def paired = for List (pair_index in 0..pair_count):
+          def left_index = pair_index * 2
+          combine(nodes[left_index], nodes[left_index + 1])
+
+        def next:
+          if (pair_count * 2) == nodes.length()
+          | paired
+          | paired ++ [nodes[nodes.length() - 1]]
+
+        reduce_level(next)
+
+  reduce_level(input_values)

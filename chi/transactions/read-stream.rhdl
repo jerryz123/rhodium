@@ -44,7 +44,7 @@ sync_circuit CHIReadStream(p :: CHIFlitParams,
 
   def ReadCommand = CHIReadOnceCommand(p, Bits(index_width(slots)))
   def ReadResult = CHIReadOnceResult(p, Bits(index_width(slots)))
-  def empty_slots = vec(for List (_ in 0..slots): Bool(#false))
+  def empty_slots = vec.fill(slots, Bool(#false))
 
   input node_id: Bits(p.node_id_width)
   interface command(Decoupled(CHIReadStreamCommand(p)), ~role: consumer)

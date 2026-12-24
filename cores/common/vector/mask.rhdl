@@ -45,15 +45,21 @@ circuit VectorMaskScan(xlen :: XLen, ~dlen: width :: PosInt = xlen.width):
   def count = carry + total.zext(xlen.width)
   def first_set = count_leading_zeros(reverse_bits(selected)).zext(xlen.width)
   def first_result = mux((carry === !Bits(xlen.width)(0)) & selected.any(), first + first_set, carry)
-  def mask = vec(for List (index in 0..width):
-                   def preceding :: Bits(Count.packed_width()) = prefixes[index]
-                   !carry.any() & !preceding.any() & mux(control.only_first, selected[index].into(Bool), control.include_first ||| !selected[index].into(Bool))).as_bits()
+  def mask = vec.tabulate(
+    width,
+    fun (index):
+      def preceding :: Bits(Count.packed_width()) = prefixes[index]
+      !carry.any() & !preceding.any() & mux(control.only_first, selected[index].into(Bool), control.include_first ||| !selected[index].into(Bool))
+  ).as_bits()
 
   def elements = for List (format in 0..vector_format_count(xlen)):
     def lane_width = 8 << format
-    vec(for List (lane in 0..(width div lane_width)):
-          def preceding :: Bits(Count.packed_width()) = prefixes[lane]
-          mux(control.index, first + Bits(xlen.width)(lane), carry + preceding.zext(xlen.width))[0..lane_width]).as_bits()
+    vec.tabulate(
+      (width div lane_width),
+      fun (lane):
+        def preceding :: Bits(Count.packed_width()) = prefixes[lane]
+        mux(control.index, first + Bits(xlen.width)(lane), carry + preceding.zext(xlen.width))[0..lane_width]
+    ).as_bits()
 
   def packed = mux_lookup(element_width, ~default: elements[0], for List (format in 1..vector_format_count(xlen)): [SimdElementWidth.values()[format], elements[format]])
   next_carry <== mux(control.result === VectorScanResult.First, first_result, count)

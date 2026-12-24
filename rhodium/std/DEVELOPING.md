@@ -228,7 +228,8 @@ for byte and sub-byte values, 1–64-byte beats, and out-of-range lanes.
 
 ### Prefix-scan maintenance
 
-`reduction.rhdl` owns both the reduction tree and the inclusive prefix network.
+`reduction.rhdl` owns the inclusive prefix network and reexports the
+[shared tree reducer](../frontend/support/vector.rhm) used by fixed vectors.
 Keep each prefix's source order and separate stage snapshots; in-place lane
 updates accidentally create serial dependencies. The doubling network trades
 additional combiners for logarithmic depth. Do not change grouping for a caller

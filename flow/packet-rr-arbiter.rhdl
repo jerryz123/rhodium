@@ -27,7 +27,7 @@ sync_circuit PacketRRArbiter(T :: DataType, n :: PosInt):
 
   assert(next_priority <= Bits(width)(n - 1), "packet_rr_priority_in_range")
 
-  def requests = vec(for List (index in 0..n): ingress[index].valid)
+  def requests = vec.tabulate(n, index => ingress[index].valid)
   def choice :: CircularPriorityChoice(n, width) = circular_priority_onehot(requests, next_priority)
   selection.candidate <== choice.grant
   def grant = selection.selected
@@ -115,8 +115,9 @@ expr.macro
          packet_rr_input_links[packet_rr_index].right
        inst packet_rr_stage(PacketRRArbiter(packet_rr_type,
                                             packet_rr_input_count))
-       packet_rr_stage.ends_packet <== vec(
-         for List (packet_rr_index in 0..packet_rr_input_count):
+       packet_rr_stage.ends_packet <== vec.tabulate(
+         packet_rr_input_count,
+         fun (packet_rr_index):
            def packet_rr_input = packet_rr_input_endpoints[packet_rr_index]
            def $packet = packet_rr_input.bits
            /* Evaluates the inline packet-end predicate for this input's payload. */

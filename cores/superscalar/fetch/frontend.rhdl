@@ -311,7 +311,7 @@ sync_circuit SuperscalarFrontend(config :: RiscvHartCHIConfig, profile :: Supers
       l1_btb.invalidate_all.valid <== clear_prediction_context
       l1_btb.invalidate.valid <== btb.invalidate.valid
       l1_btb.invalidate.bits <== btb.invalidate.bits
-      l1_btb.conditional_taken <== vec(for List (i in 0..4): mux(bht.use_gshare[i], bht.gshare_taken[i], result.cursor.base_taken[i]))
+      l1_btb.conditional_taken <== vec.tabulate(4, i => mux(bht.use_gshare[i], bht.gshare_taken[i], result.cursor.base_taken[i]))
       l1_hint <== l1_btb.prediction
   | l1_hint <== literal(BranchPrediction(xlen), 0)
   when (start.valid):

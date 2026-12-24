@@ -40,8 +40,9 @@ sync_circuit SuperscalarReadFixture(xlen :: XLen, group_width :: matching(2) || 
     )
     link.right
 
-  def paths = vec(
-    for List (port in 0..4):
+  def paths = vec.tabulate(
+    4,
+    fun (port):
       def address = routing.addresses[port]
       def forwarded = forwarded_operand(xlen, #false, address, registers.read_data[port], sources)
       forwarded.updated(~blocked: forwarded.blocked ||| (address.any() & (pending >> address)[0].into(Bool)))

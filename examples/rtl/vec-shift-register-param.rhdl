@@ -7,7 +7,7 @@ sync_circuit VecShiftRegisterParam(n :: PosInt, w :: PosInt):
   input data_in: Bits(w)
   output data_out: Bits(w)
 
-  reg delays(~init: vec(for List (_ in 0..n): Bits(w)(0)))
+  reg delays(~init: vec.fill(n, Bits(w)(0)))
   delays[0] <== data_in
   for (i in 1..n):
     delays[i] <== delays[i - 1]

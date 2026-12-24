@@ -11,7 +11,7 @@ import:
 
 /* Replicates a Boolean into a mask for scheduled binary64 approximation terms. */
 fun f64_repeat(value :: Bool, count :: PosInt) :~ Bits(count):
-  vec(for List (_index in 0..count): value).as_bits()
+  vec.fill(count, value).as_bits()
 
 /* Runs the binary64 A/B/C/E multiply-assisted schedule for a/b or sqrt(b).
    Operation-specific admission prevents shared-datapath collisions, while

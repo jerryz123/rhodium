@@ -13,7 +13,7 @@ import:
 
 /* Replicates a Boolean into a fixed-width mask for aligned complement terms. */
 fun fma_repeat(value :: Bool, count :: PosInt) :~ Bits(count):
-  vec(for List (_index in 0..count): value).as_bits()
+  vec.fill(count, value).as_bits()
 
 /* Carries special-case tags, effective signs, exponent, and the high/sticky
    parts of aligned c around the unrounded multiply-add datapath. */

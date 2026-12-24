@@ -16,7 +16,7 @@ bundle VectorRegisterWrite(row_bits :: Pow2Int, vlen :: VectorLength):
 
   /* Samples the low bit of each byte; this is lossless only for whole-byte enables. */
   method byte_enables(write) :: Mask(vector_row_bytes(row_bits)):
-    vec(for List (byte in 0..vector_row_bytes(row_bits)): write.mask[byte * 8]).into(Mask(vector_row_bytes(row_bits)))
+    Mask(vector_row_bytes(row_bits)).tabulate(byte => write.mask[byte * 8].into(Bool))
 
 /* Provides three one-cycle general reads, one independent v0 read, and one bit-masked write.
    All reads snapshot the merged same-edge write from a single architectural bank. */
@@ -46,7 +46,7 @@ sync_circuit VectorRegisterFile(row_bits :: Pow2Int, vlen :: VectorLength, ~expo
   if expose_shadow
   | block:
       output shadow_rows: Vec(VectorRegisterLayout(vlen, row_bits).rows_per_register, Bits(row_bits))
-      shadow_rows <== vec(for List (row in 0..VectorRegisterLayout(vlen, row_bits).rows_per_register): read_word(Address(row)))
+      shadow_rows <== vec.tabulate(VectorRegisterLayout(vlen, row_bits).rows_per_register, row => read_word(Address(row)))
   | #void
 
   for (port in 0..3):

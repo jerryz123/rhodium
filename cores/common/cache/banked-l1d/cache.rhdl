@@ -202,7 +202,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def free_slots = !misses.occupied.as_bits()
   def spare_slots = free_slots & (free_slots - Bits(mshr_count)(1))
   def background_capacity = spare_slots.any()
-  def prefetch_slots = vec(for List (i in 0..mshr_count): misses.occupied[i] & misses.targets[i].prefetch)
+  def prefetch_slots = vec.tabulate(mshr_count, i => misses.occupied[i] & misses.targets[i].prefetch)
   /* Match only the speculative acquisition for this line, not a demand or a stale target. */
   fun prefetching_line(address :: Bits(width)) :~ Bool:
     any(for List (i in 0..mshr_count): prefetch_slots[i] & (misses.targets[i].address === address))
@@ -245,8 +245,8 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      Metadata, reservations, mutation, miss ownership, and gathering span
      transactions rather than fixed core pipeline stages. */
 
-  reg valid_lines(~init: vec(for List (_set in 0..sets): Bits(ways)(0).as_vec(Bool)))
-  reg replacement_state(~init: vec(for List (_set in 0..sets): plru_initial_state(ways)))
+  reg valid_lines(~init: vec.fill(sets, Bits(ways)(0).as_vec(Bool)))
+  reg replacement_state(~init: vec.fill(sets, plru_initial_state(ways)))
   reg snoop_way(~init: Bits(way_width)(0))
   // Fixed microarchitectural budget, not an ISA promise about cycle counts.
   // Give local LR/SC a turn, then admit probes even if the core is stalled.
@@ -356,7 +356,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def spec_phys_set = pipeline.request.bits.address[offset_width..(offset_width + set_width)]
   def spec_tag = pipeline.request.bits.address[tag_start..width]
   def spec_address_fits = cache_chi_address_fits(pipeline.request.bits.address, p)
-  def spec_tag_matches = vec(for List (way in 0..ways): valid_lines[spec_phys_set][way] & (scheduler.spec_result.bits.tags[way].zext(width - tag_start) === spec_tag))
+  def spec_tag_matches = vec.tabulate(ways, way => valid_lines[spec_phys_set][way] & (scheduler.spec_result.bits.tags[way].zext(width - tag_start) === spec_tag))
   def spec_hit_way = priority_encoder_oh(spec_tag_matches)
   def spec_array_row = spec_hit_way.mux(for List (way in 0..ways): spec_array_words[way], ~default: Bits(beat_width)(0))
   // Forward row-aligned bytes before scalar extraction. Raw loads query
@@ -715,7 +715,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   def lookup_set = lookup_address[offset_width..(offset_width + set_width)]
   def lookup_tag = lookup_address[tag_start..(tag_start + tag_width)]
   def lookup_valids = valid_lines[lookup_set]
-  def lookup_matches = vec(for List (way in 0..ways): lookup_valids[way] & mux(service_known, service_requests.lookup_way === Bits(way_width)(way), scheduler.service_result.bits.tags[way] === lookup_tag))
+  def lookup_matches = vec.tabulate(ways, way => lookup_valids[way] & mux(service_known, service_requests.lookup_way === Bits(way_width)(way), scheduler.service_result.bits.tags[way] === lookup_tag))
   def lookup_hit_way = priority_encoder_oh(lookup_matches)
   def bank_state = lookup_hit_way.mux(for List (way in 0..ways): scheduler.service_result.bits.states[way], ~default: CHICacheState.Invalid)
   // A certified store always marks dirty, even if an earlier row already did.
@@ -937,10 +937,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   service_load_gen.width <== load_source.width
   service_load_gen.unsigned_load <== (load_source.access === CacheOperation.Load) & load_source.unsigned
   def mutate_refill_word = refill_mutation & (refill_row === refill_word_index)
-  def merged_refill_word = vec(
-    for List (byte_index in 0..beat_bytes):
-      mux(refill_store_byte_mask[byte_index], refill_store_word_data[byte_index], refill_install_bytes[byte_index])
-  )
+  def merged_refill_word = vec.tabulate(beat_bytes, byte_index => mux(refill_store_byte_mask[byte_index], refill_store_word_data[byte_index], refill_install_bytes[byte_index]))
 
   def refill_install_data = priority_mux(~default: refill_install_bytes):
     refill_access.is_cache_block_zero(): Bits(beat_width)(0).as_vec(Bits(8))
@@ -964,7 +961,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   // Compare the full CHI tag: an RV32 hart must miss snoops above its address space.
   def snoop_tag = snoop_address[tag_start..snoop_width]
   def snoop_valids = valid_lines[snoop_set]
-  def snoop_matches = vec(for List (way in 0..ways): snoop_valids[way] & (scheduler.probe_result.bits.tags[way].zext(snoop_width - tag_start) === snoop_tag))
+  def snoop_matches = vec.tabulate(ways, way => snoop_valids[way] & (scheduler.probe_result.bits.tags[way].zext(snoop_width - tag_start) === snoop_tag))
   def snoop_selection = priority_encoder_oh(snoop_matches)
   def snoop_line_hit = snoop_selection.valid
   def snoop_lookup_state = snoop_selection.mux(for List (way in 0..ways): scheduler.probe_result.bits.states[way], ~default: CHICacheState.Invalid).into(CHICacheState)

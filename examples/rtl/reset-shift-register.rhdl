@@ -8,7 +8,7 @@ sync_circuit ResetShiftRegister():
   input shift: Bool
   output data_out: Bits(4)
 
-  reg stages(~init: vec(for List (_ in 0..4): Bits(4)(0)))
+  reg stages(~init: vec.fill(4, Bits(4)(0)))
   when shift:
     stages <== vec(data_in, stages[0], stages[1], stages[2])
 
