@@ -1,0 +1,141 @@
+#lang rspecl
+/* Models branch prediction and shared-page replacement at the BTB write port. */
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  "btb.rhdl" as rtl
+  "btb-select.rspl".prediction_rank
+  "protocol.rhdl".RasAction
+  lib("rhodium/frontend/layers/memory.rhm").index_width
+
+/* Train the local two-bit direction estimate without wrapping at either end. */
+fun train(previous :: SpecExpr, taken :: SpecExpr):
+  mux(taken, mux(previous === 3, previous, previous + 1),
+      mux(previous === 0, previous, previous - 1))
+
+/* A non-power-of-two page table has unused index encodings. Every
+   stored reference must be in range, even in the default miss payload. */
+fun valid_references(entries :: SpecExpr, page_count :: PosInt):
+  entries.all(fun (row): (row.pc_page <= (page_count - 1)) && (row.target_page <= (page_count - 1)))
+
+spec for rtl.Btb:
+  optional input conditional_taken
+  cycle:
+    def address_width = math.max(pc_width, target_width)
+    def offset_bits = index_width(fetch_bytes)
+    def RowId = Bits(index_width(entry_count))
+    def PageId = Bits(index_width(page_count))
+    def Page = Record:
+      valid: Bool
+      tag: Bits(address_width - match_bits)
+    def Entry = Record:
+      valid: Bool
+      pc_low: Bits(match_bits)
+      pc_page: PageId
+      target_low: Bits(match_bits)
+      target_page: PageId
+      conditional: Bool
+      compressed: Bool
+      counter: Bits(2)
+      ras_action: Enum(RasAction)
+    def Rows = Vec(entry_count, Entry)
+    def Pages = Vec(page_count, Page)
+    state rows: Rows initially 0 as cleared_rows
+    state tags: Pages initially 0 as cleared_tags
+    state victim: RowId initially 0
+    state page_victim: PageId initially 0
+
+    // Shared tag lookup and exact matching are independent of write priority.
+    def fits = fun (pc): pc === pc[0..pc_width].sext(cursor.type.width)
+    def tag = fun (pc): pc[match_bits..address_width]
+    def matching = fun (pc): tags.where(fun (page): page.valid && (page.tag === tag(pc)))
+    def exact = fun (pc, matches):
+      fun (row): row.valid && matches.test(row.pc_page) && (row.pc_low === pc[0..match_bits])
+
+    // A miss still exposes the default row's payload. Equal ranks prefer the lowest index.
+    def here = matching(cursor)
+    def predicts = fun (row):
+      def low = row.pc_low
+      def direction = if external_direction | conditional_taken[low[1..offset_bits]] | row.counter.test(1)
+      def block_match = if match_bits == offset_bits | #true | low[offset_bits..match_bits] === cursor[offset_bits..match_bits]
+      fits(cursor) && row.valid && tags[row.target_page].valid && here.test(row.pc_page)
+        && block_match && (low[0..offset_bits] >= cursor[0..offset_bits]) && (!row.conditional || direction)
+    def candidates = rows.where(predicts)
+    def winner = candidates.argmin(fun (i): prediction_rank(rows[i].pc_low[0..offset_bits], fetch_bytes))
+    def selected = rows[winner.index]
+    def address = concat(tags[selected.pc_page].tag, selected.pc_low)
+    def destination = concat(tags[selected.target_page].tag, selected.target_low)
+    def Prediction = discover.bits.type
+    observe prediction = Prediction(~valid: candidates.any() && !invalidate_all.valid,
+                                    ~pc: address.sext(cursor.type.width),
+                                    ~target: destination[0..target_width].sext(cursor.type.width),
+                                    ~compressed: selected.compressed, ~ras_action: selected.ras_action)
+
+    // A targeted invalidate or training event owns the port even on a miss.
+    def u = update.bits
+    def d = discover.bits
+    def pc = mux(update.valid, u.pc, d.pc)
+    def target = mux(update.valid, u.target, d.target)[0..target_width].sext(cursor.type.width)
+    def branch = !update.valid || u.branch
+    def taken = !update.valid || u.taken
+    def sources = matching(pc)
+    def hit = priority_encoder_oh(rows.where(exact(pc, sources)))
+    def vacant = priority_encoder_oh(rows.where(fun (row): !row.valid))
+    def slot = mux(hit.valid, hit.index, mux(vacant.valid, vacant.index, victim))
+    def install = fits(pc) && (hit.valid || (branch && taken))
+
+    // Reserve the source page before choosing the destination. Protect a
+    // resident destination from eviction when the source needs a new page.
+    def source = priority_encoder_oh(sources)
+    def dest = priority_encoder_oh(matching(target))
+    def same = tag(pc) === tag(target)
+    def empty_pages = tags.where(fun (page): !page.valid)
+    def free = priority_encoder_oh(empty_pages)
+    def following = wrap_increment(page_victim, page_count)
+    def evict = mux(!same && dest.valid && (page_victim === dest.index), following, page_victim)
+    def src = mux(source.valid, source.index, mux(free.valid, free.index, evict))
+    def spare = priority_encoder_oh(empty_pages & !Mask(page_count).from_index(src))
+    def other = mux(page_victim === src, following, page_victim)
+    def dst = mux(same, src, mux(dest.valid, dest.index, mux(spare.valid, spare.index, other)))
+    def add_src = branch && !source.valid
+    def add_dst = branch && !same && !dest.valid
+    def replaced = (!empty_pages) & (Mask(page_count).from_index(src, ~valid: add_src)
+                                      ||| Mask(page_count).from_index(dst, ~valid: add_dst))
+    def counter = mux(update.valid && hit.valid, train(rows[slot].counter, taken), 2)
+    def entry = Entry(~valid: branch, ~pc_low: pc[0..match_bits], ~pc_page: src,
+                      ~target_low: target[0..match_bits], ~target_page: dst,
+                      ~conditional: update.valid && u.conditional,
+                      ~compressed: mux(update.valid, u.compressed, d.compressed),
+                      ~counter: counter, ~ras_action: mux(update.valid, u.ras_action, d.ras_action))
+    // Page replacement invalidates all dependent entries. Install the
+    // selected row last so that it survives eviction of its old pages.
+    def clear = fun (row): row.with(~valid: #false)
+    def evicted = fun (row): replaced.test(row.pc_page) || replaced.test(row.target_page)
+    def survivors = rows.update_where(evicted, clear)
+    def with_dst = mux(add_dst, tags.updated(dst, Page(~valid: #true, ~tag: tag(target))), tags)
+    def invalid = exact(invalidate.bits, matching(invalidate.bits))
+    when (reset || invalidate_all.valid):
+      next rows = cleared_rows
+      next tags = cleared_tags
+      next victim = 0
+      next page_victim = 0
+    elsewhen (invalidate.valid):
+      next rows = mux(fits(invalidate.bits), rows.update_where(invalid, clear), rows)
+    elsewhen ((update.valid || (discover.valid && d.valid)) && install):
+      next tags = mux(add_src, with_dst.updated(src, Page(~valid: #true, ~tag: tag(pc))), with_dst)
+      next rows = mux(replaced.any(), survivors, rows).updated(slot, entry)
+      next victim = mux(hit.valid, victim, wrap_increment(slot, entry_count))
+      next page_victim = mux(add_src || add_dst, wrap_increment(mux(add_dst, dst, src), page_count), page_victim)
+
+    refinement:
+      register entries: Rows
+      register pages: Pages
+      register replacement: RowId
+      register page_replacement: PageId
+      relate rows = entries
+      relate tags = pages
+      relate victim = replacement
+      relate page_victim = page_replacement
+      invariant entry_cursor = replacement <= (entry_count - 1)
+      invariant page_cursor = page_replacement <= (page_count - 1)
+      invariant references = valid_references(entries, page_count)

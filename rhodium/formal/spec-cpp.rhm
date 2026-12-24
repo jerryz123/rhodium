@@ -101,7 +101,9 @@ fun check_scalar(e :: PairList, budget :: maybe(Nat)):
   | "at-least": direct(e[3])
   | "not": total_scalar(e[3], budget)
   | "bits-slice": !budget && t[1] <= 64 && (direct(e[3]) || total_scalar(e[3]))
-  | "select-circular" || "mask-from-index" || "bits-and" || "bits-or" || "bits-xor" || "bits-concat":
+  // Modular arithmetic and sign extension can feed many table lanes.
+  // Share them only when their operands are safe outside the original guard.
+  | "sign-extend" || "bits-add" || "bits-sub" || "select-circular" || "mask-from-index" || "bits-and" || "bits-or" || "bits-xor" || "bits-concat":
       !budget && t[1] <= 64 && (for all (arg in e.drop(3)): direct(arg) || total_scalar(arg))
   | "and" || "bits-equal" || "bits-ule" || "if":
       budget != 0 && (for all (arg in e.drop(3)): total_scalar(arg, budget && budget - 1))
@@ -607,7 +609,8 @@ fun plan_expressions(body :: Function.of_arity(0), inputs :: Map = {}, states ::
         "shared"
     | (e[0] in ["fold-active", "transpose"] && total_event(e, ~hoist: #true))
         || (e[0] in ["and", "if", "bits-equal", "bits-ule", "bits-slice", "bits-concat",
-                     "bits-and", "bits-or", "bits-xor", "mask-from-index", "select-circular"] && total_scalar(e)):
+                     "sign-extend", "bits-add", "bits-sub", "bits-and", "bits-or", "bits-xor",
+                     "mask-from-index", "select-circular"] && total_scalar(e)):
         first[e] := phase
         emit_expr(e)
         order[phase].add(e)

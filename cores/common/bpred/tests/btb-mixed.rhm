@@ -1,0 +1,33 @@
+#lang rhombus
+// SPDX-License-Identifier: Apache-2.0
+
+import:
+  rhombus/meta open
+  rhombus/runtime_path
+  lib("racket/base.rkt") as r
+  lib("rspecl/tests/fixtures.rhm").run_model
+  lib("rhodium/backend/rsim-target.rhm").rsim_target
+  lib("rhodium/compile/program.rhm").compile_program
+  lib("rhodium/frontend/foundation.rhm").elaborate
+  lib("rspecl/rspecsim-target.rhm").RspecsimTarget
+  lib("riscv/isa/xlen.rhm").XLen
+  "../btb.rhdl" as rtl
+  "../btb.rspl" as spec
+
+runtime_path.def driver: "btb-mixed.cpp"
+def program = elaborate(rtl.Btb(XLen.X64, 32, 14, 8, ~fetch_bytes: 8, ~external_direction: #true,
+                                ~pc_width: 39, ~target_width: 39))
+def result = compile_program(program, RspecsimTarget([spec.Btb]))
+check:
+  result.diagnostics ~is []
+  result.report.definitions.map(fun (row): row.execution) ~is ["spec", "covered"]
+  r.#{string=?}(run_model(result, driver), run_model(compile_program(program, rsim_target), driver)) ~is #true
+
+// The local direction counter and unused row encoding have separate
+// obligations from the power-of-two table with caller-supplied directions.
+def local = elaborate(rtl.Btb(XLen.X64, 3, 14, 2, ~target_width: 45))
+def local_result = compile_program(local, RspecsimTarget([spec.Btb]))
+check:
+  local_result.diagnostics ~is []
+  local_result.report.definitions.map(fun (row): row.execution) ~is ["spec", "covered"]
+  r.#{string=?}(run_model(local_result, driver), run_model(compile_program(local, rsim_target), driver)) ~is #true
