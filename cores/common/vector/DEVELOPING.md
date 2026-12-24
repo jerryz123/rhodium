@@ -273,6 +273,15 @@ next beat; the load merger performs the inverse across ordered returns.
 Do not split the stream at element boundaries or advance carry on a stalled
 transfer. A declined proof still uses the exact element checker.
 
+For strided segments on both backends, bound the distance between segment starts
+and add the entire final segment before certifying the page. Keep overlapping
+segments on the field checker. The distributed segment sequencers work in
+interleaved logical rows. The beat packer walks to the next row or segment
+boundary, whichever comes first. Retain its field index across logical rows
+and the AQ base across physical splits. A mask skip advances the same cursors
+without allocating a response. Load credits name interleaved offsets, so the
+merger assembles a logical row before it visits independent field claims.
+
 The checker holds one XLEN-wide raw address per admitted instruction.
 Indexed and single-field unit-stride checks keep the base fixed; strided and
 unit-stride segmented checks advance it on seek or element advance, never

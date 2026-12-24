@@ -6,7 +6,7 @@ int main() {
   return run_test([] {
     eval();
     unsigned checked = 0, footprints = 0, special = 0, memory = 0;
-    unsigned compute_examples=0, scalar_move_examples=0, byte_streams=0;
+    unsigned compute_examples=0, scalar_move_examples=0, strided_segments=0, byte_streams=0;
     const unsigned reg_bytes=register_bytes;
     for (unsigned i=0; i<count; ++i) {
       vs1=8; vs2=16; vd=24; scalar=stride=0;
@@ -41,6 +41,18 @@ int main() {
           certified=fast_proof=0; eval(); CHECK(!direct);
           masked=1; eval(); CHECK(!eligible);
           start=1; eval(); CHECK(eligible && range_first==0x2000 && range_last==0x200f);
+        }
+        // VLSSEG8E32 and VSSSEG8E32: the second 32-byte segment
+        // ends exactly at the page edge. Its last field must be checked.
+        if((ins>>26)==58 && form==6) {
+          ++strided_segments;
+          vtype=16; vl=2; start=0; masked=0; vd=8; stride=64; scalar=0x1fa0;
+          certified=1; fast_proof=0; eval(); CHECK(legal && eligible && !direct);
+          fast_proof=1; eval(); CHECK(direct && range_first==0x1fa0 && range_last==0x1fff);
+          scalar+=4; eval(); CHECK(!eligible);
+          scalar=0x1fe0; stride=-64; eval(); CHECK(eligible && direct && range_first==0x1fa0 && range_last==0x1fff);
+          stride=16; eval(); CHECK(!eligible);
+          stride=-64; start=1; eval(); CHECK(!eligible && !direct);
         }
         // Inline ei8 requires disjoint groups and a WB proof, not merely a retained window.
         if(((ins>>26)==1 || (ins>>26)==3) && form==0) {
@@ -186,7 +198,7 @@ int main() {
         CHECK(read_claims==expected && write_claims==(dest<<24)); ++footprints;
       }
     }
-    CHECK(byte_streams==2);
+    CHECK(strided_segments==2 && byte_streams==2);
     CHECK(checked>count && compute_examples==9 && scalar_move_examples==4 && footprints==14 && special==36 && memory==5);
   });
 }

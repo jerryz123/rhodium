@@ -125,6 +125,10 @@ bundle PreparedRow(vlen :: VectorLength):
 bundle PreparedBeat(vlen :: VectorLength):
   row: RowAddress
   offset: Bits(index_width(vlen + 1))
+  // A strided segment can span several logical rows. Only its last
+  // fragment advances the base address by the signed stride.
+  field: Bits(3)
+  segment_end: Bool
   enabled: Bits(vector_row_bytes(vector_dlen(vlen)))
   data: Bits(vector_dlen(vlen))
   continues: Bool

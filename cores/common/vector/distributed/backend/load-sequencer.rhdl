@@ -52,6 +52,7 @@ sync_circuit VectorLoadSequencer(xlen :: XLen, vlen :: VectorLength, slots :: Po
   inst packer(VectorBeatPacker(vlen, ~store: #false))
   def command = operand_geometry(xlen, vlen, slots, current)
   packer.eew <== command.layout.eew
+  packer.nf <== command.layout.nf
   packer.elementwise <== current.kind =/= MemoryIssueKind.Contiguous
   packer.displacement <== command.displacement
   operands.prepared |> packer.source

@@ -113,7 +113,11 @@ fun vector_strided_fast_geometry(xlen :: XLen, vlen :: VectorLength, control :: 
   def distance = mux(small.any(), steps.zext(68) << exponent, Bits(68)(0))
   def eew = control.memory_data_eew
   def alignment_mask = (Bits(xlen.width)(1) << eew) - Bits(xlen.width)(1)
-  def supported_mode = control.memory & (control.memory_addressing === VectorMemoryAddressing.Strided) & !control.memory_nf.any() & (control.memory_mode =/= VectorMemoryMode.FaultOnlyFirst)
+  // Measure between segment starts, then include every byte of the last
+  // segment. Overlapping segments stay on the ordered field checker.
+  def extent = (control.memory_nf.zext(7) + Bits(7)(1)) << eew
+  def supported_fields = !control.memory_nf.any() ||| (magnitude >= extent.zext(xlen.width))
+  def supported_mode = control.memory & (control.memory_addressing === VectorMemoryAddressing.Strided) & supported_fields & (control.memory_mode =/= VectorMemoryMode.FaultOnlyFirst)
   def starts_at_zero = !state.vstart.any()
   def stride_fits = !magnitude[12..xlen.width].any() ||| !steps.any()
   def stride_aligned = !(stride & alignment_mask).any()
@@ -121,7 +125,7 @@ fun vector_strided_fast_geometry(xlen :: XLen, vlen :: VectorLength, control :: 
     eligible: supported_mode & starts_at_zero & stride_fits & stride_aligned
     empty: !length.any()
     start_offset: mux(stride[xlen.width - 1].into(Bool), distance, Bits(68)(0))
-    span_bytes: distance + (Bits(68)(1) << eew)
+    span_bytes: distance + extent.zext(68)
     alignment_log2: eew
     reverse: stride[xlen.width - 1].into(Bool)
     requires_unmasked_pointer: Bool(#true)

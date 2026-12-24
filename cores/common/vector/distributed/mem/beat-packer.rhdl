@@ -18,6 +18,7 @@ sync_circuit VectorBeatPacker(vlen :: VectorLength, ~store: store :: Boolean):
   def ByteMaskBits = Bits(bytes)
   input elementwise: Bool
   input eew: Bits(2)
+  input nf: Bits(3)
   input displacement: Bits(index_width(bytes))
   interface source(Decoupled(PreparedRow(vlen)), ~role: consumer)
   interface beat(Decoupled(PreparedBeat(vlen)), ~role: producer)
@@ -36,15 +37,22 @@ sync_circuit VectorBeatPacker(vlen :: VectorLength, ~store: store :: Boolean):
   def tail = tail_pending ||| (!current & r.last)
   def split_last = r.last & (r.span & !fits).any() & !tail
   def emit = current ||| tail
-  // Multi-element offers start row-aligned and walk one element per grant.
-  // A checked singleton supplies its exact offset and the walk stays at zero.
+  // Walk to the nearer of a segment boundary and a logical row boundary.
+  // The field cursor continues across rows; the byte lane restarts at zero.
+  // A checked singleton supplies its exact offset and has nf=0.
   def Lane = Bits(index_width(bytes))
   reg walked(~init: Lane(0))
+  reg field(~init: Bits(3)(0))
   def offset = r.offset ||| walked.zext(index_width(vlen+1))
   def lane = offset[0..index_width(bytes)]
-  def width = Bits(index_width(bytes)+1)(1) << eew
-  def following = lane.zext(index_width(bytes)+1) + width
-  def element_mask = (!ByteMaskBits(0) >> (Bits(index_width(bytes)+1)(bytes) - width))
+  // The smallest DLEN still has to represent all eight fields.
+  def Count = Bits(math.max(4, index_width(bytes+1)))
+  def available = Count(bytes) - lane.zext(Count.packed_width())
+  def fields = (nf - field).zext(4) + Bits(4)(1)
+  def segment_end = fields.zext(Count.packed_width()) <= (available >> eew)
+  def width = mux(segment_end, fields.zext(Count.packed_width()) << eew, available)
+  def following = lane.zext(Count.packed_width()) + width
+  def element_mask = !ByteMaskBits(0) >> (Count(bytes) - width)
   def remaining = r.enabled >> following
   def last_element = !(r.span >> following).any()
   source.ready <== mux(elementwise, beat.ready & last_element, !emit ||| (beat.ready & !split_last))
@@ -60,6 +68,8 @@ sync_circuit VectorBeatPacker(vlen :: VectorLength, ~store: store :: Boolean):
   def contiguous = PreparedBeat(vlen):
     row: mux(tail, r.row + RowAddress(1), r.row)
     offset: mux(tail, r.offset + Bits(index_width(vlen + 1))(bytes), r.offset)
+    field: Bits(3)(0)
+    segment_end: Bool(#true)
     data: data
     enabled: mux(tail, spill, current_mask)
     continues: !tail & spill.any()
@@ -67,12 +77,16 @@ sync_circuit VectorBeatPacker(vlen :: VectorLength, ~store: store :: Boolean):
   def element = PreparedBeat(vlen):
     row: r.row
     offset: offset
+    field: field
+    segment_end: segment_end
     data: if store | r.data >> (lane ++ Bits(3)(0)) | Bits(dlen)(0)
     enabled: (r.enabled >> lane) & element_mask
     continues: remaining.any()
     last: r.last & last_element
   beat.bits <== mux(elementwise, element, contiguous)
-  when (beat.fire() & elementwise): walked <== mux(last_element, Lane(0), following[0..index_width(bytes)])
+  when (beat.fire() & elementwise):
+    walked <== mux(last_element, Lane(0), following[0..index_width(bytes)])
+    field <== mux(segment_end, Bits(3)(0), field + (available >> eew)[0..3])
   when (beat.fire() & !elementwise & split_last): tail_pending <== Bool(#true)
   elsewhen (source.fire()): tail_pending <== Bool(#false)
   when (source.fire()):

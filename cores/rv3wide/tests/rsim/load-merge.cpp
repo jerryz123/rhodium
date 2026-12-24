@@ -156,6 +156,89 @@ static void segmented_fragments(unsigned fields, unsigned eew, bool skip_upper=f
   CHECK(finished==1 && stalls && grants==beats*visits && sent==beats && returned==beats);
 }
 
+// Check the interleaved byte stream independently of how the two cursors
+// cut it at logical row, physical beat, and signed-stride boundaries.
+static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked,int stride) {
+  using Data=std::array<unsigned char,bytes>;
+  const unsigned size=1u<<eew, count=2*bytes/size-1;
+  const unsigned base=0x4800+(masked ? bytes-size : 0), ppn=0x60;
+  const unsigned predicate=masked ? 0x55555555u : ~0u;
+  launch_0_in={}; launch_1_in={}; prepare_in={}; memory_in={}; read_result_in={};
+  chain_in={}; store_reads_in={}; mask_0_in={}; mask_1_in={};
+  auto& first=store ? launch_1_in : launch_0_in;
+  auto& d=first.pbits.pdescriptor;
+  d.pcontrol.pmemory_uaddressing=1; d.pcontrol.pstore=store; d.pcontrol.pmemory_udata_ueew=eew;
+  d.pcontrol.pmemory_unf=fields-1; d.pstate.pvtype=eew<<3; d.pstate.pvl=count;
+  d.pstride_uor_ufpr=stride; d.pscalar=base; d.pmasked=masked;
+  d.pinstruction=(8u<<7)|(1u<<20); d.pprecertified=1; d.pcertificate.pppn=ppn;
+  d.pcertificate.prange.pfirst=0x4000; d.pcertificate.prange.plast=0x4fff;
+  first.pbits.pkind=stride_kind; first.pbits.powner=1;
+  auto& tap=store ? mask_1_in : mask_0_in;
+  std::memcpy(&tap.pdata,&predicate,sizeof(predicate));
+  prepare_in.pbits=first.pbits;
+  first.pvalid=prepare_in.pvalid=1; eval(); CHECK(prepare_out.pready && (store ? launch_1_out.pready : launch_0_out.pready));
+  tick_model(); first.pvalid=prepare_in.pvalid=0;
+
+  auto pa=[&](unsigned i,unsigned f,unsigned b){return ppn*4096+((base+i*stride+f*size+b)&4095);};
+  auto source=[](unsigned f,unsigned off){return (41*f+13*off+1)&255;};
+  struct Part { unsigned address,mask; Data data; };
+  std::vector<Part> expected;
+  for(unsigned i=0;i<count;++i) if(predicate>>i&1) {
+    for(unsigned f=0;f<fields;++f) for(unsigned b=0;b<size;++b) {
+      const unsigned address=pa(i,f,b), row=address&~(bytes-1), lane=address%bytes;
+      if((!f && !b) || row!=expected.back().address || ((i*fields+f)*size+b)%bytes==0)
+        expected.push_back({row,0,{}});
+      expected.back().mask|=1u<<lane;
+      expected.back().data[lane]=store ? source(f,i*size+b) : byte_at(address);
+    }
+  }
+  if(fields==8 && !masked)
+    CHECK(expected.size()==count*((fields*size+bytes-1)/bytes));
+
+  unsigned sent=0,replies=0,done=0,read_row=0,stalls=0;
+  std::array<unsigned,8> written{};
+  bool returning=false;
+  for(unsigned t=0;t<1500 && !done;++t) {
+    read_in.pready=t%5!=2; read_result_in.pvalid=returning;
+    Data src{};
+    for(unsigned b=0;b<bytes;++b) src[b]=source(read_row/2,(read_row%2)*bytes+b);
+    std::memcpy(&read_result_in.pbits,src.data(),bytes);
+    write_in.pready=t>=32 && t%3==0;
+    memory_in.prequest.pready=t%3==1 && t>12;
+    memory_in.presponse.pvalid=replies<sent && t>=22;
+    memory_in.presponse.pbits.pstore=store;
+    if(replies<sent) std::memcpy(&memory_in.presponse.pbits.pdata,expected[replies].data.data(),bytes);
+    eval();
+    returning=read_out.pvalid && read_in.pready;
+    if(returning) { read_row=read_out.pbits-16; CHECK(store && read_row<2*fields); }
+    if(memory_out.prequest.pvalid) {
+      CHECK(sent<expected.size());
+      const auto& req=memory_out.prequest.pbits;
+      const auto& part=expected[sent];
+      CHECK(bool(req.pstore)==store && req.paddress==part.address && req.pbyte_umask==part.mask);
+      if(store) for(unsigned b=0;b<bytes;++b) if(part.mask>>b&1)
+        CHECK(reinterpret_cast<const unsigned char*>(&req.pdata)[b]==part.data[b]);
+      if(memory_in.prequest.pready) ++sent; else ++stalls;
+    }
+    if(write_out.pvalid && write_in.pready) {
+      const auto& w=write_out.pbits;
+      const unsigned f=(w.paddress-16)/2;
+      CHECK(!store && f<fields);
+      for(unsigned b=0;b<bytes;++b) if(reinterpret_cast<const unsigned char*>(&w.pmask)[b]) {
+        const unsigned off=(w.paddress%2)*bytes+b, i=off/size;
+        CHECK(i<count && (predicate>>i&1) && !(written[f]>>off&1));
+        CHECK(reinterpret_cast<const unsigned char*>(&w.pdata)[b]==byte_at(pa(i,f,off%size)));
+        written[f]|=1u<<off;
+      }
+    }
+    replies+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    done+=finished_out.pvalid; tick_model();
+  }
+  CHECK(done && stalls && sent==expected.size() && replies==sent);
+  if(!store) for(unsigned f=0;f<fields;++f) for(unsigned b=0;b<count*size;++b)
+    CHECK((written[f]>>b&1)==(predicate>>(b/size)&1));
+}
+
 // A certified stride uses a physical envelope for ordering and the original
 // signed stride for requests. The younger opposite-kind operation aliases
 // only the far endpoint; hold the final memory response before admitting it.
@@ -500,6 +583,10 @@ int main() {
       for(bool store:{false,true}) for(bool ordered:{false,true}) wide_indexed(store,ordered,e);
     for(bool store:{false,true}) for(int stride:{6,-6}) for(bool masked:{false,true})
       strided_peer(store,stride,masked);
+    for(bool store:{false,true}) for(unsigned e=0;(1u<<e)<=bytes/2;++e) {
+      strided_segments(store,8,e,false,64);
+      for(unsigned n=2;n<=8;++n) strided_segments(store,n,e,true,-int((n+1)<<e));
+    }
     segmented_fragments(2,0,true);
     for(unsigned n=2;n<=8;++n)
       for(unsigned e=0;(1u<<e)<=bytes/2;++e) segmented_fragments(n,e);

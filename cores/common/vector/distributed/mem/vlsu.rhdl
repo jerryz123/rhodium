@@ -123,10 +123,13 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   inst store_merger(VectorBeatPacker(vlen, ~store: #true))
   def StoreLane = Bits(index_width(row_bytes))
   reg store_displacement(StoreLane)
+  reg store_nf(Bits(3))
   when (start[StorePath].fire()):
     store_displacement <== start[StorePath].bits.issue.command.displacement
+    store_nf <== start[StorePath].bits.issue.command.layout.nf
 
   store_merger.eew <== eews[StorePath]
+  store_merger.nf <== store_nf
   store_merger.elementwise <== kinds[StorePath] =/= MemoryIssueKind.Contiguous
   store_merger.displacement <== store_displacement
   /* The two ingress slots hold captured VS3 data even before address launch.
@@ -181,6 +184,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   range_packer.displacement <== displacement
   range_packer.elementwise <== Bool(#false)
   range_packer.eew <== Bits(2)(0)
+  range_packer.nf <== Bits(3)(0)
   def load_origin = inject_interface(Valid(Bool), ~valid: occupied[LoadPath], ~bits: Bool(#true))
   def Array(range_origin, operand_origin) = load_origin |> fork_valid(2)
   def range_rows = range_origin |> filter_valid(_cursor => sequencing[LoadPath] & autonomous) |> map_valid(_cursor => logical_row) |> offer_decoupled()
@@ -205,6 +209,8 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def element_beat = PreparedBeat(vlen):
     row: operand_row
     offset: operand_offset
+    field: Bits(3)(0)
+    segment_end: Bool(#true)
     enabled: !Bits(row_bytes)(0) >> (Bits(index_width(row_bytes)+1)(row_bytes) - byte_count)
     data: mux(stream_store, scatter.operand.bits >> (operand_offset[0..index_width(row_bytes)] ++ Bits(3)(0)), Bits(dlen)(0))
     continues: Bool(#false)
@@ -242,12 +248,13 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
   def byte_index = indices.bits.as_vec(Bits(8))[lane]
   def inline_index = inline_index_issue(kinds[selected])
   def checked = resolved_issue(kinds[selected])
-  def cursor = addresses[selected] + mux(inline_index, byte_index.zext(xlen.width), Bits(xlen.width)(0))
+  def field_offset = prepared.bits.field.zext(6) << eews[selected]
+  def cursor = addresses[selected] + mux(inline_index, byte_index.zext(xlen.width), field_offset.zext(xlen.width))
   def first_lane = cursor[0..index_width(row_bytes)]
   def second = suffix[selected]
   def cut = Bits(index_width(row_bytes)+1)(row_bytes) - first_lane.zext(index_width(row_bytes)+1)
   def spill = prepared.bits.enabled >> cut
-  def prefix = (checked ||| inline_index) & !second & spill.any()
+  def prefix = (kinds[selected] =/= MemoryIssueKind.Contiguous) & !second & spill.any()
   def address = cursor.align_down(row_bytes) + mux(second, Bits(xlen.width)(row_bytes), Bits(xlen.width)(0))
   def memory_lane = mux(second, StoreLane(0), first_lane)
   def enabled = mux(second, spill, prepared.bits.enabled << first_lane)
@@ -402,7 +409,7 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
     when (launching ||| replacing ||| cursor_last[i]): sequencing[i] <== launching ||| replacing
     when launching: addresses[i] <== first_rows[i]
     elsewhen replacing: addresses[i] <== checked_element.bits.address
-    elsewhen (prepared.fire() & chosen): addresses[i] <== addresses[i] + q.cursor.step
+    elsewhen (prepared.fire() & chosen & prepared.bits.segment_end): addresses[i] <== addresses[i] + q.cursor.step
     when (issuing =/= returning): awaiting[i] <== mux(issuing, awaiting[i] + RequestCount(1), awaiting[i] - RequestCount(1))
 
 export VectorVLSU

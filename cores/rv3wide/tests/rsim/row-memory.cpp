@@ -1963,10 +1963,27 @@ int main() {
         }
       }
     }
+    constexpr unsigned strided_encoding=(2u<<26)|(1u<<20);
+    // VLSSEG8E32 -> VSSSEG8E32: reverse four 32-byte segments. Each
+    // segment needs two cache rows, not eight checked field requests.
+    {
+      cycle_limit=cycles+500;
+      constexpr unsigned shape=strided_encoding|(7u<<29)|(6u<<12);
+      constexpr Word input=0x5500, output=0x5700;
+      state(2,0,0,4);
+      for(unsigned i=0;i<8;++i)
+        stored[input+64*(i/2)+16*(i%2)]=Row{4*i,4*i+1,4*i+2,4*i+3};
+      addresses.clear(); masks.clear();
+      stride=64; send(load(16)|shape,input);
+      stride=Word(-64); send(store(16)|shape,output+192); drain();
+      CHECK(addresses.size()==16 && std::count(masks.begin(),masks.end(),0xffff)==16);
+      for(unsigned i=0;i<4;++i) for(unsigned r:{0u,16u})
+        CHECK(stored.at(output+64*(3-i)+r)==stored.at(input+64*i+r));
+      stride=8;
+    }
     // Actual masked VLSE/VSSE with rs2!=x0 (fixture stride=8). A younger
     // add must see each completed row, never one of its individual replies.
     cycle_limit=cycles+1000;
-    constexpr unsigned strided_encoding=(2u<<26)|(1u<<20);
     state(0,0,0,32); stored[mask]={0x00050003,0,0,0};
     send(load(0),mask); drain();
     reads_alu.clear(); load_write_cycles.clear(); addresses.clear(); masks.clear();

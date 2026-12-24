@@ -105,7 +105,13 @@ For a masked store, VSSeq can sample the successor's predicate while visiting
 the current beat. A field with no enabled lanes needs no VRF read, and a later
 v0 overwrite cannot change the saved byte enables.
 A younger instruction cannot consume a partially written field row.
-Strided, indexed, and fault-only-first segments stay on the element path.
+Strided segments reuse this field packing when the WB certificate covers
+their full single-page range, `vstart` is zero, the base and signed stride
+are element-aligned, and the stride magnitude is at least one segment.
+Within each segment the fields are contiguous. Only the final fragment
+advances the segment base by the stride. Overlapping or uncertified strided
+segments, indexed segments, and fault-only-first segments use the precise
+field path.
 Nonsegmented `vlse` and `vsse` use the same L1D port with a validated one-page
 certificate, zero `vstart`, and an aligned base and nonzero element-aligned stride.
 The address advances by the signed stride, including past masked elements,
