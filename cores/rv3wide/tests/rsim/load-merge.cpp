@@ -143,6 +143,54 @@ static void segmented_groups(unsigned fields, unsigned eew, bool skip_upper=fals
   CHECK(finished==1 && stalls && grants==groups*fields && sent==beats && returned==beats);
 }
 
+// Each group has four fields and two elements. The first element of the
+// second group skips two beats but every field still needs its high half.
+static void segment_skip_and_grant(bool final_field) {
+  prepare_in={}; launch_0_in={}; launch_1_in={}; memory_in={}; chain_in={}; mask_0_in={}; write_in={};
+  auto &d=launch_0_in.pbits.pdescriptor;
+  constexpr unsigned eew=bytes==8 ? 2 : 3;
+  d.pinstruction=8<<7; d.pcontrol.pmemory_unf=3; d.pscalar=0x4000;
+  d.pmasked=1; d.pstate.pvl=4; d.pcontrol.pmemory_udata_ueew=eew; d.pstate.pvtype=eew<<3;
+  const std::uint64_t predicate=0b1011;
+  std::memcpy(&mask_0_in.pdata,&predicate,sizeof(predicate));
+  launch_0_in.pbits.powner=1; prepare_in.pbits=launch_0_in.pbits;
+  window_pages[0]=0x60;
+  launch_0_in.pvalid=prepare_in.pvalid=1; tick_model(); launch_0_in.pvalid=prepare_in.pvalid=0;
+  const unsigned collision=final_field ? 3 : 0;
+  auto address=[](unsigned i){return 16+2*(i%4)+i/4;};
+  unsigned sent=0,returned=0,grants=0,samples=0,finished=0,held=0;
+  for(unsigned t=0;t<100 && !finished;++t) {
+    // Allow the next mask sample one cycle before the selected grant.
+    const bool sample_skip=grants==collision && held==2;
+    chain_in.polder_uwrites=samples==4 && !sample_skip;
+    memory_in.prequest.pready=1;
+    memory_in.presponse.pvalid=returned<sent;
+    write_in.pready=held==3;
+    eval();
+    if(sample_skip) CHECK(samples==4 && mask_0_out.psample.pvalid);
+    samples+=mask_0_out.psample.pvalid;
+    if(memory_out.prequest.pvalid) {
+      const unsigned beat=sent<4 ? sent : sent+2;
+      CHECK(sent<6 && memory_out.prequest.pbits.paddress==0x60000u+beat*bytes);
+      ++sent;
+    }
+    returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    std::uint64_t expected=0;
+    for(unsigned i=grants;i<8;++i) expected|=UINT64_C(1)<<address(i);
+    CHECK(chain_out.punwritten_uvd==expected);
+    if(held) CHECK(write_out.pvalid);
+    if(write_out.pvalid) {
+      CHECK(write_out.pbits.paddress==address(grants));
+      const auto *mask=reinterpret_cast<const unsigned char*>(&write_out.pbits.pmask);
+      for(unsigned b=0;b<bytes;++b) CHECK(mask[b]==(grants<4 || b>=bytes/2 ? 255 : 0));
+      held=write_in.pready ? 0 : held+1;
+      grants+=write_in.pready;
+    }
+    finished+=finished_out.pvalid; tick_model();
+  }
+  CHECK(finished==1 && sent==6 && returned==6 && grants==8 && samples==8);
+}
+
 // Check the interleaved byte stream independently of how the two cursors
 // cut it at logical row, physical beat, and signed-stride boundaries.
 static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked,int stride) {
@@ -582,6 +630,7 @@ int main() {
       for(unsigned n=2;n<=8;++n) strided_segments(store,n,e,true,-int((n+1)<<e));
     }
     segmented_groups(2,0,true);
+    for(bool final_field:{false,true}) segment_skip_and_grant(final_field);
     for(unsigned n=2;n<=8;++n)
       for(unsigned e=0;(1u<<e)<=bytes/2;++e) segmented_groups(n,e);
     for (unsigned shift=1;shift<bytes;++shift) {

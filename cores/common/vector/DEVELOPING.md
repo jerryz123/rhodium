@@ -286,8 +286,11 @@ and add the entire final segment before certifying the page. Keep overlapping
 segments on the field checker. In the distributed backend, keep physical alignment
 outside the two-bank transpose buffers in `distributed/mem/segment.rhdl`.
 Each bank holds one DLEN row per field. Fill and drain advance independently
-on transfers; reserve space before issuing synchronous VS3 reads. Release a
-store claim on capture and a load claim on its field grant or empty-row skip.
+on transfers; reserve space before issuing synchronous VS3 reads. Track
+segments in the ordinary physical row bitmaps. Release a store claim on
+capture and a load claim on its field grant or empty-row skip at bank exit.
+A skipped input beat supplies padding, not a destination release; it can
+coincide with an older group's field grant.
 Transpose byte enables with data, padding inactive stream rows at both ends
 and inserting masked holes without consuming returns.
 

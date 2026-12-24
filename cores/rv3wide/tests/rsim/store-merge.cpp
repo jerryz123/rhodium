@@ -403,7 +403,7 @@ int main() {
     constexpr unsigned two_lanes_eew=bytes==8 ? 2 : 3;
     segmented_store(3,two_lanes_eew,0,Boundary::DenyPort,true);
     segmented_store(3,two_lanes_eew,0,Boundary::BlockWriter,true);
-    segmented_store(3,two_lanes_eew,0,Boundary::Open,true);
+    for(unsigned n:{3u,5u,8u}) segmented_store(n,two_lanes_eew,0,Boundary::Open,true);
     // Alternate tile and scatter owners without reset; never reuse stale data.
     scatter_row(0xe0);
     masked_segment(true);
