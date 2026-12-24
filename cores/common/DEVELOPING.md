@@ -206,16 +206,17 @@ multiplier aligned to that offset. A 64-bit bank's byte-offset order is
 64/8/16/8/32/8/16/8; a 32-bit bank uses 32/8/16/8. Wider slots extend narrower
 operands. Register the element width with the chunk subtotals. Resolve each
 slot's carries before selecting and packing the full lane products in stage
-two. The second and third registers each hold twice the physical word width
-plus the element-width code. Scalar full products use the same arithmetic
-but register the entire product in stage two.
+two. Both SIMD circuits use this two-stage `SimdPackedProductPipe`. Scalar
+full products use the same arithmetic but retain the entire product in stage two.
 Lowering the maximum element width repeats smaller banks and leaves larger
 elements to caller-owned execution resources. This follows the
 sharing principle in [Saturn's segmented multiplier](https://github.com/ucb-bar/saturn-vectors/blob/master/src/main/scala/exu/int/SegmentedMultiplyPipe.scala),
 using the repository's existing multiplier implementation rather than importing
 another arithmetic implementation.
-Result context advances separately for the same three cycles; a fourth stage
-registers the numeric projection. The formatter's guarded-byte adder prevents
+Only the standalone multiplier retains raw products in stage three. For MACs,
+delay the addend and controls for `PackedProductStages` cycles, then format
+in stage three. Delay the compact result and saturation mask together through
+the fourth-cycle response. The formatter's guarded-byte adder prevents
 cross-element carry and remains independent of vector scheduling or writeback.
 Keep scalar-product formatting usable without instantiating another multiplier;
 the pipeline prunes unused projections through `~max_element_width`.
@@ -281,8 +282,9 @@ geometry, exhaustive byte products under all signedness combinations,
 back-to-back width changes, randomized wider lanes, both widening halves,
 accumulating/subtracting results, all fractional rounding modes and
 saturation, exact three/four-cycle latency, bubbles, and reset while occupied.
-The `(128, 32)` stream checks both halves of the raw product and alternating
-element widths through ordinary and widening MACs.
+The `(128, 32)` stream checks both halves of the raw product, alternating
+element widths through ordinary and widening MACs, and fractional saturation
+across bubbles.
 It also checks scalar-produced full-width products through the common formatter.
 
 ```sh

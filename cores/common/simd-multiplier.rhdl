@@ -8,6 +8,7 @@ import:
   "multiplier.rhdl" open
   "simd-alu.rhdl" open
 
+def PackedProductStages :: PosInt = 2
 def SimdMultiplierStages :: PosInt = PipelinedMultiplierStages
 def SimdMultiplyAccumulateStages :: PosInt = SimdMultiplierStages + 1
 
@@ -67,9 +68,9 @@ fun simd_multiply_formats(width :: Pow2Int, max_element_width :: Pow2Int) :: Lis
  * Repeat a tapered bank for every max_element_width bits in the physical word.
  * Each byte-offset slot uses the largest aligned multiplier, sharing it with
  * narrower elements. Resolve carries and pack the selected products together
- * in stage two. Both remaining registers carry only the packed word and SEW.
+ * in stage two, where the raw and formatted paths diverge.
  */
-sync_circuit SimdMultiplier(width :: Pow2Int, max_element_width :: Pow2Int):
+sync_circuit SimdPackedProductPipe(width :: Pow2Int, max_element_width :: Pow2Int):
   interface request(Valid(SimdMultiplyRequest(width)), ~role: consumer)
   interface response(Valid(SimdMultiplyProducts(width)), ~role: producer)
   def slots = width / 8
@@ -113,8 +114,15 @@ sync_circuit SimdMultiplier(width :: Pow2Int, max_element_width :: Pow2Int):
     SimdMultiplyProducts(width):
       data: mux_lookup(element_width, ~default: choices[0][1], choices)
       element_width: element_width
-  ) |> valid_pipe(SimdMultiplierStages - 1) |> response
+  ) |> valid_pipe(1) |> response
 
+/* Keep the complete double-width products through the raw response cycle. */
+sync_circuit SimdMultiplier(width :: Pow2Int, max_element_width :: Pow2Int):
+  interface request(Valid(SimdMultiplyRequest(width)), ~role: consumer)
+  interface response(Valid(SimdMultiplyProducts(width)), ~role: producer)
+  inst multiply(SimdPackedProductPipe(width, max_element_width))
+  request |> multiply.request
+  multiply.response |> valid_pipe(SimdMultiplierStages - PackedProductStages) |> response
 
 /* Preserve rounding overflow until a signed fractional result is clipped. */
 bundle SimdFractionalProduct(width :: PosInt):
@@ -208,15 +216,19 @@ fun simd_multiply_result(width :: Pow2Int, products :: SimdMultiplyProducts(widt
     data: mux(context.control.accumulate & !fractional, added, selected)
     saturated: mux(fractional, narrow.saturated, Mask(width / 8)(0))
 
-/* Multiply for three stages, then register one formatted word; there is no ready or queue. */
+/* Align controls and addend with stage-two products. Stage three formats the
+   result; only data and byte saturation advance to the fourth-cycle response. */
 sync_circuit SimdMultiplyAccumulate(width :: Pow2Int, max_element_width :: Pow2Int):
   interface request(Valid(SimdMultiplyAccumulateRequest(width)), ~role: consumer)
   interface response(Valid(SimdMultiplyResult(width)), ~role: producer)
-  inst multiply(SimdMultiplier(width, max_element_width))
+  inst multiply(SimdPackedProductPipe(width, max_element_width))
   def Array(operands, contexts) = request |> fork_valid(2)
   operands |> map_valid(operation => operation.operands) |> multiply.request
-  def retained = contexts |> map_valid(operation => operation.context) |> valid_pipe(SimdMultiplierStages)
-  multiply.response |> map_valid(products => simd_multiply_result(width, products, retained.bits, ~max_element_width: max_element_width)) |> valid_pipe(1) |> response
+  def retained = contexts |> map_valid(operation => operation.context) |> valid_pipe(PackedProductStages)
+  multiply.response
+    |> map_valid(products => simd_multiply_result(width, products, retained.bits, ~max_element_width: max_element_width))
+    |> valid_pipe(SimdMultiplyAccumulateStages - PackedProductStages)
+    |> response
   when (request.valid & (request.bits.context.control.select === SimdMultiplySelect.Wide)):
     def widening_sources = SimdElementWidth.values().take(bits.length(math.min(width, 64)) - 4)
     def legal = if width == 8 | Bool(#false) | request.bits.operands.element_width.is_one_of(widening_sources)

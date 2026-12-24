@@ -158,27 +158,31 @@ public:
   void report() const { std::cout << "SIMD multiplier W=" << W << " max-element=" << MaxElement << ": " << received << " checked transactions\n"; }
 };
 
-// RV3Wide alternates 8/16/32-bit elements across four tapered banks. Check
-// both 128-bit halves of the raw product before checking the MAC one cycle later.
+// Alternate 8/16/32-bit rows at full rate, then interleave saturating
+// fractional products, bubbles and MACs. Check raw and formatted latency separately.
 void check_row_stream() {
   struct Row {
     std::array<uint128, 2> products{};
     uint128 result = 0;
+    unsigned saturated = 0;
     unsigned sew = 0;
   };
-  constexpr unsigned launches = 48;
-  std::array<Row, launches> rows{};
+  constexpr unsigned continuous = 48, cycles = continuous + 48;
+  std::array<Row, cycles> rows{};
   std::uint64_t rng = 0xe2b3641a70d8fc59;
-  for (unsigned cycle = 0; cycle < launches + 4; ++cycle) {
+  for (unsigned cycle = 0; cycle < cycles + 4; ++cycle) {
     request128_in = {};
-    if (cycle < launches) {
+    const bool fractional = cycle >= continuous && cycle % 4 == 0;
+    const bool bubble = cycle >= continuous && cycle % 4 == 1;
+    if (cycle < cycles && !bubble) {
       auto &row = rows[cycle];
       const unsigned mode = cycle / 3;
       Operation op;
       op.sew = 8u << (cycle % 3);
-      op.left_signed = mode & 1;
-      op.right_signed = mode & 2;
-      op.select = mode & 4 ? Wide : Low;
+      op.left_signed = fractional || (mode & 1);
+      op.right_signed = fractional || (mode & 2);
+      op.select = fractional ? Fractional : (mode & 4 ? Wide : Low);
+      op.rounding = cycle / 4 % 4;
       op.accumulate = true;
       op.subtract = cycle & 1;
       const bool upper = mode & 8;
@@ -190,6 +194,7 @@ void check_row_stream() {
       operands.pmode.pleft_usigned = op.left_signed;
       operands.pmode.pright_usigned = op.right_signed;
       context.pcontrol.pselect = op.select;
+      context.pcontrol.prounding_umode = op.rounding;
       context.pcontrol.pupper_uhalf = upper;
       context.pcontrol.paccumulate = op.accumulate;
       context.pcontrol.psubtract = op.subtract;
@@ -197,6 +202,12 @@ void check_row_stream() {
       for (unsigned half = 0; half < 2; ++half) {
         op.left = next_random(rng);
         op.right = next_random(rng);
+        if (fractional && half == (cycle / 4 % 2)) {
+          // MIN * MIN saturates. Alternate which half supplies the clipped lane.
+          const auto minimum = UINT64_C(1) << (op.sew - 1);
+          op.left = (op.left & ~low_mask(op.sew)) | minimum;
+          op.right = (op.right & ~low_mask(op.sew)) | minimum;
+        }
         left |= uint128(op.left) << (64 * half);
         right |= uint128(op.right) << (64 * half);
         addend |= uint128(next_random(rng)) << (64 * half);
@@ -210,19 +221,25 @@ void check_row_stream() {
         // Widening selects one entire source half for both destination halves.
         const unsigned source = op.select == Wide ? upper : half;
         op.upper = half;
-        row.result |= uint128(format(64, op, row.products[source]).data) << (64 * half);
+        const auto answer = format(64, op, row.products[source]);
+        row.result |= uint128(answer.data) << (64 * half);
+        row.saturated |= answer.saturated << (8 * half);
       }
     }
     eval();
-    CHECK(bool(raw128_out.pvalid) == (cycle >= 3 && cycle < launches + 3));
+    CHECK(bool(raw128_out.pvalid) == (cycle >= 3 && cycle < cycles + 3 && rows[cycle - 3].sew));
     if (raw128_out.pvalid) {
       const auto &row = rows[cycle - 3];
       CHECK(raw128_out.pbits.pelement_uwidth == width_code(row.sew));
       for (unsigned i = 0; i < 8; ++i)
         CHECK(raw128_out.pbits.pdata.words[i] == std::uint32_t(row.products[i / 4] >> (32 * (i % 4))));
     }
-    CHECK(bool(result128_out.pvalid) == (cycle >= 4));
-    if (result128_out.pvalid) CHECK(wide_value(result128_out.pbits.pdata) == rows[cycle - 4].result);
+    CHECK(bool(result128_out.pvalid) == (cycle >= 4 && rows[cycle - 4].sew));
+    if (result128_out.pvalid) {
+      const auto &row = rows[cycle - 4];
+      CHECK(wide_value(result128_out.pbits.pdata) == row.result);
+      CHECK(result128_out.pbits.psaturated == row.saturated);
+    }
     tick_model();
   }
 }

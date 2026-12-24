@@ -349,10 +349,10 @@ independently to the two operands. Element width is retained with the products.
 
 The guaranteed timing is:
 
-```text
-Valid operands -> chunk subtotals -> packed products -> raw response -> processed result
-                      cycle 1            cycle 2           cycle 3           cycle 4
-```
+| Circuit | Cycle 1 | Cycle 2 | Cycle 3 | Cycle 4 |
+|---|---|---|---|---|
+| `SimdMultiplier` | Chunk subtotals | Packed products | Raw response | — |
+| `SimdMultiplyAccumulate` | Chunk subtotals | Packed products | Formatted result | MAC response |
 
 There is no backpressure, operand-dependent timing, or completion storage.
 Successive requests may change widths and controls. Synchronous reset clears
