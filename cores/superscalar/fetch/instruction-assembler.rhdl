@@ -256,6 +256,7 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
   def window = (second_block.instruction_bytes() ++ first_block.instruction_bytes()) >> (start ++ Bits(4)(0))
   def first_pc = first_block.address() + (consumed.zext(xlen.width) << 1)
   wire fetched: Vec(group_width, SuperscalarInstruction(xlen, hypervisor))
+  wire discoveries: Vec(group_width, BranchPrediction(xlen, xlen.width))
   wire included: Vec(group_width, Bool)
   wire known_predictions: Vec(group_width, Bool)
   wire target_repairs: Vec(group_width, Bool)
@@ -310,7 +311,8 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
     def immediate_target = prediction_target(xlen, compact_pc_width(xlen), pc + decoded.offset)
     def direct = decoded.legal & (canonical[0..7] === Bits(7)(0x6f))
     def returning = decoded.action.is_one_of(RasAction.Pop, RasAction.PopPush) & ras_head_valid
-    def fallback = !known & (direct ||| returning)
+    def discoverable = direct ||| returning
+    def fallback = !known & discoverable
     def delivered_size = mux(owner_fault, Bits(4)(1), size)
     def sequential_pc = pc + (delivered_size.zext(xlen.width) << 1)
     def return_target = prediction_target(xlen, compact_pc_width(xlen), ras_head)
@@ -318,6 +320,16 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
       immediate_control_flow: immediate_target
       returning: return_target
       known: predicted.target
+
+    /* Prepare the cold target without the S2 prediction or delivery prefix.
+       The RAS head is sampled before this packet's speculative action. */
+
+    discoveries[lane] <== BranchPrediction(xlen, xlen.width):
+      valid: discoverable
+      pc: pc
+      target: mux(direct, immediate_target, return_target)
+      compressed: compressed
+      ras_action: decoded.action
 
     def updates_ras = action =/= RasAction.None
     def lane_valid = prefix & complete & !(ras_used & updates_ras)
@@ -399,8 +411,18 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
   // A local repair preserves this edge's accepted prefix; discard its queued
   // suffix on the following edge, not during the transfer that owns the repair.
   repairing <== repair.valid
-  discover.valid <== instructions.fire() & fallback & !bad_entry
-  discover.bits <== selected.prediction_value()
+
+  /* The first direct jump or live return ends the prefix if reached.
+     An earlier cut, incomplete parcel or recovery can only veto the write;
+     none can promote a younger discovery. */
+
+  def candidates = vec(for List (i in 0..group_width): discoveries[i].valid)
+  def discovery = discoveries[priority_encoder(candidates)]
+  discover.bits <== discovery
+  discover.valid <== advance & fallback & !bad_entry
+  when (discover.valid):
+    assert(discovery.as_bits() === selected.prediction_value().as_bits(), "superscalar_assembly_discovery_matches_tail")
+
   speculate.valid <== instructions.fire() & Bool(profile.ras_entries > 0) & ras_used
   speculate.bits <== RasUpdate(xlen):
     action: fetched[ras_lane].speculated_ras_action

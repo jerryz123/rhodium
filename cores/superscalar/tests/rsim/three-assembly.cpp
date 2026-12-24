@@ -214,6 +214,11 @@ void third_lane_control() {
     CHECK(repair_out.pvalid && repair_out.pbits.pinvalidate == bool(prediction));
     CHECK(repair_out.pbits.ptarget == base + (prediction == 2 ? 8 : 68));
     CHECK(discover_out.pvalid == (prediction == 0));
+    if (!prediction) {
+      const auto &jump = discover_out.pbits;
+      CHECK(jump.pvalid && jump.ppc == base + 4 && jump.ptarget == base + 68);
+      CHECK(!jump.pcompressed && jump.pras_uaction == 1);
+    }
     CHECK(speculate_out.pvalid == (prediction != 2));
     if (prediction != 2) CHECK(speculate_out.pbits.preturn_uaddress == base + 8);
     tick_model();
@@ -246,6 +251,89 @@ void third_lane_control() {
   instructions_in.pready = false;
   eval();
   CHECK(instructions_out.pvalid && instructions_out.pbits.pentries[0].ppc == 0x4006);
+}
+
+void discovery_ownership() {
+  constexpr std::uint64_t base = 0x12ff8;
+  constexpr std::uint64_t target = 0xffffffc000004080;
+  for (bool returning : {false, true}) {
+    for (bool discard : {false, true}) {
+      clear_assembly();
+      ras_head_valid = true;
+      ras_head = 0x1800;
+      // C.NOP, then competing C.J +0 and C.JR x1 candidates in either order.
+      enqueue(block(base, returning ? 0x0001a00180820001 : 0x00018082a0010001));
+      for (int hold = 0; hold < 3; ++hold) {
+        CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 2);
+        CHECK(!discover_out.pvalid && !repair_out.pvalid && !speculate_out.pvalid);
+        tick_model();
+      }
+      instructions_in.pready = true;
+      ports::pause = true;
+      eval();
+      CHECK(!instructions_out.pvalid && !discover_out.pvalid && !repair_out.pvalid && !speculate_out.pvalid);
+      tick_model();
+      ports::pause = false;
+      ras_head = target;
+      clear_in.pvalid = discard;
+      eval();
+      CHECK(bool(instructions_out.pvalid) == !discard && bool(discover_out.pvalid) == !discard);
+      CHECK(bool(repair_out.pvalid) == !discard && bool(speculate_out.pvalid) == (returning && !discard));
+      if (!discard) {
+        const auto &prediction = discover_out.pbits;
+        CHECK(prediction.pvalid && prediction.pcompressed && prediction.ppc == base + 2);
+        CHECK(prediction.ptarget == (returning ? target : base + 2));
+        CHECK(prediction.pras_uaction == (returning ? 2 : 0));
+        CHECK(!repair_out.pbits.pinvalidate && repair_out.pbits.ptarget == prediction.ptarget);
+      }
+      tick_model();
+      clear_in.pvalid = false;
+      eval();
+      CHECK(!discover_out.pvalid && !repair_out.pvalid && !speculate_out.pvalid);
+    }
+  }
+  ras_head_valid = false;
+
+  // With an empty RAS, C.JR x1 must not hide a straddling JAL x0,+64.
+  clear_assembly();
+  enqueue(block(base + 2, 0x006f000180820001));
+  CHECK(instructions_out.pbits.pcount == 2 && !discover_out.pvalid);
+  blocks_in.pvalid = true;
+  blocks_in.pbits = block(base + 8, 0x0001000100010400);
+  instructions_in.pready = true;
+  eval();
+  CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 3);
+  CHECK(discover_out.pvalid && discover_out.pbits.pvalid && !discover_out.pbits.pcompressed);
+  CHECK(discover_out.pbits.ppc == base + 6 && discover_out.pbits.ptarget == base + 70);
+  CHECK(discover_out.pbits.pras_uaction == 0 && speculate_out.pvalid && speculate_out.pbits.paction == 2);
+  tick_model();
+
+  // JALR x1,x2,0 uses the RAS port. JAL x1,+64 is next packet's discovery.
+  clear_assembly();
+  enqueue(block(base, 0x040000ef000100e7));
+  instructions_in.pready = true;
+  eval();
+  CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 1);
+  CHECK(speculate_out.pvalid && !discover_out.pvalid && !repair_out.pvalid);
+  tick_model();
+  eval();
+  CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 1);
+  CHECK(speculate_out.pvalid && discover_out.pvalid && repair_out.pvalid);
+  CHECK(discover_out.pbits.ppc == base + 4 && discover_out.pbits.ptarget == base + 68);
+  tick_model();
+
+  // A known taken branch ends delivery before the cold JAL in its suffix.
+  clear_assembly();
+  auto value = block(base, 0x040000ef00000463); // BEQ x0,x0,+8; JAL x1,+64.
+  value.pprediction = {true, base, base + 8, false, 0};
+  instructions_in.pready = true;
+  blocks_in.pvalid = true;
+  blocks_in.pbits = value;
+  eval();
+  CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 1);
+  CHECK(!discover_out.pvalid && !repair_out.pvalid && !speculate_out.pvalid);
+  tick_model();
+  clear_assembly();
 }
 
 void stalled_history_bypass() {
@@ -369,6 +457,7 @@ int main() {
     compaction_handoff();
     stalled_history_bypass();
     third_lane_control();
+    discovery_ownership();
     continuation_faults();
     ordered_branch_and_fault();
     // Clear must suppress both resident and live-bypass offers.

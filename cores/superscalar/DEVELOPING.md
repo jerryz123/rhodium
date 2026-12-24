@@ -945,11 +945,16 @@ continuations across BTB retraining, translation replay, and cache replay.
 They check negative and wraparound PCs and targets under packet backpressure
 and verify exact full-width redirect and continuation fault addresses.
 
-Assembly validates predictions while expanding the existing two candidate
-instructions. J/B immediate targets override matching taken BTB targets; target
+Assembly validates predictions while expanding each candidate instruction.
+J/B immediate targets override matching taken BTB targets; target
 mismatches invalidate the stale entry. Only JAL/C.J and RAS returns discover
 fallbacks; never discover a conditional branch through the BTB's unconditional
 discovery port or infer an unknown direction from its immediate.
+Prepare the discovery payload from the first direct jump or live RAS return
+in parcel order, independently of S2 prediction and prefix acceptance.
+That candidate ends the prefix if reached. Earlier cuts, faults, stalls and
+recovery can veto discovery but cannot select a younger candidate. On a
+discovery write, the payload must match the accepted tail's prediction.
 Assembly also refreshes known return targets from the live RAS before the
 accepted packet's stack action. Treat a changed RAS target as a cursor repair,
 not stale BTB contents: retain the entry and its return hint. Straddles wait
