@@ -1192,8 +1192,11 @@ At the coherent L1D boundary, place the native-word byte mask in the addressed
 row without shifting the store value. L1D scalar mode does that shift and
 returns the selected word in the low XLEN bits. The MMU, PTW, split engine,
 and uncached transport do not use the SRAM row size for access alignment.
-Run `superscalar-wide-cache-rv32` and `superscalar-wide-cache-rv64` for changes
-to this conversion.
+Route banked store ACKs by retained context before merging scalar replies.
+Only scalar ACKs compete with scalar data; cached vector ACKs join the
+ordered IO ACK path without consuming load bandwidth. Run
+`superscalar-wide-cache-rv32` and `superscalar-wide-cache-rv64` for lane
+conversion, simultaneous row replies, independent stalls and drain.
 WB data demand wins DTLB contention over MEM, whose token receives Replay.
 The empty pending-walk slot samples the DTLB lookup every cycle. Only an
 authorized data miss (WB, split, or a registered vector probe) that neither

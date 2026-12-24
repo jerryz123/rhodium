@@ -108,7 +108,12 @@ sync_circuit TracedBankedL1D():
   core.request_access_fault <== cache.core.request_access_fault
   core.drained <== cache.core.drained
   core.reservation_valid <== cache.core.reservation_valid
-  (cache.core.response |> trace_event("test/reply", ~fields: r):
+  // This single-sink fixture shares its response oracle with the simple cache.
+  def ack = cache.store_ack |> map_flow(ctx => PhysicalMemoryBeatResp(xlen, Bits(8), 16)):
+    access_fault: Bool(#false)
+    data: Bits(128)(0)
+    context: ctx
+  (Array(ack, cache.core.response) |> arbiter() |> trace_event("test/reply", ~fields: r):
      context: r.context
   ) |> core.response
 

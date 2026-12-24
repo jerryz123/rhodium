@@ -317,8 +317,9 @@ remaining fields have passed their checks.
 
 The VLSU has sixteen load metadata entries and buffers twelve returned load beats.
 Store acknowledgements use a separate sixteen-entry FIFO of owners and element-boundary
-bits so an ACK still belongs to its instruction after the store cursor advances. Replies
-echo the request kind and are ordered within that kind: a cached load hit can precede
+bits so an ACK still belongs to its instruction after the store cursor advances.
+`load_data` and payload-free `store_ack` each consume their own metadata head
+on transfer, including concurrent transfers. A cached load hit can precede
 an older disjoint vector store's ACK. Check each cursor's capacity before arbitrating;
 neither a store ACK nor a masked skip needs a load slot. Normally a load reserves
 return space at request acceptance. An unmasked, single-field contiguous cached

@@ -104,9 +104,10 @@ void exercise(bool store, bool masked) {
     read_result_in.pbits.words=source(source_row);
     // Unmasked loads have an always-ready request port: demand consecutive accepts.
     memory_in.prequest.pready = !masked || (first_offer && t>=first_offer+5);
-    memory_in.presponse.pvalid = tails && responses<2 && t>40;
-    memory_in.presponse.pbits.pstore = store;
-    memory_in.presponse.pbits.pdata.words=data(responses);
+    const bool offer_reply = tails && responses<2 && t>40;
+    memory_in.pload_udata.pvalid = offer_reply && !store;
+    memory_in.pstore_uack.pvalid = offer_reply && store;
+    memory_in.pload_udata.pbits.words=data(responses);
     write_in.pready = first_write && t>=first_write+8;
     eval();
     CHECK(store_reads_out.punread_uvs3==unread && store_reads_out.punread_uv0==(store ? predicate_claim : 0));
@@ -137,7 +138,7 @@ void exercise(bool store, bool masked) {
       }
     }
     if (issued_out.pvalid) { CHECK(issued_out.pbits.powner==3 && requests==2 && !responses); ++tails; }
-    const bool returned = memory_in.presponse.pvalid && memory_out.presponse.pready;
+    const bool returned = offer_reply && (store ? memory_out.pstore_uack.pready : memory_out.pload_udata.pready);
     const unsigned returned_row = 16 + responses;
     if (returned) ++responses;
     // Returned data or an occupied, stalled VRF port is not a release.
@@ -212,8 +213,8 @@ void single_load(bool fully_masked) {
     return;
   }
   eval(); CHECK(memory_out.prequest.pvalid && issued_out.pvalid); tick_model();
-  memory_in.presponse.pvalid=1; memory_in.presponse.pbits.pdata.words=data(0);
-  eval(); CHECK(memory_out.presponse.pready); tick_model(); memory_in.presponse.pvalid=0;
+  memory_in.pload_udata.pvalid=1; memory_in.pload_udata.pbits.words=data(0);
+  eval(); CHECK(memory_out.pload_udata.pready); tick_model(); memory_in.pload_udata.pvalid=0;
   eval(); CHECK(delivered_out.pvalid && delivered_out.pbits.powner==3); tick_model();
   for (unsigned n=0;n<5;++n) {
     eval(); CHECK(write_out.pvalid && launch_0_out.pready && !prepare_out.pready && !finished_out.pvalid && !delivered_out.pvalid);
@@ -250,8 +251,8 @@ void load_handoff(bool stalled_launch) {
     const unsigned launch_b=stalled_launch ? 20 : 1;
     if(t==launch_b) offer(0,64,32); // Reserve B before A has issued even its first beat.
     memory_in.prequest.pready=t>=5 && (stalled_launch || requests!=1 || tail_stalls==3);
-    memory_in.presponse.pvalid=returns<requests && t>=16 && (stalled_launch || requests==4);
-    memory_in.presponse.pbits.pdata.words=data(returns);
+    memory_in.pload_udata.pvalid=returns<requests && t>=16 && (stalled_launch || requests==4);
+    memory_in.pload_udata.pbits.words=data(returns);
     write_in.pready=t>=32 && (!stalled_launch || t!=33);
     eval();
     const bool launched=launch_0_in.pvalid && launch_0_out.pready;
@@ -277,7 +278,7 @@ void load_handoff(bool stalled_launch) {
       }
       if(memory_in.prequest.pready) ++requests;
     }
-    if(memory_in.presponse.pvalid && memory_out.presponse.pready) ++returns;
+    if(memory_in.pload_udata.pvalid && memory_out.pload_udata.pready) ++returns;
     if(delivered_out.pvalid) { CHECK(delivered<2 && delivered_out.pbits.powner==owners[delivered]); ++delivered; }
     if(write_out.pvalid) {
       CHECK(writes<3 && chain_out.powner==owners[writes!=0]);
@@ -348,8 +349,9 @@ void physical_queue_depth(bool store) {
       const bool wrap=i==1 && held && !wrapped;
       if (wrap) { select(launch,store,4); launch.pvalid=1; }
       memory_in.prequest.pready=i!=1 || wrapped;
-      memory_in.presponse.pvalid=sent && !replied && t>=10;
-      memory_in.presponse.pbits.pstore=store;
+      const bool offer_reply = sent && !replied && t>=10;
+      memory_in.pload_udata.pvalid = offer_reply && !store;
+      memory_in.pstore_uack.pvalid = offer_reply && store;
       eval(); CHECK(bool(probe_conflict)==!delivered);
       if (wrap) CHECK(ready.pready && memory_out.prequest.pvalid);
       if (memory_out.prequest.pvalid) {
@@ -357,7 +359,7 @@ void physical_queue_depth(bool store) {
         sent=memory_in.prequest.pready;
         held=!sent;
       }
-      if (memory_in.presponse.pvalid && memory_out.presponse.pready) replied=true;
+      if (offer_reply && (store ? memory_out.pstore_uack.pready : memory_out.pload_udata.pready)) replied=true;
       if (delivered_out.pvalid) {
         CHECK(replied && !delivered && delivered_out.pbits.powner==i%4); delivered=true;
       }
@@ -367,7 +369,7 @@ void physical_queue_depth(bool store) {
       wrapped |= wrap;
     }
     eval(); CHECK(sent && delivered && finished && !probe_conflict && (i!=1 || wrapped));
-    memory_in.presponse.pvalid=0;
+    memory_in.pload_udata.pvalid=memory_in.pstore_uack.pvalid=0;
   }
 }
 
@@ -396,8 +398,10 @@ void store_handoff() {
       cmd.pdescriptor.pcontrol.pstore=prepared<2; cmd.pdescriptor.pinstruction=8<<7;
     }
     memory_in.prequest.pready=t>=10 && (requests!=1 || tail_stalls==3);
-    memory_in.presponse.pvalid=(t==29 || t==30 || t==40 || (t>=45 && requests==4 && replies==3));
-    memory_in.presponse.pbits.pstore=replies<3;
+    const bool offer_reply = (t==29 || t==30 || t==40 || (t>=45 && requests==4 && replies==3));
+    const bool reply_store = replies<3;
+    memory_in.pload_udata.pvalid = offer_reply && !reply_store;
+    memory_in.pstore_uack.pvalid = offer_reply && reply_store;
     write_in.pready=t>=50;
     eval();
     if(t<3) CHECK(t==2 ? launch_0_out.pready : launch_1_out.pready);
@@ -416,7 +420,7 @@ void store_handoff() {
       if(requests==3) CHECK(replies==3);
       if(memory_in.prequest.pready) ++requests;
     }
-    if(memory_in.presponse.pvalid) { CHECK(memory_out.presponse.pready); ++replies; }
+    if(offer_reply) { CHECK((reply_store ? memory_out.pstore_uack.pready : memory_out.pload_udata.pready)); ++replies; }
     if(delivered_out.pvalid) { CHECK(deliveries<3 && delivered_out.pbits.powner==ids[deliveries]); ++deliveries; }
     if(finished_out.pvalid) { CHECK(finished_out.pbits.powner==ids[finishes]); ++finishes; }
     bool read=read_out.pvalid && read_in.pready;
@@ -443,14 +447,14 @@ void displaced_lineage(unsigned length, bool segmented=false) {
   unsigned sent=0,returned=0,written=0; bool done=false;
   for(unsigned t=0;t<80 && !done;++t) {
     memory_in.prequest.pready=t>=4;
-    memory_in.presponse.pvalid=t>=10 && returned<sent;
-    memory_in.presponse.pbits.pdata.words=data(returned);
+    memory_in.pload_udata.pvalid=t>=10 && returned<sent;
+    memory_in.pload_udata.pbits.words=data(returned);
     write_in.pready=t>=18;
     eval();
     if(memory_out.prequest.pvalid && memory_in.prequest.pready) {
       CHECK(memory_out.prequest.pbits.paddress==16u*sent); ++sent;
     }
-    returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    returned+=memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
     written+=write_out.pvalid && write_in.pready;
     done=finished_out.pvalid;
     tick_model();
@@ -506,8 +510,7 @@ void store_lineage(StorePath path, std::uint32_t predicate=UINT32_MAX) {
   for (unsigned t=0; t<100 && !done; ++t) {
     read_in.pready=1;
     memory_in.prequest.pready=t>8 && t%3!=0;
-    memory_in.presponse.pvalid=returned<sent;
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.pstore_uack.pvalid=returned<sent;
     checked_element_in.pvalid=scatter && !continued && sent==2;
     checked_element_in.pbits.paddress=20;
     checked_element_in.pbits.prow=16;
@@ -518,7 +521,7 @@ void store_lineage(StorePath path, std::uint32_t predicate=UINT32_MAX) {
       CHECK(sent<expected && memory_out.prequest.pbits.pstore);
       ++sent;
     }
-    returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    returned+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     const bool reading=read_out.pvalid && read_in.pready;
     reads+=reading;
     done=scatter ? returned==expected : finished_out.pvalid;
@@ -555,12 +558,12 @@ void splat_lineage() {
   tick_model(); prepare_in.pvalid=launch_0_in.pvalid=0;
   unsigned sent=0,replies=0,writes=0;
   for(unsigned t=0;t<50 && writes<3;++t) {
-    memory_in.prequest.pready=1; memory_in.presponse.pvalid=replies<sent;
+    memory_in.prequest.pready=1; memory_in.pload_udata.pvalid=replies<sent;
     write_in.pready=t%3!=0;
     splat_in.pvalid=writes>0; splat_in.pbits.prow=16; splat_in.pbits.plane=2*writes; splat_in.pbits.peew=1;
     eval();
     sent+=memory_out.prequest.pvalid;
-    replies+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    replies+=memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
     writes+=write_out.pvalid && write_in.pready;
     tick_model();
   }
@@ -596,8 +599,8 @@ void writeback_window(Window scenario) {
   unsigned cycle=0, denied_replies=0;
   std::array<unsigned,rows+1> accepted{};
   auto edge=[&] {
-    memory_in.presponse.pvalid=(!cold || cycle>=metadata+8) && responses<requests && cycle>=accepted[responses]+3;
-    memory_in.presponse.pbits.pdata.words=data(responses);
+    memory_in.pload_udata.pvalid=(!cold || cycle>=metadata+8) && responses<requests && cycle>=accepted[responses]+3;
+    memory_in.pload_udata.pbits.words=data(responses);
     eval();
     CHECK(chain_out.punwritten_uvd==(std::uint64_t(claims & (claims<<grants))<<16));
     if (memory_out.prequest.pvalid) {
@@ -606,8 +609,8 @@ void writeback_window(Window scenario) {
       if (!block_write || (cold && requests<metadata)) CHECK(cycle==accepted[0]+requests);
       ++requests;
     }
-    denied_replies+=memory_in.presponse.pvalid && !memory_out.presponse.pready;
-    responses+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    denied_replies+=memory_in.pload_udata.pvalid && !memory_out.pload_udata.pready;
+    responses+=memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
     if (write_out.pvalid) {
       CHECK(!chain_in.polder_uaccesses && grants<responses && chain_out.powner==2);
       auto expected=data(grants);
@@ -709,8 +712,10 @@ void physical_ranges(bool older_store, bool alias, bool odd_start) {
   bool delivered=false;
   for (unsigned n=0;n<60;++n) {
     memory_in.prequest.pready=stalled==3;
-    memory_in.presponse.pvalid=n>=20 && responses<requests;
-    memory_in.presponse.pbits.pstore=older_store;
+    const bool offer_reply = n>=20 && responses<requests;
+    const bool reply_store = older_store;
+    memory_in.pload_udata.pvalid = offer_reply && !reply_store;
+    memory_in.pstore_uack.pvalid = offer_reply && reply_store;
     write_in.pready=n>=30;
     for (Word upper : {Word(1)<<20, Word(1)<<21}) {
       peer_in.pbits.ppages[0]=peer_in.pbits.ppages[1]=last_page ^ upper;
@@ -729,7 +734,7 @@ void physical_ranges(bool older_store, bool alias, bool odd_start) {
       if (memory_in.prequest.pready) { ++requests; stalled=0; }
       else ++stalled;
     }
-    responses+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    responses+=offer_reply && (reply_store ? memory_out.pstore_uack.pready : memory_out.pload_udata.pready);
     grants+=write_out.pvalid && write_in.pready;
     delivered |= delivered_out.pvalid;
     const bool done=finished_out.pvalid;
@@ -796,9 +801,11 @@ void round_robin_rows(bool hold_store, Admission admission=Admission::both, bool
     memory_in.pcached_uload_ublocked=admission==Admission::store_only && t==10;
     memory_in.pcached_ustore_ublocked=(admission==Admission::load_only || admission==Admission::uncached_store) && t==11;
     memory_in.prequest.pready=0;
-    memory_in.presponse.pvalid=received<sent && t>=15;
-    memory_in.presponse.pbits.pstore=received<4 && is_store(received);
-    memory_in.presponse.pbits.pdata.words=data(received);
+    const bool offer_reply = received<sent && t>=15;
+    const bool reply_store = received<4 && is_store(received);
+    memory_in.pload_udata.pvalid = offer_reply && !reply_store;
+    memory_in.pstore_uack.pvalid = offer_reply && reply_store;
+    memory_in.pload_udata.pbits.words=data(received);
     // Grant the first row alongside the last ACK, putting the final VRF
     // write and the store completion on the same edge.
     write_in.pready=collide ? received>=3 : (finished&2)!=0 && stalled_results>stalled_before;
@@ -814,7 +821,7 @@ void round_robin_rows(bool hold_store, Admission admission=Admission::both, bool
       if (hold_store && req.paddress==0x60000) CHECK(req.pdata.words==displaced && req.pbyte_umask==0xffff);
       ++sent;
     }
-    received+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    received+=offer_reply && (reply_store ? memory_out.pstore_uack.pready : memory_out.pload_udata.pready);
     if (write_out.pvalid) {
       CHECK(chain_out.powner==0 && write_out.pbits.paddress==24+written);
       auto beat=std::find(addresses.begin(),addresses.end(),0x70010+16*written);
@@ -842,8 +849,8 @@ void round_robin_rows(bool hold_store, Admission admission=Admission::both, bool
 }
 
 // Younger hits fill all return slots before the older store's refill. The next
-// load reply must not pin the shared cache port ahead of the older store ACK.
-void independent_row_credits() {
+// load reply must not delay the older store ACK.
+void independent_row_credits(bool simultaneous) {
   constexpr unsigned ack_slots=16, store_beats=ack_slots+1, load_beats=16;
   launch_0_in={}; launch_1_in={}; prepare_in={}; chain_in={}; read_result_in={};
   memory_in={}; write_in={}; read_in.pready=memory_in.prequest.pready=1;
@@ -860,13 +867,12 @@ void independent_row_credits() {
   unsigned stores=0, loads=0, acks=0, returns=0, writes=0, finished=0;
   bool respond=false, allow_ack=false, blocked_load=false;
   auto edge=[&] {
-    // Independent result queues share a Decoupled output. A ready ACK wins;
-    // the unaccepted data remains at its FIFO head and must transfer once.
+    // Hold load data valid across the ACK burst.
     const bool store_reply=allow_ack && acks<stores;
-    const bool load_reply=!store_reply && respond && returns<loads;
-    memory_in.presponse.pvalid=load_reply || store_reply;
-    memory_in.presponse.pbits.pstore=store_reply;
-    memory_in.presponse.pbits.pdata.words=data(returns);
+    const bool load_reply=respond && returns<loads;
+    memory_in.pload_udata.pvalid=load_reply;
+    memory_in.pstore_uack.pvalid=store_reply;
+    memory_in.pload_udata.pbits.words=data(returns);
     eval();
     if (memory_out.prequest.pvalid) {
       const auto& req=memory_out.prequest.pbits;
@@ -876,9 +882,9 @@ void independent_row_credits() {
         ++stores;
       } else { CHECK(loads<load_beats && req.paddress==0x70000+16*loads); ++loads; }
     }
-    if (load_reply && !memory_out.presponse.pready) blocked_load=true;
-    if (load_reply && memory_out.presponse.pready) ++returns;
-    if (store_reply && memory_out.presponse.pready) ++acks;
+    if (load_reply && !memory_out.pload_udata.pready) blocked_load=true;
+    if (load_reply && memory_out.pload_udata.pready) ++returns;
+    if (store_reply && memory_out.pstore_uack.pready) ++acks;
     if (write_out.pvalid && write_in.pready) {
       CHECK(write_out.pbits.pdata.words==data(writes)); ++writes;
     }
@@ -901,11 +907,15 @@ void independent_row_credits() {
   for (unsigned n=0;n<25;++n) edge();
   CHECK(stores==ack_slots && loads==load_beats && !acks && !writes);
   respond=true;
-  for (unsigned n=0;n<32;++n) edge();
-  CHECK(returns==return_slots && blocked_load && !acks && !writes);
+  if (!simultaneous) {
+    for (unsigned n=0;n<32;++n) edge();
+    CHECK(returns==return_slots && blocked_load && !acks && !writes);
+  }
   allow_ack=true;
   edge(); CHECK(acks==1 && stores==ack_slots); // No same-cycle credit reuse.
+  if (simultaneous) CHECK(returns==1);
   edge(); CHECK(stores==store_beats);
+  if (simultaneous) CHECK(returns==2 && acks==2);
   for (unsigned n=0;n<60 && !(finished&(1u<<3));++n) edge();
   CHECK(stores==store_beats && acks==store_beats && returns==return_slots && !writes && finished==(1u<<3));
   write_in.pready=1;
@@ -926,10 +936,10 @@ void shared_younger_load_credits() {
   bool send_ack=false;
   auto owner_index=[&](unsigned beat){return unsigned(beat>=first[1])+unsigned(beat>=first[2]);};
   auto edge=[&] {
-    const bool load_reply=returns<requests && !send_ack;
-    memory_in.presponse.pvalid=load_reply || send_ack;
-    memory_in.presponse.pbits.pstore=send_ack;
-    memory_in.presponse.pbits.pdata.words=data(returns);
+    const bool load_reply=returns<requests;
+    memory_in.pload_udata.pvalid=load_reply;
+    memory_in.pstore_uack.pvalid=send_ack;
+    memory_in.pload_udata.pbits.words=data(returns);
     eval();
     if (memory_out.prequest.pvalid) {
       const auto& req=memory_out.prequest.pbits;
@@ -940,7 +950,8 @@ void shared_younger_load_credits() {
         ++requests;
       }
     }
-    if (memory_out.presponse.pready) { returns+=load_reply; acks+=send_ack; }
+    if (memory_out.pload_udata.pready) returns+=load_reply;
+    if (memory_out.pstore_uack.pready) acks+=send_ack;
     if (write_out.pvalid && write_in.pready) {
       const auto i=owner_index(writes);
       CHECK(chain_out.powner==owners[i] && write_out.pbits.paddress==16+writes-first[i]);
@@ -1015,15 +1026,18 @@ void independent_starts(bool older_store) {
   unsigned sent=0,returned=0,done=0,seen=0;
   std::array<bool,2> kinds{};
   for (unsigned t=0;t<40 && done!=3;++t) {
-    memory_in.prequest.pready=t>4; memory_in.presponse.pvalid=returned<sent;
-    memory_in.presponse.pbits.pstore=returned<sent && kinds[returned];
+    memory_in.prequest.pready=t>4;
+    const bool offer_reply = returned<sent;
+    const bool reply_store = returned<sent && kinds[returned];
+    memory_in.pload_udata.pvalid = offer_reply && !reply_store;
+    memory_in.pstore_uack.pvalid = offer_reply && reply_store;
     write_in.pready=1; eval();
     if (memory_out.prequest.pvalid && memory_in.prequest.pready) {
       const auto& r=memory_out.prequest.pbits;
       CHECK(r.paddress==(r.pstore ? 0x43000u : 0x31000u));
       CHECK(!(seen & (1u<<r.pstore))); seen|=1u<<r.pstore; kinds[sent++]=r.pstore;
     }
-    returned+=memory_out.presponse.pready && memory_in.presponse.pvalid;
+    returned+=(reply_store ? memory_out.pstore_uack.pready : memory_out.pload_udata.pready) && offer_reply;
     if (finished_out.pvalid) {
       CHECK(finished_out.pbits.powner==2 || finished_out.pbits.powner==3);
       done|=1u<<(finished_out.pbits.powner-2);
@@ -1057,7 +1071,8 @@ int main() {
     round_robin_rows(true,Admission::load_only);
     round_robin_rows(true,Admission::store_only);
     round_robin_rows(true,Admission::uncached_store);
-    independent_row_credits();
+    independent_row_credits(false);
+    independent_row_credits(true);
     shared_younger_load_credits();
     for (bool store : {false,true}) independent_starts(store);
     splat_lineage();

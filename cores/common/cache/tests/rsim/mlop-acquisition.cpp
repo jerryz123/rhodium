@@ -24,7 +24,7 @@ void cleaner_contention() {
     if (!last) {
       request(base + 128, load); refill(base + 128, 2, other); response(other[0]);
     }
-    request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+    request(base, store, dirty[0]); refill(base, 7, dirty); store_response(dut);
     request(sibling, load); refill(sibling, 2, other); response(other[0]);
     until([] { return core_out.pdrained; });
     hit(sibling, load, other[0]);
@@ -140,7 +140,7 @@ void check_probe_capacity(const Line &data, bool delay_completion) {
   CHECK(probe == publication);
   for (unsigned i = 0; i < 4; ++i) refill_packet(second, i, 2, data[i]);
   for (unsigned i = 0; i < 4; ++i) refill_packet(prediction, i, 1, data[i]);
-  response({}); response({}); response({});
+  store_response(dut); store_response(dut); store_response(dut);
   until([] { return core_out.pdrained; });
 }
 
@@ -155,7 +155,7 @@ int main() {
     request(trigger, store, data[0]);
     const auto demand = accept_request(trigger, 7);
     for (unsigned i = 0; i < 18; ++i) {
-      eval(); CHECK(!core_out.pdrained && !core_out.presponse.pvalid && !chi_out.prequests.pvalid);
+      eval(); CHECK(!core_out.pdrained && !store_ack_out.pvalid && !core_out.presponse.pvalid && !chi_out.prequests.pvalid);
       tick_model();
     }
     unsigned offers = 0;
@@ -168,7 +168,7 @@ int main() {
     }
     CHECK(offers >= 2);
     for (unsigned i = 0; i < 4; ++i) refill_packet(demand, i, 2, data[i]);
-    response({});
+    store_response(dut);
     // Arrange for an unrelated demand to allocate on the candidate's tag
     // return. Its training changes the live prediction base on that same edge.
     constexpr unsigned competitor = 0x780c0;
@@ -200,7 +200,7 @@ int main() {
       return training < cycle && cycle < acquire-1;
     }));
     for (unsigned i = 0; i < 4; ++i) refill_packet(background, i, 2, speculative[i]);
-    eval(); CHECK(!core_out.presponse.pvalid && !core_out.pdrained);
+    eval(); CHECK(!store_ack_out.pvalid && !core_out.presponse.pvalid && !core_out.pdrained);
     for (unsigned i = 0; i < 4; ++i) refill_packet(older, i, 2, data[i]);
     response(data[0]);
     until([] { return core_out.pdrained; });

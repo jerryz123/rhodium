@@ -5,7 +5,7 @@
 #include <utility>
 #include <vector>
 
-constexpr unsigned bytes = sizeof(memory_in.presponse.pbits.pdata);
+constexpr unsigned bytes = sizeof(memory_in.pload_udata.pbits);
 unsigned probes, releases, requests, returns, writes, authorizations, completions;
 bool fault_next, delay_proof, proof_pending, overlap;
 
@@ -23,8 +23,8 @@ void step() {
   CHECK(test_cycles < 600);
   check_in.presponse.pvalid = proof_pending && !delay_proof;
   check_in.presponse.pbits = !(fault_next && probes == (overlap ? 3u : 2u));
-  memory_in.presponse.pvalid = returns < requests;
-  std::memset(&memory_in.presponse.pbits.pdata, 0x11 * (returns + 1), bytes);
+  memory_in.pload_udata.pvalid = returns < requests;
+  std::memset(&memory_in.pload_udata.pbits, 0x11 * (returns + 1), bytes);
   eval();
   if (check_in.presponse.pvalid && check_out.presponse.pready) proof_pending = false;
   if (check_out.prequest.pvalid && check_in.prequest.pready) {
@@ -52,7 +52,7 @@ void step() {
     }
     requests += memory_in.prequest.pready;
   }
-  returns += memory_in.presponse.pvalid && memory_out.presponse.pready;
+  returns += memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
   if (write_out.pvalid) {
     const unsigned offset = writes ? (overlap ? 4 : 8) : 0;
     const auto& w = write_out.pbits;
@@ -165,8 +165,8 @@ void page_run(bool enable_bad, bool masked_tail=false, bool stall_vrf=false,
     check_in.prequest.pready=!owned && !pending;
     check_in.presponse.pvalid=pending && t>=reply_at;
     check_in.presponse.pbits=good;
-    memory_in.presponse.pvalid=returned<issued;
-    std::memset(&memory_in.presponse.pbits.pdata,0x40+returned,bytes);
+    memory_in.pload_udata.pvalid=returned<issued;
+    std::memset(&memory_in.pload_udata.pbits,0x40+returned,bytes);
     if(stall_vrf && stalled==8) write_in.pready=1;
     if(enable_bad && checks==2 && t>=reply_at+8) write_in.pready=1;
     eval();
@@ -210,7 +210,7 @@ void page_run(bool enable_bad, bool masked_tail=false, bool stall_vrf=false,
     const bool release=check_out.prelease.pvalid;
     if (release) { ++released; owned=false; }
     if (authorized) { CHECK(!enable_bad && issued==8); ++authorized_count; }
-    returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    returned+=memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
     written+=write_out.pvalid && write_in.pready;
     if(enable_bad) {
       CHECK(bool(finished)==bool(fault_out.pvalid) && !authorized);
@@ -243,7 +243,7 @@ unsigned slice_latency(bool store, bool ordered, unsigned sew, unsigned lane, bo
   else std::memcpy(&indices,offsets,bytes);
   for(unsigned i=0;i<bytes;++i) {
     reinterpret_cast<unsigned char*>(&ports::store_data)[i]=0x40+i;
-    reinterpret_cast<unsigned char*>(&memory_in.presponse.pbits.pdata)[i]=0x80+i;
+    reinterpret_cast<unsigned char*>(&memory_in.pload_udata.pbits)[i]=0x80+i;
   }
   auto& d=start_in.pbits.pchecked.pdescriptor;
   d.pstate.pvstart=element; d.pstate.pvl=element+1; d.pstate.pvtype=sew<<3;
@@ -257,8 +257,9 @@ unsigned slice_latency(bool store, bool ordered, unsigned sew, unsigned lane, bo
     check_in.presponse.pvalid=proved && !proof_at;
     check_in.presponse.pbits=1; pages[0]=0x80;
     memory_in.prequest.pready=offer_at && t>=offer_at+3;
-    memory_in.presponse.pvalid=issued && !returned;
-    memory_in.presponse.pbits.pstore=store;
+    const bool offer_reply = issued && !returned;
+    memory_in.pload_udata.pvalid = offer_reply && !store;
+    memory_in.pstore_uack.pvalid = offer_reply && store;
     eval();
     if(start_in.pvalid) CHECK(start_out.pready);
     if(check_out.prequest.pvalid) {
@@ -275,7 +276,7 @@ unsigned slice_latency(bool store, bool ordered, unsigned sew, unsigned lane, bo
         CHECK(reinterpret_cast<const unsigned char*>(&r.pdata)[memory_lane+i]==0x40+lane+i);
       issued=memory_in.prequest.pready;
     } else CHECK(!offer_at || issued);
-    if(memory_in.presponse.pvalid && memory_out.presponse.pready) returned=true;
+    if(offer_reply && (store ? memory_out.pstore_uack.pready : memory_out.pload_udata.pready)) returned=true;
     if(write_out.pvalid) {
       const auto& w=write_out.pbits;
       CHECK(!wrote && !store && w.paddress==17);
@@ -311,9 +312,9 @@ void stream_split_beat(bool store) {
   for(unsigned t=0;t<100;++t) {
     check_in.presponse.pvalid=reply; check_in.presponse.pbits=1; pages[0]=0x80;
     memory_in.prequest.pready=issued!=2 || stalls==4;
-    memory_in.presponse.pvalid=returned<issued;
-    std::memset(&memory_in.presponse.pbits.pdata,0x50+returned,bytes);
-    memory_in.presponse.pbits.pstore=store;
+    memory_in.pload_udata.pvalid=!store && returned<issued;
+    memory_in.pstore_uack.pvalid=store && returned<issued;
+    std::memset(&memory_in.pload_udata.pbits,0x50+returned,bytes);
     eval();
     if(vs3_read) {
       for(unsigned i=0;i<bytes;++i) reinterpret_cast<unsigned char*>(&ports::store_data)[i]=0x30+(vs3_row-16)*bytes+i;
@@ -336,7 +337,8 @@ void stream_split_beat(bool store) {
       if(memory_in.prequest.pready) ++issued;
       else { CHECK(issued==2 && streams==1 && !authorized); ++stalls; }
     }
-    returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    returned+=(memory_in.pload_udata.pvalid && memory_out.pload_udata.pready) ||
+              (memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready);
     if(write_out.pvalid) {
       CHECK(written<3);
       const unsigned offset=4*written;
@@ -379,8 +381,7 @@ void page_scatter(bool delay_ack, bool deny=false) {
     pages[0]=0x80;
     check_in.presponse.pvalid=reply; check_in.presponse.pbits=probes==1;
     memory_in.prequest.pready=!delay_ack || issued<2 || t%5!=0;
-    memory_in.presponse.pvalid=acks<issued && (!delay_ack || t>=first+15);
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.pstore_uack.pvalid=acks<issued && (!delay_ack || t>=first+15);
     eval();
     if(check_out.prequest.pvalid) {
       CHECK(check_out.prequest.pbits.pstore && probes<(deny?2u:1u));
@@ -409,7 +410,7 @@ void page_scatter(bool delay_ack, bool deny=false) {
     }
     if(delay_ack && issued && t<first+15) CHECK(!finished && !acks);
     if(authorized) CHECK(!deny && issued==8);
-    acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    acks+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     auth+=authorized;
     if(deny) {
       CHECK(!auth && bool(finished)==bool(fault_out.pvalid));
@@ -450,8 +451,7 @@ void scatter_page_change() {
     check_in.presponse.pbits=1;
     pages[0]=probes<2 ? 0x80 : 0x91;
     memory_in.prequest.pready=release_at && t>=release_at;
-    memory_in.presponse.pvalid=sent==3 && acked<sent;
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.pstore_uack.pvalid=sent==3 && acked<sent;
     for(unsigned i=0;i<bytes;++i)
       reinterpret_cast<unsigned char*>(&ports::store_data)[i]=0x50+i;
     eval();
@@ -476,7 +476,7 @@ void scatter_page_change() {
       CHECK(reinterpret_cast<const unsigned char*>(&req.pdata)[offset%bytes]==0x50+sent);
       sent+=firing;
     }
-    acked+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    acked+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     CHECK(!fault_out.pvalid);
     auth+=authorized;
     const bool done=finished;
@@ -504,7 +504,7 @@ void fault_first_write_stall(unsigned segment, unsigned fault_field=1, unsigned 
   bool reply=false;
   for(unsigned t=0;t<100;++t) {
     check_in.presponse.pvalid=reply; check_in.presponse.pbits=checks==1;
-    pages[0]=0x80; memory_in.presponse.pvalid=delivered<issued;
+    pages[0]=0x80; memory_in.pload_udata.pvalid=delivered<issued;
     write_in.pready=committed+1<fault_field || stalls==10;
     eval();
     if(check_out.prequest.pvalid) {
@@ -518,7 +518,7 @@ void fault_first_write_stall(unsigned segment, unsigned fault_field=1, unsigned 
       CHECK(memory_out.prequest.pbits.pbyte_umask==(3u<<lane));
       ++issued;
     }
-    delivered+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    delivered+=memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
     if(write_out.pvalid) {
       const unsigned byte=2*segment;
       CHECK(delivered==committed+1 && write_out.pbits.paddress==16+2*(committed<<lmul)+byte/bytes);
@@ -566,8 +566,8 @@ void overlapping_restart(unsigned shape) {
     bool pending=false,safe=false,done=false,denied=false;
     for(unsigned t=0;t<400 && !done;++t) {
       check_in.presponse.pvalid=pending; check_in.presponse.pbits=safe;
-      memory_in.presponse.pvalid=ret<issue;
-      std::memset(&memory_in.presponse.pbits.pdata,0x90+ret,bytes);
+      memory_in.pload_udata.pvalid=ret<issue;
+      std::memset(&memory_in.pload_udata.pbits,0x90+ret,bytes);
       write_in.pready=retry || write!=bad-1 || stalls==10;
       eval();
       if(index_row>=first_row && index_row<first_row+4)
@@ -585,7 +585,7 @@ void overlapping_restart(unsigned shape) {
         CHECK(memory_out.prequest.pbits.paddress==(a&~(bytes-1)));
         CHECK(memory_out.prequest.pbits.pbyte_umask==(low_mask(size)<<(a%bytes)));
       }
-      ret+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+      ret+=memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
       if(write_out.pvalid) {
         CHECK(write<ret);
         const auto& w=write_out.pbits;
@@ -628,8 +628,8 @@ void owned_window(bool ordered) {
   unsigned sent=0,replies=0,grants=0,released_window=0,auth=0,held=0,done=0;
   for(unsigned t=0;t<130 && !done;++t) {
     memory_in.prequest.pready=t>=4;
-    memory_in.presponse.pvalid=replies<sent;
-    std::memset(&memory_in.presponse.pbits.pdata,0x73,bytes);
+    memory_in.pload_udata.pvalid=replies<sent;
+    std::memset(&memory_in.pload_udata.pbits,0x73,bytes);
     // Allow the first element to finish, but hold the final element after
     // its reply. The macro's window must survive this physical write stall.
     write_in.pready=grants==0 || held>=9;
@@ -640,7 +640,7 @@ void owned_window(bool ordered) {
             memory_out.prequest.pbits.pbyte_umask==(1u<<sent));
       ++sent;
     }
-    replies+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    replies+=memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
     if(write_out.pvalid) {
       CHECK(write_out.pbits.paddress==16);
       if(!write_in.pready) { ++held; CHECK(!finished && !window_released); }
@@ -686,7 +686,7 @@ void strided_restart(std::uint64_t base) {
   for(unsigned t=0;t<240;++t) {
     check_in.presponse.pvalid=reply; check_in.presponse.pbits=0; // Require exact translation.
     memory_in.prequest.pready=held>=5;
-    memory_in.presponse.pvalid=returned<issued;
+    memory_in.pload_udata.pvalid=returned<issued;
     eval();
     if(exact_valid) {
       CHECK(seen<spans.size() && exact_span.pfirst==spans[seen].first && exact_span.plast==spans[seen].second);
@@ -699,7 +699,7 @@ void strided_restart(std::uint64_t base) {
       CHECK(!r.pstore && r.paddress==(a & ~std::uint64_t(bytes-1)) && r.pbyte_umask==(3u<<(a%bytes)));
       if(memory_in.prequest.pready) ++issued; else ++held;
     }
-    returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    returned+=memory_in.pload_udata.pvalid && memory_out.pload_udata.pready;
     written+=write_out.pvalid;
     reply=check_out.prequest.pvalid && check_in.prequest.pready;
     const bool done=finished;

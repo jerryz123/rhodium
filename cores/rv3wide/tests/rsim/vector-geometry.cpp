@@ -3,20 +3,24 @@
 #include <cstring>
 #include <deque>
 
-using Row = decltype(row_memory_in.presponse.pbits.pdata);
+using Row = decltype(row_memory_in.pload_udata.pbits);
 constexpr unsigned bytes = sizeof(Row);
 std::array<unsigned char, 2*bytes> source{}, result{};
-std::deque<decltype(row_memory_in.presponse.pbits)> replies;
+struct Reply { bool store; Row data; };
+std::deque<Reply> replies;
 unsigned loads, stores;
 
 void step() {
   CHECK(test_cycles<500);
   row_memory_in.prequest.pready=test_cycles%4!=2;
-  row_memory_in.presponse.pvalid=!replies.empty() && test_cycles%5!=3;
-  if (!replies.empty()) row_memory_in.presponse.pbits=replies.front();
+  const bool due=!replies.empty() && test_cycles%5!=3;
+  row_memory_in.pstore_uack.pvalid=due && replies.front().store;
+  row_memory_in.pload_udata.pvalid=due && !replies.front().store;
+  if (due) row_memory_in.pload_udata.pbits=replies.front().data;
   memory_in.pdrained=replies.empty();
   eval();
-  if (row_memory_in.presponse.pvalid && row_memory_out.presponse.pready) replies.pop_front();
+  if ((row_memory_in.pload_udata.pvalid && row_memory_out.pload_udata.pready) ||
+        (row_memory_in.pstore_uack.pvalid && row_memory_out.pstore_uack.pready)) replies.pop_front();
   if (row_memory_in.prequest.pready && row_memory_out.prequest.pvalid) {
     const auto& r=row_memory_out.prequest.pbits;
     auto& count=r.pstore ? stores : loads;
@@ -25,7 +29,7 @@ void step() {
     if (r.pstore) std::memcpy(result.data()+count*bytes,&r.pdata,bytes);
     else std::memcpy(&value,source.data()+count*bytes,bytes);
     for (unsigned i=0;i<bytes;++i) CHECK((r.pbyte_umask>>i)&1);
-    auto& reply = replies.emplace_back(); reply.pstore = r.pstore; reply.pdata = value; ++count;
+    replies.push_back({bool(r.pstore), value}); ++count;
   }
   CHECK(!pipeline_out.prequest.pvalid);
   tick_model();

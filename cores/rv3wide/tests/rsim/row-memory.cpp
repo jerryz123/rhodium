@@ -191,11 +191,12 @@ void step() {
   pipeline_in.pcommit_uready = 1;
   memory_in.pdrained = !hold_memory_drain && (!track_row_drain || pending.empty());
   row_memory_in.prequest.pready = cycles >= hold_until && (requests_always_ready || cycles % 4 != 0);
-  row_memory_in.presponse.pvalid = !pending.empty() && !block_returns && cycles >= pending.front().due;
+  const bool due = !pending.empty() && !block_returns && cycles >= pending.front().due;
+  row_memory_in.pload_udata.pvalid = due && !pending.front().store;
+  row_memory_in.pstore_uack.pvalid = due && pending.front().store;
   if (!pending.empty()) {
-    row_memory_in.presponse.pbits.pstore = pending.front().store;
     Word address = pending.front().address;
-    row_memory_in.presponse.pbits.pdata.words = stored.contains(address) ? stored.at(address) : initial;
+    row_memory_in.pload_udata.pbits.words = stored.contains(address) ? stored.at(address) : initial;
   }
   eval();
   if(iterative) {
@@ -255,7 +256,8 @@ void step() {
       if (req.pstore && stall_second && addresses.size() == 1) hold_until = cycles + latency + 24;
     }
     if (!pending.empty() && pending.front().store) CHECK(stores_pending && active);
-    if (row_memory_in.presponse.pvalid && row_memory_out.presponse.pready) {
+    if ((row_memory_in.pload_udata.pvalid && row_memory_out.pload_udata.pready) ||
+        (row_memory_in.pstore_uack.pvalid && row_memory_out.pstore_uack.pready)) {
       const auto completed = pending.front(); pending.pop_front();
       if (!completed.store) load_return_cycles.push_back(cycles);
       else {

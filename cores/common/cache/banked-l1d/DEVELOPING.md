@@ -153,8 +153,9 @@ separate two-entry ACK FIFO before committing their write. It holds only
 store contexts. Admit store replays against the space left after actual
 ACK transfers on this edge, not the presence of a store in resolution.
 Enqueue disjoint returning load data independently
-on the same edge, with its own producer and context. Only the output arbiter
-prioritizes the ACK. Neither queue may be omitted from fence or management drain. In
+on the same edge, with its own producer and context. Keep the two dequeue
+handshakes independent through the banked port. Neither queue may be omitted
+from fence or management drain. In
 `cache-banked-l1d`, the four-row replay
 case checks uninterrupted returns with one physical row-6 read, then holds
 the first return for eight cycles and requires exactly one row-6 read

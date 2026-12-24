@@ -142,6 +142,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
 
   input node_id: Bits(p.node_id_width)
   interface core(CacheAccess(xlen, Context, beat_bytes), ~role: responder)
+  interface store_ack(Decoupled(Context), ~role: producer)
   interface virtual_lookup(Valid(Bits(width)), ~role: consumer)
   interface pipeline_lookup(Valid(CachePipelineBeatReq(xlen, beat_bytes)), ~role: consumer)
   interface pipeline(CachePipelineAccess(xlen, beat_bytes), ~role: responder)
@@ -468,15 +469,12 @@ sync_circuit BankedL1DCache(xlen :: XLen,
      Retained requests and coherence are independent of core-stage progress;
      maintenance waits for older arrays, stores, and responses to drain. */
 
-  def ack_response = store_acks.egress |> map_flow(ctx => PhysicalMemoryBeatResp(xlen, Context, beat_bytes)):
-    access_fault: Bool(#false)
-    data: Bits(beat_width)(0)
-    context: ctx
+  store_acks.egress |> store_ack
   def Array(slow_ticket, saved_hit) = returns.egress |> demux_flow(2, entry => entry.captured.as_bits())
   def slow_result = Array(slow_ticket, service_responses.egress) |> zip_flow(_ticket, response => response)
   def hit_result = saved_hit |> map_flow(entry => entry.response)
   def data_result = Array(hit_result, slow_result) |> arbiter()
-  Array(ack_response, data_result) |> arbiter() |> core.response
+  data_result |> core.response
   def replies_empty = !store_acks.egress.valid & !data_result.valid
   // Reserve before issuing the synchronous read. Return storage cannot be
   // taken by another producer between admission and its tag/data result.
@@ -1696,7 +1694,7 @@ sync_circuit BankedL1DCache(xlen :: XLen,
   when (ticket.valid): assert(returns.ingress.ready, "banked_load_return_reserved")
 
   // A retained store and an independently returning load own separate enqueue
-  // ports and contexts. Only the external response arbiter serializes them.
+  // ports and contexts. Each sink can drain independently.
   def data_reply = inject_interface(Valid(Response), ~valid: ordered_data ||| slow_row, ~bits: response)
   def ack_reply = inject_interface(Valid(Context), ~valid: store_hit_write ||| refill_ack, ~bits: retained_request.context)
   data_reply |> to_decoupled() |> service_responses.ingress

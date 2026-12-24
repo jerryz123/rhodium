@@ -89,6 +89,17 @@ void response(Row expected, unsigned context = 0x97, bool access_fault = false) 
   core_in.presponse.pready = 1; tick_model(); core_in.presponse.pready = 0;
 }
 
+template <class Model> void store_response(Model& dut, unsigned context = 0x97) {
+  until([&] { return dut.outputs().pstore_uack_uout.pvalid; });
+  for (int i = 0; i < 2; ++i) {
+    const auto& ack = dut.outputs().pstore_uack_uout;
+    CHECK(ack.pvalid && ack.pbits == context && !core_out.pdrained);
+    tick_model(); eval();
+  }
+  auto& ready = dut.inputs.pstore_uack_uin.pready;
+  ready = 1; tick_model(); ready = 0;
+}
+
 void check_consecutive_hits(unsigned address, const Line &line) {
   request(address, load, {}, 0xffff, true, 0x21);
   const auto first_accept = test_cycles;

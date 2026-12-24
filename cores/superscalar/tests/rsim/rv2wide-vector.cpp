@@ -22,14 +22,16 @@ template<class M> void row_port(M& m, bool sample) {
   if constexpr (requires { m.inputs.prow_umemory_uin; }) {
     auto& in = m.inputs.prow_umemory_uin;
     const auto& out = m.outputs().prow_umemory_uout;
-    static_assert(sizeof(in.presponse.pbits.pdata)==8);
+    static_assert(sizeof(in.pload_udata.pbits)==8);
     if (!sample) {
       in.prequest.pready=1;
-      in.presponse.pvalid=!row_replies.empty() && row_replies.front().due<=cycle;
-      in.presponse.pbits.pdata=row_replies.empty() ? 0 : row_replies.front().data;
-      in.presponse.pbits.pstore=!row_replies.empty() && row_replies.front().store;
+      const bool due=!row_replies.empty() && row_replies.front().due<=cycle;
+      in.pload_udata.pbits=row_replies.empty() ? 0 : row_replies.front().data;
+      in.pstore_uack.pvalid=due && row_replies.front().store;
+      in.pload_udata.pvalid=due && !row_replies.front().store;
     } else {
-      if (in.presponse.pvalid && out.presponse.pready) row_replies.pop_front();
+      if ((in.pload_udata.pvalid && out.pload_udata.pready) ||
+          (in.pstore_uack.pvalid && out.pstore_uack.pready)) row_replies.pop_front();
       if (!out.prequest.pvalid) return;
       const auto& r=out.prequest.pbits;
       auto& value=words[r.paddress];

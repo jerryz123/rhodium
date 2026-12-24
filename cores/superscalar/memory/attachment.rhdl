@@ -7,7 +7,6 @@ import:
   lib("riscv/rtl/atomic.rhdl").RiscvAtomicOperation
   lib("riscv/rtl/zihintntl.rhdl").RiscvMemoryLocality
   lib("cores/common/vector/bundles.rhdl").VectorRowMemory
-  lib("cores/common/vector/bundles.rhdl").VectorRowResponse
   lib("cores/common/mmu/vector.rhdl").VectorMemoryService
   lib("cores/common/fetch/protocol.rhdl") open
   "../../common/cache/access.rhdl" open
@@ -184,6 +183,14 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
               offset: dont_care(Bits(io_offset_bits))
               context: scalar_tag(request.context)
           locality: request.locality
+  /* Only scalar clients share a completion port. Route cached ACKs by
+     owner before arbitration so none can displace a vector load. */
+  fun deliver_scalar(data :: Endpoint, contexts :: Endpoint):
+    def ack = contexts |> map_flow(context => MemoryResponse(Bits(xlen.width), Context)):
+      data: Bits(xlen.width)(0)
+      context: context
+    Array(ack, data) |> arbiter() |> memory.response
+
   def cache_clients :: Endpoint:
     if row_bits
     | block:
@@ -219,18 +226,27 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
                     context: RowTag.Row(row.store)
         Array(scalar_io, row_io) |> rr_arbiter() |> ordering.uncached
         def Array(narrow, wide) = replies.right |> demux_flow(2, reply => reply.context.is(RowTag.Row))
-        (wide |> map_flow(reply => VectorRowResponse(row_bits)):
-          store: reply.context.view(RowTag.Row).payload
-          data: reply.data
-        ) |> row_memory.response
-        (narrow |> map_flow(reply => MemoryResponse(Bits(xlen.width), Context)):
+        def Array(load_data, row_ack) = wide |> demux_flow(2, reply => reply.context.view(RowTag.Row).payload)
+        load_data |> map_flow(reply => reply.data) |> row_memory.load_data
+        def scalar_data = narrow |> map_flow(reply => MemoryResponse(Bits(xlen.width), Context)):
           data: reply.data[0..xlen.width]
           context: reply.context.view(RowTag.Scalar).payload
-        ) |> memory.response
+        if banked_l1d
+        | block:
+            def Array(scalar_ack, cached_ack) = storage.store_ack |> demux_flow(2, tag => tag.is(RowTag.Row))
+            deliver_scalar(scalar_data, scalar_ack |> map_flow(tag => tag.view(RowTag.Scalar).payload))
+            // Ordered IO cannot overlap an outstanding cached ACK.
+            Array(cached_ack, row_ack |> map_flow(reply => reply.context)) |> arbiter() |> row_memory.store_ack
+        | block:
+            scalar_data |> memory.response
+            row_ack |> row_memory.store_ack
+
         Array(scalar_cached, wide_request) |> rr_arbiter()
     | block:
         scalar_io |> ordering.uncached
-        replies.right |> memory.response
+        if banked_l1d
+        | deliver_scalar(replies.right, storage.store_ack)
+        | replies.right |> memory.response
         scalar_cached
   def Array(service, lookup) = cache_clients |> gate_flow(!ordered_busy) |> atomic_fork(2)
   lookup |> to_valid() |> map_valid(req => req.address) |> storage.virtual_lookup

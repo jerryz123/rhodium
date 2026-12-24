@@ -84,12 +84,10 @@ An ordinary load can capture a resident line before older disjoint requests
 complete. It cannot sample stale bytes across an older same-line access
 or a nonordinary operation such as an atomic or cache-management request.
 Load data stays in load order and store
-ACKs stay in store order, including under backpressure. A plain store ACK
-uses a separate context-only queue. An ACK and a disjoint load hit can enter
-their respective queues in the same cycle, even if the external sink is stalled.
-The ACK has priority on the shared Decoupled reply port and can displace
-a load offer that has not transferred; the data
-stays queued. SC status and AMO results are data, not plain store ACKs. This rule applies
+ACKs stay in store order, including under backpressure. Plain stores return
+only their context on `store_ack`; all other operations, including SC and AMO,
+return on `core.response`. Both channels can enqueue and transfer independently
+on the same cycle. Drain waits for both sinks. This rule applies
 equally to scalar and raw-beat requests; response context is opaque.
 These are properties of the banked cache, not configuration options on the
 [simple L1D](../l1d/README.md).

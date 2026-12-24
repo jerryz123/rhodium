@@ -56,11 +56,13 @@ void step() {
   pipeline_in.presponse.pbits.poutcome = scalar_store ? 2 : 1;
   pipeline_in.presponse.pbits.pdata = data;
   row_memory_in.prequest.pready = !hold_requests;
-  row_memory_in.presponse.pbits.pstore = mixed ? !ordered.empty() && ordered.front() : !load_run;
-  std::memset(&row_memory_in.presponse.pbits.pdata,0x33,sizeof(row_memory_in.presponse.pbits.pdata));
-  row_memory_in.presponse.pvalid = mixed ? !ordered.empty() && cycle >= release_at
+  const bool store_reply = mixed ? !ordered.empty() && ordered.front() : !load_run;
+  std::memset(&row_memory_in.pload_udata.pbits,0x33,sizeof(row_memory_in.pload_udata.pbits));
+  const bool due = mixed ? !ordered.empty() && cycle >= release_at
                                : load_run ? loads != replies && !hold_loads
                                             : requests != acknowledgements && cycle >= ack_at;
+  row_memory_in.pload_udata.pvalid = due && !store_reply;
+  row_memory_in.pstore_uack.pvalid = due && store_reply;
   vector_fast_in.pcandidate_ucurrent = certificate_current;
   eval();
   auto first_vpn=vector_precheck_in.pfirst_uvpn;
@@ -81,7 +83,7 @@ void step() {
   }
   if(indexed_order && vector_fast_out.prequest.pvalid) {
     const auto& span=vector_fast_out.prequest.pbits;
-    const unsigned word=sizeof(row_memory_in.presponse.pbits.pdata)/2;
+    const unsigned word=sizeof(row_memory_in.pload_udata.pbits)/2;
     const unsigned last=index_base+255+(wide_scatter?3:0);
     CHECK(last<=0xfff && span.pfirst==(index_base&~(word-1)) && span.plast==(last|(word-1)));
     index_proof=true;
@@ -168,7 +170,7 @@ void step() {
         ++loads;
       } else {
         CHECK(requests - acknowledgements < row_credits);
-        if (!masked_store) CHECK(!row_memory_in.presponse.pvalid);
+        if (!masked_store) CHECK(!due);
         const auto* bytes=reinterpret_cast<const unsigned char*>(&req.pdata);
         if (iterative_scatter) {
           CHECK(bytes[2]==0x33+requests-first_store);
@@ -187,7 +189,8 @@ void step() {
     }
     // Speculative tag/data reads are harmless. Only durable effects are forbidden.
     if (requests != acknowledgements && !disjoint_scalar) CHECK(!pipeline_out.pcommit && !memory_out.prequest.pvalid);
-    if (row_memory_in.presponse.pvalid && row_memory_out.presponse.pready) {
+    if ((row_memory_in.pload_udata.pvalid && row_memory_out.pload_udata.pready) ||
+        (row_memory_in.pstore_uack.pvalid && row_memory_out.pstore_uack.pready)) {
       const bool load = mixed ? !ordered.front() : load_run;
       if (mixed) { ordered.pop_front(); last_reply = cycle; release_at = cycle+24; }
       if (load) ++replies;
@@ -299,7 +302,7 @@ void faultable_pair() {
   vector_precheck_in = {};
   element_translation_in = {};
   memory_in.pdrained = memory_in.prequest.pready = pipeline_in.pcommit_uready = 1;
-  row_memory_in.presponse.pvalid = 0;
+  row_memory_in.pload_udata.pvalid = row_memory_in.pstore_uack.pvalid = 0;
   row_memory_in.prequest.pready = 1;
   bool lookup = false, pair = false, outstanding = false, trapped = false;
   unsigned exact = 0, due = 0, proofs = 0, after = 0;
@@ -465,7 +468,7 @@ int main() {
     reset = 1; step(); step(); reset = 0;
     send(0x60000093); send(0x30009073); // mstatus.VS
     send(0x40000093); send(0x03300113); // x1=address, x2=0x33
-    send(0xc00072d7 | (sizeof(row_memory_in.presponse.pbits.pdata)<<15)); // vsetivli: one full DLEN row, e8,m1
+    send(0xc00072d7 | (sizeof(row_memory_in.pload_udata.pbits)<<15)); // vsetivli: one full DLEN row, e8,m1
     send((23u<<26)|(1u<<25)|(2u<<15)|(4u<<12)|(8u<<7)|0x57);
     for (unsigned younger : {0x0000a503u, 0x0020a023u, 0x0ff0000fu}) { // lw, sw, fence rw,rw
       data = 0;
@@ -553,7 +556,7 @@ int main() {
     second_page_alias=false;
     first_page_bytes=1;
     send(0x00318193); // addi x3,x3,3
-    send(0xc10072d7 | ((sizeof(row_memory_in.presponse.pbits.pdata)/4)<<15)); // e32,m1
+    send(0xc10072d7 | ((sizeof(row_memory_in.pload_udata.pbits)/4)<<15)); // e32,m1
     for (bool writing : {false,true}) {
       crossing_store=writing;
       first_store=requests; first_load=loads; release_at=cycle+120;
@@ -591,7 +594,7 @@ int main() {
     CHECK(retire_cycle>last_reply && replies==first_load+2 && ordered.empty());
     CHECK(fast_proofs==before_empty && requests==empty_stores);
     whole_load=false;
-    send(0xc00072d7 | (sizeof(row_memory_in.presponse.pbits.pdata)<<15));
+    send(0xc00072d7 | (sizeof(row_memory_in.pload_udata.pbits)<<15));
 
     // One DLEN row on each production geometry. Keep the store outstanding
     // while VLSeq captures the 0x33 predicate and VXSeq overwrites v0.
@@ -627,7 +630,7 @@ int main() {
     // Four rows share one predicate row. With L1D blocked, VSSeq can capture
     // exactly two rows. Those sources may be overwritten, but v0 must survive.
     mixed=false; masked_store=true;
-    constexpr unsigned row_bytes=sizeof(row_memory_in.presponse.pbits.pdata);
+    constexpr unsigned row_bytes=sizeof(row_memory_in.pload_udata.pbits);
     send((4*row_bytes<<20) | (4u<<7) | 0x13); // x4 = VL
     send((1u<<20) | (4u<<15) | 0x72d7);      // vsetvli x5,x4,e8,m2
     send(0x05a00313);                         // x6 = 0x5a

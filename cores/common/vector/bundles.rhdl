@@ -12,6 +12,7 @@ import:
   lib("cores/common/vector-layout.rhm") open
   lib("rhodium/std/bits.rhdl").Pow2Int
   lib("rhodium/std/ready-valid.rhdl").Decoupled
+  lib("rhodium/std/ready-valid.rhdl").DecoupledCtrl
   lib("hardfloat/main.rhdl").RoundingMode
   lib("hardfloat/main.rhdl").FloatFormat
   lib("hardfloat/main.rhdl").IEEEFloat
@@ -262,13 +263,8 @@ bundle VectorRowRequest(dlen :: PosInt):
   byte_mask: Bits(vector_row_bytes(dlen))
   data: Bits(dlen)
 
-/* Echoes the accepted operation kind so a store ACK needs no load destination metadata. */
-bundle VectorRowResponse(dlen :: PosInt):
-  store: Bool
-  data: Bits(dlen)
-
-/* Each row returns exactly once. Load data is ordered with load data; store
-   ACKs are ordered with store ACKs. The kind identifies which FIFO to pop. */
+/* Each request returns once, in order within its kind. The independent
+   return channels may transfer together; store ACKs need no payload. */
 interface VectorRowMemory(dlen :: PosInt):
   role requester
   role responder
@@ -276,7 +272,8 @@ interface VectorRowMemory(dlen :: PosInt):
   requester -> responder:
     request: Decoupled(VectorRowRequest(dlen))
   responder -> requester:
-    response: Decoupled(VectorRowResponse(dlen))
+    load_data: Decoupled(Bits(dlen))
+    store_ack: DecoupledCtrl()
     // Cached ingress capacity by kind, before shared-port arbitration.
     // Neither signal qualifies a transfer; request.ready remains authoritative.
     cached_load_blocked: Bool
@@ -581,7 +578,6 @@ export:
   VectorDispatchEntry
   VectorRowMemory
   VectorRowRequest
-  VectorRowResponse
   VectorInstruction
   VectorCompressState
   VectorCompressSuffix

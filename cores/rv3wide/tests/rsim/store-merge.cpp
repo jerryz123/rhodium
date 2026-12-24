@@ -2,7 +2,7 @@
 #include "test.hpp"
 #include <cstring>
 
-constexpr unsigned bytes=sizeof(memory_in.presponse.pbits.pdata), vs3=8;
+constexpr unsigned bytes=sizeof(memory_in.pload_udata.pbits), vs3=8;
 using Row=std::array<unsigned char, bytes>;
 
 void exercise(unsigned displacement, unsigned first, unsigned limit, unsigned eew) {
@@ -34,8 +34,7 @@ void exercise(unsigned displacement, unsigned first, unsigned limit, unsigned ee
     read_result_in.pvalid=returning;
     std::memcpy(&read_result_in.pbits,vrf[read_row].data(),bytes);
     memory_in.prequest.pready=t>=30 && t%5==0;
-    memory_in.presponse.pvalid=t>=60 && t%7==0 && acks<accepted;
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.pstore_uack.pvalid=t>=60 && t%7==0 && acks<accepted;
     eval(); CHECK(store_reads_out.punread_uvs3==claims && !store_reads_out.punread_uv0);
     CHECK(probe_conflict && launch_0_out.pready && !mask_1_out.psample.pvalid);
     if (returning) claims &= ~(UINT64_C(1)<<(2*vs3+read_row));
@@ -66,7 +65,7 @@ void exercise(unsigned displacement, unsigned first, unsigned limit, unsigned ee
       CHECK(req.pbyte_umask==mask && mask);
       if (stalled) { held=data; ++stalls; } else ++accepted;
     }
-    acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    acks+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     CHECK(accepted-acks<=5);
     if (issued_out.pvalid) { CHECK(accepted==beats && issued_out.pbits.powner==3); ++tails; }
     if (finished_out.pvalid) { CHECK(acks==beats && finished_out.pbits.powner==3); ++done; }
@@ -110,8 +109,7 @@ static void segmented_store(unsigned fields,unsigned eew,unsigned lmul=0,Boundar
     if(captures>=beats) data.fill(0xcc);
     std::memcpy(&read_result_in.pbits,data.data(),bytes);
     memory_in.prequest.pready=t>=45 && t%4==0;
-    memory_in.presponse.pvalid=acks<sent && (two_groups || (t>=75 && t%3==0));
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.pstore_uack.pvalid=acks<sent && (two_groups || (t>=75 && t%3==0));
     eval();
     std::uint64_t claims=0;
     for(unsigned i=captures;i<beats;++i) claims |= UINT64_C(1)<<address(i);
@@ -144,7 +142,7 @@ static void segmented_store(unsigned fields,unsigned eew,unsigned lmul=0,Boundar
       }
       if(memory_in.prequest.pready) ++sent; else ++stalls;
     }
-    acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    acks+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     finishes+=finished_out.pvalid; tick_model();
   }
   CHECK(finishes==1 && sent==beats && acks==beats && stalls && captures==beats);
@@ -177,8 +175,7 @@ static void masked_segment(bool second,bool late_mask=false) {
     Row src; for(unsigned b=0;b<bytes;++b) src[b]=0x10*field+b;
     std::memcpy(&read_result_in.pbits,src.data(),bytes);
     memory_in.prequest.pready=t>=40;
-    memory_in.presponse.pvalid=t>=55 && acks<sent;
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.pstore_uack.pvalid=t>=55 && acks<sent;
     eval();
     const bool sample=mask_1_out.psample.pvalid;
     CHECK(store_reads_out.punread_uv0==!samples);
@@ -207,7 +204,7 @@ static void masked_segment(bool second,bool late_mask=false) {
       }
       sent+=memory_in.prequest.pready;
     }
-    acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    acks+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     if(finished_out.pvalid) { CHECK(acks==2); ++done; }
     tick_model();
     if(sample) {
@@ -250,8 +247,7 @@ static void scatter_row(unsigned seed) {
     checked_element_in.pbits.prow=2*vs3;
     checked_element_in.pbits.poffset=bytes-1;
     memory_in.prequest.pready=sent<2 && stalls[sent]>=4;
-    memory_in.presponse.pvalid=sent==2 && acks<sent;
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.pstore_uack.pvalid=sent==2 && acks<sent;
     eval();
     if(read_out.pvalid) {
       CHECK(!reads && read_out.pbits==2*vs3);
@@ -267,7 +263,7 @@ static void scatter_row(unsigned seed) {
       CHECK(reinterpret_cast<const unsigned char*>(&r.pdata)[lane]==seed+(sent ? bytes-1 : 0));
       if(memory_in.prequest.pready) ++sent; else ++stalls[sent];
     }
-    acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    acks+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     if(element_drained_out.pvalid) { CHECK(element_drained_out.pbits==1); ++drained; }
     tick_model();
   }
@@ -294,8 +290,7 @@ static void masked_boundary_skip() {
     read_result_in.pvalid=returning;
     Row src; for(unsigned b=0;b<bytes;++b) src[b]=field*16+b;
     std::memcpy(&read_result_in.pbits,src.data(),bytes);
-    memory_in.prequest.pready=1; memory_in.presponse.pvalid=acks<sent;
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.prequest.pready=1; memory_in.pstore_uack.pvalid=acks<sent;
     eval();
     if(t) {
       CHECK(bool(read_out.pvalid)==live);
@@ -317,7 +312,7 @@ static void masked_boundary_skip() {
       }
       CHECK(req.pbyte_umask==mask); ++sent;
     }
-    acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    acks+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     done=finished_out.pvalid;
     tick_model();
   }
@@ -360,8 +355,7 @@ static void masked_pipeline(bool stalls) {
     Row src; src.fill(0x80+rdata);
     std::memcpy(&read_result_in.pbits,src.data(),bytes);
     memory_in.prequest.pready=!stalls || t>=16;
-    memory_in.presponse.pvalid=acks<sent && (!stalls || t>=22);
-    memory_in.presponse.pbits.pstore=1;
+    memory_in.pstore_uack.pvalid=acks<sent && (!stalls || t>=22);
     eval();
     const unsigned tap=mask_1_out.psample.pbits;
     std::memcpy(&mask_1_in.pdata,shadow[tap].data(),bytes); eval();
@@ -385,7 +379,7 @@ static void masked_pipeline(bool stalls) {
         CHECK(reinterpret_cast<const unsigned char*>(&req.pdata)[b]==0x80+i);
       sent+=memory_in.prequest.pready;
     }
-    acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    acks+=memory_in.pstore_uack.pvalid && memory_out.pstore_uack.pready;
     if(finished_out.pvalid) { CHECK(acks==live.size() && finished_out.pbits.powner==2); ++done; }
     tick_model(); returning=grant;
     if(sample && (samples==1 || samples==count)) shadow[tap].fill(0xff);

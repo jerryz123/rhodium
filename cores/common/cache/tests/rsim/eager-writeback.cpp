@@ -11,7 +11,7 @@ void check_discovery_edge(const Line &a, const Line &b, bool copyback) {
   }
   if (copyback)
     for (auto addr : {old_a, old_a+stride}) {
-      request(addr, store, a[0]); refill(addr, 7, a); response({});
+      request(addr, store, a[0]); refill(addr, 7, a); store_response(dut);
     }
   request(new_a, copyback ? store : load, a[0]);
   if (copyback) {
@@ -109,7 +109,7 @@ int main() {
     check_discovery_edge(dirty, other, true);
     check_same_set_discovery_wait(dirty, other);
     reset = 1; tick_model(); reset = 0;
-    request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+    request(base, store, dirty[0]); refill(base, 7, dirty); store_response(dut);
     request(base+stride, load); refill(base+stride, 2, other); response(other[0]);
     until([] { return core_out.pdrained; });
     hit(base+stride, load, other[0]);
@@ -145,10 +145,10 @@ int main() {
       until([] { return chi_out.prequest_udata.pvalid; });
       auto d = chi_out.prequest_udata.pbits;
       CHECK(d.presp == 6 && d.pbyte_uenable == 0xffff && d.pdata_uid == i && d.pdata == dirty[i]);
-      CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid);
+      CHECK(!store_ack_out.pvalid && !core_out.presponse.pvalid && !chi_out.prequests.pvalid);
       chi_in.prequest_udata.pready = 1; tick_model(); chi_in.prequest_udata.pready = 0;
     }
-    response({});
+    store_response(dut);
     hit(base, load, other[0]);
     hit(base+stride, load, other[0]);
     // A second clean proves the queued store re-dirtied the retained line.
@@ -200,7 +200,7 @@ int main() {
     // A store to a different owned way of the cleaner's set must wait. Once
     // the clean releases the set it must retire even with B's CompAck held.
     reset = 1; tick_model(); reset = 0;
-    request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+    request(base, store, dirty[0]); refill(base, 7, dirty); store_response(dut);
     request(base+stride, load);
     const auto warm = accept_request(base+stride, 2);
     for (unsigned i = 0; i < 4; ++i) refill_packet(warm, i, 2, other[i]);
@@ -214,19 +214,19 @@ int main() {
     for (unsigned i = 0; i < 4; ++i) refill_packet(disjoint, i, 2, dirty[i]);
     until([] { return chi_out.prequester_uresponses.pvalid; });
     for (unsigned i = 0; i < 12; ++i) {
-      eval(); CHECK(!core_out.presponse.pvalid); tick_model();
+      eval(); CHECK(!store_ack_out.pvalid && !core_out.presponse.pvalid); tick_model();
     }
     finish_clean(held_clean);
-    response({}, 0x41);
-    eval(); CHECK(chi_out.prequester_uresponses.pvalid && !core_out.presponse.pvalid);
+    store_response(dut, 0x41);
+    eval(); CHECK(chi_out.prequester_uresponses.pvalid && !store_ack_out.pvalid && !core_out.presponse.pvalid);
     chi_in.prequester_uresponses.pready = 1;
-    response({}, 0x42);
+    store_response(dut, 0x42);
     hit(base+stride, load, other[2]); hit(base+64, load, other[3]);
 
     // Park a store hit behind an ordered miss. Touch its sibling to start
     // cleaning the store's set, then finish the ordered miss but not the clean.
     reset = 1; tick_model(); reset = 0;
-    request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+    request(base, store, dirty[0]); refill(base, 7, dirty); store_response(dut);
     request(base+stride, load); refill(base+stride, 2, other); response(other[0]);
     request(base+64, store, other[0], 0xffff, true, 1);
     const auto leader = accept_request(base+64, 7);
@@ -234,20 +234,20 @@ int main() {
     request(base+stride, load); response(other[0]);
     const auto cleaning = accept_request(base, 0x17);
     for (unsigned i = 0; i < 4; ++i) refill_packet(leader, i, 2, other[i]);
-    response({}, 1);
+    store_response(dut, 1);
 
     // Only background work is left. The younger store can acquire ownership
     // now, but cannot write its bytes or ACK ahead of the parked store.
     request(base+128, store, other[2], 0xffff, true, 3);
     for (unsigned i = 0; i < 32; ++i) {
-      eval(); CHECK(!core_out.presponse.pvalid);
+      eval(); CHECK(!store_ack_out.pvalid && !core_out.presponse.pvalid);
       if (chi_out.prequests.pvalid) break;
       tick_model();
     }
     eval(); CHECK(chi_out.prequests.pvalid && "independent store must acquire before cleaner grant");
     refill(base+128, 7, dirty);
     for (unsigned i = 0; i < 8; ++i) {
-      eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid); tick_model();
+      eval(); CHECK(!store_ack_out.pvalid && !core_out.presponse.pvalid && !chi_out.prequests.pvalid); tick_model();
     }
     offer_snoop(base+128, 0x52, 3); accept_snoop(); // SnpOnce: still UniqueClean.
     until([] { return chi_out.prequester_uresponses.pvalid; });
@@ -255,7 +255,7 @@ int main() {
     CHECK(chi_out.prequester_uresponses.pbits.presp == 2 && !chi_out.prequest_udata.pvalid);
     tick_model();
     finish_clean(cleaning);
-    response({}, 2); response({}, 3);
+    store_response(dut, 2); store_response(dut, 3);
     request(base+128, load); response(other[2]);
     request(base, load); response(other[1]);
 
@@ -264,7 +264,7 @@ int main() {
     // intervening LR, however, must bar discovery until ordered service.
     for (bool barrier : {false, true}) {
       reset = 1; tick_model(); reset = 0;
-      request(base, store, dirty[0]); refill(base, 7, dirty); response({});
+      request(base, store, dirty[0]); refill(base, 7, dirty); store_response(dut);
       request(base+stride, load); refill(base+stride, 2, other); response(other[0]);
       hit(base+stride, load, other[0]);
       const auto pinned = accept_request(base, 0x17);
@@ -275,7 +275,7 @@ int main() {
       request(base+144, store, other[3], 0xffff, true, 0x31);
       if (!barrier) {
         for (unsigned n = 0; n < 32; ++n) {
-          eval(); CHECK(!core_out.presponse.pvalid);
+          eval(); CHECK(!store_ack_out.pvalid && !core_out.presponse.pvalid);
           if (chi_out.prequests.pvalid) break;
           tick_model();
         }
@@ -288,16 +288,16 @@ int main() {
         tick_model();
       }
       for (unsigned n = 0; n < 16; ++n) {
-        eval(); CHECK(!core_out.presponse.pvalid && !chi_out.prequests.pvalid); tick_model();
+        eval(); CHECK(!store_ack_out.pvalid && !core_out.presponse.pvalid && !chi_out.prequests.pvalid); tick_model();
       }
       finish_clean(pinned);
-      for (unsigned i = 0; i < 4; ++i) response({}, 0x20+i);
+      for (unsigned i = 0; i < 4; ++i) store_response(dut, 0x20+i);
       if (barrier) {
         refill(base+64, 7, dirty);
         response(Row{{dirty[0].words[0], dirty[0].words[1], 0, 0}}, 0x28);
         refill(base+128, 7, dirty);
       }
-      response({}, 0x30); response({}, 0x31);
+      store_response(dut, 0x30); store_response(dut, 0x31);
       request(base+128, load); response(other[2]);
       request(base+144, load); response(other[3]);
     }
@@ -306,7 +306,7 @@ int main() {
     for (bool retouch : {false, true}) {
       reset = 1; tick_model(); reset = 0;
       for (unsigned off : {0u, 64u}) {
-        request(base+off, store, dirty[0]); refill(base+off, 7, dirty); response({});
+        request(base+off, store, dirty[0]); refill(base+off, 7, dirty); store_response(dut);
         request(base+off+stride, load); refill(base+off+stride, 2, other); response(other[0]);
       }
       hit(base+stride, load, other[0]);
@@ -330,7 +330,7 @@ int main() {
       reset = 1; tick_model(); reset = 0;
       for (unsigned s = 0; s <= 5; ++s) {
         const auto addr = base + 64*s;
-        request(addr, store, dirty[0]); refill(addr, 7, dirty); response({});
+        request(addr, store, dirty[0]); refill(addr, 7, dirty); store_response(dut);
         request(addr+stride, load); refill(addr+stride, 2, other); response(other[0]);
       }
       hit(base+stride, load, other[0]);

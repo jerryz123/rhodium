@@ -219,7 +219,8 @@ ahead of a stalled write. An ordinary load or store cursor can hand off on its
 last consumed fragment. With an eligible successor, operands, credits and a
 port grant, its first request can transfer the very next cycle. Load VRF writes
 remain in instruction order; a disjoint store need not wait for its predecessor's
-ACK. An overlapping load/store pair waits for the older
+ACK. The distributed row port accepts load data and store acknowledgements
+independently, including on the same cycle. An overlapping load/store pair waits for the older
 instruction's physical delivery, not an unrelated VRF write. Split or segmented
 accesses need not have one return per write, and a fully masked row produces
 no synthetic return or write.

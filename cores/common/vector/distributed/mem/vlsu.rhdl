@@ -318,12 +318,12 @@ sync_circuit VectorVLSU(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, ~t
      owner: issue_context.owner
      element_end: issue_context.element_end
   ) |> store_acks.ingress
-  def Array(load_reply, store_reply) = memory.response |> demux_flow(2, reply => reply.store)
-  def load = Array(load_reply, load_metadata.egress) |> zip_flow(reply, ctx):
+  def load = Array(memory.load_data, load_metadata.egress) |> zip_flow(data, ctx):
     ReturnedRow(vlen, Owner):
       credit: ctx
-      data: reply.data
-  def ack = Array(store_reply, store_acks.egress) |> zip_flow(_reply, element_end => element_end)
+      data: data
+  def ack = store_acks.egress |> gate_flow(memory.store_ack.valid)
+  memory.store_ack.ready <== store_acks.egress.valid
   (load |> trace_event("vector/load.return", ~stalls: #true, ~fields: reply):
      pc: trace_instructions[reply.credit.owner].pc
      instruction(~format: "riscv", ~isa: isa, ~pc: "pc"): trace_instructions[reply.credit.owner].instruction
