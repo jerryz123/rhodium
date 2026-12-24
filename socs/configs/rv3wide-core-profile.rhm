@@ -36,7 +36,9 @@ fun rv3wide_soc_profile(shape :: SoCShape, preset :: IsaPreset) :: RV3WideConfig
     ~ssnpm: has("ssnpm"), ~supm: has("supm"), ~smstateen: has("smstateen"),
     ~hypervisor: has("h"),
     ~vector: architecture.vector, ~vector_extensions: architecture.vector_extensions,
-    ~vector_length: architecture.vector_length
+    ~vector_length: architecture.vector_length,
+    // The distributed backend allocates one completion tag per live instruction.
+    ~vector_completion_slots: 16
   )
 
   unless pipeline.isa_profile == architecture.isa

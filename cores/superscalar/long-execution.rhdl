@@ -69,7 +69,9 @@ sync_circuit SuperscalarMultiply(xlen :: XLen = XLen.X64, ~vector_enabled: vecto
         Vector(VectorMultiplyTag(slots))
 
       inst execution(TaggedPipelinedMultiplier(xlen.width, MultiplyOwner()))
-      inst vector_returns(CompletionQueue(IntegerExecutionRequest(MultiplierRequest(xlen.width), VectorMultiplyTag(slots)), IntegerExecutionResult(Bits(xlen.width * 2), VectorMultiplyTag(slots)), slots, ~pipe: #false))
+      // More instruction owners widen the tags without growing the return queue.
+      def return_depth = math.min(slots, 8)
+      inst vector_returns(CompletionQueue(IntegerExecutionRequest(MultiplierRequest(xlen.width), VectorMultiplyTag(slots)), IntegerExecutionResult(Bits(xlen.width * 2), VectorMultiplyTag(slots)), return_depth, ~pipe: #false))
       vector_request |> gate_flow(!reserved) |> vector_returns.request
       def scalar = operand_issue |> map_valid(request => IntegerExecutionRequest(MultiplierRequest(xlen.width), MultiplyOwner())):
         tag: MultiplyOwner().Scalar
