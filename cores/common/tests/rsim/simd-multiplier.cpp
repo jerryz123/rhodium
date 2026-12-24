@@ -157,6 +157,75 @@ public:
   }
   void report() const { std::cout << "SIMD multiplier W=" << W << " max-element=" << MaxElement << ": " << received << " checked transactions\n"; }
 };
+
+// RV3Wide alternates 8/16/32-bit elements across four tapered banks. Check
+// both 128-bit halves of the raw product before checking the MAC one cycle later.
+void check_row_stream() {
+  struct Row {
+    std::array<uint128, 2> products{};
+    uint128 result = 0;
+    unsigned sew = 0;
+  };
+  constexpr unsigned launches = 48;
+  std::array<Row, launches> rows{};
+  std::uint64_t rng = 0xe2b3641a70d8fc59;
+  for (unsigned cycle = 0; cycle < launches + 4; ++cycle) {
+    request128_in = {};
+    if (cycle < launches) {
+      auto &row = rows[cycle];
+      const unsigned mode = cycle / 3;
+      Operation op;
+      op.sew = 8u << (cycle % 3);
+      op.left_signed = mode & 1;
+      op.right_signed = mode & 2;
+      op.select = mode & 4 ? Wide : Low;
+      op.accumulate = true;
+      op.subtract = cycle & 1;
+      const bool upper = mode & 8;
+      row.sew = op.sew;
+      request128_in.pvalid = true;
+      auto &operands = request128_in.pbits.poperands;
+      auto &context = request128_in.pbits.pcontext;
+      operands.pelement_uwidth = width_code(row.sew);
+      operands.pmode.pleft_usigned = op.left_signed;
+      operands.pmode.pright_usigned = op.right_signed;
+      context.pcontrol.pselect = op.select;
+      context.pcontrol.pupper_uhalf = upper;
+      context.pcontrol.paccumulate = op.accumulate;
+      context.pcontrol.psubtract = op.subtract;
+      uint128 left = 0, right = 0, addend = 0;
+      for (unsigned half = 0; half < 2; ++half) {
+        op.left = next_random(rng);
+        op.right = next_random(rng);
+        left |= uint128(op.left) << (64 * half);
+        right |= uint128(op.right) << (64 * half);
+        addend |= uint128(next_random(rng)) << (64 * half);
+        row.products[half] = products(64, op);
+      }
+      operands.pleft = wide(left);
+      operands.pright = wide(right);
+      context.paddend = wide(addend);
+      for (unsigned half = 0; half < 2; ++half) {
+        op.addend = std::uint64_t(addend >> (64 * half));
+        // Widening selects one entire source half for both destination halves.
+        const unsigned source = op.select == Wide ? upper : half;
+        op.upper = half;
+        row.result |= uint128(format(64, op, row.products[source]).data) << (64 * half);
+      }
+    }
+    eval();
+    CHECK(bool(raw128_out.pvalid) == (cycle >= 3 && cycle < launches + 3));
+    if (raw128_out.pvalid) {
+      const auto &row = rows[cycle - 3];
+      CHECK(raw128_out.pbits.pelement_uwidth == width_code(row.sew));
+      for (unsigned i = 0; i < 8; ++i)
+        CHECK(raw128_out.pbits.pdata.words[i] == std::uint32_t(row.products[i / 4] >> (32 * (i % 4))));
+    }
+    CHECK(bool(result128_out.pvalid) == (cycle >= 4));
+    if (result128_out.pvalid) CHECK(wide_value(result128_out.pbits.pdata) == rows[cycle - 4].result);
+    tick_model();
+  }
+}
 }
 
 int main() {
@@ -171,6 +240,7 @@ int main() {
     };
     const auto step = [&] { small.offer(); full.offer(); self.offer(); eval(); small.check(); full.check(); self.check(); tick_model(); };
     reset_all();
+    check_row_stream();
     for (unsigned cycle = 0; cycle < 7; ++cycle) step();
     reset_all(); // Discard occupied stages, then prove the complete stream again.
     for (unsigned cycle = 0; cycle < 500000 && !(small.done() && full.done() && self.done()); ++cycle) step();

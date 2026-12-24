@@ -199,14 +199,16 @@ Keep the destination-routing priority and unused-lane zeroing separate from
 rank computation. Keep RVV register layout and architectural policy outside
 these reusable components.
 
-`simd-multiplier.rhdl` uses the two-stage `pipelined_product_sum` helper
+`simd-multiplier.rhdl` uses the `product_after_subtotals` helper
 in banks derived from physical word width and maximum element
 width, independently of XLEN. Each byte-offset slot gets the largest supported
 multiplier aligned to that offset. A 64-bit bank's byte-offset order is
 64/8/16/8/32/8/16/8; a 32-bit bank uses 32/8/16/8. Wider slots extend narrower
-operands. Delay the element width alongside the two arithmetic stages, then
-select and pack the full lane products before the shared third register. That
-register holds twice the physical word width plus the element-width code.
+operands. Register the element width with the chunk subtotals. Resolve each
+slot's carries before selecting and packing the full lane products in stage
+two. The second and third registers each hold twice the physical word width
+plus the element-width code. Scalar full products use the same arithmetic
+but register the entire product in stage two.
 Lowering the maximum element width repeats smaller banks and leaves larger
 elements to caller-owned execution resources. This follows the
 sharing principle in [Saturn's segmented multiplier](https://github.com/ucb-bar/saturn-vectors/blob/master/src/main/scala/exu/int/SegmentedMultiplyPipe.scala),
@@ -279,6 +281,8 @@ geometry, exhaustive byte products under all signedness combinations,
 back-to-back width changes, randomized wider lanes, both widening halves,
 accumulating/subtracting results, all fractional rounding modes and
 saturation, exact three/four-cycle latency, bubbles, and reset while occupied.
+The `(128, 32)` stream checks both halves of the raw product and alternating
+element widths through ordinary and widening MACs.
 It also checks scalar-produced full-width products through the common formatter.
 
 ```sh

@@ -16,6 +16,9 @@ sync_circuit SimdMultiplierFixture():
   interface request_self64(Valid(SimdMultiplyAccumulateRequest(64)), ~role: consumer)
   interface raw_self64(Valid(SimdMultiplyProducts(64)), ~role: producer)
   interface result_self64(Valid(SimdMultiplyResult(64)), ~role: producer)
+  interface request128(Valid(SimdMultiplyAccumulateRequest(128)), ~role: consumer)
+  interface raw128(Valid(SimdMultiplyProducts(128)), ~role: producer)
+  interface result128(Valid(SimdMultiplyResult(128)), ~role: producer)
   input scalar_product: SimdMultiplyProducts(64)
   input scalar_context: SimdMultiplyContext(64)
   output scalar_result: SimdMultiplyResult(64)
@@ -28,6 +31,13 @@ sync_circuit SimdMultiplierFixture():
   inst mac64(SimdMultiplyAccumulate(64, 32))
   inst mul_self64(SimdMultiplier(64, 64))
   inst mac_self64(SimdMultiplyAccumulate(64, 64))
+  inst mul128(SimdMultiplier(128, 32))
+  inst mac128(SimdMultiplyAccumulate(128, 32))
+  def Array(a128, b128) = request128 |> fork_valid(2)
+  a128 |> map_valid(operation => operation.operands) |> mul128.request
+  b128 |> mac128.request
+  mul128.response |> raw128
+  mac128.response |> result128
   def Array(a_self64, b_self64) = request_self64 |> fork_valid(2)
   a_self64 |> map_valid(operation => operation.operands) |> mul_self64.request
   b_self64 |> mac_self64.request

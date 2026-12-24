@@ -62,6 +62,9 @@ knows which half it needs at launch, use `pipelined_product_half(width, request)
 with `Valid(MultiplierHalfRequest(width))`: set `operands` and `high_result`
 together. It returns only the selected half at the same latency, accepting one
 request per cycle. Use `PipelinedMultiplier` for a three-cycle full product.
+For packing before the second register, `product_after_subtotals(width, request)`
+returns a `Valid` product after one registered stage, with combinational carry
+propagation on its output.
 
 [`integer-service.rhdl`](integer-service.rhdl) carries opaque caller tags through
 the shared multiplier and divider. `TaggedPipelinedMultiplier` is feed-forward
@@ -347,8 +350,8 @@ independently to the two operands. Element width is retained with the products.
 The guaranteed timing is:
 
 ```text
-Valid operands -> chunk subtotals -> full products -> raw response -> processed result
-                      cycle 1           cycle 2          cycle 3           cycle 4
+Valid operands -> chunk subtotals -> packed products -> raw response -> processed result
+                      cycle 1            cycle 2           cycle 3           cycle 4
 ```
 
 There is no backpressure, operand-dependent timing, or completion storage.

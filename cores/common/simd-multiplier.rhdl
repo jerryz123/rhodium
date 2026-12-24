@@ -66,8 +66,8 @@ fun simd_multiply_formats(width :: Pow2Int, max_element_width :: Pow2Int) :: Lis
 /*
  * Repeat a tapered bank for every max_element_width bits in the physical word.
  * Each byte-offset slot uses the largest aligned multiplier, sharing it with
- * narrower elements. Pack the two-stage products into one double-width
- * result before the final register, rather than retaining every slot.
+ * narrower elements. Resolve carries and pack the selected products together
+ * in stage two. Both remaining registers carry only the packed word and SEW.
  */
 sync_circuit SimdMultiplier(width :: Pow2Int, max_element_width :: Pow2Int):
   interface request(Valid(SimdMultiplyRequest(width)), ~role: consumer)
@@ -99,9 +99,9 @@ sync_circuit SimdMultiplier(width :: Pow2Int, max_element_width :: Pow2Int):
       if choices.length() == 1
       | first
       | mux_lookup(operation.element_width, ~default: first, for List (choice in 1..choices.length()): [widths[choice], choices[choice]])
-    pipelined_product_sum(capacity, operands).bits
+    product_after_subtotals(capacity, operands).bits
 
-  def selected_width = copies[slots] |> map_valid(operation => operation.element_width) |> valid_pipe(SimdMultiplierStages - 1)
+  def selected_width = copies[slots] |> map_valid(operation => operation.element_width) |> valid_pipe(1)
   (selected_width |> map_valid(element_width):
     def choices = for List (element in formats, code in widths):
       def lanes = for List (lane in 0..(width / element)):
@@ -113,7 +113,7 @@ sync_circuit SimdMultiplier(width :: Pow2Int, max_element_width :: Pow2Int):
     SimdMultiplyProducts(width):
       data: mux_lookup(element_width, ~default: choices[0][1], choices)
       element_width: element_width
-  ) |> valid_pipe(1) |> response
+  ) |> valid_pipe(SimdMultiplierStages - 1) |> response
 
 
 /* Preserve rounding overflow until a signed fractional result is clipped. */
