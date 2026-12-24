@@ -3,6 +3,8 @@
 import:
   "../spec.rhm" open
   "../spec-cpp.rhm".packed_shortcut
+  "../spec-cpp.rhm" as cpp
+  lib("racket/port.rkt") as port
   rhombus/meta open
   rhombus/runtime_path
   lib("racket/base.rkt") as r
@@ -271,6 +273,34 @@ def feedback = make_composition({"mask": requests.type, "show": flag, "ok": flag
                                  "source.accept": "sink.accept", "sink.lane": "source.offer", "sink.copy": "source.offer",
                                  "offer": "source.offer", "held": "source.held", "changed": "source.changed"})
 
+// Exercise the mixed kernel convention at the largest native mask width.
+// A reversed scan must keep its permutation, and a disabled lane must
+// never evaluate a partial operand.
+def table = state_ref("table", SpecVec(64, SpecBits(9)))
+def live = input_ref("live", SpecMask(64))
+def lookup = input_ref("lookup", SpecMask(8))
+def hits = SpecMask(64)(for List (i in 0..64): lookup.test(bits_slice(table[i], 0, 3)))
+def subset = SpecMask(64)(for List (i in 0..64): bool_and(hits.test(i), table[i].test(8)))
+def reverse = SpecMask(64)(for List (i in 0..64): table[63 - i].test(8))
+def guarded_bits = SpecMask(64)(
+  for List (i in 0..64): bool_and(live.test(i), guard_sample(table[i].test(8), table[i].test(0), "disabled")))
+def masks = spec_snapshot(make_spec(
+  {"live": live.type, "lookup": lookup.type}, {"table": table.type}, {"table": 0},
+  {"filter": Observed(subset), "reverse": Observed(reverse), "guarded": Observed(guarded_bits)}, {}, {}))
+def mask_code = port.#{with-output-to-string}(
+  fun ():
+    parameterize {cpp.indexed_state: {"table": 64}}:
+      println("namespace indexed { using namespace rspecsim;")
+      cpp.packed_bindings(masks)
+      for (k in masks["outputs"].keys().sort()):
+        r.printf("auto ~a(const State& old, Inputs in) {\n", k)
+        cpp.packed_expression(masks["outputs"][k][1])
+        println("return result; }")
+      println("}"))
+check:
+  mask_code.contains("old.ptable[i]") ~is #true
+  mask_code.contains("for_active(") ~is #true
+
 runtime_path.def driver: "native-tick.cpp"
 def dir = f.#{make-temporary-file}("rspecsim-test~a", #'directory)
 try:
@@ -280,6 +310,7 @@ try:
                          ["Broadcast", broadcast], ["Join", joined], ["Cascade", cascade],
                          ["Feedback", feedback], ["Routed", routed_pair], ["Matrices", matrices]]):
     f.#{display-to-file}(emit_spec_cpp(model, name), r.#{build-path}(dir, name ++ ".hpp"))
+  f.#{display-to-file}(mask_code, r.#{build-path}(dir, "Indexed.hpp"))
   def exe = r.#{build-path}(dir, "driver")
   def cxx = r.#{find-executable-path}(r.getenv("CXX") || "c++")
   unless proc.#{system*}(cxx, "-std=c++17", "-O2", "-I", dir, driver, "-o", exe) | error("C++ build failed")

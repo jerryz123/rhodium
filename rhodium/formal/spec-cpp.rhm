@@ -334,24 +334,116 @@ fun select_lane(e :: PairList):
 fun lane_count(e :: PairList):
   e[0] == "state" && indexed_state().get(e[2], #false)
 
-/* Recognize vector_read's exhaustive lane enumeration. Require the same
-   address and backing field at every offset. Partial domains retain their
-   original guard and default value. */
+/* Recognize vector_read's exhaustive enumeration over native slots or
+   single bits of a word. Partial domains retain the guard and default. */
 fun indexed_read(e :: PairList):
   def test = e[3]
-  def cell = e[4]
-  def n = cell[0] == "bits-slice" && lane_count(cell[3])
+  def bit = indexed_state().length() > 0 && e[4][0] == "bits-equal"
+  /* Boolean cells are represented as one-bit slices compared with one. */
+  fun slice(x :: PairList):
+    def s = if bit
+    | x[0] == "bits-equal" && x[4] == PairList["literal", PairList["bits", 1], 1] && x[3]
+    | x
+    s && s[0] == "bits-slice" && s
+  def cell = slice(e[4])
+  def n = cell && (if bit | cell[3][1][1] | lane_count(cell[3]))
   def addr = n && test[0] == "bits-equal" && test[3]
   def mutable rest = e
-  addr && addr[1][1] <= 64 && (2 ** addr[1][1]) == n && cell[1][1] * n == cell[3][1][1]
+  addr && (!bit || (n <= 64 && total_event(cell[3], ~hoist: #true)))
+    && addr[1][1] <= 64 && (2 ** addr[1][1]) == n && cell[1][1] * n == cell[3][1][1]
     && (for all (j in 0..n):
           def i = n - 1 - j
-          def ok = rest[0] == "if" && rest[3][0] == "bits-equal" && rest[3][3] === addr
+          def part = rest[0] == "if" && slice(rest[4])
+          def ok = part && rest[3][0] == "bits-equal" && rest[3][3] === addr
                      && rest[3][4][0] == "literal" && rest[3][4][2] == i
-                     && rest[4][0] == "bits-slice" && rest[4][3] === cell[3] && rest[4][2] == i * cell[1][1]
+                     && part[3] === cell[3] && part[2] == i * cell[1][1]
           when ok | rest := rest[5]
           ok)
-    && fmt("old.~a[~a]", cpp_id(cell[3][2]), expr(addr))
+    && (if bit
+        | fmt("bool((~a >> ~a) & 1u)", expr(cell[3]), expr(addr))
+        | fmt("old.~a[~a]", cpp_id(cell[3][2]), expr(addr)))
+
+/* Match a word of total predicates over independent state slots. Only
+   contiguous projections vary with the loop index. Keep shared subtrees
+   intact so the surrounding expression planner can still reuse them. */
+fun indexed_mask(e :: PairList):
+  def n = e[1][1]
+  /* A mismatch at any position keeps the original concatenation. */
+  fun attempt(reject :: Function):
+    def mutable node = e
+    def mutable lanes = []
+    for (j in 0..n):
+      def high = if j == n - 1 | node | node[0] == "bits-concat" && node[3]
+      unless high && high[0] == "if" && high[1][1] == 1
+             && high[4][0] == "literal" && high[4][2] == 1 && high[5][0] == "literal" && high[5][2] == 0
+      | reject(#false)
+      lanes := [high[3]] ++ lanes
+      when j < n - 1 | node := node[4]
+    def seen = MutableMap.by(===){}
+    def varying = MutableSet.by(===){}
+    def mutable indexed = #false
+    /* Verify all lanes in lockstep, including repeated uses of one operand. */
+    fun unify(nodes :: List):
+      def first = nodes[0]
+      let PairList[op, t, data, & _] = first
+      cond
+      | (for all (x in nodes): x === first): first
+      | seen.has_key(first):
+          def prior = seen[first]
+          unless (for all (x in nodes, y in prior[0]): x === y) | reject(#false)
+          prior[1]
+      | ~else:
+          unless (for all (x in nodes): x[0] == op && x[1] == t) | reject(#false)
+          def result:
+            cond
+            | op == "bits-slice" && (for all (x in nodes, i in 0..): x[3] === first[3] && x[2] == i * t[1]):
+                def base = first[3]
+                cond
+                | lane_count(base) == n && base[1][1] == n * t[1]:
+                    indexed := #true
+                    PairList["lane", t, "i", base]
+                | t[1] == 1 && base[1][1] <= 64:
+                    PairList["lane", t, "i", base]
+                | ~else: reject(#false)
+            | ~else:
+                unless (for all (x in nodes): x[2] == data) | reject(#false)
+                def args = for List (j in 3..first.length()): unify(for List (x in nodes): x[j])
+                PairList[op, t, data, & args]
+          varying.add(result)
+          seen[first] := [nodes, result]
+          result
+    def body = unify(lanes)
+    unless indexed | reject(#false)
+    // Filtering a same-width mask only needs to visit its set bits.
+    def test = body[0] == "and" && body[3]
+    def live = test && test[0] == "bits-equal" && test[4] == PairList["literal", PairList["bits", 1], 1]
+                 && test[3][0] == "lane" && test[3][3][1][1] == n && test[3][3]
+    def outer = local_name()
+    def fixed = r.#{open-output-string}()
+    def names = MutableMap.by(===){}
+    /* Bind invariant computations once, outside the loop, without sharing
+       a reference to the iteration variable with another expression. */
+    fun capture(x :: PairList):
+      when !(x in varying) && x[0] != "literal" && !direct(x) && !names.has_key(x)
+      | def name = fmt("fixed_~a", names.length())
+        parameterize {local_name: outer, expression_depth: 0, r.#{current-output-port}: fixed}:
+          r.printf("const auto ~a = ~a;\n", name, expr(x))
+        names[x] := name
+      names.get(x, #false)
+    // Deep expressions may emit local helpers. Keep those inside the
+    // iteration, and only hoist closed subtrees to the enclosing lambda.
+    def code = port.#{with-output-to-string}(
+      fun ():
+        parameterize {local_name: capture, expression_depth: 0}:
+          if live
+          | r.printf("for_active(~a, [&](std::size_t i){\n", expr(live))
+          | r.printf("for (std::size_t i=0; i<~a; ++i) {\n", n)
+          r.printf("result |= std::uint64_t(~a) << i;\n", expr(if live | body[4] | body))
+          println(if live | "});" | "}"))
+    fmt("([&]{ std::uint64_t result = 0;\n~a~areturn static_cast<~a>(result); }())",
+        r.#{get-output-string}(fixed), code, cpp_type(e[1]))
+  indexed_state().length() > 0 && n >= 8 && n <= 64 && e[3][1][1] == 1 && total_scalar(e)
+    && escape_grid(attempt)
 
 /* Preserve left-to-right failures for binary operations with partial operands. */
 fun emit_expr(e :: PairList):
@@ -364,6 +456,7 @@ fun emit_expr(e :: PairList):
       | fmt("pack_lanes<~a,~a>(old.~a)", cpp_type(t), t[1] div n, cpp_id(data))
       | "old." ++ cell_paths().get(data, cpp_id(data))
   | "cell": "source[index]"
+  | "lane" when lane_count(e[3]): fmt("old.~a[~a]", cpp_id(e[3][2]), data)
   | "lane": fmt("packed_lane<~a,~a>(~a, ~a)", cpp_type(t), t[1], expr(e[3]), data)
   | "pack": fmt("pack_lanes<~a,~a>(old.~a)", cpp_type(t), data[0], data[1])
   | "literal": constant(t, data)
@@ -408,7 +501,8 @@ fun emit_expr(e :: PairList):
         | "sequence-concat": "concat"
         | "bits-concat": fmt("word_concat<~a,~a,~a>", cpp_type(t), e[3][1][1], e[4][1][1])
         | ~else: fmt("word_sum<~a,~a>", t[1], (if op == "bits-sub" | "true" | "false"))
-      fmt("([&]{ const auto& lhs = ~a; return ~a(lhs, ~a); }())", expr(e[3]), callee, expr(e[4]))
+      (op == "bits-concat" && indexed_mask(e))
+        || fmt("([&]{ const auto& lhs = ~a; return ~a(lhs, ~a); }())", expr(e[3]), callee, expr(e[4]))
   | "count": fmt("static_cast<~a>(~a.size())", cpp_type(t), expr(e[3]))
   | "bits-slice":
       def n = lane_count(e[3])

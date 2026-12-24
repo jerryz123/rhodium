@@ -129,6 +129,12 @@ guards before planning shared expressions so an idle edge can forward the
 carrier without evaluating address lookups. Exercise both full and partial
 index domains with `tools/run-racket-tests.sh cores/common/bpred/tests/btb-mixed.rhm`.
 
+For masks of 8 to 64 total predicates, check every lane before replacing
+the concatenation with an indexed loop. Only aligned, contiguous reads
+may vary with the loop index. Compute invariant subexpressions once and
+iterate just the set bits when the leading test filters a same-width
+mask. Preserve guard and failure order on the ordinary expression path.
+
 For total expressions, `packed_shortcut` can identify a set of input pins
 whose zeros guarantee a zero result or a state hold. The target checks
 every word of those pins before conversion. Keep reset overrides and partial

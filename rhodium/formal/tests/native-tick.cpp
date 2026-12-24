@@ -8,6 +8,7 @@
 #include "Composed.hpp"
 #include "Dense.hpp"
 #include "Join.hpp"
+#include "Indexed.hpp"
 #include "Matrices.hpp"
 #include "Mixed.hpp"
 #include "Pair.hpp"
@@ -380,7 +381,25 @@ static void check_feedback() {
   assert(repeated.pchanged == false && repeated.pheld == 64);
 }
 
+void check_indexed() {
+  indexed::State state{};
+  indexed::Inputs in{};
+  state.ptable[0] = 0x101;
+  state.ptable[63] = 0x107;
+  state.ptable[4] = 0x102;
+  const auto top = UINT64_C(1) << 63;
+  assert(indexed::filter(state, in) == 0);
+  in.plookup = 0x83;
+  assert(indexed::filter(state, in) == (top | 1));
+  assert(indexed::reverse(state, in) == (top | (top >> 4) | 1));
+  in.plive = top;
+  assert(indexed::guarded(state, in) == top);
+  in.plive |= 2;
+  expect_error("undefined event sample: disabled", [&] { indexed::guarded(state, in); });
+}
+
 int main() {
+  check_indexed();
   check_matrices();
   check_routed();
   check_feedback();
