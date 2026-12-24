@@ -53,7 +53,7 @@ class RoutingInjection(terminal :: InjectionRef, router :: NodeRef):
   constructor (terminal :: NodeRef || InjectionRef,
                router :: maybe(NodeRef) = #false):
     if terminal is_a NodeRef
-    | super(InjectionRef(terminal.path), if router | router | terminal)
+    | super(InjectionRef(terminal.path), router || terminal)
     | super(terminal, router)
 
   /* Formats the injection terminal and its attached router. */
@@ -82,13 +82,8 @@ class RoutingContext(route_class :: RouteClassSpec,
                candidate_vc :: VCRef,
                source_router :: maybe(NodeRef) = #false,
                destination_router :: maybe(NodeRef) = #false):
-    def resolved_source:
-      if source_router | source_router | NodeRef(route_class.source.path)
-
-    def resolved_destination:
-      if destination_router
-      | destination_router
-      | NodeRef(route_class.destination.path)
+    def resolved_source = source_router || NodeRef(route_class.source.path)
+    def resolved_destination = destination_router || NodeRef(route_class.destination.path)
 
     when origin is_a RoutingInjection && !node_ref_equal(origin.router, current_node)
     | error(~who: #'RoutingContext,
@@ -292,7 +287,7 @@ class UnionPolicy(policies :: NonemptyList.of(RoutingPolicy)):
         when child.allowed
         | matched := child
 
-    if matched | matched | RoutingPolicyEvaluation(#false, [])
+    matched || RoutingPolicyEvaluation(#false, [])
 
   /* Renders this policy's deterministic, inspectable description. */
   override method describe():

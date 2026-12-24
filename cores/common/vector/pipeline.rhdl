@@ -590,7 +590,10 @@ sync_circuit VectorExecution(xlen :: XLen, vlen :: VectorLength, Context :: Data
   inst divide_authorized(Queue(DivideRequest, vector_completion_slots))
   def Array(multiply_launch, multiply_reservation) = multiply_authorized.egress |> atomic_fork(2)
   multiply_launch |> multiply_request
-  multiply_reservation |> filter_flow(_operation => Bool(multiply_latency != #false)) |> map_flow(_operation => Bits(calendar_width)(if multiply_latency | multiply_latency | 1)) |> writeback_calendar.reserve[0]
+  multiply_reservation
+    |> filter_flow(_operation => Bool(multiply_latency != #false))
+    |> map_flow(_operation => Bits(calendar_width)(multiply_latency || 1))
+    |> writeback_calendar.reserve[0]
   divide_authorized.egress |> divide_request
   multiply_result |> completions.multiply_result
   divide_result |> completions.divide_result

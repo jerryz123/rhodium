@@ -49,11 +49,7 @@ fun declare_register(name :: String,
 
   def next_value = next ?> kernel.read
   def init_value = init ?> kernel.read
-  def state_type:
-    cond
-    | type: type
-    | next_value: next_value.type
-    | ~else: init_value.type
+  def state_type = type || next_value?.type || init_value.type
 
   def register:
     if clock

@@ -392,7 +392,7 @@ fun compute_projection(family :: maybe(VectorComputeFamily), operand :: maybe(Ve
   def fp_arithmetic = [VectorComputeFamily.FpArithmetic, VectorComputeFamily.FpDivSqrt].contains(family)
   def requires_fp = fp_arithmetic || family == VectorComputeFamily.FpData
   partial_pattern(VectorControl()):
-    compute_family: if family | family | pattern(VectorComputeFamily, _)
+    compute_family: family || pattern(VectorComputeFamily, _)
     integer: Bool(family == VectorComputeFamily.IntegerData)
     floating_point: Bool(requires_fp)
     reads_frs1: Bool(requires_fp && operand == VectorOperandMode.FloatingScalar)

@@ -417,14 +417,7 @@ meta:
       infos,
       'interface_parent_static_info_key'
     )
-    if member_infos
-    | member_infos
-    | if packed_parent
-      | interface_member_static_infos(
-          statinfo_meta.unpack(packed_parent),
-          right
-        )
-      | #false
+    member_infos || (packed_parent && interface_member_static_infos(statinfo_meta.unpack(packed_parent), right))
 
   /* Builds precise member projection syntax when local or inherited static information identifies the member. */
   fun interface_member_static_expansion(left :: Syntax,

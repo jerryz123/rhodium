@@ -129,7 +129,7 @@ meta:
 
       method_names := method_names ++ [spelling]
       def binder = Syntax.make_id(enum_name ++ "_" ++ spelling, method_name)
-      def result_surface = if result | result | 'HardwareFields'
+      def result_surface = result || 'HardwareFields'
       method_entries := method_entries ++ [hardware_method_entry(method_name, binder, arguments, result_surface)]
       def implementation = hardware_method_implementation(arguments, body, result)
       method_definitions := method_definitions ++ [

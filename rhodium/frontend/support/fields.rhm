@@ -439,9 +439,7 @@ meta.bridge hardware_into_result_static_infos:
       statinfo_meta.unpack(target_infos),
       'value_surface_static_info_key'
     )
-    if surface_infos
-    | surface_infos
-    | annot_meta.parse_to_packed_statinfo('HardwareFields')
+    surface_infos || annot_meta.parse_to_packed_statinfo('HardwareFields')
 
 annot.macro 'HardwareIntoFunction':
   def dependent_result = statinfo_meta.pack_dependent_result(

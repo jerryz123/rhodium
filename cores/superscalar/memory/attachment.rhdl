@@ -42,7 +42,8 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
   | error(~who: #'SuperscalarL1D, "vector DLEN must equal the L1D data port width")
   def RowTag = SuperscalarRowContext(Context)
   def Tag = if row_bits | RowTag | Context
-  def Reply = MemoryResponse(Bits(if row_bits | row_bits | xlen.width), Tag)
+  def reply_width = row_bits || xlen.width
+  def Reply = MemoryResponse(Bits(reply_width), Tag)
   def io_offset_bits = if row_bits | math.max(3, index_width(beat_bytes)) | 3
   def IoContext = SuperscalarUncachedContext(Tag, io_offset_bits)
   /* Scalar-only specializations carry no native owner or lane through their memory path. */
@@ -77,10 +78,10 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
   uncached.instruction.flush <== instruction.flush
   uncached.node_id <== uncached_node_id
   uncached.chi <=> uncached_chi
-  def cache_reply = map_flow(response => MemoryResponse(Bits(if row_bits | row_bits | xlen.width), Tag)):
+  def cache_reply = map_flow(response => record(Reply)):
     data: if row_bits | response.data | response.data[0..xlen.width]
     context: response.context
-  def io_reply = map_flow(response => MemoryResponse(Bits(if row_bits | row_bits | xlen.width), Tag)):
+  def io_reply = map_flow(response => record(Reply)):
     data:
       if row_bits
       | mux(response.context.context.is(RowTag.Row), response.data.zext(row_bits) << (response.context.offset ++ Bits(3)(0)), response.data[0..xlen.width].zext(row_bits))
@@ -151,8 +152,8 @@ sync_circuit SuperscalarL1D(cache :: CacheConfig, ~banked_l1d: banked_l1d :: Boo
   def Array(cached, uncached_requests, local_management) = route_committed_request(admitted, admission.route)
   // A statically uncached region has no cached copies. Complete after drain,
   // without issuing an invented load/store to a possibly side-effecting device.
-  (local_management |> map_flow(request => MemoryResponse(Bits(if row_bits | row_bits | xlen.width), Tag)):
-    data: Bits(if row_bits | row_bits | xlen.width)(0)
+  (local_management |> map_flow(request => record(Reply)):
+    data: Bits(reply_width)(0)
     context: scalar_tag(request.context)
   ) |> ordering.management
   def scalar_cached = cached |> map_flow(payload):

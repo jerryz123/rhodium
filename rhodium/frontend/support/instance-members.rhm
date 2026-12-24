@@ -63,9 +63,7 @@ fun instance_member(instance :: Instance, name :: String):
 fun hardware_member(value :: HardwareEntity || Array, name :: String):
   if value is_a Instance
   | instance_member(value, name)
-  | block:
-      def resolved = resolved_member(value, name)
-      if resolved | resolved | kernel.project(value, name)
+  | resolved_member(value, name) || kernel.project(value, name)
 
 annot.macro 'InstanceMembers':
   let '$(base :: annot_meta.Parsed)' = 'HardwareMethodFields'

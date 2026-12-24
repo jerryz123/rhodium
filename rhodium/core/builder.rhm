@@ -1756,11 +1756,7 @@ class Builder(design :: Design):
           def mutable bindings = []
           for (field in place.type.fields):
             def projected = place.projected_place(field.name)
-            def field_value:
-              if projected.driver
-              | projected.driver
-              | this.assemble_aggregate_place(projected, location)
-
+            def field_value = projected.driver || this.assemble_aggregate_place(projected, location)
             bindings := bindings ++ [[field.name, field_value]]
 
           this.record_create(place.module_def,
@@ -1773,9 +1769,7 @@ class Builder(design :: Design):
           def elements:
             for List (index in 0..place.type.length):
               def projected = place.projected_place(index)
-              if projected.driver
-              | projected.driver
-              | this.assemble_aggregate_place(projected, location)
+              projected.driver || this.assemble_aggregate_place(projected, location)
 
           this.vector_create(place.module_def,
                              place.type,

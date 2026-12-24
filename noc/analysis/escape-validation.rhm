@@ -243,9 +243,7 @@ fun find_closure_violation(materialized :: MaterializedRouting,
                 decision
               )
 
-  if violation
-  | violation
-  | _EscapeClosureEvidence(closed_decisions)
+  violation || _EscapeClosureEvidence(closed_decisions)
 
 /* Computes backward escape-only viability from destination resources to a fixed point. */
 fun viable_escape_vcs(materialized :: MaterializedRouting,

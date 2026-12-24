@@ -67,10 +67,7 @@ fun credited_base_protocol(protocol :: InterfaceType):
         if interface_type_supports(protocol, canonical) | canonical | #false
     | #false
 
-  if local_base
-  | local_base
-  | block:
-      protocol.parent ?> credited_base_protocol
+  local_base || (protocol.parent ?> credited_base_protocol)
 
 /* Normalizes the canonical interface and its refinements. */
 fun credited_protocol_type(protocol :: InterfaceType):

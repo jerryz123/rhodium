@@ -1710,11 +1710,7 @@ fun flush_vector_register_writes(active :: ActiveCircuit,
 fun combine_assertion_guards(left :: maybe(Value),
                              right :: maybe(Value),
                              location :: Location = Location()):
-  cond
-  | left && right: bit_and(left, right, #false, location)
-  | left: left
-  | right: right
-  | ~else: #false
+  if left && right | bit_and(left, right, #false, location) | left || right
 
 /* Combines lexical guards and collects the assertion or emits a guarded core assertion. */
 fun emit_conditional_assertion(assertion :: ConditionalAssertion,
@@ -1846,22 +1842,12 @@ fun resolve_conditional_branches(
                           location)
 
           assignment.value
-      | if hold
-        | hold
-        | frontend_fail(String.append("conditional assignment to ",
-                                      place.name,
-                                      " requires otherwise"),
-                        location)
+      | hold || frontend_fail("conditional assignment to " ++ place.name ++ " requires otherwise", location)
 
     def branch_values:
       for List (branch_result in branch_results):
         def assignment = branch_result.assignment_for(place)
-        if assignment
-        | assignment.value
-        | if hold
-          | hold
-          | frontend_fail("conditional branch does not assign " ++ place.name,
-                          location)
+        assignment?.value || hold || frontend_fail("conditional branch does not assign " ++ place.name, location)
 
     def selected = select_values(
       branch_values,

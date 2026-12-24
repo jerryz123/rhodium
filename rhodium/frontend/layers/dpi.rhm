@@ -35,7 +35,7 @@ fun materialize_import(definition :: DpiDefinition):
 
 /* Uses the caller's enable or constructs an unconditional one-bit enable. */
 fun resolved_enable(enable :: maybe(HardwareEntity)):
-  if enable | enable | kernel.literal(Bits(1), 1)
+  enable || kernel.literal(Bits(1), 1)
 
 /* Rejects result-bearing imports and emits a procedure call with explicit or ambient clock. */
 fun call_dpi_procedure(procedure :: DpiDefinition,
