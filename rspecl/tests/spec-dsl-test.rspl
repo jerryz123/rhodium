@@ -312,6 +312,49 @@ check:
 def offers = Mask(3)([#true, #false, #true])
 def choice = select_circular(offers, addr)
 def unsafe_index = Vec(1, Bits(2))(0)[Bits(1)(1)]
+// Fixed vectors keep lane order and layout. The predicate searches stop
+// early, while constructing a whole mask demands all its predicates.
+def ranks = Vec(3, Bits(2)).tabulate(fun (i): [3, 1, 1][i])
+def enabled = Mask(3).tabulate(fun (i): i != 1)
+def missing_word = rom[Bits(2)(3)]
+def first_only = fun (x): mux(x === 0xaa, #true, missing_word.test(0))
+def ranked = ranks.argmin(fun (x): x)
+def sparse = enabled.argmin(fun (i): mux(i === 1, unsafe_index, ranks[i]))
+def absent = Mask(3)(0).argmin(fun (i): unsafe_index)
+check:
+  read_result(ranks) ~is 23
+  read_result(enabled) ~is 5
+  read_result(rom.map(fun (x): x.test(0))) ~is 2
+  read_result(rom.where(fun (x): !x.test(0))) ~is 5
+  read_result(rom.update_where(fun (x): x.test(0), fun (x): x + 1)) ~is 0xccbcaa
+  read_result(rom.update_where(fun (x): #false, fun (x): missing_word)) ~is 0xccbbaa
+  read_result(rom.update_where(fun (x): #true, fun (x): missing_word)) ~throws "vector index out of range"
+  read_result(rom.find(first_only, ~default: missing_word)) ~is 0xaa
+  read_result(rom.find(fun (x): #false, ~default: 23)) ~is 23
+  read_result(rom.any(first_only)) ~is #true
+  read_result(rom.all(fun (x): !first_only(x))) ~is #false
+  read_result(rom.where(first_only)) ~throws "vector index out of range"
+  read_result(rom.contains(Bits(8)(0xbb))) ~is #true
+  read_result(rom.count(fun (x): !x.test(0))) ~is 2
+  read_result(rom.fold(Bits(8)(0), fun (prev, x): x - prev)) ~is 0xbb
+  (for List ([i, x] in rom.enumerate()): [i, read_result(x)]) ~is [[0, 0xaa], [1, 0xbb], [2, 0xcc]]
+  read_result(ranked.valid) ~is #true
+  read_result(ranked.index) ~is 1
+  read_result(sparse.mask) ~is 4
+  read_result(absent.valid) ~is #false
+  read_result(absent.index) ~is 0
+  read_result(Mask(3)(4).argmin(fun (i): Bits(2)(3)).index) ~is 2
+  read_result(Mask(1)(1).argmin(fun (i): i).mask) ~is 1
+  read_result(Mask(3)(2).argmin(fun (i): unsafe_index).index) ~throws "vector index out of range"
+  read_result(Vec(2, request_layout).tabulate(fun (i): request_sample).map(fun (x): x.value)) ~is 0x33
+  rom.map(fun (x): Bits(3)(0)).type.element_type.width ~is 3
+  rom.where(fun (x): x) ~throws "vector cells"
+  rom.update_where(fun (x): #true, fun (x): Mask(8)(0)) ~throws "vector update type mismatch"
+  rom.find(fun (x): #true, ~default: Bits(7)(0)) ~throws "find default"
+  rom.fold(Bits(4)(0), fun (prev, x): x) ~throws "fold accumulator"
+  rom.argmin(fun (x): x.test(0)) ~throws "index must be Bits"
+  Vec(2, Bits(4)).tabulate(fun (i): Bits(5)(0)) ~throws "vector cells"
+
 def first_word = Bits(2)(2)
 def choices = [first_word, Bits(2)(1), Bits(2)(3)]
 check:

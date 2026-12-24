@@ -548,6 +548,8 @@ fallback. `wrap_increment(index, capacity)` advances a legal index modulo
 the capacity, which must fit in the index domain. See the
 [round-robin contract](../flow/rr-arbiter.rspl).
 
+### Fixed-vector collections
+
 Use the RHDL spelling `Vec(n, T)` for fixed-length vectors, including sampled
 RTL ports and vectors nested in record fields. For example,
 `state words: Vec(depth, Bits(8)) initially 0` places word zero in the low bits.
@@ -557,9 +559,46 @@ read is observed or otherwise needed, the proof must establish that it is in
 range. An unused encoding is **not** a zero or an implicit assumption.
 For a total read use `words.lookup(i, ~default: 0)`; a wider packed selector
 is also accepted for lookup. An explicit range still slices the packed bits.
-`words.updated(i, value)` returns a new vector and checks the index like `words[i]`.
+`words.updated(i, value)` replaces one element in a new vector, checking
+the element layout and the index as for `words[i]`.
 Unlike a `Seq`, a vector has no live length. See the
 [RHDL vector contract](../rhodium/frontend/layers/README.md#fixed-length-vectors).
+
+Use `Vec(n, T).tabulate(build)` or `Mask(n).tabulate(test)` to build lanes
+from static indices starting at zero. For an existing vector, `v.enumerate()`
+returns a host list of `[index, element]` pairs. Each element is a sampled
+expression. Use `where` to keep matching indices available for selection.
+
+```rhombus
+def candidates = rows.where(fun (row): row.valid && (row.tag === tag))
+def winner = candidates.argmin(fun (i): rows[i].age)
+def cleared = rows.update_where(fun (row): row.tag === tag,
+                                fun (row): row.with(~valid: #false))
+```
+
+* `v.map(f)` preserves length and infers the new element layout.
+  `v.update_where(test, f)` preserves the original layout. All replacements
+  read the same original vector. Only matching lanes demand a replacement.
+* `v.where(test)` produces a `Mask(n)` with one bit per original lane.
+  Building the whole mask demands every predicate. `v.any(test)`,
+  `v.all(test)`, `v.contains(value)` and `v.find(test, ~default: fallback)`
+  stop as soon as the answer is known, starting at lane zero. Only a failed
+  search demands the fallback. With no predicate, `any()` and `all()`
+  reduce the packed bits.
+* `v.count(test)` counts matches. `v.fold(initial, step)` combines elements
+  in increasing lane order with `step(accumulator, element)`, preserving
+  the accumulator layout.
+* `v.argmin(key)` ranks elements. `mask.argmin(key)` ranks only active lanes
+  and passes a sampled index to the key function. Both return an optional
+  one-hot selection. The smallest unsigned key wins, with ties going to the
+  lowest index. An empty mask gives `.valid` false and `.index` zero.
+
+The functions build expressions at elaboration. Short-circuiting applies
+to sampled evaluation, so every branch must still type-check. See the
+[BTB contract](../cores/common/bpred/btb.rspl) for a ranked search and
+simultaneous invalidation.
+
+### Mask iteration and transposition
 
 `transpose(rows)` turns a `Vec(r, Mask(c))` into a `Vec(c, Mask(r))`.
 Column `j` has bit `i` set exactly when row `i` has bit `j` set. Use
@@ -581,12 +620,10 @@ sampled `Bits` value with the mask's index width. The initial value is
 always demanded. An empty mask returns it unchanged. Errors in skipped
 steps are irrelevant, and a later step cannot erase an earlier error.
 
-Use `vector.updated(index, cell)` to return a vector with one sampled
-lane replaced. The index must have the same width as a sampled bracket
-index and the cell must match the element layout. A demanded out-of-range
-index is an error. The
-[router allocator](../noc/rtl/allocator.rspl) folds over requested targets
+The [router allocator](../noc/rtl/allocator.rspl) folds over requested targets
 in order, then advances the accepted winners' cursors.
+
+### Expressions and state updates
 
 With only host operands arithmetic and comparison operators keep their Rhombus meaning
 (`=/=` negates identity). When inspecting the IR itself, use `a host.(===) b`

@@ -100,6 +100,10 @@ class SpecVec(length :: PosInt, element_type :: SpecBool || SpecBits):
   constructor (length :: PosInt, element_type :: SpecBool || SpecBits):
     super(length * (if element_type is_a SpecBool | 1 | element_type.width))(length, element_type)
 
+  /* Evaluate the builder once per static index, starting at the low lane. */
+  method tabulate(build :: Function.of_arity(1)):
+    vector_from_cells(this, for List (i in 0..length): field_operand(element_type, build(i)))
+
 /* A lane set is physically a word. Only explicit conversions give it Boolean indexing. */
 class SpecMask():
   extends SpecBits
@@ -113,6 +117,9 @@ class SpecMask():
     | ~else:
         unless same_type(this, value.type) | error("mask width mismatch")
         Expr(value.op, this, value.args, value.datum)
+  /* Collect one logical predicate per static lane. */
+  method tabulate(test :: Function.of_arity(1)):
+    this(for List (i in 0..width): test(i))
   /* Guard the whole decode, including a potentially partial index expression. */
   method from_index(index :: Expr, ~valid: valid :: Boolean || Expr = #true):
     check_index(index)
@@ -205,29 +212,63 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
   method first_set():
     def n = word_width(this)
     priority_encoder_oh(SpecMask(n)(this)).index
-  /* Fold only live entries, oldest first. A dead slot never demands the combining expression. */
+  /* Expose static indices and typed cells for elaboration-time iteration. */
+  method enumerate():
+    unless type is_a SpecVec | error("enumerate requires a Vec")
+    for List (i in 0..type.length): [i, this[i]]
+  /* Keep all matches at their original indices, including holes. */
+  method where(predicate :: Function.of_arity(1)):
+    unless type is_a SpecVec | error("where requires a Vec")
+    SpecMask(type.length).tabulate(fun (i): predicate(this[i]))
+  /* Read every selected replacement from the original vector. */
+  method update_where(predicate :: Function.of_arity(1), transform :: Function.of_arity(1)):
+    unless type is_a SpecVec | error("update_where requires a Vec")
+    type.tabulate(fun (i):
+                    def x = this[i]
+                    def item = field_operand(type.element_type, transform(x))
+                    unless same_layout(item.type, type.element_type) | error("vector update type mismatch")
+                    choose_if(scalar_operand(predicate(x)), item, x))
+  /* Rank vector elements or active mask indices. Ties retain the lowest lane. */
+  method argmin(key :: Function.of_arity(1)):
+    cond
+    | type is_a SpecVec:
+        def active = SpecMask(type.length)((1 << type.length) - 1)
+        minimum_lane(active, fun (i): key(this[i]))
+    | type is_a SpecMask: minimum_lane(this, key)
+    | ~else: error("argmin requires a Vec or Mask")
+  /* Visit fixed lanes in increasing order or live sequence entries oldest first. */
   method fold(initial :: Expr || Boolean, combine :: Function.of_arity(2)):
     def mutable acc = scalar_operand(initial)
     def mutable rest = this
-    for (i in 0..sequence_type(this).capacity):
-      def value = scalar_operand(combine(acc, seq_front(rest)))
+    def n = if type is_a SpecVec | type.length | sequence_type(this).capacity
+    for (i in 0..n):
+      def x = if type is_a SpecVec | this[i] | seq_front(rest)
+      def value = scalar_operand(combine(acc, x))
       unless same_layout(acc.type, value.type) | error("fold accumulator type mismatch")
-      acc := choose_if(seq_at_least(this, i + 1), value, acc)
-      rest := seq_tail(rest)
+      if type is_a SpecVec
+      | acc := value
+      | block:
+          acc := choose_if(seq_at_least(this, i + 1), value, acc)
+          rest := seq_tail(rest)
     acc
   /* Keep matching live entries in order and retain the original capacity. */
   method filter(predicate :: Function.of_arity(1)):
     this.fold(literal(sequence_type(this), []), fun (q, x): choose_if(scalar_operand(predicate(x)), seq_append(q, x), q))
-  /* Select the first live match, without demanding later matches or an unused fallback. */
+  /* Demand predicates in order, skipping dead slots, later matches and an unused default. */
   method find(predicate :: Function.of_arity(1), ~default: fallback :: Boolean || Nat || Expr || EnumValue):
-    def t = sequence_type(this)
-    def mutable result = field_operand(t.element, fallback)
-    unless same_layout(result.type, t.element) | error("find default type mismatch")
+    def elem = if type is_a SpecVec | type.element_type | sequence_type(this).element
+    def mutable result = field_operand(elem, fallback)
+    unless same_layout(result.type, elem) | error("find default type mismatch")
     def mutable rest = this
-    def slots = for List (i in 0..t.capacity):
-      def x = seq_front(rest)
-      rest := seq_tail(rest)
-      [bool_and(seq_at_least(this, i + 1), scalar_operand(predicate(x))), x]
+    def n = if type is_a SpecVec | type.length | type.capacity
+    def slots = for List (i in 0..n):
+      def x = if type is_a SpecVec | this[i] | seq_front(rest)
+      def test = scalar_operand(predicate(x))
+      if type is_a SpecVec
+      | [test, x]
+      | block:
+          rest := seq_tail(rest)
+          [bool_and(seq_at_least(this, i + 1), test), x]
     for ([hit, x] in slots.reverse()): result := choose_if(hit, x, result)
     result
   /* Pair live prefixes, stopping at the shorter input. */
@@ -252,11 +293,11 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
   method full(): seq_full(this)
   /* Compare the live length with a static threshold. */
   method at_least(n :: Nat): seq_at_least(this, n)
-  /* Return the live length as a packed count. */
+  /* Count matching lanes or live entries. With no predicate return the sequence length. */
   method count(predicate :: maybe(Function.of_arity(1)) = #false):
     if predicate
     | block:
-        def sort = SpecBits(bits.length(sequence_type(this).capacity))
+        def sort = SpecBits(bits.length(if type is_a SpecVec | type.length | sequence_type(this).capacity))
         this.fold(sort(0), fun (n, x): choose_if(scalar_operand(predicate(x)), bits_add(n, sort(1)), n))
     | seq_count(this)
   /* Read the oldest live element of a nonempty sequence. */
@@ -267,32 +308,30 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
   method append(item :: Boolean || Expr): seq_append(this, scalar_operand(item))
   /* Join live prefixes in order and sum their capacities. */
   method concat(other :: Expr): seq_concat(this, other)
-  /* Search only live entries for a matching value. */
-  method contains(item :: Boolean || Expr): seq_contains(this, scalar_operand(item))
-  /* Construct a typed predicate over the live entries. */
+  /* Search fixed lanes or live sequence entries for a matching value. */
+  method contains(item :: Boolean || Expr):
+    if type is_a SpecVec
+    | this.any(fun (x): scalar_equal(x, scalar_operand(item)))
+    | seq_contains(this, scalar_operand(item))
+  /* Stop at the first matching lane or live entry. Without a predicate reduce the packed bits. */
   method any(predicate :: maybe(Function.of_arity(1)) = #false):
     if predicate
-    | seq_any(this, fun (element): scalar_operand(predicate(element)))
+    | if type is_a SpecVec
+      | vector_any(this, predicate)
+      | seq_any(this, fun (element): scalar_operand(predicate(element)))
     | bool_not(bits_equal(this, SpecBits(word_width(this))(0)))
-  /* Require all packed bits, or all live sequence entries, to satisfy the test. */
+  /* Stop at the first failing predicate or require all packed bits. */
   method all(predicate :: maybe(Function.of_arity(1)) = #false):
     if predicate
-    | bool_not(seq_any(this, fun (element): bool_not(scalar_operand(predicate(element)))))
+    | bool_not(this.any(fun (element): bool_not(scalar_operand(predicate(element)))))
     | bits_equal(this, SpecBits(word_width(this))((1 << word_width(this)) - 1))
-  /* Preserve order and capacity, demanding the transformation only on live slots. */
+  /* Infer the output layout and preserve the vector length or live sequence prefix. */
   method map(transform :: Function.of_arity(1)):
-    def source_type :: SpecSeq = type
-    /* Each source slot contributes at most one element of the inferred result type. */
-    fun slot(rest :: Expr, threshold :: PosInt):
-      def item = scalar_operand(transform(seq_front(rest)))
-      def vacant = literal(SpecSeq(item.type, 1), [])
-      choose_if(seq_at_least(this, threshold), seq_append(vacant, item), vacant)
-    def mutable rest = this
-    def mutable result = slot(rest, 1)
-    for (i in 1..source_type.capacity):
-      rest := seq_tail(rest)
-      result := seq_concat(result, slot(rest, i + 1))
-    result
+    if type is_a SpecVec
+    | block:
+        def cells = for List (i in 0..type.length): scalar_operand(transform(this[i]))
+        vector_from_cells(SpecVec(type.length, cells[0].type), cells)
+    | map_sequence(this, transform)
   /* Pop before appending so a simultaneous replacement can use the vacated slot. */
   method updated(& items :: List, ~& options :: Map):
     cond
@@ -309,6 +348,28 @@ class Expr(op :: String, type :: SpecType, args :: List, datum :: String || Bool
 /* Lift host Booleans at expression boundaries, leaving the IR constructors strict. */
 fun scalar_operand(value :: Boolean || Expr):
   if value is_a Boolean | literal(SpecBool(), value) | value
+
+/* Preserve order and capacity, demanding the transformation only on live slots. */
+fun map_sequence(source :: Expr, transform :: Function.of_arity(1)):
+  def source_type :: SpecSeq = source.type
+  /* Each source slot contributes at most one element of the inferred result type. */
+  fun slot(rest :: Expr, threshold :: PosInt):
+    def item = scalar_operand(transform(seq_front(rest)))
+    def vacant = literal(SpecSeq(item.type, 1), [])
+    choose_if(seq_at_least(source, threshold), seq_append(vacant, item), vacant)
+  def mutable rest = source
+  def mutable result = slot(rest, 1)
+  for (i in 1..source_type.capacity):
+    rest := seq_tail(rest)
+    result := seq_concat(result, slot(rest, i + 1))
+  result
+
+/* Short-circuit at the first match. Building a packed mask would demand every lane. */
+fun vector_any(vec :: Expr, predicate :: Function.of_arity(1)):
+  def tests = for List (i in 0..vec.type.length): scalar_operand(predicate(vec[i]))
+  def mutable result = SpecBool()(#false)
+  for (test in tests.reverse()): result := choose_if(test, SpecBool()(#true), result)
+  result
 
 /* Apply a pop before the push so either a spare or a freshly freed slot is sufficient. */
 fun sequence_update(q :: Expr, ~pop: pop :: Boolean || Expr, ~push: push :: Boolean || Expr, ~item: item :: Boolean || Expr):
@@ -646,13 +707,33 @@ fun fold_active(mask :: Expr, initial :: Expr, step :: Function.of_arity(2)):
   unless mask.type is_a SpecMask | error("fold_active requires a mask")
   unless initial.type is_a SpecBool || initial.type is_a SpecBits
   | error("expected a Boolean or packed accumulator")
+  finish_fold(mask, active_index(mask), initial, step)
+
+/* A fresh lexical binding prevents a nested search from capturing an outer lane. */
+fun active_index(mask :: Expr):
   def n = mask.type.width
-  def key = Symbol.gen(#'fold)
-  def acc = Expr("fold-value", initial.type, [], key)
-  def lane = ActiveIndex("fold-index", SpecBits(math.max(1, bits.length(n - 1))), [], key, n)
+  ActiveIndex("fold-index", SpecBits(math.max(1, bits.length(n - 1))), [], Symbol.gen(#'fold), n)
+
+/* Check a step under its bound index, then seal the body in the ordinary fold IR. */
+fun finish_fold(mask :: Expr, lane :: ActiveIndex, initial :: Expr, step :: Function.of_arity(2)):
+  def acc = Expr("fold-value", initial.type, [], lane.datum)
   def body :: Expr = step(acc, lane)
   unless same_layout(body.type, initial.type) | error("fold accumulator layout mismatch")
-  Expr("fold-active", initial.type, [mask, initial, body], key)
+  Expr("fold-active", initial.type, [mask, initial, body], lane.datum)
+
+/* Evaluate a key only for a live lane. The explicit presence bit allows even
+   the largest unsigned key to win and leaves index zero for an empty mask. */
+fun minimum_lane(mask :: Expr, key :: Function.of_arity(1)):
+  def lane = active_index(mask)
+  def rank :: Expr = key(lane)
+  check_index(rank)
+  def best = record_layout([["valid", SpecBool()], ["rank", rank.type], ["index", lane.type]])
+  /* Retain the earlier candidate on equality. */
+  fun consider(previous :: Expr, i :: Expr):
+    def keep = bool_and(previous.field("valid"), bits_ule(previous.field("rank"), rank))
+    choose_if(keep, previous, best(~valid: #true, ~rank: rank, ~index: i))
+  def result = finish_fold(mask, lane, best(0), consider)
+  Selection(mask.type.width, result.field("valid"), result.field("index"))
 
 /* Share bounds checks across vector reads, updates and indexed mask operations. */
 fun vector_guard(layout :: SpecVec, addr :: Nat || Expr, total :: Boolean):
