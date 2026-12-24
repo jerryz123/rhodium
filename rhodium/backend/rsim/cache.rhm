@@ -1,13 +1,14 @@
 #lang rhombus
-/* Plans conservative resource invalidation for persistent region results with safe backing lifetimes. */
+/* Plans exact key comparisons and resource invalidation for reusable pure rsim helpers. */
 // SPDX-License-Identifier: Apache-2.0
 import:
+  "../../core/types.rhm".scalar_width
   "plan.rhm" open
   "evaluation.rhm" open
   "regions.rhm".RsimRegion
   "layout.rhm" open
 
-export RsimCacheSource RsimRegionCache plan_region_cache
+export RsimDemandGroup plan_demand_groups RsimCacheSource RsimRegionCache plan_region_cache
 
 /* Identify an input port or one logical storage resource across state-bank swaps.
    Only held foreign results use the secondary result index. */
@@ -91,3 +92,83 @@ fun plan_region_cache(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan
   RsimRegionCache(eligible.snapshot(),
                   for Map ((source, masks) in invalidations): values(source, masks.snapshot()),
                   if eligible.length() == 0 | 0 | (regions.length() + 63 - (regions.length() + 63) mod 64) / 64)
+
+/* A contiguous group of pure helpers can retain its scalar results until
+   one of the key values changes. The keys are state reads or materialized
+   scalars produced strictly before the group. */
+class RsimDemandGroup(start :: Nat, end :: PosInt, keys :: List.of(Nat))
+
+/* Merge small dependency sets. An opaque input or an excessive fan-in stops
+   the proof here, but a later materialized value can start a new proof. */
+fun combine_keys(a :: maybe(Set), b :: maybe(Set), limit :: PosInt):
+  cond
+  | !a || !b: #false
+  | a == b || b.length() == 0: a
+  | ~else:
+      def joined = a ++ b
+      joined.length() <= limit && joined
+
+/* Summarize exact dependencies across helper boundaries. A narrow result
+   computed from many inputs (e.g. an arbitration grant) is a cheaper key
+   than all of those inputs. Track up to four roots per value and eight per
+   group. These limits only affect profitability. Missing facts never count
+   as proof of independence. */
+fun plan_demand_groups(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
+                       regions :: List.of(RsimRegion)) :: List:
+  def facts = MutableMap{}
+  def groups = MutableList[]
+  /* Constants may be referenced directly without a scheduled producer. */
+  fun support(value :: Nat):
+    if evaluation.constants.has_key(value) | Set{} | facts[value]
+
+  def mutable start = 0
+  def mutable keys = Set{}
+  def mutable cost = 0
+  /* Only amortize a comparison across substantial register-driven work.
+     Keep the key bounded even for arrays and nested records. */
+  fun finish(end :: Nat):
+    when cost >= 6144 && (for any (k in keys): schedule.steps[k].opcode == "state")
+    | def mutable width = 0
+      for (k in keys): width := width + schedule.steps[k].type.packed_width()
+      when width <= 1024
+      | groups.add(RsimDemandGroup(start, end, keys.to_list().sort()))
+    start := end
+    cost := 0
+    keys := Set{}
+
+  for (region in regions, number in 0..):
+    def outputs = for Set (v in region.outputs): v
+    def guard = if region.lookup_guard | support(region.lookup_guard.selector) | Set{}
+    def mutable demand = guard
+    for (v in region.steps):
+      def step = schedule.steps[v]
+      def deps:
+        cond
+        | evaluation.constants.has_key(v): Set{}
+        | step.opcode == "state": Set{v}
+        | pure_computation(step):
+            def inputs = if region.conditionals.has_key(v) | region.conditionals[v].dependencies | evaluation.dependencies[v]
+            def mutable roots = guard
+            for (operand in inputs.values):
+              roots := combine_keys(roots, support(operand), 4)
+            roots
+        | ~else: #false
+      demand := combine_keys(demand, deps, 8)
+      // A failed proof excludes the entire producing helper. Only after
+      // charging it can its scalar result serve as a key for later helpers.
+      facts[v] := if !deps && v in outputs && scalar_width(step.type) | Set{v} | deps
+
+    // Aggregate outputs may borrow changing state or scratch. Consumer
+    // helpers and any group with such exits remain unconditional.
+    cond
+    | !demand || region.sinks.length() > 0
+        || !(for all (v in outputs): scalar_width(schedule.steps[v].type) != #false):
+        finish(number)
+        start := number + 1
+    | ~else:
+        def joined = combine_keys(keys, demand, 8)
+        unless joined | finish(number)
+        keys := joined || demand
+        cost := cost + region.cost
+  finish(regions.length())
+  groups.snapshot()

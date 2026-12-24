@@ -423,7 +423,23 @@ steps before emission. Boundaries describe one evaluation invocation; retaining
 their values across edges requires the cache eligibility and invalidation rules
 below.
 
-`emit_rsim(..., ~cache_regions: #true)` is a private experiment, disabled in
+Production emission reuses large groups of pure pre-edge helpers when their
+complete inputs are unchanged. `cache.rhm` traces each value through conditional
+leaves and lookup selectors to current registers or previously computed scalars.
+An opaque operation such as a memory read stays eager. Its scalar result can
+start a new dependency proof downstream. Groups have bounded key size and cost
+at least 6144 planning units to amortize the comparison. They export only
+scalars. `layout.rhm` reserves their results across ticks and keeps computed
+keys live until the snapshot is saved. Other scratch retains normal reuse.
+
+Each model compares the current key by value, runs the group on the first tick
+or any change, then saves the key. This also handles independent changes during
+idle cycles, such as vector alignment requests. Only the arithmetic is reused.
+Consumer preparation, assertion checks, foreign effects, register publication
+and output refresh still run in order, including on retries.
+
+The separate `emit_rsim(..., ~cache_regions: #true)` experiment replaces group
+reuse with per-region dirty bits and is disabled in
 production targets. It retains eligible pure-region results across calls without
 changing partitioning or inlining. `cache.rhm` walks original value dependencies,
 including conditional branches, to individual input ports and logical storage

@@ -90,7 +90,7 @@ fun scratch_slot(binding :: maybe(StorageRef)) :: maybe(ScratchSlot):
    through projections or borrowed muxes. State and static projections alias
    their original roots without extra payload or pointers. */
 fun boundary_layout(regions :: List.of(RsimRegion), plan :: RsimSchedule, types :: CppTypes, constants :: Map,
-                    ~reuse_scalars: reuse_scalars :: Boolean = #true) :: BoundaryStorage:
+                    ~reuse_scalars: reuse_scalars :: Boolean = #true, ~retained: retained :: Set = Set{}) :: BoundaryStorage:
   def bindings = MutableMap{}
   def carriers = MutableList[]
   def groups = MutableMap{}
@@ -123,7 +123,7 @@ fun boundary_layout(regions :: List.of(RsimRegion), plan :: RsimSchedule, types 
           carriers.add(carrier)
 
         def width = scalar_width(step.type)
-        def reusable = reuse_scalars && !borrow && width != #false && width <= 64
+        def reusable = reuse_scalars && !(index in retained) && !borrow && width != #false && width <= 64
         def available = if reusable | free.get(carrier, []) | []
         def slot = if available.length() > 0 | available[0] | counts[carrier]
         if available.length() > 0

@@ -71,6 +71,62 @@ int main() {
 
     run_borrow_suite(work, run)
     run_lookup_suite(work, run)
+    run_demand_suite(work, run)
+
+
+def run_demand_suite(work, run):
+    source = (work / 'RsimDemand.cpp').read_text()
+    source, count = re.subn(r'(?m)^([^\n]*\(v\d+ \* v\d+\)[^\n]*;)$',
+                            r'  ++products;\n\1', source)
+    assert count == 96, count
+    (work / 'demand.cpp').write_text('extern unsigned products;\n' + source)
+    (work / 'demand-main.cpp').write_text(r"""
+#include "RsimDemand.hpp"
+#include <cassert>
+#include <cstdint>
+#include <stdexcept>
+unsigned products = 0;
+using Model = rsim_pRsimDemand::Model;
+static void step(Model& m, std::uint32_t payload, unsigned side, unsigned issue, bool miss) {
+  m.inputs.pside = side;
+  m.inputs.pissue = issue;
+  products = 0;
+  m.tick();
+  // Input preparation may share the first helper with some arithmetic.
+  assert(miss ? products == 96 : products < 48);
+  std::uint32_t expected = payload;
+  for (unsigned i = 0; i < 96; ++i) expected = expected * (side + side) + payload;
+  assert(m.outputs().presult == (m.inputs.preset ? 0 : expected));
+}
+int main() {
+  Model m;
+  m.inputs.pallow = 1;
+  step(m, 0, 0, 0, true);
+  step(m, 0, 0, 7, false);
+  step(m, 7, 0, 7, true);
+  step(m, 7, 3, 7, true);
+  for (int i = 0; i < 10; ++i) { m.eval(); step(m, 7, 3, 7, false); }
+  auto copy = m;
+  // Check the effect on both a miss and a hit. Neither attempt publishes 99.
+  m.inputs.pallow = 0;
+  for (bool miss : {true, false}) {
+    try { step(m, 7, 5, 99, miss); assert(false); }
+    catch (const std::runtime_error&) { assert(miss ? products == 96 : products < 48); }
+  }
+  m.inputs.pallow = 1;
+  step(m, 7, 5, 8, false);
+  step(m, 8, 5, 8, true);
+  step(copy, 7, 3, 7, false);
+  m.inputs.preset = 1;
+  step(m, 8, 5, 8, false);
+  m.inputs.preset = 0;
+  step(m, 0, 5, 8, true);
+}
+""")
+    run(shlex.split(os.environ.get('CXX', 'c++')) + ['-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(work / 'demand.cpp'),
+        str(work / 'demand-main.cpp'), '-o', str(work / 'demand')], work, 'demand-build')
+    run([str(work / 'demand')], work, 'demand-run')
 
 
 def run_lookup_suite(work, run):

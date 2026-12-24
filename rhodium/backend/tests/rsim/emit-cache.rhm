@@ -6,6 +6,8 @@ import:
   "../../../core/main.rhm" open
   "../../../compile/program.rhm".compile_program
   "region-target.rhm".rsim_target
+  "../../rsim-target.rhm" as production
+  "branch-fixtures.rhm".make_demand
   "cache-fixtures.rhm".make_cache_borrows
   "branch-fixtures.rhm".make_lookup_guards
 
@@ -40,4 +42,7 @@ for (artifact in compile_program(make_cache_borrows(), rsim_target).artifacts):
   file.#{display-to-file}(artifact.content, rkt.#{build-path}(dir, artifact.name), ~exists: #'replace)
 
 for (artifact in compile_program(make_lookup_guards(), rsim_target).artifacts):
+  file.#{display-to-file}(artifact.content, rkt.#{build-path}(dir, artifact.name), ~exists: #'replace)
+
+for (artifact in compile_program(make_demand(), production.rsim_target).artifacts):
   file.#{display-to-file}(artifact.content, rkt.#{build-path}(dir, artifact.name), ~exists: #'replace)

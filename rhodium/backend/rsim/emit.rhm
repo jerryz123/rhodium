@@ -236,19 +236,19 @@ fun emit_constants(steps :~ List.of(RsimStep), constant_values :: Map, types :: 
 
 /* Spell a physical slot without dereferencing it, for pointer assignment or
    indexed gathers. Group names are private and follow allocation order. */
-fun scratch_reference(slot :: ScratchSlot, ~index: index :: String = to_string(slot.index)) :: String:
-  "scratch.g" ++ to_string(slot.group) ++ "[" ++ index ++ "]"
+fun scratch_reference(slot :: ScratchSlot, ~base: base :: String = "scratch", ~index: index :: String = to_string(slot.index)) :: String:
+  base ++ ".g" ++ to_string(slot.group) ++ "[" ++ index ++ "]"
 
 /* Render one planned backing reference against this evaluation's current bank.
    Projection parentheses retain dereference precedence for nested paths. Direct
    state roots resolve afresh; retained indirect roots require the cache planner's
    separate lifetime proof. */
-fun storage_reference(binding :: StorageRef, constants :: Map) :: String:
+fun storage_reference(binding :: StorageRef, constants :: Map, ~base: base :: String = "scratch") :: String:
   def root = binding.root
   def mutable value:
     cond
     | root is_a ConstantStorage: constants[root.value]
-    | root is_a ScratchSlot: (if root.indirect | "*" | "") ++ scratch_reference(root)
+    | root is_a ScratchSlot: (if root.indirect | "*" | "") ++ scratch_reference(root, ~base: base)
     | root.kind == "state": "current.s" ++ to_string(root.slot)
     | root.kind == "sync_read": "current.r" ++ to_string(root.slot)
     | root.kind == "foreign_result": "current." ++ foreign_slot(root.slot, root.result)
@@ -696,15 +696,22 @@ fun emit_regions(regions :: List.of(RsimRegion), layout :: BoundaryStorage, phas
 /* Small bodies stay inline in their coordinator. Larger bodies call eager
    helpers and dirty cacheable helpers in unchanged order, passing scratch by
    reference. Clear a dirty bit only after its helper returns successfully. */
-fun emit_region_calls(regions :: List.of(RsimRegion), phase :: String, destination :: String, helpers :: Boolean, cache :: RsimRegionCache, plan :: RsimSchedule, types :: CppTypes, constants :: Map, source :: MutableList):
+fun emit_region_calls(regions :: List.of(RsimRegion), phase :: String, destination :: String, helpers :: Boolean, cache :: RsimRegionCache, plan :: RsimSchedule, types :: CppTypes, constants :: Map, source :: MutableList, ~starts: starts :: Map = {}, ~ends: ends :: Map = {}):
   if helpers
-  | for (region in regions, index in 0..regions.length()):
+  | def mutable indent = "  "
+    for (region in regions, index in 0..regions.length()):
       def call = phase ++ "_region" ++ to_string(index) ++ "(" ++ phase ++ "_scratch_, current" ++ (if region.sinks.length() > 0 | ", " ++ destination | "") ++ ");"
+      when starts.has_key(index)
+      | source.add(starts[index])
+        indent := "    "
       if index in cache.regions
       | def dirty = phase ++ "_dirty_[" ++ to_string((index - index mod 64) / 64) ++ "]"
         def bit = literal(2 ** (index mod 64))
         source.add("  if (" ++ dirty ++ " & " ++ bit ++ ") {\n    " ++ call ++ "\n    " ++ dirty ++ " &= ~" ++ bit ++ ";\n  }")
-      | source.add("  " ++ call)
+      | source.add(indent ++ call)
+      when ends.has_key(index)
+      | source.add(ends[index])
+        indent := "  "
   | def guards = MutableMap{}
     for (region in regions):
       for (index in region.steps):
@@ -713,6 +720,31 @@ fun emit_region_calls(regions :: List.of(RsimRegion), phase :: String, destinati
         | source.add(step_declaration(index, plan.steps, types, constants))
 
       emit_sinks(region.sinks, plan, types, constants, source)
+
+/* Compare a complete key once for each group. Publish the snapshot after
+   the last helper, before any clocked effect can fail. A failed tick can
+   reuse the pure result, but must resample all effects on retry. */
+fun demand_checks(groups :: List, plan :: RsimSchedule, layout :: BoundaryStorage,
+                  types :: CppTypes, constants :: Map, fields :: MutableList):
+  def starts = MutableMap{}
+  def ends = MutableMap{}
+  for (group in groups):
+    def name = "pre_group" ++ to_string(group.start)
+    fields.add("  mutable bool " ++ name ++ "_ready{};")
+    def misses = MutableList["!" ++ name ++ "_ready"]
+    def save = MutableList[]
+    for (k in group.keys):
+      def step = plan.steps[k]
+      def field = name ++ "_v" ++ to_string(k)
+      def value = if step.opcode == "state"
+      | "current.s" ++ to_string(step.attributes["slot"])
+      | storage_reference(layout.bindings[k], constants, ~base: "pre_scratch_")
+      fields.add("  mutable " ++ types.storage_name(step.type) ++ " " ++ field ++ "{};")
+      misses.add("!" ++ types.equal(step.type, field, value))
+      save.add("    " ++ field ++ " = " ++ value ++ ";")
+    starts[group.start] := "  if (" ++ String.join(misses.snapshot(), " || ") ++ ") {"
+    ends[group.end - 1] := String.join(save.snapshot(), "\n") ++ "\n    " ++ name ++ "_ready = true;\n  }\n"
+  values(starts.snapshot(), ends.snapshot())
 
 /* Produce model sources and optional wide support, with private state per model object.
    The evaluator writes only inactive state; tick publishes it only after every
@@ -745,7 +777,13 @@ fun emit_rsim(plan :: RsimSchedule, ~region_budget: region_budget :: PosInt = 40
   // Resolve shared constant symbols before layout so projected bindings can
   // name them even in consumers whose original operands were only projections.
   def constants = emit_constants(plan.steps, evaluation.constants, types)
-  def pre_layout = boundary_layout(pre_regions, plan, types, constants, ~reuse_scalars: !cache_regions)
+  def groups = if pre_helpers && !cache_regions | plan_demand_groups(plan, evaluation, pre_regions) | []
+  def retained = MutableSet{}
+  for (group in groups):
+    for (v in group.keys): retained.add(v)
+    for (n in group.start..group.end):
+      for (v in pre_regions[n].outputs): retained.add(v)
+  def pre_layout = boundary_layout(pre_regions, plan, types, constants, ~reuse_scalars: !cache_regions, ~retained: retained.snapshot())
   def output_layout = boundary_layout(output_regions, plan, types, constants, ~reuse_scalars: !cache_regions)
   def empty_cache = RsimRegionCache(Set{}, {}, 0)
   def pre_cache = if cache_regions && pre_helpers | plan_region_cache(plan, evaluation, pre_regions, pre_layout) | empty_cache
@@ -838,6 +876,7 @@ fun emit_rsim(plan :: RsimSchedule, ~region_budget: region_budget :: PosInt = 40
   when input_checks.length() > 0
   | header.add("  Inputs cached_inputs_{};\n  void observe_inputs();")
 
+  def values(starts, ends) = demand_checks(groups, plan, pre_layout, types, constants, header)
   declare_regions(pre_regions, pre_layout, "pre", "State& next, [[maybe_unused]] Frame& frame", pre_helpers, header)
   declare_regions(output_regions, output_layout, "output", "Outputs& next_outputs", output_helpers, header)
   header.add("};\n}")
@@ -922,7 +961,7 @@ fun emit_rsim(plan :: RsimSchedule, ~region_budget: region_budget :: PosInt = 40
   source.add("Model::Frame Model::evaluate([[maybe_unused]] const State& current, [[maybe_unused]] State& next) const {\n  Frame frame;")
   when plan.assertions.length() > 0
   | source.add("  frame.failed_assertion = " ++ to_string(plan.assertions.length()) ++ ";")
-  emit_region_calls(pre_regions, "pre", "next, frame", pre_helpers, pre_cache, plan, types, constants, source)
+  emit_region_calls(pre_regions, "pre", "next, frame", pre_helpers, pre_cache, plan, types, constants, source, ~starts: starts, ~ends: ends)
   source.add("  return frame;\n}\nvoid Model::eval() {\n" ++ (if input_checks.length() > 0 | "  observe_inputs();\n" | "") ++ "  [[maybe_unused]] const State& current = states_[active_state_];\n  Outputs next_outputs{};")
   emit_region_calls(output_regions, "output", "next_outputs", output_helpers, output_cache, plan, types, constants, source)
   // Publish only after every output has sampled the current inputs/storage.

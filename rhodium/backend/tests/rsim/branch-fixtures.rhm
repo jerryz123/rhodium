@@ -3,7 +3,7 @@
 import:
   "../../../core/main.rhm" open
 
-export make_branches make_conditionals make_boolean_gates make_lookup_guards
+export make_branches make_conditionals make_boolean_gates make_lookup_guards make_demand
 
 fun make_branches():
   def design = Design()
@@ -206,5 +206,30 @@ fun make_lookup_guards():
     b.drive(reg.next, selected)
     b.drive(b.output(top, name, Bits(32)), reg.current)
   b.drive(b.output(top, "shared", Bits(32)), shared)
+  b.finish(top)
+  DesignElaboration(design, top)
+
+fun make_demand():
+  def design = Design()
+  def b = Builder(design)
+  def top = b.module("RsimDemand")
+  def clock = b.input(top, "clock", Clock)
+  def reset = b.input(top, "reset", Reset)
+  def allow = b.input(top, "allow", Bits(1))
+  def issue = b.input(top, "issue", Bits(32))
+  def side = b.input(top, "side", Bits(32))
+  def zero = b.constant(top, Bits(32), 0)
+  def payload = b.register(top, "payload", Bits(32), clock, reset, zero)
+  def saved = b.register(top, "saved", Bits(32), clock, reset, zero)
+  b.drive(payload.next, issue)
+  // Span multiple production helpers. Both the held operand and an
+  // independent, eagerly computed input affect the captured result.
+  def factor = b.zext(top, b.add(top, side, side), 384)
+  def mutable result = b.zext(top, payload.current, 384)
+  for (_ in 0..96):
+    result := b.add(top, b.mul(top, result, factor), b.zext(top, payload.current, 384))
+  b.drive(saved.next, b.extract(top, result, 31, 0))
+  b.drive(b.output(top, "result", Bits(32)), saved.current)
+  b.assert(top, allow, clock, reset, b.constant(top, Bits(1), 1), "demand_retry")
   b.finish(top)
   DesignElaboration(design, top)

@@ -906,6 +906,26 @@ for (program in [make_boolean_gates(), make_branches(), make_conditionals(), mak
             for (operand in owner.dependencies.values):
               check: operand in visible ~is #true
 
+// A selector may change with the datapath held fixed. The predicate is
+// part of the key even though it is absent from both multiply operands.
+// An asynchronous read must itself stay eager, but its sampled output can
+// safely key the following group. Give the small fixture production costs.
+def demand_steps = [RsimStep("input", Bits(2), [], {"name": "address"}),
+                    RsimStep("state", Bits(8), [], {"slot": 0}),
+                    RsimStep("memory_read", Bits(8), [0], {"slot": 0}),
+                    RsimStep("rtl.mul", Bits(8), [1, 2], {})]
+def demand_model = RsimSchedule("Demand", [RsimPort("address", Bits(2), 0)], [], demand_steps,
+                                [RsimRegister([], "held", Bits(8), 3, #false, #false)],
+                                [RsimMemory([], "data", 4, Bits(8))], [], [], [], [])
+def demand_eval = build_evaluation_plan(demand_model)
+def demand_input = RsimRegion([0, 1], [], [], [0, 1], [], [], 1)
+def demand_read = RsimRegion([2], [], [0], [2], [], [], 8192)
+def demand_mul = RsimRegion([3], [], [0, 1, 2], [3], [], [], 8192, {}, RsimLookupGuard(0, 5))
+check:
+  plan_demand_groups(demand_model, demand_eval, [demand_input, demand_read, demand_mul]) ~is [RsimDemandGroup(2, 3, [0, 1, 2])]
+  plan_demand_groups(demand_model, demand_eval,
+                     [demand_input, RsimRegion([2, 3], [], [0, 1], [3], [], [], 8192)]) ~is []
+
 // Cache invalidation follows each value's roots, not unrelated region outputs.
 // Mutable borrowed pointers and every consumer stay eager despite pure work.
 def cache_data = input("data")
