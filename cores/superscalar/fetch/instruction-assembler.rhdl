@@ -257,6 +257,7 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
   def first_pc = first_block.address() + (consumed.zext(xlen.width) << 1)
   wire fetched: Vec(group_width, SuperscalarInstruction(xlen, hypervisor))
   wire discoveries: Vec(group_width, BranchPrediction(xlen, xlen.width))
+  wire lane_ends: Vec(group_width, Bits(xlen.width))
   wire included: Vec(group_width, Bool)
   wire known_predictions: Vec(group_width, Bool)
   wire target_repairs: Vec(group_width, Bool)
@@ -337,6 +338,7 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
     when (!clear.valid & lane_valid & fault.valid):
       assert(parcel_fault.address(pc) === fault.value, "superscalar_assembly_fault_parcel")
 
+    lane_ends[lane] <== sequential_pc
     included[lane] <== lane_valid
     packet_count := mux(lane_valid, Bits(2)(lane + 1), packet_count)
     used_parcels := mux(lane_valid, next_offset, used_parcels)
@@ -383,14 +385,22 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
      This edge's packet survives repair; only the queued suffix is discarded next edge. */
 
   def advance = instructions.fire()
-  def tail_pc = first_pc + (used.zext(xlen.width) << 1)
+
+  /* Check each possible prefix before delivery chooses the tail. Selecting
+     the upper-bound comparison (not ORing earlier hits) preserves the
+     unsigned [first_pc, tail_pc) interval even when the packet wraps XLEN. */
+
   def bad_entries = for List (index in 0..2):
     def owner = if index == 0 | first_block | second_block
+    def prediction = owner.prediction_value()
+    def before_end = lane_ends.map(limit => prediction.pc < limit)
+    def covered = (prediction.pc >= first_pc) & before_end[tail_lane]
     def mutable known = Bool(#false)
     for (lane in 0..group_width):
-      known := known ||| (included[lane] & (owner.prediction_value().pc === fetched[lane].address()) & known_predictions[lane])
+      known := known ||| (included[lane] & (prediction.pc === fetched[lane].address()) & known_predictions[lane])
+
     def visited = if index == 0 | first_present | second_present & uses_second
-    visited & owner.prediction_value().valid & (owner.prediction_value().pc >= first_pc) & (owner.prediction_value().pc < tail_pc) & !known & !owner.fault_value().valid
+    visited & prediction.valid & covered & !known & !owner.fault_value().valid
 
   def bad_entry = (bad_entries[0] ||| bad_entries[1]) & !packet_fault
   def selected :: SuperscalarInstruction(xlen, hypervisor) = fetched[tail_lane]
@@ -403,7 +413,7 @@ sync_circuit SuperscalarInstructionAssembler(profile :: SuperscalarPipelineConfi
 
   repair.valid <== advance & (bad_entry ||| fallback ||| target_repair)
   repair.bits <== SuperscalarFetchRepair(xlen):
-    target: mux(cut, selected.target(), tail_pc)
+    target: mux(cut, selected.target(), lane_ends[tail_lane])
     invalidate: bad_entry ||| entry_repair
     entry: repair_entry
     history: superscalar_history_after(selected.direction.history, selected.direction.valid, selected.direction.taken)

@@ -362,7 +362,10 @@ void stalled_history_bypass() {
 void continuation_faults() {
   for (unsigned cause : {0u, 1u, 12u, 20u}) {
     clear_assembly();
-    enqueue(block(0x5ff8, (UINT64_C(0x0013) << 48) | (UINT64_C(1) << 32) | 0x13));
+    auto prefix = block(0x5ff8, (UINT64_C(0x0013) << 48) | (UINT64_C(1) << 32) | 0x13);
+    // A stale hint on the C.NOP must not repair a packet ending in a fault.
+    prefix.pprediction = {true, 0x5ffc, 0x8000, true, 0};
+    enqueue(prefix);
     CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 2);
     auto continuation = block(0x6000, UINT64_C(0x040000ef040000ef));
     continuation.pfault.pvalid = 1;
@@ -395,6 +398,82 @@ void continuation_faults() {
     tick_model();
     CHECK(!instructions_out.pvalid && available == 3);
   }
+}
+
+void stale_prediction_coverage() {
+  // ADDI, C.NOP, then an ADDI straddling the next block. The accepted
+  // tail covers both parcels of that ADDI, but not the following C.NOP.
+  constexpr std::uint64_t base = 0xffffffc000001ff8;
+  for (unsigned offset : {6u, 8u, 10u}) {
+    for (bool recover : {false, true}) {
+      clear_assembly();
+      enqueue(block(base, 0x0013000100000013));
+      CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 2);
+      auto suffix = block(base + 8, 0x0001000100010000);
+      suffix.pprediction = {true, base + offset, 0x4000, offset != 6, 0};
+      blocks_in.pvalid = true;
+      blocks_in.pbits = suffix;
+      for (int stall = 0; stall < 3; ++stall) {
+        eval();
+        CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 3);
+        CHECK(!repair_out.pvalid && !discover_out.pvalid && !speculate_out.pvalid);
+        tick_model();
+        blocks_in = {};
+      }
+      instructions_in.pready = true;
+      clear_in.pvalid = recover;
+      eval();
+      CHECK(bool(instructions_out.pvalid) == !recover);
+      CHECK(bool(repair_out.pvalid) == (!recover && offset < 10));
+      if (repair_out.pvalid) {
+        CHECK(repair_out.pbits.pinvalidate && repair_out.pbits.pentry == base + offset);
+        CHECK(repair_out.pbits.ptarget == base + 10);
+      }
+      tick_model();
+      clear_in.pvalid = false;
+      eval();
+      // A prediction exactly at the boundary belongs to the next packet.
+      CHECK(bool(repair_out.pvalid) == (!recover && offset == 10));
+      if (repair_out.pvalid) {
+        CHECK(repair_out.pbits.pinvalidate && repair_out.pbits.pentry == base + 10);
+        CHECK(repair_out.pbits.ptarget == base + 16);
+      }
+      tick_model();
+      CHECK(!repair_out.pvalid);
+    }
+  }
+
+  // The third lane cannot cover its own hint until the suffix arrives.
+  clear_assembly();
+  auto prefix = block(base, 0x0013000100000013);
+  prefix.pprediction = {true, base + 6, 0x4000, false, 0};
+  enqueue(prefix);
+  instructions_in.pready = true;
+  eval();
+  CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 2 && !repair_out.pvalid);
+  tick_model();
+  CHECK(!instructions_out.pvalid && !repair_out.pvalid);
+  blocks_in.pvalid = true;
+  blocks_in.pbits = block(base + 8, 0x0001000100010000);
+  eval();
+  CHECK(instructions_out.pvalid && instructions_out.pbits.pentries[0].ppc == base + 6);
+  CHECK(repair_out.pvalid && repair_out.pbits.pinvalidate && repair_out.pbits.pentry == base + 6);
+  CHECK(repair_out.pbits.ptarget == base + 14);
+  tick_model();
+
+  // Preserve the unsigned [first_pc, tail_pc) test at XLEN wrap. A stale
+  // hint inside the first instruction is not covered by the wrapped prefix.
+  clear_assembly();
+  auto last = block(UINT64_MAX - 7, 0x0013000100000013);
+  last.pprediction = {true, UINT64_MAX - 5, 0x4000, true, 0};
+  enqueue(last);
+  enqueue(block(0, 0x0001000100010000));
+  instructions_in.pready = true;
+  eval();
+  CHECK(instructions_out.pvalid && instructions_out.pbits.pcount == 3);
+  CHECK(instructions_out.pbits.pentries[2].psequential_upc == 2);
+  CHECK(!repair_out.pvalid && !discover_out.pvalid);
+  tick_model();
 }
 
 void ordered_branch_and_fault() {
@@ -459,6 +538,7 @@ int main() {
     third_lane_control();
     discovery_ownership();
     continuation_faults();
+    stale_prediction_coverage();
     ordered_branch_and_fault();
     // Clear must suppress both resident and live-bypass offers.
     clear_assembly();

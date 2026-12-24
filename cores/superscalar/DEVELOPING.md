@@ -946,6 +946,12 @@ They check negative and wraparound PCs and targets under packet backpressure
 and verify exact full-width redirect and continuation fault addresses.
 
 Assembly validates predictions while expanding each candidate instruction.
+For each block's hint, compare its PC with every lane's sequential end in
+parallel. The accepted tail selects the upper-bound result for the unsigned
+`[first_pc, tail_pc)` interval. An incomplete lane contributes no coverage;
+ORing all earlier comparisons would incorrectly cover a prefix that wraps
+XLEN. A faulting packet suppresses stale-entry invalidation.
+
 J/B immediate targets override matching taken BTB targets; target
 mismatches invalidate the stale entry. Only JAL/C.J and RAS returns discover
 fallbacks; never discover a conditional branch through the BTB's unconditional
