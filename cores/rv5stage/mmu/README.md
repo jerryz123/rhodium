@@ -164,7 +164,7 @@ flowchart LR
   DEVICE --> ARB
   ARB --> LSU
 
-  PTW -->|"live page or access fault"| FAULT["Address-correlated fault latch"]
+  PTW -->|"live page or access fault"| FAULT["Stalled walker completion"]
   PTW -->|"instruction page fault"| IFAULT["Exact-request fault outcome"]
   IFAULT --> ILOOKUP
   FAULT --> IORDER
@@ -186,9 +186,9 @@ access-fault completion never reaches either TLB.
    shared walker. A simultaneous data miss waits. The already accepted fetch
    attempt returns S2 replay; the frontend retains its PC and retries.
 4. A successful walk fills the ITLB. A later frontend attempt retries through
-   the ordinary hit path. A page-table or PTE-permission failure is latched by
-   original virtual address; a rejected PTE memory request is latched separately
-   as an access fault.
+   the ordinary hit path. The walker holds a live fault until the original
+   virtual address replays or the fetch is discarded. A rejected PTE memory
+   request reports an access fault rather than a page fault.
 5. Once a physical address is available, the MMU checks the complete four-byte
    fetch range against the physical map. A range that is not executable
    produces an instruction access fault. Cacheability is routing metadata, not
@@ -297,8 +297,8 @@ L1D, or uncached engine. The architectural writeback tag has a separate job
 and cannot identify a page-table response because ordinary core operations
 also use `Ack`.
 
-`data.drained` remains false while a walk or physical data operation is active.
-A saved fault awaiting replay does not prevent draining; it remains correlated
+`data.drained` remains false during PTE traversal or a physical data operation.
+A fault stalled on completion does not prevent draining; it remains correlated
 with its address until consumed or invalidated. This lets WB take an interrupt
 or trap without waiting for a speculative retry. L1D's own blocking-miss and
 response rules remain in the [L1D guide](../../common/cache/l1d/README.md#core-facing-protocol).
@@ -447,6 +447,6 @@ the virtual address, access kind, and privilege. Its retained Flow contract
 parents the existing `mmu/pte.request` events. An ordinary frontend redirect
 does not end a walk that continues to warm the ITLB; architectural invalidation
 does. A request discarded on the cancellation edge does not start a residency.
-This interval measures walker ownership, not the lifetime of a saved fault or
-of a TLB entry. Upstream gaps remain explicitly partial where the MMU's
-request-selection logic has no Flow contract.
+This interval includes time waiting for fault replay, but not the lifetime of
+a cached failure or TLB entry. Upstream gaps remain explicitly partial where
+the MMU's request-selection logic has no Flow contract.

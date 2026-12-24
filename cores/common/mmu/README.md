@@ -96,14 +96,12 @@ not the VA or the guest physical page used for fault reporting. Holes within
 the bound still require PMA checks. Bare translation is unchanged. The default
 width preserves all 56 physical address bits.
 
-`walker.accepted_lookup` exposes the last request that transferred into the
-walker. It holds through completion, cancellation, and drain until another
-request transfers. It is not a validity signal: use it only with a known owner.
-After a fault completes, `walker.held_fault_details` keeps the same full GPA
-and explicit-access or page-table-read indication until another request
-transfers. A caller that prevents new walks while replay is pending need only
-capture the fault class. A failure cached across subsequent walks must keep
-its own details.
+`walker.accepted_lookup` identifies the active request from admission through
+completion transfer or cancellation. A stalled completion holds the lookup,
+result and full fault provenance together. To defer fault delivery, hold
+`completion.ready` low. To release the walker before replay, copy the needed
+fields on transfer. Neither the lookup nor the result belongs to that request
+after transfer, even if no other request is valid.
 
 `route_tlb_fill` pairs a qualified walker completion with that lookup
 and sends it to the selected instruction or data bank in the same cycle.

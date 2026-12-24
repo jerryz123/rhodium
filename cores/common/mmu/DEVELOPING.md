@@ -56,9 +56,9 @@ Preserve these invariants when extending the components:
 - Capture all context at walk admission. Later live requests cannot change a
   pending PTE's permission checks, PBMT, or completion provenance. The walker
   uses its accepted lookup for host and VS traversal, G-only walks, and the
-  original VA and access kind on completion. Prewrite the candidate root
-  frame and default host page fault on every Idle edge. Only a request
-  transfer admits the walk; a canceled or invalid offer cannot launch a PTE
+  original VA and access kind on completion. Prewrite the candidate lookup,
+  phase, root frame, empty VS leaf and default host fault on every Idle edge.
+  Only a transfer admits the walk; a canceled or invalid offer cannot launch a PTE
   read. Once admitted, no live root may overwrite the frame. A noncanonical
   host request goes directly to Complete. CheckAddress and PTE phases may
   prepare an outcome before it is valid. Only entry into Complete publishes
@@ -72,11 +72,9 @@ Preserve these invariants when extending the components:
   preserves the full walk address even when the completion PA is zero. The
   active frame holds the final PPN through completion; do not duplicate it
   in the result record or use the live PTE bus to reconstruct it.
-   After completion, `held_fault_details` remains valid for that owner until
-   the next request transfers: it uses the accepted lookup, phase, and saved
-   VS continuation, not the active root or result class prewritten in Idle.
-  Use the walker's lookup for fill and fault correlation rather than recapturing
-  its request on the same edge. Use
+  Use the walker's lookup for fill and fault correlation through the
+  completion handshake. Never read it or the fault details afterward:
+  Idle can replace the entire candidate before another request transfers. Use
   `RiscvTlbLookup.same_request` to identify a retained failure or an active
   walk. TLB entries use page-size matching and recheck current permissions.
 - The active frame drives each physical PTE offer. For an implicit G leaf,

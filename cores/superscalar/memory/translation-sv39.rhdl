@@ -270,7 +270,7 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
   elsewhen (walker.request.fire()):
     walk_live <== Bool(#true)
     walk_data <== choose_data
-  elsewhen (walker.completion.valid):
+  elsewhen (completed.valid):
     walk_live <== Bool(#false)
 
   // Prewrite the candidate while empty. Only pending_data claims the key;
@@ -287,8 +287,8 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
 
   when invalidate:
     instruction_fault_valid <== Bool(#false)
-  elsewhen (walker.completion.valid & walk_live & !walk_data):
-    instruction_fault_valid <== walker.completion.bits.fault =/= RiscvTranslationFault.None
+  elsewhen (completed.valid & !walk_data):
+    instruction_fault_valid <== completed.bits.fault =/= RiscvTranslationFault.None
     def address = retained_failure.request.virtual_address
     def cursor = address[0..fetch_cursor_width(XLen.X64)]
     assert(cursor.sext(64) === address, "superscalar_instruction_walk_owns_fetch_cursor")
@@ -301,8 +301,8 @@ sync_circuit SuperscalarSv39Translation(config :: RiscvHartCHIConfig, ~svnapot: 
 
   when invalidate:
     data_fault_valid <== Bool(#false)
-  elsewhen (walker.completion.valid & walk_live & walk_data):
-    data_fault_valid <== walker.completion.bits.fault =/= RiscvTranslationFault.None
+  elsewhen (completed.valid & walk_data):
+    data_fault_valid <== completed.bits.fault =/= RiscvTranslationFault.None
     data_fault <== retained_failure
 
 

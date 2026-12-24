@@ -646,7 +646,7 @@ void check_walk_arbitration(bool probe, bool kill_fetch, bool fetch_canonical) {
   falling();
   kill_fetch_s1 = false;
   if (!canonical) {
-    tick(); // Capture the fault for the winning owner, without any PTE read.
+    tick(); // The winning fault becomes replayable without any PTE read.
     CHECK(!data_memory_out.prequest.pvalid);
     if (probe) {
       CHECK(vector_precheck_out.presponse.pvalid && !vector_precheck_out.presponse.pbits);
@@ -672,6 +672,49 @@ void check_walk_arbitration(bool probe, bool kill_fetch, bool fetch_canonical) {
   vector_precheck_in.prelease.pvalid = false;
   tick();
   CHECK(!data_memory_out.prequest.pvalid);
+}
+
+// A stalled fetch fault owns the walker, but not the LSU drain condition.
+// A killed matching S1 must not consume it. Only a live retry or a redirect
+// releases the waiting data miss, which must then use its own root index.
+void check_fault_handoff(bool redirect) {
+  constexpr auto bad = (UINT64_C(1) << 53) | UINT64_C(0x40004000);
+  clear_translations();
+  memory_ready = false;
+  memory_idle = true;
+  instruction_address = bad;
+  instruction_request_valid = true;
+  tick();
+  instruction_request_valid = false;
+  tick();
+  CHECK(instruction_out.presponse.pvalid && instruction_out.presponse.pbits.preplay);
+  tick();
+  data_request_valid = true;
+  for (int i = 0; i < 3; ++i) {
+    instruction_address = i == 0 ? bad : VIRTUAL_ADDRESS;
+    instruction_request_valid = true;
+    tick();
+    instruction_request_valid = false;
+    kill_fetch_s1 = i == 0;
+    tick();
+    CHECK(data_out.pdrained && !data_memory_out.prequest.pvalid &&
+          !data_out.prequest.pready && !data_out.prequest_ufault);
+    CHECK(i == 0 ? !instruction_out.presponse.pvalid
+                 : instruction_out.presponse.pvalid && instruction_out.presponse.pbits.preplay);
+    kill_fetch_s1 = false;
+  }
+  if (redirect) {
+    flush_fetch();
+    tick();
+  } else {
+    instruction_fault_expected = true;
+    fetch_word(bad);
+    instruction_fault_expected = false;
+  }
+  CHECK(data_memory_out.prequest.pvalid && !data_out.pdrained &&
+        data_memory_out.prequest.pbits.pmemory.paddress == 0x1000);
+  data_request_valid = false;
+  clear_translations();
 }
 
 void check_prefetch(std::uint8_t valid, std::uint64_t address = 0,
@@ -1735,6 +1778,8 @@ void stimulus() {
       tick();
     CHECK(instruction_pte_requests == 7 && instruction_requests_seen == 5);
     detached_walk_phase = 1;
+    check_fault_handoff(false);
+    check_fault_handoff(true);
     for (bool canonical : {false, true}) {
       check_walk_arbitration(false, false, canonical); // Fetch beats WB demand.
       check_walk_arbitration(false, true, canonical);  // S1 kill admits WB demand.
@@ -1770,7 +1815,20 @@ void stimulus() {
     reject_pte = true;
     tick();
     reject_pte = false;
+    data_request_valid = false;
     tick();
+    // An instruction redirect cannot discard a data fault. With no outstanding
+    // PTE, WB may drain even though it has not yet replayed the failed load.
+    flush_fetch();
+    for (int i = 0; i < 3; ++i) {
+      instruction_address = UINT64_C(0x40000000) + 4 * i;
+      instruction_request_valid = true;
+      tick();
+      CHECK(data_out.pdrained && !data_memory_out.prequest.pvalid);
+    }
+    instruction_request_valid = false;
+    data_request_valid = true;
+    settle();
     CHECK(data_out.prequest.pready && data_out.prequest_uaccess_ufault &&
           !data_out.prequest_ufault && request_fault_address == denied_va &&
           !data_memory_out.prequest.pvalid && manual_pte_requests == accepted_before_denial);

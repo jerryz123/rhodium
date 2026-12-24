@@ -234,16 +234,13 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   physical_prefetch_pipe.egress |> filter_valid(_hint => !state.prefetch_kill) |> physical_prefetch
 
 
-  /* Retained walker and fault state */
+  /* Traversal occupies the LSU until the first completion offer. A fault
+     can then stall on the walker without holding up a WB drain. */
 
-  reg walk_active(~init: Bool(#false))
+  reg walk_busy(~init: Bool(#false))
   reg walk_is_data(~init: Bool(#false))
   reg walk_is_probe(~init: Bool(#false))
   reg walk_instruction_discarded(~init: Bool(#false))
-  reg fault_valid(~init: Bool(#false))
-  reg fault_is_data(~init: Bool(#false))
-  reg fault_kind(RiscvTranslationFault)
-  def fault_is_access = fault_kind === RiscvTranslationFault.AccessFault
 
 
   /* MEM pipeline translation and local replay
@@ -300,7 +297,7 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   /* Page-walk admission
      Page probes precede instruction misses, then authorized data misses. */
 
-  def can_start_walk = !walk_active & !fault_valid
+  def can_start_walk = !walk_busy & !walker.completion.valid
   def fault_root_epoch = retirement_owned || (!hypervisor)
   def instruction_fault_cache_hit = instruction_fault_cached & instruction_failure.request.same_request(itlb.lookup.retained_key(~root_epoch: fault_root_epoch))
   // A replaying older instruction may need its own fetch (including a
@@ -323,14 +320,12 @@ sync_circuit RV5StageMmu(xlen :: XLen,
     start_probe_walk: page_probe.request.bits.address.sv39_canonical()
     start_data_walk: data_virtual_address.sv39_canonical()
 
-  def walk_lookup = walker.accepted_lookup
-
   def walker_request_fire = walker.request.fire()
   page_probe.request.ready <== probe_selected & !invalidate_all & (dtlb.hit ||| (start_probe_walk & walker.request.ready))
   def probe_hit_result = inject_interface(Valid(RiscvTranslationResult()), ~valid: page_probe.request.fire() & dtlb.hit, ~bits: dtlb_result)
   // Fetch recovery discards the consumer, not an accepted translation. Let
   // the walk warm the ITLB and retain ownership of every accepted PTE reply.
-  def discard_instruction_walk = instruction.flush & walk_active & !walk_is_data & !walk_is_probe
+  def discard_instruction_walk = instruction.flush & walk_busy & !walk_is_data & !walk_is_probe
   // Invalidate TLB/fault ownership at this edge, then notify the walker.
   // A PTE accepted on the invalidation edge remains owned and must drain.
   // This keeps WB's flush decision out of the physical arbiter's ready path.
@@ -339,16 +334,33 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   walker.cancel <== walker_cancel
 
 
-  /* Walker completion and TLB fills
-     A discarded fetch consumer does not discard an accepted PTE reply. */
+  /* Live faults stay on completion until the matching replay. Only faults
+     can stall past the first offer; probes and detached fetches never wait. */
 
-  def walker_completed = walker.completion |> gate_flow(!fault_valid) |> to_valid()
-  def walker_completion_fire = walker_completed.valid
-  def probe_walk_result = walker_completed |> filter_valid(_result => walk_is_probe) |> map_valid(result => riscv_host_result(result))
+  def walk_result = walker.completion.bits
+  def replay_fault = walker.completion.valid & !walk_busy
+  def instruction_replay_fault = replay_fault & !walk_is_data & (walk_result.virtual_address === instruction_virtual_address)
+  def data_replay_fault = replay_fault & walk_is_data & (walk_result.virtual_address === data_virtual_address)
+  def instruction_consumed = instruction_s1_valid & instruction_translation_enabled & instruction_replay_fault
+  def data_consumed = data_demand & !data_pinned & data_translation_enabled & data_replay_fault
+  def detached = !walk_is_data & (walk_instruction_discarded ||| instruction.flush)
+  def accept_result = (walk_result.fault === RiscvTranslationFault.None) ||| walk_is_probe ||| detached ||| instruction_consumed ||| data_consumed
+
+
+  /* Publish fills, cached failures and probe responses only on transfer. */
+
+  def walker_completed = walker.completion |> gate_flow(accept_result) |> to_valid()
+  // Probes are always accepted. Keep scalar replay and fetch recovery out
+  // of the vector window's response selection.
+  def probe_walk_result = inject_interface(Valid(RiscvTranslationResult()),
+                                           ~valid: walker.completion.valid & walk_is_probe,
+                                           ~bits: riscv_host_result(walk_result))
+  when (probe_walk_result.valid):
+    assert(walker.completion.fire(), "probe_completion_transfers_immediately")
+
   Array(probe_hit_result, probe_walk_result) |> valid_arbiter() |> page_probe.response
-  def walker_fault_completion = walker_completion_fire & (walker.completion.bits.fault =/= RiscvTranslationFault.None)
-  def fill = route_tlb_fill(walker_completed, walk_lookup, walk_is_data ||| walk_is_probe, itlb.fill, dtlb.fill)
-  def cache_instruction_page_fault = walker_fault_completion & !walk_is_data & !walk_is_probe & !invalidate_all & walker.completion.bits.fault.is_page_fault()
+  def fill = route_tlb_fill(walker_completed, walker.accepted_lookup, walk_is_data ||| walk_is_probe, itlb.fill, dtlb.fill)
+  def cache_instruction_page_fault = walker_completed.valid & !walk_is_data & !walk_is_probe & walk_result.fault.is_page_fault()
   when invalidate_all:
     instruction_fault_cached <== Bool(#false)
   elsewhen cache_instruction_page_fault:
@@ -359,25 +371,17 @@ sync_circuit RV5StageMmu(xlen :: XLen,
 
   /* Fault selection and instruction PMA checks */
 
-  // A pending transient fault blocks new walks, so walk_lookup still identifies its VA.
-  def latched_instruction_fault = fault_valid & !fault_is_data & (walk_lookup.virtual_address === instruction_virtual_address)
-  def latched_data_fault = fault_valid & fault_is_data & (walk_lookup.virtual_address === data_virtual_address)
-  def instruction_page_fault = instruction_translation_enabled & ((itlb.hit & itlb_result.fault) ||| instruction_fault_cache_hit ||| (latched_instruction_fault & !fault_is_access))
-  def data_page_fault = !data_pinned & data_translation_enabled & ((dtlb.hit & dtlb_result.fault) ||| (latched_data_fault & !fault_is_access))
-  def instruction_walk_access_fault = (latched_instruction_fault & fault_is_access) ||| (itlb.hit & itlb_result.access_fault)
-  def data_walk_access_fault = !data_pinned & ((latched_data_fault & fault_is_access) ||| (dtlb.hit & dtlb_result.access_fault))
-  /* Project the transient owner without recapturing the walker's GPA or
-     implicit-read marker. Only its fault class needs to outlive completion. */
-  fun transient_exception(guest :: Bool) :~ RiscvGuestException():
-    RiscvGuestException():
-      page_fault: fault_kind === RiscvTranslationFault.GuestPageFault
-      details: walker.held_fault_details.updated(~guest_virtual_address: guest)
+  def fault_is_access = walk_result.fault === RiscvTranslationFault.AccessFault
+  def instruction_page_fault = instruction_translation_enabled & ((itlb.hit & itlb_result.fault) ||| instruction_fault_cache_hit ||| (instruction_replay_fault & !fault_is_access))
+  def data_page_fault = !data_pinned & data_translation_enabled & ((dtlb.hit & dtlb_result.fault) ||| (data_replay_fault & !fault_is_access))
+  def instruction_walk_access_fault = (instruction_replay_fault & fault_is_access) ||| (itlb.hit & itlb_result.access_fault)
+  def data_walk_access_fault = !data_pinned & ((data_replay_fault & fault_is_access) ||| (dtlb.hit & dtlb_result.access_fault))
 
   def data_guest = normal.virtualized ||| (request_mode =/= RiscvGuestMemoryAccess.Normal)
-  def data_guest_exception = mux(latched_data_fault, transient_exception(data_guest), riscv_guest_exception(dtlb.translation, data_guest))
+  def data_guest_exception = mux(data_replay_fault, riscv_guest_exception(walk_result, data_guest), riscv_guest_exception(dtlb.translation, data_guest))
   def instruction_guest_exception = priority_mux(~default: riscv_guest_exception(itlb.translation, instruction_guest)):
     instruction_fault_cache_hit: riscv_guest_exception(instruction_failure.mapping(), instruction_guest)
-    latched_instruction_fault: transient_exception(instruction_guest)
+    instruction_replay_fault: riscv_guest_exception(walk_result, instruction_guest)
   if hypervisor
   | block:
       output request_guest_fault: RiscvGuestException()
@@ -386,7 +390,7 @@ sync_circuit RV5StageMmu(xlen :: XLen,
       pipeline_guest_fault <== riscv_guest_exception(dtlb.translation, normal.virtualized ||| (load_mode.bits =/= RiscvGuestMemoryAccess.Normal))
   | #void
 
-  def instruction_lookup_ready = !instruction_translation_enabled ||| itlb.hit ||| instruction_fault_cache_hit ||| latched_instruction_fault
+  def instruction_lookup_ready = !instruction_translation_enabled ||| itlb.hit ||| instruction_fault_cache_hit ||| instruction_replay_fault
   def instruction_physical_address = if xlen == XLen.X32 | instruction_address | mux(instruction_translation_enabled, itlb.translation.physical_address.zext(64), instruction_address)
   def (instruction_permitted, physical_fetch) = qualify_physical_fetch(
     xlen, physical_map, instruction_address, instruction_physical_address, 4, itlb_result.pbmt
@@ -462,7 +466,7 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   def fragment_region_fault = split_busy & translation_ready & !data_page_fault & !data_walk_access_fault & !fragment_permitted
   request_fault_address <== data_request.address
   def Array(ordinary_data, split_data) = data_requests |> demux_flow(2, _request => split_candidate.as_bits())
-  split_data |> gate_flow(core_memory.drained & !walk_active & !fault_valid) |> misaligned.start
+  split_data |> gate_flow(core_memory.drained & can_start_walk) |> misaligned.start
   def split_capture = misaligned.start.fire()
   when split_capture:
     split_mode <== incoming_mode
@@ -490,7 +494,7 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   /* PTE physical requests and response routing */
 
   inst pte(PteReadAdmission(physical_map))
-  walker.memory.request |> gate_flow(walk_active) |> pte.walker
+  walker.memory.request |> gate_flow(walk_busy) |> pte.walker
   pte.physical_fault <== walker_memory.request_access_fault
   walker.memory.request_access_fault <== pte.access_fault
   def walker_memory_request = pte.physical |> trace_event("mmu/pte.request")
@@ -514,42 +518,25 @@ sync_circuit RV5StageMmu(xlen :: XLen,
   split_responses |> misaligned.physical_response
   ordinary_responses |> data.response
   misaligned.completion |> split_completion
-  // A saved fault is replay metadata, not outstanding memory work. Waiting
-  // for its replay here would deadlock a WB trap/interrupt draining the LSU.
-  data.drained <== !walk_active & !split_busy & !split_capture & core_memory.drained
+  data.drained <== !walk_busy & !split_busy & !split_capture & core_memory.drained
   data.reservation_valid <== core_memory.reservation_valid
 
 
-  /* Architectural walk ownership and fault retention */
+  /* Record the source only on admission. The first offer ends PTE work,
+     not necessarily ownership of the completion. */
 
-  def fault_latch_reset = invalidate_all ||| (instruction.flush & fault_valid & !fault_is_data)
-  def latched_instruction_fault_accepted = instruction_s1_valid & instruction_translation_enabled & latched_instruction_fault
-  def latched_data_fault_accepted = data_demand & data_translation_enabled & latched_data_fault
-  def latched_fault_accepted = latched_instruction_fault_accepted ||| latched_data_fault_accepted
-  def capture_walker_fault = walker_fault_completion & !walk_is_probe & !invalidate_all & (walk_is_data ||| !(walk_instruction_discarded ||| instruction.flush))
   when invalidate_all:
-    walk_active <== Bool(#false)
+    walk_busy <== Bool(#false)
   elsewhen walker_request_fire:
-    walk_active <== Bool(#true)
+    walk_busy <== Bool(#true)
     walk_is_data <== start_data_walk
     walk_is_probe <== start_probe_walk
-  elsewhen walker_completion_fire:
-    walk_active <== Bool(#false)
-
-  when fault_latch_reset:
-    fault_valid <== Bool(#false)
-  elsewhen capture_walker_fault:
-    fault_valid <== Bool(#true)
-  elsewhen latched_fault_accepted:
-    fault_valid <== Bool(#false)
-
-  when capture_walker_fault:
-    fault_is_data <== walk_is_data
-    fault_kind <== walker.completion.bits.fault
+  elsewhen (walker.completion.valid):
+    walk_busy <== Bool(#false)
 
   when walker_request_fire:
     walk_instruction_discarded <== Bool(#false)
-  elsewhen walk_active:
+  elsewhen walk_busy:
     when discard_instruction_walk:
       walk_instruction_discarded <== Bool(#true)
 

@@ -302,7 +302,6 @@ void check_host_walk_owner() {
   virtualized = 0;
   vs_mode = 1;
   // Neither idle bus activity nor a valid but canceled offer admits a walk.
-  const auto previous = accepted_virtual;
   for (unsigned i = 0; i < 4; ++i) {
     command_valid = i & 1;
     cancel = command_valid;
@@ -313,7 +312,7 @@ void check_host_walk_owner() {
     eval();
     CHECK(bool(command_ready) == !cancel && !memory_valid && !completed);
     tick_model();
-    CHECK(accepted_virtual == previous && !memory_valid && !completed);
+    CHECK(!memory_valid && !completed);
   }
   cancel = 0;
   vs_mode = 1;
@@ -331,7 +330,7 @@ void check_host_walk_owner() {
   command_valid = 1;
   cancel_now();
   for (int i = 0; i < 3; ++i) {
-    CHECK(accepted_virtual == first && !command_ready && !memory_valid && !completed);
+    CHECK(!command_ready && !memory_valid && !completed);
     tick_model();
   }
   pte = entry(0, VR);
@@ -339,7 +338,7 @@ void check_host_walk_owner() {
   tick_model();
   response_valid = 0;
   eval();
-  CHECK(command_ready && !completed && accepted_virtual == first);
+  CHECK(command_ready && !completed);
 
   // First idle edge after draining a canceled PTE. The orphan leaf and the
   // waiting load must not replace the immediate fault or its access kind.
@@ -365,7 +364,7 @@ void check_host_walk_owner() {
   }
   command_valid = 0;
   finish(NONE, next, LOAD, 0xabc567);
-  CHECK(command_ready && accepted_virtual == next);
+  CHECK(command_ready && !completed);
 }
 
 void check_host_leaf_offsets() {

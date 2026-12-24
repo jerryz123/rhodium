@@ -81,11 +81,12 @@ invalidate translations or cancel accepted page-table response ownership.
 
 1. Put pure Sv39 representation/policy in `riscv/rtl`, reusable TLB/walker
    state in `cores/common/mmu`, and RV5Stage arbitration and integration here.
-2. Match a transient fault against the full VA in the admitted walk lookup.
-   No instruction, data, or probe walk may replace it while the fault is pending.
-   Latch the fault class on completion, but use the walker's held fault details
-   for the GPA and explicit/implicit access. The completion payload itself is
-   no longer valid once accepted.
+2. Hold live faults on the walker until a matching S1 or authorized data
+   replay consumes the completion. Match the full VA and owner; use the
+   completion for both fault class and guest provenance. End LSU traversal
+   work on the first offer so a held fault cannot deadlock WB drain. A fetch
+   flush releases an instruction fault, never a data fault. Take successful
+   walks, detached fetches and page probe results immediately.
    Compute Sv39 canonicality on the S1 fetch VA, active data/fragment VA, and
    registered vector probe VA independently. Select the bit with the walk
    grant, not from the already-multiplexed DTLB or walker request. It is used
@@ -151,7 +152,7 @@ invalidate translations or cancel accepted page-table response ownership.
    translation or prefetch probe. Invalidate retained outcomes with the ITLB.
    A core replay owner may refetch both words of its own instruction; defer
    younger instruction walks until that owner commits or traps. Keep this distinct
-   from architectural invalidation and from clearing an already-latched fault.
+   from architectural invalidation and from releasing a stalled fault.
 5. Recheck current privilege, `SUM`, `MXR`, `A`, and `D` on every TLB hit; do
    not cache a prior permission decision.
    The explicit exception is a certified vector macro: `../../common/mmu/vector-window.rhdl`
@@ -188,8 +189,8 @@ invalidate translations or cancel accepted page-table response ownership.
    that exact element owns any architectural guest fault and GPA/PTE provenance.
    DTLB replacement alone does not invalidate the carried translation.
    Page probes reuse the demand DTLB and serialized walker, including ordinary
-   A/D checks; unsuccessful probes reply false rather than populating the
-   architectural fault latch. They never issue data accesses. A matching
+   A/D checks; unsuccessful probes reply false without waiting for an
+   architectural replay. They never issue data accesses. A matching
    superpage supplies both adjacent page translations from one result.
    Offer the first page's DTLB lookup on precheck admission. Return a hit
    combinationally to the vector window so it can capture the authorization on
