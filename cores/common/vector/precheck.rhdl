@@ -21,7 +21,7 @@ bundle VectorFootprintGeometry():
   empty: Bool
   start_offset: Bits(68)
   span_bytes: Bits(68)
-  eew: Bits(2)
+  alignment_log2: Bits(2)
   reverse: Bool
   requires_unmasked_pointer: Bool
 
@@ -44,9 +44,14 @@ fun vector_fast_start(xlen :: XLen, base :: Bits(xlen.width), geometry :: Vector
     address: apply_pointer_mask(xlen, raw, masking)
     no_wrap: !geometry.start_offset[xlen.width..68].any() & mux(geometry.reverse, base >= offset, raw >= base) & (!geometry.requires_unmasked_pointer ||| (masking.mode === PointerMaskMode.Disabled))
 
-/* Only ordinary, unmasked, single-field contiguous transfers may span two pages. */
+/* The distributed merge units transport ordinary VLE/VSE as a byte stream,
+   independent of the element width used for predicates and restart. */
+fun vector_byte_stream(control :: VectorControl()) :~ Bool:
+  (control.memory_addressing === VectorMemoryAddressing.UnitStride) & (control.memory_mode === VectorMemoryMode.Ordinary) & !control.memory_nf.any()
+
+/* Only ordinary, unmasked, single-field contiguous transfers may span two pages in MEM/WB. */
 fun vector_contiguous_crossing(control :: VectorControl(), masked :: Bool, masking :: PointerMaskControl()) :~ Bool:
-  (control.memory_addressing === VectorMemoryAddressing.UnitStride) & (control.memory_mode === VectorMemoryMode.Ordinary) & !control.memory_nf.any() & !masked & (masking.mode === PointerMaskMode.Disabled)
+  vector_byte_stream(control) & !masked & (masking.mode === PointerMaskMode.Disabled)
 
 /* Bound an aligned footprint and round out to whole memory beats. Only a caller with a
    two-page consumer may propose an adjacent page; translation still decides the proof. */
@@ -57,7 +62,7 @@ fun vector_fast_range(xlen :: XLen, start :: VectorFastStart(xlen), geometry :: 
   def vpn = start.address[12..xlen.width]
   def crossing = adjacent & (geometry.span_bytes <= Bits(68)(8192)) & (last_offset[12..14] === Bits(2)(1)) & !vpn.all()
   def last_page = vpn + crossing.as_bits().zext(xlen.width - 12)
-  def aligned = !(first & ((Bits(64)(1) << geometry.eew) - Bits(64)(1))).any()
+  def aligned = is_aligned_log2(first, geometry.alignment_log2)
   VectorFootprint():
     eligible: geometry.eligible & start.no_wrap & (one_page ||| crossing) & aligned
     empty: geometry.empty
@@ -76,7 +81,7 @@ fun vector_field_extent(value :: Bits(68), nf :: Bits(3)) :~ Bits(68):
   ])
 
 /* Bounds contiguous or encoded-zero-stride memory, including whole-register and mask transfers. */
-fun vector_footprint_geometry(xlen :: XLen, vlen :: VectorLength, control :: VectorControl(), instruction :: Bits(32), state :: RiscvVectorState(xlen)) :~ VectorFootprintGeometry():
+fun vector_footprint_geometry(xlen :: XLen, vlen :: VectorLength, control :: VectorControl(), instruction :: Bits(32), state :: RiscvVectorState(xlen), ~distributed: distributed :: Boolean = #false) :~ VectorFootprintGeometry():
   def whole = control.memory_mode === VectorMemoryMode.WholeRegister
   def mask = control.memory_mode === VectorMemoryMode.Mask
   def zero_stride = vector_zero_stride_load_parts(control, instruction)
@@ -93,7 +98,7 @@ fun vector_footprint_geometry(xlen :: XLen, vlen :: VectorLength, control :: Vec
     empty: start >= limit
     start_offset: mux(zero_stride, Bits(68)(0), vector_field_extent(start << eew, nf))
     span_bytes: mux(zero_stride, Bits(68)(1) << eew, vector_field_extent((limit - start) << eew, nf))
-    eew: eew
+    alignment_log2: if distributed | mux(vector_byte_stream(control), Bits(2)(0), eew) | eew
     reverse: Bool(#false)
     requires_unmasked_pointer: Bool(#false)
 
@@ -117,7 +122,7 @@ fun vector_strided_fast_geometry(xlen :: XLen, vlen :: VectorLength, control :: 
     empty: !length.any()
     start_offset: mux(stride[xlen.width - 1].into(Bool), distance, Bits(68)(0))
     span_bytes: distance + (Bits(68)(1) << eew)
-    eew: eew
+    alignment_log2: eew
     reverse: stride[xlen.width - 1].into(Bool)
     requires_unmasked_pointer: Bool(#true)
 
@@ -130,20 +135,19 @@ fun vector_bounded_index(xlen :: XLen, control :: VectorControl(), instruction :
 
 /* Selects a proof before reading any VRF operands. A byte index is unsigned:
    the last possible element starts at base+255 and spans a full SEW. */
-fun vector_fast_footprint_geometry(xlen :: XLen, vlen :: VectorLength, control :: VectorControl(), instruction :: Bits(32), state :: RiscvVectorState(xlen), stride :: Bits(xlen.width), ~indexed: indexed :: Boolean = #false) :~ VectorFootprintGeometry():
-  def ordinary = vector_footprint_geometry(xlen, vlen, control, instruction, state)
+fun vector_fast_footprint_geometry(xlen :: XLen, vlen :: VectorLength, control :: VectorControl(), instruction :: Bits(32), state :: RiscvVectorState(xlen), stride :: Bits(xlen.width), ~distributed: distributed :: Boolean = #false) :~ VectorFootprintGeometry():
+  def ordinary = vector_footprint_geometry(xlen, vlen, control, instruction, state, ~distributed: distributed)
   def dynamic_stride = vector_strided_fast_geometry(xlen, vlen, control, state, stride)
   def regular = mux((control.memory_addressing === VectorMemoryAddressing.Strided) & !vector_zero_stride_load_parts(control, instruction), dynamic_stride, ordinary)
-  if indexed
+  if distributed
   | mux(vector_bounded_index(xlen, control, instruction, state),
-        ordinary.updated(~eligible: Bool(#true), ~start_offset: Bits(68)(0), ~span_bytes: Bits(68)(255) + (Bits(68)(1) << state.sew()), ~eew: Bits(2)(0), ~requires_unmasked_pointer: Bool(#true)),
+        ordinary.updated(~eligible: Bool(#true), ~start_offset: Bits(68)(0), ~span_bytes: Bits(68)(255) + (Bits(68)(1) << state.sew()), ~alignment_log2: Bits(2)(0), ~requires_unmasked_pointer: Bool(#true)),
         regular)
   | regular
 
-/* Normalizes a descriptor's range and admits only aligned, nonwrapping footprints within two
-   pages. */
-fun vector_footprint(xlen :: XLen, vlen :: VectorLength, descriptor :: VectorDescriptor(xlen), masking :: PointerMaskControl()) :~ VectorFootprint():
-  def geometry = vector_footprint_geometry(xlen, vlen, descriptor.control, descriptor.instruction, descriptor.state)
+/* Check the same transport alignment as MEM/WB after normalizing both endpoints. */
+fun vector_footprint(xlen :: XLen, vlen :: VectorLength, descriptor :: VectorDescriptor(xlen), masking :: PointerMaskControl(), ~distributed: distributed :: Boolean = #false) :~ VectorFootprint():
+  def geometry = vector_footprint_geometry(xlen, vlen, descriptor.control, descriptor.instruction, descriptor.state, ~distributed: distributed)
   def first_raw = descriptor.scalar.zext(68) + geometry.start_offset
   def last_raw = first_raw + geometry.span_bytes - Bits(68)(1)
   def first_address = apply_pointer_mask(xlen, first_raw[0..xlen.width], masking)
@@ -153,7 +157,7 @@ fun vector_footprint(xlen :: XLen, vlen :: VectorLength, descriptor :: VectorDes
   def endpoints_fit = !first_raw[xlen.width..68].any() & !last_raw[xlen.width..68].any()
   def normalized_span_unchanged = (last - first).zext(68) === (last_raw - first_raw)
   def no_wrap = endpoints_fit & (first <= last) & normalized_span_unchanged
-  def aligned = (first & ((Bits(64)(1) << geometry.eew) - Bits(64)(1))) === Bits(64)(0)
+  def aligned = is_aligned_log2(first, geometry.alignment_log2)
   def two_pages = (last[12..64] === first[12..64]) ||| (last[12..64] === (first[12..64] + Bits(52)(1)))
   VectorFootprint():
     eligible: geometry.eligible & no_wrap & aligned & two_pages
@@ -168,6 +172,7 @@ export:
   VectorFastStart
   vector_fast_start
   vector_fast_range
+  vector_byte_stream
   vector_contiguous_crossing
   VectorFootprintGeometry
   vector_footprint_geometry

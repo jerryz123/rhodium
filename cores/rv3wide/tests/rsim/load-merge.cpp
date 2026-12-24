@@ -509,7 +509,12 @@ int main() {
       exercise(shift,0,1,0);             // partial load contained in a single beat
     }
     for (unsigned eew=1;(1u<<eew)<bytes;++eew)
-      exercise(1u<<eew,0,2*bytes>>eew,eew,31); // final memory beat extends past the last physical VRF row
+      for (unsigned shift=1;shift<bytes;++shift) {
+        // Split elements at every byte displacement across disjoint pages,
+        // including a spill past the last physical VRF row.
+        exercise(shift,0,2*bytes>>eew,eew,31);
+        exercise(shift,1,4*bytes>>eew,eew,8,true,0x69699669);
+      }
     for (unsigned eew=0;(1u<<eew)<bytes;++eew)
       for (auto pred : {UINT64_C(0),UINT64_C(1),UINT64_C(0x69699669),UINT64_MAX,
                         UINT64_C(1)|(UINT64_C(1)<<((2*bytes)>>eew))}) {

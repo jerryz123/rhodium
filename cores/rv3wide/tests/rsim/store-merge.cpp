@@ -383,7 +383,11 @@ int main() {
       exercise(d,bytes,bytes+1,0);
       exercise(d,0,bytes-d,0);
     }
-    for (unsigned eew=1;(1u<<eew)<bytes;++eew) exercise(1u<<eew,0,2*bytes>>eew,eew);
+    for (unsigned eew=1;(1u<<eew)<bytes;++eew)
+      for (unsigned d=1;d<bytes;++d) {
+        exercise(d,0,2*bytes>>eew,eew);
+        exercise(d,1,2*bytes>>eew,eew);
+      }
     masked_pipeline(false);
     masked_pipeline(true);
   });

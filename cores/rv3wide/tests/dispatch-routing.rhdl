@@ -5,6 +5,7 @@ import:
   lib("cores/common/vector/decode.rhdl") open
   lib("cores/common/vector/dependencies.rhdl") open
   lib("cores/common/vector/bundles.rhdl").VectorDescriptor
+  lib("cores/common/vector/precheck.rhdl") open
   lib("cores/common/vector/distributed/backend/execute-sequencer.rhdl").resolve_row_unit
   lib("cores/common/vector/distributed/exu/issue.rhdl").RowUnit
   lib("cores/common/vector/distributed/common/memory-route.rhdl") open
@@ -22,7 +23,7 @@ circuit DistributedRouteFixture(xlen :: XLen):
   input index: Bits(index_width(catalog.length()))
   input(masked, certified, fast_proof): Bool
   input(vtype, vl, start): Bits(xlen.width)
-  input scalar: Bits(xlen.width)
+  input(scalar, stride): Bits(xlen.width)
   input(vs1, vs2, vd): Bits(5)
   output count: Bits(16)
   output register_bytes: Bits(8)
@@ -48,8 +49,17 @@ circuit DistributedRouteFixture(xlen :: XLen):
   legality.vstart <== start
   legal <== decode.valid & legality.legal
   def zero :: VectorDescriptor(xlen) = literal(VectorDescriptor(xlen), 0)
-  def d = zero.updated(~control: control, ~instruction: instruction, ~scalar: scalar, ~masked: !instruction[25].into(Bool),
+  def d = zero.updated(~control: control, ~instruction: instruction, ~scalar: scalar, ~stride_or_fpr: stride, ~masked: !instruction[25].into(Bool),
                        ~precertified: fast_proof, ~state: zero.state.updated(~vl: vl, ~vtype: vtype, ~vstart: start))
+  def geometry = vector_fast_footprint_geometry(xlen, vlen, control, instruction, d.state, stride, ~distributed: #true)
+  def first = vector_fast_start(xlen, scalar, geometry, d.pointer_masking)
+  def adjacent = vector_contiguous_crossing(control, d.masked, d.pointer_masking)
+  def footprint = vector_fast_range(xlen, first, geometry, control.store, ~adjacent: adjacent)
+  output eligible: Bool
+  eligible <== footprint.eligible & !footprint.empty
+  output(range_first, range_last): Bits(64)
+  range_first <== footprint.range.first
+  range_last <== footprint.range.last
   output(read_claims, write_claims): Bits(32)
   read_claims <== vector_reader_registers(xlen, vlen, d)
   // Distributed dispatch treats the active VD/VS3 footprint as reads for stores and writes otherwise.

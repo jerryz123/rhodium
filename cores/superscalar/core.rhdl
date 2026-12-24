@@ -1005,7 +1005,7 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     def ex_address = apply_pointer_mask(xlen, ex_raw_address, ex_mask)
     ex_lookup_addresses[lane] <== ex_address
     // Only the proposed range is meaningful before MEM supplies a certificate.
-    def ex_vector_geometry = vector_fast_footprint_geometry(xlen, profile.vector_length, ex_vector_control, ex.fetched.instruction, ex_vector_state, ex.operands.rs2, ~indexed: distributed_rows)
+    def ex_vector_geometry = vector_fast_footprint_geometry(xlen, profile.vector_length, ex_vector_control, ex.fetched.instruction, ex_vector_state, ex.operands.rs2, ~distributed: distributed_rows)
     def ex_vector_start = vector_fast_start(xlen, ex.operands.rs1, ex_vector_geometry, ex_mask)
     def ex_adjacent_page = vector_contiguous_crossing(ex_vector_control, !ex.fetched.instruction[25].into(Bool), ex_mask)
     def ex_vector_footprint = vector_fast_range(xlen, ex_vector_start, ex_vector_geometry, ex.control.vector.store, ~adjacent: ex_adjacent_page)

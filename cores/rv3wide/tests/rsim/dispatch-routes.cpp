@@ -6,10 +6,10 @@ int main() {
   return run_test([] {
     eval();
     unsigned checked = 0, footprints = 0, special = 0, memory = 0;
-    unsigned compute_examples=0, scalar_move_examples=0;
+    unsigned compute_examples=0, scalar_move_examples=0, byte_streams=0;
     const unsigned reg_bytes=register_bytes;
     for (unsigned i=0; i<count; ++i) {
-      vs1=8; vs2=16; vd=24; scalar=0;
+      vs1=8; vs2=16; vd=24; scalar=stride=0;
       ports::index=i;
       for(unsigned sew=0;sew<4;++sew) for(unsigned mask=0;mask<2;++mask)
       for(unsigned cert=0;cert<2;++cert) for(unsigned state=0;state<3;++state) {
@@ -31,6 +31,17 @@ int main() {
         auto expect=[&](unsigned reads,unsigned writes) {
           eval(); CHECK(legal && read_claims==reads && write_claims==writes); ++memory;
         };
+        // VLE32/VSE32: the first element straddles the page boundary.
+        // Keep the full byte extent despite allowing byte alignment.
+        if((ins>>26)==0 && form==6 && ((ins>>20)&31)==0) {
+          ++byte_streams;
+          vtype=16; vl=4; start=0; masked=0; scalar=0x1fff;
+          certified=fast_proof=1; eval();
+          CHECK(legal && eligible && direct && range_first==0x2000-reg_bytes/4 && range_last==0x200f);
+          certified=fast_proof=0; eval(); CHECK(!direct);
+          masked=1; eval(); CHECK(!eligible);
+          start=1; eval(); CHECK(eligible && range_first==0x2000 && range_last==0x200f);
+        }
         // Inline ei8 requires disjoint groups and a WB proof, not merely a retained window.
         if(((ins>>26)==1 || (ins>>26)==3) && form==0) {
           vtype=0; start=0; vl=4; vs2=8; vd=16; masked=1;
@@ -175,6 +186,7 @@ int main() {
         CHECK(read_claims==expected && write_claims==(dest<<24)); ++footprints;
       }
     }
+    CHECK(byte_streams==2);
     CHECK(checked>count && compute_examples==9 && scalar_move_examples==4 && footprints==14 && special==36 && memory==5);
   });
 }

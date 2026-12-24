@@ -67,7 +67,7 @@ sync_circuit DistributedVectorAdmission(xlen :: XLen, vlen :: VectorLength, slot
   def selected :: DistributedDescriptor(xlen) = mux(occupied, held_descriptor, offered)
   def head = selected.expand()
   def head_valid = occupied ||| (request.valid & !waiting_retirement)
-  def footprint = vector_footprint(xlen, vlen, head, head.pointer_masking)
+  def footprint = vector_footprint(xlen, vlen, head, head.pointer_masking, ~distributed: #true)
   def needs_check = head.control.memory & !footprint.empty & footprint.eligible & !head.precertified
   def head_certified = !head.control.memory ||| footprint.empty ||| head.precertified ||| (check_complete & certified)
   def certification_ready = !needs_check ||| check_complete

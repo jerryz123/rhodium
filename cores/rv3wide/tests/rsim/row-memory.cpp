@@ -3569,5 +3569,45 @@ int main() {
         CHECK(masks[i]==(1u<<(va&15)));
       }
     }
+
+    // An e32 element spans two nonadjacent pages. Load and store with
+    // different displacements so inverse rotation errors cannot cancel.
+    cycle_limit=cycles+600;
+    const unsigned e32=6u<<12;
+    const auto byte=[](Word address) -> unsigned char& {
+      return reinterpret_cast<unsigned char*>(stored[address&~Word(15)].data())[address&15];
+    };
+    const auto pa=[](Word va) { return (mapped_page(va)<<12)+(va&4095); };
+    for(unsigned i=0;i<32;++i) byte(pa(0x2ffb+i))=7*i+3;
+    for(unsigned i=0;i<48;++i) byte(pa(0x5ff0+i))=0xa5;
+    state(2,0,0,8);
+    iterative=repair=true;
+    addresses.clear(); masks.clear(); exact_probes.clear();
+    block_returns=true;
+    send(load(16)|e32,0x2ffb,false);
+    while(pending.size()<3) step();
+    CHECK((addresses==std::vector<Word>{pa(0x2ff0),pa(0x3000),pa(0x3010)}));
+    CHECK((masks==std::vector<unsigned>{0xf800,0xffff,0x07ff}));
+    block_returns=false; drain();
+    addresses.clear(); masks.clear(); stall_second=true;
+    send(store(16)|e32,0x5fff,false); drain();
+    stall_second=false;
+    CHECK(exact_probes.empty());
+    CHECK((addresses==std::vector<Word>{pa(0x5ff0),pa(0x6000),pa(0x6010)}));
+    CHECK((masks==std::vector<unsigned>{0x8000,0xffff,0x7fff}));
+    for(unsigned i=0;i<48;++i)
+      CHECK(byte(pa(0x5ff0+i))==(i>=15 && i<47 ? 7*(i-15)+3 : 0xa5));
+
+    // Deny the second page: only the complete first element may transfer.
+    // The faulting element starts on page one, but its suffix faults on page two.
+    repair=false;
+    for(bool writing:{false,true}) {
+      addresses.clear(); masks.clear(); exact_probes.clear();
+      const auto prior_faults=faults;
+      send((writing ? store(16) : load(8))|e32,0x2ffb,false); drain();
+      CHECK(faults==prior_faults+1 && last_vstart==1 && last_fault==0x3000);
+      CHECK(last_cause==(writing ? 15u : 13u));
+      CHECK((addresses==std::vector<Word>{pa(0x2ff0)}) && masks[0]==0x7800);
+    }
   });
 }

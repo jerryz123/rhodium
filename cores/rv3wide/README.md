@@ -87,11 +87,13 @@ A certified memory instruction can enter its address queue while the VRF sequenc
 is busy. Only the VXDQ head can start a sequencer, so a younger arithmetic instruction cannot pass a load waiting to start VLSeq.
 Already admitted instructions progress independently; a result may still be in flight after
 its sequencer is free. There are no per-sequencer input FIFOs.
-Certified ordinary unit-stride loads and stores use a separate path between L1D
-and the VRF when the base is element-aligned, whether masked or unmasked.
-Loads assemble cache beats into register rows; stores
-pack captured rows into byte-enabled cache beats. Each beat uses its own
-translated physical page, even when consecutive virtual pages are not physically adjacent.
+Certified single-field VLE/VSE loads and stores stream between L1D and the VRF
+at any byte address, whether masked or unmasked. Loads assemble aligned cache
+beats into register rows; stores pack captured rows into byte-enabled beats.
+An element can straddle a beat or page boundary. Each beat uses its own
+translated physical page, even when consecutive virtual pages are not physically
+adjacent. If the range cannot be certified, the checker validates each active
+element before issuing it, including both pages of a split element.
 Certified mask transfers use byte offsets and round VL up to a whole byte.
 Whole-register loads and stores use the encoded EEW and group size, not VL.
 For certified unit-stride segments of two through eight fields, the same port

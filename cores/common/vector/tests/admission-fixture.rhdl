@@ -17,6 +17,7 @@ sync_circuit VectorAdmissionFixture(depth :: PosInt):
   interface precise(Valid(VectorCommit(xlen, 4)), ~role: consumer)
   interface outcome(Valid(VectorCommit(xlen, 4)), ~role: producer)
   input requests_idle: Bool
+  output packed_memory: Bool
   output(available, active, certification_pending, loads_pending, stores_pending, fp_pending): Bool
   output capacity: Bits(8)
   inst admission(VectorAdmission(xlen, 128, 4, Bool, ~pipe: #false, ~dispatch_depth: depth))
@@ -28,6 +29,7 @@ sync_circuit VectorAdmissionFixture(depth :: PosInt):
   admission.outcome |> outcome
   admission.precise_fault <== Bool(#false)
   admission.requests_idle <== requests_idle
+  packed_memory <== admission.packed_memory
   available <== admission.available
   active <== admission.active
   certification_pending <== admission.certification_pending

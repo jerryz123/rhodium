@@ -176,5 +176,19 @@ int main() {
     tick_model();
     eval();
     CHECK(request_out.pready && !active && !loads_pending);
+    // The shared packed sequencer still needs element alignment. A crossing
+    // e32 access must reach split service without taking a page certificate.
+    for (unsigned kind : {1u, 2u}) {
+      auto split = descriptor(kind);
+      split.pprecertified = split.pmasked = split.pstate.pvstart = 0;
+      split.pinstruction |= (1u << 25) | (6u << 12);
+      split.pstate.pvtype = 16;
+      split.pstate.pvl = 1;
+      split.pcontrol.pmemory_udata_ueew = 2;
+      split.pscalar = 0x1fff;
+      request_in = {1, split};
+      eval();
+      CHECK(dispatch_out.pvalid && !packed_memory && !precheck_out.prequest.pvalid);
+    }
   });
 }

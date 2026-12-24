@@ -19,6 +19,7 @@ bool checked_gather;
 bool crossing_load, second_page_alias;
 bool translated_crossing, crossing_store;
 unsigned continuations;
+unsigned first_page_bytes=4;
 bool wide_scatter;
 bool iterative_scatter, proof_response, unordered_slices;
 std::deque<unsigned> scatter_bytes;
@@ -120,7 +121,8 @@ void step() {
           CHECK(bool(req.pstore)==crossing_store);
           const unsigned beat=crossing_store ? requests-first_store : loads-first_load;
           CHECK(beat<2 && req.paddress==(beat ? page1 : page0+4096-row_bytes));
-          CHECK(req.pbyte_umask==(beat ? low_mask(row_bytes-4) : 15u << (row_bytes-4)));
+          const auto suffix=low_mask(row_bytes-first_page_bytes);
+          CHECK(req.pbyte_umask==(beat ? suffix : (low_mask(row_bytes)^suffix)));
           if (!crossing_store) CHECK(acknowledgements == first_store + unsigned(second_page_alias));
         }
       } else if (whole_load) {
@@ -546,6 +548,22 @@ int main() {
     while (ordered.size()!=2) { CHECK(cycle+1<release_at); step(); }
     CHECK(continuations==3 && acknowledgements==first_store);
     release_at=cycle+1; send(0x0ff0000f);
+    // The MEM and WB probes must jointly authorize the first e32 element
+    // at 0xfff. Both VLE and VSE transfer one row in just two aligned beats.
+    second_page_alias=false;
+    first_page_bytes=1;
+    send(0x00318193); // addi x3,x3,3
+    send(0xc10072d7 | ((sizeof(row_memory_in.presponse.pbits.pdata)/4)<<15)); // e32,m1
+    for (bool writing : {false,true}) {
+      crossing_store=writing;
+      first_store=requests; first_load=loads; release_at=cycle+120;
+      const auto before=continuations;
+      send(writing ? 0x0201e427 : 0x0201e607); // vse32.v v8,(x3) / vle32.v v12,(x3)
+      while (ordered.size()!=2) { CHECK(cycle+1<release_at); step(); }
+      CHECK(continuations==before+1);
+      release_at=cycle+1; send(0x0ff0000f);
+      CHECK(ordered.empty());
+    }
     crossing_load=translated_crossing=crossing_store=false;
     send(0x40000093); send(0x44000193);
     // A certified two-field unit-stride load can retire behind a disjoint

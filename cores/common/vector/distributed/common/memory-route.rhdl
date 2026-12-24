@@ -11,6 +11,7 @@ import:
   "../../backend-kind.rhm".vector_dlen
   lib("cores/common/vector-layout.rhm").vector_row_bytes
   "../../precheck.rhdl".vector_bounded_index
+  "../../precheck.rhdl".vector_byte_stream
   lib("riscv/isa/xlen.rhm").XLen
   lib("riscv/isa/vector.rhm").VectorLength
   lib("riscv/rtl/vector.rhdl").RiscvVectorState
@@ -162,10 +163,11 @@ fun memory_route(xlen :: XLen, vlen :: VectorLength, d :: VectorDescriptor(xlen)
   def c = d.control
   def stride = (c.memory_addressing === VectorMemoryAddressing.Strided) & d.stride_or_fpr.any() & !d.zero_stride_load() & !d.state.vstart.any() & !c.memory_nf.any() & is_aligned_log2(d.stride_or_fpr, c.memory_data_eew)
   def supported = (c.memory_addressing === VectorMemoryAddressing.UnitStride) ||| (d.precertified & (stride ||| vector_bounded_index(xlen, c, d.instruction, d.state)))
+  def byte_addressed = vector_byte_stream(c) ||| vector_indexed_memory(c)
   def aligned = is_aligned_log2(d.scalar, vector_data_width(c, d.state.sew()))
   priority_mux(~default: MemoryRoute.Checked):
     !c.memory ||| (d.state.vstart >= d.beat_limit(vlen).zext(xlen.width)): MemoryRoute.Empty
-    certified & supported & (c.memory_mode =/= VectorMemoryMode.FaultOnlyFirst) & (vector_indexed_memory(c) ||| aligned): MemoryRoute.Direct
+    certified & supported & (c.memory_mode =/= VectorMemoryMode.FaultOnlyFirst) & (byte_addressed ||| aligned): MemoryRoute.Direct
 
 /* Resolve direct cursor controls without changing the architectural descriptor. */
 fun direct_memory_issue(xlen :: XLen, vlen :: VectorLength, slots :: Pow2Int, entry :: VectorDispatchEntry(xlen, slots)) :~ MemoryIssue(xlen, vlen, slots):

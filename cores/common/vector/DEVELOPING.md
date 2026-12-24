@@ -265,6 +265,14 @@ two PPNs even when the physical pages are not adjacent. The fault checker's
 single-page ownership bit qualifies comparison against the MMU window's
 registered first VPN. Do not capture a second tag or compare the live offer.
 
+Use the same transport alignment for MEM/WB, retained-window admission, and
+dispatch. For ordinary single-field VLE/VSE the distributed merger operates
+on bytes: EEW scales the restart offset and extent, not the required alignment.
+The store packer rotates byte enables with data and carries the spill into the
+next beat; the load merger performs the inverse across ordered returns.
+Do not split the stream at element boundaries or advance carry on a stalled
+transfer. A declined proof still uses the exact element checker.
+
 The checker holds one XLEN-wide raw address per admitted instruction.
 Indexed and single-field unit-stride checks keep the base fixed; strided and
 unit-stride segmented checks advance it on seek or element advance, never
