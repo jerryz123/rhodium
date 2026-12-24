@@ -71,9 +71,7 @@ spec for rtl.OutputStationaryRow:
 /* Pack lane zero at the low end of each row and row zero at the low end of the matrix. */
 fun matrix(cells :: List, rows :: PosInt, cols :: PosInt, word :: Bits):
   def row = Vec(cols, word)
-  def lines = for List (i in 0..rows):
-    vector_from_cells(row, cells.drop(i * cols).take(cols))
-  vector_from_cells(Vec(rows, row), lines)
+  Vec(rows, row).tabulate(fun (i): row.tabulate(fun (j): cells[i * cols + j]))
 
 spec for rtl.OutputStationaryMesh:
   children (for List (i in 0..rows): site("row", i)): OutputStationaryRow

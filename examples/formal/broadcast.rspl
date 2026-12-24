@@ -23,7 +23,7 @@ fun next_copy(reset :: SpecExpr, slot :: SpecExpr, ready :: SpecExpr, accept :: 
    when every outstanding copy transfers, even if a new word arrives. */
 fun last_delivery(outputs :: Map, sinks :: List.of(Endpoint)):
   def n = sinks.length()
-  def offered = Mask(n)(for List (i in 0..n): outputs[port_path(egress[i].valid)].value)
+  def offered = Mask(n).tabulate(fun (i): outputs[port_path(egress[i].valid)].value)
   def ready = Mask(n)(for List (sink in sinks): sink.ready)
   def mutable word = 0
   for (i in 0..n):

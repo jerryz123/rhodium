@@ -10,7 +10,7 @@ import:
    independently so even discontiguous masks have a defined interpretation. */
 fun claimed_rows(claim :: SpecExpr, rows_per_register :: PosInt):
   def pairs = Mask(VectorRegisterCount div 2)(claim.pairs)
-  def registers = for List (regno in 0..VectorRegisterCount):
+  def claimed = fun (regno):
     def pair = regno div 2
     def included = cond
     | regno mod 2 == 0: !claim.skip_first_even || (if pair == 0 | #false | pairs[pair - 1])
@@ -18,7 +18,7 @@ fun claimed_rows(claim :: SpecExpr, rows_per_register :: PosInt):
     pairs[pair] && included
 
   def depth = VectorRegisterCount * rows_per_register
-  Mask(depth)(for List (row in 0..depth): registers[row div rows_per_register])
+  Mask(depth).tabulate(fun (row): claimed(row div rows_per_register))
 
 spec for rtl.VectorRowHazards:
   cycle:

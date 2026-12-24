@@ -12,8 +12,8 @@ fun matching(grants :: SpecExpr):
   def targets = Mask(grants.type.element_type.length)
   def mutable used = targets(0)
   def mutable legal = #true
-  for (i in 0..grants.type.length):
-    def row = targets(grants[i])
+  for ([_, grant] in grants.enumerate()):
+    def row = targets(grant)
     legal := legal && !(row & targets(row - 1)).any() && !(used & row).any()
     used := used ||| row
   legal
@@ -25,10 +25,9 @@ spec for rtl.GrantCrossbar:
     def ready = targets(for List (port in egress): port.ready)
     def valid = Mask(input_count)(for List (port in ingress): port.valid)
     def data = for List (port in ingress): port.bits
-    def rows = for List (i in 0..input_count): targets(grants[i])
-    def columns = transpose(vector_from_cells(Vec(input_count, targets), rows))
-    for (i in 0..input_count):
-      observe ingress[i].ready = (rows[i] & ready).any()
+    def columns = transpose(grants.map(fun (row): targets(row)))
+    for ([i, row] in grants.enumerate()):
+      observe ingress[i].ready = (targets(row) & ready).any()
     for (j in 0..output_count):
       def selected = priority_encoder_oh(columns[j])
       observe egress[j].valid = (columns[j] & valid).any()
@@ -40,14 +39,13 @@ spec for rtl.GrantCrossbar:
       def targets = Mask(output_count)
       def delivered = targets(for List (port in egress): port.fire())
       def mutable conserved = #true
-      for (i in 0..input_count):
-        def sent = (targets(grants[i]) & delivered).any()
+      for ([i, row] in grants.enumerate()):
+        def sent = (targets(row) & delivered).any()
         conserved := conserved && (ingress[i].fire() === sent)
       guarantee "matched-transfers" = conserved
       // No phantom offer, even on a stalled output. Include every payload bit
       // but leave an invalid output unconstrained at the transaction boundary.
-      def rows = for List (i in 0..input_count): targets(grants[i])
-      def columns = transpose(vector_from_cells(Vec(input_count, targets), rows))
+      def columns = transpose(grants.map(fun (row): targets(row)))
       def valid = Mask(input_count)(for List (port in ingress): port.valid)
       def data = for List (port in ingress): port.bits
       for (j in 0..output_count):

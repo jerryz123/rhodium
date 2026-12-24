@@ -193,10 +193,9 @@ spec for rtl.MiniMemory:
         invariant (label) = mux(requested, !q.empty() && (q.count() === 1) && matches(q.front()), q.empty())
       invariant origin = mux(requested, !ram.grant_sources.empty() && (ram.grant_sources.count() === 1) && (ram.grant_sources.front() === ram_id), ram.grant_sources.empty())
       invariant slot = !backing || (dbid <= (slots - 1))
-      for (i in 0..slots):
+      for ([i, claimed] in ram.granted.enumerate()):
         def here = dbid === i
         def permitted = ram.requirement.permitted[i]
-        def claimed = ram.granted[i]
         invariant owner(i) = mux(backing && here, matches(claimed), claimed.opcode === Req.ReqLCrdReturn)
         invariant window(i) = mux(sending && here, matches(permitted), permitted === 0)
         invariant mask(i) = ram.requirement.remaining[i] === mux(sending && here, work, 0)
@@ -212,9 +211,8 @@ spec for rtl.MiniMemory:
       contents := mux(intervening, dirty.data, contents)
       def mutable overwrite = mask_t(0)
       local packets from home.write_data: Vec(4, packet)
-      for (i in 0..4):
+      for ([i, v] in packets.enumerate()):
         def buffered = !idle && wr && receipt.test(i)
-        def v = packets[i]
         invariant authorized(i) = !buffered || permitted_mask(req, v.byte_enable)
         def watched = address(req, Bits(2)(i)) === watch
         def accepted = !idle && wr && ((phase >= Phase.SendSnoop) || receipt.test(i)) && ids.test(i)

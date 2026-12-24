@@ -59,7 +59,8 @@ memory boundary. Mini instantiates [MiniMemory](mini-soc/main.rhdl), which
 owns the forwarding Home, on-chip RAM and their private connection. Keep
 their identities and service base inside that boundary. Its [refinement](mini-soc/main.rspl)
 executes the Home RTL against the RAM contract. Run
-`moon run rhodium:check--formal-mini-rv5stage-rva23` after changing this link.
+`tools/rspecl-prove check --suite socs/configs/formal.json --case mini-rv5stage-rva23`
+after changing this link.
 
 The [SingleCoreSoC transport proofs](single-core-soc/main.rspl) select actual
 fixed-site adapters and follow their ejection queue drivers. Keep the CHI

@@ -6,21 +6,17 @@ import:
   "btb-select.rhdl" as rtl
   lib("rhodium/frontend/layers/memory.rhm").index_width
 
-/* All odd offsets rank after the aligned halfwords. Scanning low indices
-   first and replacing only on a strict improvement preserves every tie. */
+export prediction_rank
+
+/* Prefer aligned halfwords in address order. All odd offsets tie for last. */
+fun prediction_rank(offset :: SpecExpr, fetch_bytes :: PosInt):
+  def width = index_width(fetch_bytes + 1)
+  mux(offset.test(0), Bits(width)(fetch_bytes), offset.zext(width))
+
 spec for rtl.BtbSelect:
   cycle:
-    def rank_width = index_width(fetch_bytes + 2)
-    def Winner = Record:
-      rank: Bits(rank_width)
-      index: Bits(index_width(entry_count))
-    def initial = Winner(~rank: fetch_bytes + 1, ~index: 0)
-    def consider = fun (best, i):
-      def offset = offsets[i]
-      def rank = mux(offset.test(0), Bits(rank_width)(fetch_bytes), offset.zext(rank_width))
-      mux(rank < best.rank, Winner(~rank: rank, ~index: i), best)
-    def winner = fold_active(Mask(entry_count)(candidates), initial, consider)
-    observe selected = winner.index when candidates =/= 0
+    def winner = Mask(entry_count)(candidates).argmin(fun (i): prediction_rank(offsets[i], fetch_bytes))
+    observe selected = winner.index when winner.valid
 
   transactions:
     monitor:

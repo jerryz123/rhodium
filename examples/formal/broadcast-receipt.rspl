@@ -32,7 +32,7 @@ spec for rtl.BroadcastReceipt:
       let pulse = ev.pulse.present
       state owed[n]: Bool initially #false
       def pending = Mask(n)(owed)
-      def delivered = Mask(n)(for List (i in 0..n): ev.delivery[i].present)
+      def delivered = Mask(n).tabulate(fun (i): ev.delivery[i].present)
       def remaining = pending & (!delivered)
       for (i in 0..n):
         next owed[i] = !rst && (take || remaining[i])

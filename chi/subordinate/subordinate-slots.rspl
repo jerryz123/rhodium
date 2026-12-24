@@ -5,13 +5,10 @@
 import lib("chi/protocol/flits.rhdl").CHIDatOpcode as Dat
 import "subordinate-slots.rhdl" as rtl
 
-/* Add the next higher lane without introducing a sentinel bit into lane zero. */
-fun above(hi :: SpecExpr, lo :: maybe(SpecExpr)): if lo | concat(hi, lo) | hi
-
 /* CHI names 16-byte chunks in a cache line. Wider physical beats use only their
    first chunk's DataID. Decide membership per chunk, not from the RTL last flag. */
 fun expected_ids(address :: SpecExpr, size :: SpecExpr, width :: PosInt):
-  def ids = for List (i in 0..4):
+  def required = fun (i):
     def stride = width div 128
     def narrow:
       cond
@@ -20,7 +17,7 @@ fun expected_ids(address :: SpecExpr, size :: SpecExpr, width :: PosInt):
       | ~else: #true
     def half = (size === 5) && (address[5..6] === (i div 2))
     ((i mod stride) == 0) && ((size === 6) || half || narrow)
-  Mask(4)(ids)
+  Mask(4).tabulate(required)
 
 /* A live slot owns a direction and the original external request, not an RTL register address. */
 fun slot_owner(request_type :: Bits):
@@ -29,7 +26,7 @@ fun slot_owner(request_type :: Bits):
     write: Bool
     request: request_type
 
-export above expected_ids slot_owner
+export expected_ids slot_owner
 
 spec for rtl.CHISNTransactionSlots:
   def request = allocation.bits.request.type
@@ -50,19 +47,15 @@ spec for rtl.CHISNTransactionSlots:
       let ordinary = write_data.valid && (write_data.bits.opcode =/= Dat.DataLCrdReturn)
       // The exchange also runs on arbitrary output offers; idle input bits never become an owner.
       let candidate = mux(allocation.valid, allocation.bits, 0).into(allocation.bits.type)
-      def mutable free = #false
+      def free = owners.any(fun (owner): !owner.live)
       def mutable owns_free = #false
       def mutable grant_ok = #false
       def mutable read_ok = #false
       def mutable write_ok = #false
       def mutable match_ok = #false
       def mutable output_ok = #false
-      def mutable next_o = #false
-      def next_w = MutableList[]
       def incoming = Mask(4).from_index(write_data.bits.data_id)
-      def mutable next_m = #false
-      for (i in 0..limit):
-        def old = owners[i]
+      def slots = for List ([i, old] in owners.enumerate()):
         def live = old.live
         def writing = old.write
         def req = old.request
@@ -79,7 +72,6 @@ spec for rtl.CHISNTransactionSlots:
         def claim = allocated.fire() && selected_slot
         def release = (read_completed.valid && (read_completed.bits === i)) || (write_completed.valid && (write_completed.bits === i))
         def grant = dbid_sent.valid && (dbid_sent.bits === i)
-        free := free || !live
         owns_free := owns_free || (!live && selected_slot)
         grant_ok := grant_ok || ((dbid_sent.bits === i) && live && writing && !window && !mask.any())
         read_ok := read_ok || ((read_completed.bits === i) && live && !writing)
@@ -87,9 +79,11 @@ spec for rtl.CHISNTransactionSlots:
         match_ok := match_ok || selected
         def same_packet = matched_write.bits.matches(~data: write_data.bits, ~last: last)
         output_ok := output_ok || (selected && matched_write.bits.matches(~slot: i, ~request: req) && same_packet)
-        next_o := above(mux(release, 0, mux(claim, Owner(~live: #true, ~write: candidate.write, ~request: candidate.request), old)), next_o)
-        next_w.add((window || grant) && !(received_now && last))
-        next_m := above(mux(release || claim, 0, mux(received_now, after, mask)), next_m)
+        def assigned = Owner(~live: #true, ~write: candidate.write, ~request: candidate.request)
+        def owner = mux(release, Owner(0), mux(claim, assigned, old))
+        def open = (window || grant) && !(received_now && last)
+        def seen = mux(release || claim, 0, mux(received_now, after, mask))
+        [owner, open, seen]
       when (!reset):
         assume legal-dbids = grant_ok when dbid_sent.valid
         assume legal-read-release = read_ok when read_completed.valid
@@ -101,17 +95,16 @@ spec for rtl.CHISNTransactionSlots:
         guarantee only-granted-data = matched_write.valid === (ordinary && match_ok)
         guarantee data-transfer = matched_write.fire() === (ordinary && write_data.ready)
         guarantee owner-and-last = output_ok when matched_write.valid
-      next owners = mux(reset, no_owners, next_o)
-      next windows = mux(reset, closed, windows_type(next_w.snapshot()))
-      next receipts = mux(reset, cleared, next_m)
+      next owners = mux(reset, no_owners, owners_type.tabulate(fun (i): slots[i][0]))
+      next windows = mux(reset, closed, windows_type.tabulate(fun (i): slots[i][1]))
+      next receipts = mux(reset, cleared, masks_type.tabulate(fun (i): slots[i][2]))
     refinement:
       local occupancy from occupancy.owned: windows_type
       local busy from awaiting_write_data.state: windows_type
       local masks from received_write_data_ids: masks_type
       invariant grants = busy === history.windows
-      for (i in 0..limit):
+      for ([i, record] in history.owners.enumerate()):
         local word("write_requests[" ++ to_string(i) ++ "]"): request
-        def record = history.owners[i]
         def live = record.live
         def wr = live && record.write
         invariant occupied(i) = occupancy[i] === live

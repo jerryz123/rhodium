@@ -16,9 +16,7 @@ fun route_choices(requests :: SpecExpr, fallback :: SpecExpr, available :: SpecE
 
 /* A circular starting point must select an input, including at non-power-of-two sizes. */
 fun legal_positions(positions :: SpecExpr, count :: PosInt):
-  def mutable legal = #true
-  for (j in 0..positions.type.length): legal := legal && (positions[j] <= (count - 1))
-  legal
+  positions.all(fun (position): position <= (count - 1))
 
 /* Each target consumes its winning input for this edge, even on a stall.
    Acceptance changes only the next edge's starting position. */
@@ -27,13 +25,12 @@ spec for rtl.RouterAllocator:
     def cursor = Bits(math.max(1, bits.length(input_count - 1)))
     def cursors = Vec(target_count, cursor)
     state priority: cursors initially 0 as cleared
-    def choices = for List (i in 0..input_count):
-      route_choices(requests[i], fallback_requests[i], target_available)
     def targets = Mask(target_count)
     def inputs = Mask(input_count)
-    def requests_by_target = transpose(vector_from_cells(Vec(input_count, targets), choices))
-    def mutable active = targets(0)
-    for (row in choices): active := active ||| row
+    def options = fun (i): route_choices(requests[i], fallback_requests[i], target_available)
+    def choices = Vec(input_count, targets).tabulate(options)
+    def requests_by_target = transpose(choices)
+    def active = choices.fold(targets(0), fun (used, row): used ||| row)
 
     def Allocation = Record:
       taken: inputs

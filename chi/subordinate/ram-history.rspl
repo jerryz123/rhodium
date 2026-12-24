@@ -42,11 +42,10 @@ fun custody_checks(~owners: slot_owners :: SpecExpr, ~windows: grant_windows :: 
       before := before && (!pending[j] || (op.data_id < j))
     (op.slot =/= a_slot) || before
   result["expansion-order"] := !active || read_queue.all(earlier)
-  for (i in 0..slot_count):
+  for ([i, o] in slot_owners.enumerate()):
     // Walk each lane from the response backwards to the generator. Once the
     // final token for this slot has been seen, no younger token may name it.
     // Thus retiring it cannot strand work that still refers to its old owner.
-    def o = slot_owners[i]
     def live = o.live
     def write = o.write
     def rec = o.request

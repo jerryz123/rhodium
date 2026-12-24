@@ -84,20 +84,18 @@ spec for rtl.CHIRam:
       let ordinary = port.dat.request.valid && (port.dat.request.bits.opcode =/= Dat.DataLCrdReturn)
       let d = port.dat.request.bits
       def mutable valid_dat = #false
-      def mutable owners_next = #false
-      def mutable remains_next = #false
-      for (i in 0..limit):
+      def slots = for List ([i, r] in permitted.enumerate()):
         def grant = db && (ev.rsp.data.dbid_or_group_id === i)
         def target = d.txn_id === i
-        def r = permitted[i]
         def left = remaining[i]
         def member = left[d.data_id]
         def consumed = Mask(4).from_index(d.data_id, ~valid: ev.write_dat.present && ordinary && target)
         def mask = left & !consumed
         valid_dat := valid_dat || (target && member && (d.src_id === r.src_id) && legal_packet(r, d))
         def saved = grants_waiting.front()
-        remains_next := above(mux(grant, ids_for(saved), mask), remains_next)
-        owners_next := above(mux(grant, saved, mux(mask.any(), r, 0)), owners_next)
+        [mux(grant, ids_for(saved), mask), mux(grant, saved, mux(mask.any(), r, word(0)))]
+      def remains_next = mt.tabulate(fun (i): slots[i][0])
+      def owners_next = permitted.type.tabulate(fun (i): slots[i][1])
       guarantee requester_owns_beat = valid_dat when ordinary && !ev.reset.present
       // Hold the original packed histories on stutters. Rebuilding symbolic
       // masks one bit at a time can make identical idle states look distinct.
@@ -283,8 +281,7 @@ spec for rtl.CHIRam:
       check write_final_transfer = reset || (write_done.valid === comp)
       check write_dbid = reset || !comp || (ev.rsp.data.dbid_or_group_id === write_done.bits.zext(12))
       check write_owner_matches = reset || !comp || (write_owner.live && write_owner.write && (write_done.bits === memory_operations.finals.front().slot) && ev.rsp.data.matches(~txn_id: write_owner.request.txn_id, ~tgt_id: write_owner.request.src_id))
-      for (i in 0..limit):
-        def o = slot_owners[i]
+      for ([i, o] in slot_owners.enumerate()):
         def open = grant_windows[i]
         invariant write-kind(i) = !o.live || !o.write || o.request.opcode.is_one_of(Req.WriteNoSnpPtl, Req.WriteNoSnpFull)
         def want = expected_ids(o.request.address, o.request.size_or_num_req[0..3], width)
@@ -293,7 +290,7 @@ spec for rtl.CHIRam:
         invariant receipt-mask(i) = !open || subset
         invariant permit(i) = requirement.permitted[i] === mux(open, o.request, 0)
         invariant remaining(i) = requirement.remaining[i] === mask
-      relate owed = build_word(limit, fun (i): requirement.remaining[i].popcount())
+      relate owed = requirement.remaining.map(fun (mask): mask.popcount())
       let grants = dbid_responses.q
       relate grant_sources = grants.map(fun (r): r.src_id)
       invariant grant_success = grants.all(fun (r): r.resp_err === Err.OK)
@@ -332,8 +329,8 @@ spec for rtl.CHIRam:
       def granted_owner = fun (i):
         def o = slot_owners[i]
         def owned = o.live && o.write && (grant_windows[i] || received_ids[i].any())
-        mux(owned, o.request, 0)
-      relate granted = build_word(limit, granted_owner)
+        mux(owned, o.request, word(0))
+      relate granted = Vec(limit, word).tabulate(granted_owner)
       // The custody invariant separately proves that every live grant tag is legal.
       def grant_request = fun (g): slot_owners.lookup(g.dbid_or_group_id[0..sid.width], ~default: 0).request
       def mutable records = grants.map(grant_request)
