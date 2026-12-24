@@ -8,7 +8,7 @@ import:
 export share_scalar_expressions
 
 def scalar_operations = [
-  "rtl.constant", "rtl.not", "rtl.and", "rtl.or", "rtl.xor",
+  "packed_index", "rtl.constant", "rtl.not", "rtl.and", "rtl.or", "rtl.xor",
   "rtl.add", "rtl.sub", "rtl.mul", "rtl.eq", "rtl.ult", "rtl.slt",
   "rtl.shl", "rtl.shru", "rtl.shrs", "rtl.concat", "rtl.extract",
   "rtl.zext", "rtl.sext", "rtl.trunc", "rtl.cast", "rtl.mux_lookup"

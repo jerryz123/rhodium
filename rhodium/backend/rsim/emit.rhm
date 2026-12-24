@@ -106,6 +106,23 @@ fun expression(step :: RsimStep, steps :~ List.of(RsimStep), types :: CppTypes) 
   | step.opcode == "foreign_result": "current." ++ foreign_slot(step.attributes["slot"], step.attributes["result"])
   | step.opcode == "sync_read": "current.r" ++ to_string(step.attributes["slot"])
   | step.opcode == "memory_read": "vector_index(memory" ++ to_string(step.attributes["slot"]) ++ "_, " ++ args[0] ++ ")"
+  | step.opcode == "packed_index":
+      // Compute the offset in the unsigned arithmetic carrier, not the
+      // index's hardware width. Slice only the selected words of a wide
+      // input. The usual step normalization masks narrow results.
+      def width = scalar_carrier_width(step.type)
+      def packed = scalar_carrier_width(steps[step.operands[0]].type)
+      def low = step.attributes["low"]
+      def length = step.attributes["length"]
+      def offset = (if low == 0 | "" | literal(low) ++ " + ")
+                   ++ args[1] ++ (if width == 1 | "" | " * " ++ literal(width))
+      def read = if packed <= 64
+      | "(" ++ args[0] ++ " >> (" ++ offset ++ "))"
+      | "rhodium_rsim::slice<" ++ to_string(width) ++ ", " ++ to_string(packed) ++ ">(" ++ args[0] ++ ", " ++ offset ++ ")"
+
+      if 2 ** scalar_carrier_width(steps[step.operands[1]].type) <= length
+      | read
+      | "(" ++ args[1] ++ " < " ++ literal(length) ++ " ? " ++ read ++ " : " ++ types.constant(step.type, 0) ++ ")"
   | step.opcode == "rtl.constant": types.constant(step.type, step.attributes["value"])
   // Deterministic choices for partial values do not introduce four-state logic
   // or promise values for uncared bits or invalid one-hot selectors.

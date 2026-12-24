@@ -307,7 +307,20 @@ fun make_packed_projections(whole :: Boolean = #true):
     for (port in leaf.outputs):
       b.drive(b.output(top, entry[0] ++ "_" ++ port.name, port.type), instance.output(port.name))
 
+  def lane = b.input(top, "lane", Bits(6))
   def lanes = b.cast(top, mask, VectorType(64, Bits(1)))
+  b.drive(b.output(top, "chosen", Bits(1)), b.vector_index(top, lanes, lane))
+  // Invalid selector 3 would read the prefix if the vector were not
+  // isolated from its enclosing record before the variable shift.
+  def selector = b.extract(top, lane, 1, 0)
+  for (name in ["narrow", "wide"], packed in [mask, bits], item in [token, Bits(65)]):
+    def prefix = packed.type.width - 3 * item.packed_width() - 3
+    def layout = RecordType([RecordField("prefix", Bits(prefix)), RecordField("lanes", VectorType(3, item)),
+                             RecordField("suffix", Bits(3))])
+    def vector = b.record_get(top, b.cast(top, packed, layout), "lanes")
+    b.drive(b.output(top, name, item), b.vector_index(top, vector, selector))
+
+
   for (index in [0, 31, 63]):
     b.drive(b.output(top, "bit" ++ to_string(index), Bits(1)), b.vector_get(top, lanes, index))
 

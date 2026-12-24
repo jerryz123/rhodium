@@ -404,31 +404,36 @@ def run_packed_projections(work, run, compare, differential):
                                          ('middle', 65, [('', 65, 0)]), ('last', 65, [('', 65, 0)]),
                                          ('again', 65, [('', 65, 0)]), ('whole', 217, packet)]]
     outputs += [(f'bit{i}', 1, [('', 1, 0)]) for i in (0, 31, 63)]
+    outputs += [(key, width, [('', width, 0)]) for key, width in [('chosen', 1), ('narrow', 5), ('wide', 65)]]
     inputs = [('bits', 217, [('', 217, 0)]), ('mask', 64, [('', 64, 0)])]
     rng = random.Random(20261022)
     patterns = [0, (1 << 217)-1, *(1 << i for i in range(217))]
     patterns += [rng.getrandbits(217) for _ in range(300)]
     rows, expected, held = [], [], 0
     for i, bits in enumerate(patterns):
-        mask = [0, (1 << 64)-1, 1 << (i % 64), rng.getrandbits(64)][i % 4]
+        mask = [0, (1 << 64)-1, 1 << (i % 64), rng.getrandbits(64)][(i // 64) % 4]
         tick, reset = int(i % 4 != 1), int(i == 0 or i % 31 == 0)
         if tick:
             held = (1 << 216) + 37 if reset else bits
         # Dirty unused source-carrier bits must not leak into selected leaves.
         raw = bits | (((1 << 224)-(1 << 217)) if i % 2 else 0)
-        rows.append([tick, reset, *words(raw, 224), *words(mask, 64)])
+        lane = i % 64
+        rows.append([tick, reset, lane, *words(raw, 224), *words(mask, 64)])
         values = []
         for value in (bits, bits ^ ((1 << 217)-1), held, (1 << 216)+(1 << 130)+37):
             middle, last = (value >> 70) & ((1 << 65)-1), (value >> 140) & ((1 << 65)-1)
             values += [value >> 210, (value >> 65) & 31, middle, last, middle, value]
         values += [(mask >> j) & 1 for j in (0, 31, 63)]
+        index = lane & 3
+        values += [(mask >> lane) & 1, mask >> (3 + 5 * index) if index < 3 else 0,
+                   bits >> (3 + 65 * index) if index < 3 else 0]
         expected.append([word for value, (_, _, fields) in zip(values, outputs)
                          for _, width, low in fields
                          for word in words((value >> low) & ((1 << width)-1), width)])
     vectors = '\n'.join(' '.join(f'{v:x}' for v in row) for row in rows) + '\n'
     bench = work / f'{name}-bench.cpp'
     for reference in ([False, True] if differential else [False]):
-        bench.write_text(typed_driver(name, inputs, outputs, reference=reference, clocked=True, controls={'reset': 1}))
+        bench.write_text(typed_driver(name, inputs, outputs, reference=reference, clocked=True, controls={'reset': 1, 'lane': 6}))
         if reference:
             obj = work / f'obj{name}'
             run(['verilator', '--cc', '--exe', '--build', '-j', '2', '--top-module', name,
@@ -439,7 +444,11 @@ def run_packed_projections(work, run, compare, differential):
             run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
                  '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                  str(work / f'{name}.cpp'), str(bench), '-o', str(binary)], work, 'build-projections-rsim')
-        compare(run([str(binary)], work, f'projections-{reference}', vectors), expected, f'packed projections {reference}')
+        # Ignore the 5-bit and 65-bit results (four words) for invalid SV reads.
+        oracle = expected
+        if reference:
+            oracle = [row[:-4] + [None] * 4 if i % 4 == 3 else row for i, row in enumerate(expected)]
+        compare(run([str(binary)], work, f'projections-{reference}', vectors), oracle, f'packed projections {reference}')
     return len(expected)
 
 

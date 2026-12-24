@@ -124,7 +124,8 @@ def pure_operations = [
   "rtl.record_create", "rtl.record_get", "rtl.vector_create", "rtl.vector_get",
   "rtl.vector_index", "rtl.vector_inject", "rtl.vector_write_set", "rtl.cast"
 ]
-def pure_opcodes = for Set (opcode in pure_operations): opcode
+// A packed index is private to the schedule, not an accepted RTL opcode.
+def pure_opcodes = for Set (opcode in pure_operations ++ ["packed_index"]): opcode
 
 /* Classify computations with no implicit input, storage, or effect dependency.
    This permits conditional placement, not arbitrary sharing or caching: partial
@@ -444,6 +445,22 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
         def keys = for List (i in 1..lanes.length()): i
         RsimStep("rtl.mux_lookup", type, [ref] ++ lanes, {"keys": keys}, index)
 
+  /* Forward a scalar lane read through a packing cast, including a vector
+     nested in a static field or lane. Keep the full index and the vector's
+     own bounds even when adjacent packed bits would form another lane.
+     Constant vectors already have a shared, directly indexed ROM. */
+  fun packed_index(owner :: Nat, op :: Operation, type :: HardwareType) :: maybe(RsimStep):
+    def vector = op.operands[0]
+    def [site, source, path] = resolve(owner, vector)
+    def cast = occurrences[site].module_def.find_operation(source.defining_op_id)
+    if cast.opcode == "rtl.cast" && scalar_width(cast.operands[0].type)
+    | def packed = schedule(site, cast.operands[0])
+      if steps[packed].opcode == "rtl.constant"
+      | #false
+      | RsimStep("packed_index", type, [packed, schedule(owner, op.operands[1])],
+                 {"low": projection_offset(source.type, path), "length": vector.type.length}, owner)
+    | #false
+
   def active = MutableSet{}
   /* Memoize typed computations by occurrence, value, and requested projection.
      Muxes schedule the selector and only that projection of every data branch,
@@ -467,8 +484,11 @@ fun build_schedule(rtl :: DesignElaboration, ~kernels: kernels :: Map = {}) :: R
       def child = op.opcode == "rtl.instance" && occurrence.children[op.id]
       def linked = child && !cuts[child][1]
       def output = linked && occurrences[child].module_def.outputs[identity_index(op.results, source)].name
+      def indexed = op.opcode == "rtl.vector_index" && projection.length() == 0
+                    && scalar_width(type) && packed_index(owner, op, type)
       def step:
         cond
+        | indexed: indexed
         | linked && cuts[child][0].outputs.has_key([output, projection]):
             member(child, cuts[child][0].outputs[[output, projection]], type)
         | linked && projection.length() == 0:

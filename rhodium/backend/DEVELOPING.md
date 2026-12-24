@@ -82,9 +82,16 @@ direct dependency semantics. Memoize by occurrence, source value, and projection
 whole-value requests remain distinct. Static scalar leaves of a cast from a
 packed scalar become canonical bit slices before region formation, without
 materializing the aggregate. These slices still depend on the whole packed
-producer. Whole-aggregate users and aggregate-valued projections retain their
-materialization; dynamic indexing is unchanged. Other computed aggregates keep
-whole execution followed by typed projection. Register reads terminate dependency
+producer. A dynamic scalar lane read from the same cast becomes a private
+`packed_index` step. It carries the enclosing vector's low bit and length,
+and depends on both the packed producer and the full unsigned index.
+Check bounds before computing the bit offset unless every index fits.
+A miss returns zero even if adjacent record fields contain data. Narrow reads
+use an unsigned shift and wide reads slice only the selected words.
+Literal ROMs retain direct indexing into shared constant storage.
+Whole-aggregate users and aggregate-valued projections retain their
+materialization. Other computed aggregates keep whole execution followed
+by typed projection. Register reads terminate dependency
 walks; next-state expressions are separate sinks. Allocate register slots per
 occurrence, even when preparation reuses a module definition.
 Retain occurrence paths for diagnostics and emitted state comments. Scheduling

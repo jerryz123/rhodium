@@ -714,6 +714,16 @@ for (whole in [#false, #true]):
     planned.steps.filter(~keep: fun (step): (record_type(step.type) || vector_type(step.type))).length() ~is (if whole | 4 | 0)
     build_schedule(source) ~is planned
 
+  for (name in ["chosen", "narrow", "wide"], width in [1, 5, 65]):
+    def read = planned.steps[output(name)]
+    check:
+      read.opcode ~is "packed_index"
+      scalar_width(read.type) ~is width
+      read.attributes ~is (if width == 1 | {"low": 0, "length": 64} | {"low": 3, "length": 3})
+      scalar_width(planned.steps[read.operands[0]].type) ~is (if width == 65 | 217 | 64)
+      scalar_width(planned.steps[read.operands[1]].type) ~is (if width == 1 | 6 | 2)
+  check: planned.steps[output("narrow")].type.describe() ~is "ProjectionToken5"
+
   for (index in [0, 31, 63]):
     def step = extract(output("bit" ++ to_string(index)))
     check:
@@ -726,6 +736,31 @@ for (whole in [#false, #true]):
       def regions = build_regions(planned, evaluation, evaluation.outputs, ~budget: budget)
       def layout = boundary_layout(regions, planned, CppTypes(), evaluation.constants)
       check: (for all (group in layout.groups): !group.indirect) ~is #true
+
+// Constant ROMs retain one immutable vector. Dynamic reads of a live
+// scalar can share a computation only when the packed field also matches.
+block:
+  def design = Design()
+  def builder = Builder(design)
+  def top = builder.module("PackedIndexSharing")
+  def address = builder.input(top, "address", Bits(2))
+  def data = builder.input(top, "data", Bits(64))
+  def lanes = VectorType(4, Bits(8))
+  def pairs = builder.cast(top, data, VectorType(2, lanes))
+  def rom = builder.cast(top, builder.constant(top, Bits(32), 1234), lanes)
+  for (name in ["a", "again", "other", "rom"], index in [0, 0, 1, #false]):
+    def bank = if index == #false | rom | builder.vector_get(top, pairs, index)
+    builder.drive(builder.output(top, name, Bits(8)), builder.vector_index(top, bank, address))
+  builder.finish(top)
+  def plan = share_scalar_expressions(build_schedule(prepare_rtl(DesignElaboration(design, top)).rtl))
+  def [first, again, other, lookup] = plan.outputs.map(fun (port): port.value)
+  check:
+    first ~is again
+    first != other ~is #true
+    plan.steps[first].opcode ~is "packed_index"
+    plan.steps[other].attributes["low"] ~is 32
+    plan.steps[lookup].opcode ~is "rtl.vector_index"
+    build_evaluation_plan(plan).constants.has_key(plan.steps[lookup].operands[0]) ~is #true
 
 // Aggregate-valued cast projections retain a whole computed parent.
 // Exercise nested aggregate fields/indices with wide leaves, shared constants,
