@@ -14,6 +14,7 @@
 #include "Pair.hpp"
 #include "Pipeline.hpp"
 #include "Products.hpp"
+#include "Projections.hpp"
 #include "Reader.hpp"
 #include "Rotating.hpp"
 #include "Routed.hpp"
@@ -242,6 +243,28 @@ void check_join() {
   assert(join.tick_outputs().pout == expected);
 }
 
+void check_projections() {
+  rspecsim_pProjections::Model model;
+  unsigned prior = 0;
+  for (unsigned x = 0; x < 8192; ++x) {
+    model.inputs.pdata = x;
+    auto out = model.tick_outputs();
+    assert(!out.pmiddle && out.pprior == prior);
+    prior = (7 * x + 21) & 8191;
+    assert(out.psum == prior);
+    auto span = (((x + 2) >> 10) & 7) | (((x + 3) & 8191) << 3) | (((x + 4) & 15) << 16);
+    assert(out.pspan == span);
+  }
+  model.inputs.pshow = true;
+  model.inputs.pdata = 1;
+  expect_error("undefined event sample: high", [&] { model.tick_outputs(); });
+  model.inputs.pok = true;
+  expect_error("undefined event sample: low", [&] { model.tick(); });
+  model.inputs.penable = true;
+  auto retry = model.tick().outputs;
+  assert(retry.pmiddle == 7 && retry.pprior == prior && retry.psum == 28);
+}
+
 static void check_arbitration() {
   rspecsim_pArbitration::Model model;
   for (unsigned cursor = 0; cursor < 128; ++cursor) {
@@ -414,6 +437,7 @@ int main() {
   assert(!cascade.tick_outputs().presult.value());
   check_dense();
   check_join();
+  check_projections();
   check_composed_edits();
   check_mixed_state();
   check_rotating_queue();

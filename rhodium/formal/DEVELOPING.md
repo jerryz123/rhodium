@@ -174,6 +174,11 @@ Flatten nested wide concatenations into writes to a single packed result.
 Evaluate leaves high operand first to preserve failure order. Place the low
 operand at bit zero and keep unused bits of the last byte clear.
 
+For a fixed slice, follow the requested bit range through concatenations
+and reuse the original operands. Skip a disjoint operand only when its
+evaluation cannot fail. Keep this in slice emission so enclosing operations
+can still recognize whole vectors, especially scans over active mask bits.
+
 Keep a mask fold's accumulator and lane lexical. Link the body in its
 own scope and assign deterministic binder numbers in the snapshot.
 The symbolic evaluator unrolls lanes with a fresh body cache per step

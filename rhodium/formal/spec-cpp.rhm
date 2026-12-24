@@ -89,6 +89,7 @@ fun direct(e :: PairList): e[0] in ["input", "state"]
 // Snapshots intern equal subexpressions. Preserve that sharing within a leaf,
 // keeping the branch-specific occupancy facts separate during slot lowering.
 Parameter.def slot_cache = #false
+Parameter.def discardable = #false
 Parameter.def scalar_cache = #false
 
 /* Unbounded totality is a property of the node. A bounded eager-select
@@ -445,6 +446,35 @@ fun indexed_mask(e :: PairList):
   indexed_state().length() > 0 && n >= 8 && n <= 64 && e[3][1][1] == 1 && total_scalar(e)
     && escape_grid(attempt)
 
+/* Lower a fixed read only after the enclosing expression has had a chance
+   to consume the entire vector (for example, a scan over a live mask).
+   Concatenation is strict, high first. Discard only nonthrowing siblings. */
+fun emit_slice(source :: PairList, offset :: Nat, t :: PairList):
+  def width = t[1]
+  def n = lane_count(source)
+  def stride = n && source[1][1] div n
+  def split = source[0] == "bits-concat" && source[4][1][1]
+  cond
+  | width == source[1][1]: expr(source)
+  | split && offset >= split && discardable()(source[4]):
+      emit_slice(source[3], offset - split, t)
+  | split && offset + width <= split && discardable()(source[3]):
+      emit_slice(source[4], offset, t)
+  | split && offset < split && offset + width > split:
+      // Rejoin just the two intersecting ranges in the original demand order.
+      def low = split - offset
+      def hi = PairList["bits-slice", PairList["bits", width - low], 0, source[3]]
+      def lo = PairList["bits-slice", PairList["bits", low], offset, source[4]]
+      emit_expr(PairList["bits-concat", t, source[2], hi, lo])
+  | n && offset mod stride + width <= stride:
+      def word = fmt("old.~a[~a]", cpp_id(source[2]), offset div stride)
+      if width == stride
+      | word
+      | fmt("static_cast<~a>((~a >> ~a) & UINT64_C(~a))", cpp_type(t), word, offset mod stride, 2 ** width - 1)
+  | source[1][1] <= 64:
+      fmt("static_cast<~a>((~a >> ~a) & UINT64_C(~a))", cpp_type(t), expr(source), offset, 2 ** width - 1)
+  | ~else: fmt("wide_slice<~a,~a,~a>(~a)", cpp_type(t), offset, width, expr(source))
+
 /* Preserve left-to-right failures for binary operations with partial operands. */
 fun emit_expr(e :: PairList):
   let PairList[op, t, data, & args] = e
@@ -504,18 +534,7 @@ fun emit_expr(e :: PairList):
       (op == "bits-concat" && indexed_mask(e))
         || fmt("([&]{ const auto& lhs = ~a; return ~a(lhs, ~a); }())", expr(e[3]), callee, expr(e[4]))
   | "count": fmt("static_cast<~a>(~a.size())", cpp_type(t), expr(e[3]))
-  | "bits-slice":
-      def n = lane_count(e[3])
-      def stride = n && e[3][1][1] div n
-      cond
-      | n && data mod stride + t[1] <= stride:
-          def word = fmt("old.~a[~a]", cpp_id(e[3][2]), data div stride)
-          if t[1] == stride
-          | word
-          | fmt("static_cast<~a>((~a >> ~a) & UINT64_C(~a))", cpp_type(t), word, data mod stride, 2 ** t[1] - 1)
-      | e[3][1][1] <= 64:
-          fmt("static_cast<~a>((~a >> ~a) & UINT64_C(~a))", cpp_type(t), expr(e[3]), data, 2 ** t[1] - 1)
-      | ~else: fmt("wide_slice<~a,~a,~a>(~a)", cpp_type(t), data, t[1], expr(e[3]))
+  | "bits-slice": emit_slice(e[3], data, t)
   | "guarded": fmt("(~a ? ~a : throw Undefined(~a))", expr(e[3]), expr(e[4]), quoted("undefined event sample: " ++ data))
   | "sampled": fmt("(*outputs.~a)", cpp_id(data))
   | "slot": fmt("~a.slot(~a)", expr(e[3]), data)
@@ -624,18 +643,19 @@ fun assume(facts :: Map, e :: PairList, truth :: Boolean):
 /* Outputs-only edges may omit an event only when it cannot fail. A sampled
    output has already passed its own checks on the proven-present branch. */
 fun total_event(e :: PairList, ~hoist: hoist :: Boolean = #false):
-  def seen = MutableSet.by(===){}
-  /* Snapshots are DAGs. A repeated dependency already passed the same
-     check or the first failing path stopped this traversal. */
+  total_checker(hoist)(e)
+
+/* Cache both outcomes by identity. Projections of the same packed value
+   repeatedly ask about overlapping subtrees of its concatenation. */
+fun total_checker(hoist :: Boolean):
+  def memo = MutableMap.by(===){}
+  /* A sampled pin is populated at the event, after transition entry. */
   fun visit(node :: PairList):
-    cond
-    | node in seen: #true
-    | ~else:
-        seen.add(node)
-        // A sampled pin is populated at the event, after transition entry.
-        !(node[0] in ["front", "tail", "append", "guarded"]) && !(hoist && node[0] == "sampled")
-          && (for all (arg in node.drop(3)): visit(arg))
-  visit(e)
+    unless memo.has_key(node)
+    | memo[node] := !(node[0] in ["front", "tail", "append", "guarded"]) && !(hoist && node[0] == "sampled")
+                      && (for all (arg in node.drop(3)): visit(arg))
+    memo[node]
+  visit
 
 /* Reuse sampled outputs for events only where the corresponding care holds.
    Keep the left operand of a false conjunction when evaluating it can fail. */
@@ -996,7 +1016,8 @@ fun leaf(model :: Map, name :: String, ~schedule: schedule :: maybe(List) = #fal
     if grid
     | for Map (k in grid.keys, i in 0..): values(k, fmt("~a[~a]", grid.id, i))
     | {}
-  parameterize {cell_paths: paths, slot_cache: MutableMap{}, scalar_cache: MutableMap.by(===){}}:
+  parameterize {cell_paths: paths, slot_cache: MutableMap{}, discardable: total_checker(#true),
+                scalar_cache: MutableMap.by(===){}}:
     emit_leaf(model, name, schedule, grid, forward)
 
 /* Scalar fields always stage into next. Dense cells are nonthrowing and
@@ -1330,7 +1351,8 @@ fun packed_shortcut(root :: PairList):
 /* Expose the same scalar expression lowering for callers which supply
    their own packed calling convention. The caller binds old and in. */
 fun packed_expression(e :: PairList):
-  parameterize {next_chunk: 0, slot_cache: MutableMap{}, scalar_cache: MutableMap.by(===){}}:
+  parameterize {next_chunk: 0, slot_cache: MutableMap{}, discardable: total_checker(#true),
+                scalar_cache: MutableMap.by(===){}}:
     def values(_, emit, _) = plan_expressions(fun (): r.printf("  const auto result = ~a;\n", expr(e)))
     emit()
 
@@ -1426,7 +1448,8 @@ fun indexed_successor(updates :: Map):
 /* Stage an abstract successor after all offers have settled. The caller
    owns publication, so do not commit, sample outputs or run event handlers. */
 fun packed_successor(model :: Map):
-  parameterize {next_chunk: 0, slot_cache: MutableMap{}, scalar_cache: MutableMap.by(===){}}:
+  parameterize {next_chunk: 0, slot_cache: MutableMap{}, discardable: total_checker(#true),
+                scalar_cache: MutableMap.by(===){}}:
     /* Preserve holds and use the same sequence edit lowering as native ticks. */
     fun body():
       for ((k, t) in model["state"]):
