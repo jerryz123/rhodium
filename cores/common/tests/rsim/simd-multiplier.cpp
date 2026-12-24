@@ -100,13 +100,15 @@ public:
         op.right |= std::uint64_t(((sent >> 10) + lane * 29) & 255) << (lane * 8);
       }
     } else if (sent < exhaustive + directed) {
+      // Sweep widths on adjacent launches, including across bubbles. Keep
+      // every operand pair and control combination for each width.
       unsigned index = sent - exhaustive;
-      const unsigned pair = index % 64; index /= 64;
+      op.sew = 8 << (index % formats); index /= formats;
+      op.left_signed = index & 1; op.right_signed = index & 2; index /= 4;
+      op.select = index % 4; index /= 4;
       op.accumulate = index & 1; op.subtract = index & 2; op.upper = index & 4; index /= 8;
       op.rounding = index % 4; index /= 4;
-      op.select = index % 4; index /= 4;
-      op.left_signed = index & 1; op.right_signed = index & 2; index /= 4;
-      op.sew = 8 << (index % formats);
+      const unsigned pair = index;
       for (unsigned lane = 0; lane < W / op.sew; ++lane) {
         op.left |= edge(op.sew, pair % 8 + lane) << (lane * op.sew);
         op.right |= edge(op.sew, pair / 8 + lane * 3) << (lane * op.sew);

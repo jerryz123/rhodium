@@ -199,14 +199,16 @@ Keep the destination-routing priority and unused-lane zeroing separate from
 rank computation. Keep RVV register layout and architectural policy outside
 these reusable components.
 
-`simd-multiplier.rhdl` shares the existing three-stage `PipelinedMultiplier`
-arithmetic through banks derived from physical word width and maximum element
+`simd-multiplier.rhdl` uses the two-stage `pipelined_product_sum` helper
+in banks derived from physical word width and maximum element
 width, independently of XLEN. Each byte-offset slot gets the largest supported
 multiplier aligned to that offset. A 64-bit bank's byte-offset order is
 64/8/16/8/32/8/16/8; a 32-bit bank uses 32/8/16/8. Wider slots extend narrower
-operands; product routing selects each lane's full result. Lowering the maximum
-element width repeats smaller banks and leaves larger elements to caller-owned
-execution resources. This follows the
+operands. Delay the element width alongside the two arithmetic stages, then
+select and pack the full lane products before the shared third register. That
+register holds twice the physical word width plus the element-width code.
+Lowering the maximum element width repeats smaller banks and leaves larger
+elements to caller-owned execution resources. This follows the
 sharing principle in [Saturn's segmented multiplier](https://github.com/ucb-bar/saturn-vectors/blob/master/src/main/scala/exu/int/SegmentedMultiplyPipe.scala),
 using the repository's existing multiplier implementation rather than importing
 another arithmetic implementation.
@@ -273,9 +275,9 @@ FIXTURES='rv32i-alu rv64i-alu load-store iterative-multiplier pipelined-multipli
 ```
 
 `simd-multiplier` checks `(32, 16)`, `(64, 32)`, and self-contained `(64, 64)`
-geometry, exhaustive byte products under
-all signedness combinations, directed and randomized wider lanes, both widening
-halves, accumulating/subtracting results, all fractional rounding modes and
+geometry, exhaustive byte products under all signedness combinations,
+back-to-back width changes, randomized wider lanes, both widening halves,
+accumulating/subtracting results, all fractional rounding modes and
 saturation, exact three/four-cycle latency, bubbles, and reset while occupied.
 It also checks scalar-produced full-width products through the common formatter.
 
