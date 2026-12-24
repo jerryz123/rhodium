@@ -150,6 +150,7 @@ constexpr std::uint8_t WRITEBACK_INTEGER_KIND = UINT64_C(1);
 constexpr std::uint8_t PIPE_SLOW = 0, PIPE_LOAD_HIT = 1, PIPE_STORE_HIT = 2,
                        PIPE_REPLAY = 3, PIPE_PAGE_FAULT = 4,
                        PIPE_ACCESS_FAULT = 5;
+constexpr std::uint8_t ARRAY_PORT = 1, STORE_DEPENDENCY = 2;
 
 bool probe_only = UINT64_C(0);
 
@@ -1998,6 +1999,60 @@ void stimulus() {
                          1);
     store_then_load(ADDRESS, UINT64_C(43981), EVICT_ADDRESS, UINT64_C(1),
                     UINT64_C(3), 0, bit_slice(EVICT_LINE, 0, 64));
+    // A disjoint read stream gets exactly 32 grants before the head wins.
+    // A dependent S1 read instead forces the drain on the very next grant.
+    const auto check_drain = [&](bool dependent, bool probe) {
+      stage_pipeline_store(ADDRESS, STORE_DATA);
+      tick();
+      pipeline_in = {};
+      pipeline_in.pcommit = 1;
+      settle();
+      CHECK(pipeline_out.pcommit_uready);
+      tick();
+      pipeline_in = {};
+      const auto address = dependent ? ADDRESS : EVICT_ADDRESS;
+      pipeline_lookup_in = {
+          .pvalid = 1,
+          .pbits = {.pbyte_umask = 0xff, .paddress = address ^ virtual_page_xor,
+                    .paccess = MEMORY_LOAD, .pwidth = 3}};
+      // An unrelated probe takes two lookup cycles out of the arbitration.
+      const unsigned denied = dependent ? 1 : 32 + (probe ? 2 : 0);
+      for (unsigned i = 0; i <= denied + 1; ++i) {
+        if (probe && i == 10)
+          send_snoop(THIRD_ADDRESS, 118);
+        else
+          tick();
+        pipeline_in.prequest = {
+            .pvalid = 1,
+            .pbits = {.pbyte_umask = 0xff, .paddress = address,
+                      .paccess = MEMORY_LOAD, .pwidth = 3}};
+        settle();
+        const auto &response = pipeline_out.presponse;
+        CHECK(response.pvalid);
+        if (i == denied || (probe && (i == 10 || i == 11))) {
+          CHECK(response.pbits.poutcome == PIPE_REPLAY &&
+                response.pbits.preason == ARRAY_PORT);
+        } else if (dependent && i == 0) {
+          CHECK(response.pbits.poutcome == PIPE_REPLAY &&
+                response.pbits.preason == STORE_DEPENDENCY);
+        } else {
+          CHECK(response.pbits.poutcome == PIPE_LOAD_HIT);
+          CHECK(response.pbits.pdata == (dependent ? STORE_DATA : bit_slice(EVICT_LINE, 0, 64)));
+        }
+      }
+      pipeline_lookup_in = {};
+      pipeline_in = {};
+      tick();
+      CHECK(core_out.pdrained);
+      check_pipeline_load(ADDRESS, 1, 1, STORE_DATA);
+      if (probe) {
+        CHECK(tx_rsp_pending && captured_rsp.ptxn_uid == 118);
+        tx_rsp_pending = 0;
+      }
+    };
+    check_drain(false, false);
+    check_drain(false, true);
+    check_drain(true, false);
     stage_pipeline_store(ADDRESS, STORE_DATA);
     tick();
     pipeline_in.prequest.pvalid = 0;

@@ -259,7 +259,8 @@ sync_circuit L1DCache(xlen :: XLen,
 
   def s0_load = pipeline_lookup.valid & (pipeline_lookup.bits.access === CacheOperation.Load)
   def s0_miss_set_clear = s0_load & (pipeline_lookup.bits.address[offset_width..(offset_width + set_width)] =/= retained_set)
-  def s0_read_issue = pipeline_lookup.valid & (hit_path_available ||| (hit_under_miss & s0_miss_set_clear)) & !backing_port_busy & !snoop_lookup_start & !snoop_metadata_pending & !snoop.update.valid & !store_state_write & !(store_drain & s0_load)
+  def s0_read_eligible = pipeline_lookup.valid & (hit_path_available ||| (hit_under_miss & s0_miss_set_clear)) & !backing_port_busy & !snoop_lookup_start & !snoop_metadata_pending & !snoop.update.valid
+  def s0_read_issue = s0_read_eligible & !store_state_write & !(store_drain & s0_load)
   s1_read_valid <== s0_read_issue
   when s0_read_issue:
     s1_read_address <== pipeline_lookup.bits.address
@@ -709,10 +710,18 @@ sync_circuit L1DCache(xlen :: XLen,
   hit_under_miss <== miss_active & miss_allows_hits & arrays_available & service_order_clear & !snoop_pending & !(refill.completion.valid & miss_install)
   def store_drain_available = engines_idle & !s3_read_valid & !s4_result.egress.valid & !snoop_metadata_pending & !snoop_lookup_start & !snoop.update.valid
   def full_store_drain = stores.full & store_drain_available
-  def force_store_drain = stores.urgent ||| service_requests.egress.valid ||| management_waiting ||| (snoop_pending & stores.queued_line_hazard) ||| (pipeline.request.valid & !s1_store & stores.queued_word_hazard)
+  def force_store_drain = service_requests.egress.valid ||| management_waiting ||| (snoop_pending & stores.queued_line_hazard) ||| (pipeline.request.valid & !s1_store & stores.queued_word_hazard)
+  /* Only charge the current head for grants it could have won. After 32
+     losses it takes the next available port, even under continuous reads. */
+  reg drain_losses(~init: Bits(6)(0))
+  def drain_due = drain_losses === Bits(6)(32)
   stores.full_drain <== full_store_drain
-  stores.drain.ready <== full_store_drain ||| (store_drain_available & (force_store_drain ||| !s0_load))
+  stores.drain.ready <== full_store_drain ||| (store_drain_available & (force_store_drain ||| drain_due ||| !(s0_load & s0_read_eligible)))
   store_drain <== stores.drain.fire()
+  when (stores.empty ||| store_drain):
+    drain_losses <== Bits(6)(0)
+  elsewhen (store_drain_available & s0_read_issue & s0_load):
+    drain_losses <== drain_losses + Bits(6)(1)
   def array_read_address = priority_mux(~default: s2_index_address):
     s0_read_issue: pipeline_lookup.bits.address
     s2_retry: s3_lookup.egress.bits.request.address.zext(width)

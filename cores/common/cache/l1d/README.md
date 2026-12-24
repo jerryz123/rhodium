@@ -107,8 +107,9 @@ SRAM scheduler has already authorized that drain.
 
 The head drains in an idle data-read slot, including metadata-only store lookup
 cycles when no state write is needed. Capacity pressure, a byte dependency,
-a matching probe, waiting slow work, or eight cycles of head age force draining
-when the arrays are available. A forced write may replay a competing read;
+a matching probe, or waiting slow work forces a drain when the arrays are
+available. After losing 32 eligible data-port grants to loads, the head wins
+the next available grant. A forced write may replay a competing read;
 single-port SRAM contention is distinct from a data dependency.
 
 Slow allocation/replacement and maintenance wait for committed stores to drain.
