@@ -10,6 +10,7 @@ import:
   lib("racket/base.rkt") as r
   lib("racket/port.rkt") as port
   lib("rhodium/formal/spec.rhm").LeafModel
+  lib("rhodium/formal/spec.rhm").SpecVec
   lib("rhodium/core/ir.rhm") open
   lib("rhodium/formal/wiring.rhm").leaf_layout
   "rtl-boundary.rhm".interface_prefixes
@@ -87,7 +88,7 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
   // Private state never crosses a hardware pin. Use the native replay
   // encoding field by field, without carrying C++ struct padding across ticks.
   def mutable bytes = 0
-  for (k in fields): bytes := bytes + cpp.field_width(model["state"][k])
+  for (k in fields): bytes := bytes + cpp.state_bytes(k, model["state"][k])
   // Use whole carriers to keep the byte codec independent of the host's
   // placement of high padding bits in a partially occupied final word.
   def storage_width = owned && math.max(64, ((bytes + 3) div 4) * 32)
@@ -130,7 +131,7 @@ fun emit_kernel(model :: Map, name :: String, path :: maybe(String), state :: ma
       def address = if storage_width == 64 | "&" ++ base | base ++ ".words.data()"
       def pointer = fmt("reinterpret_cast<~aByte*>(~a)", (if load | "const " | ""), address)
       r.printf("  ~a(~a + ~a, ~a);\n", (if load | "read_field" | "store"), pointer, offset, field)
-      offset := offset + cpp.field_width(t)
+      offset := offset + cpp.state_bytes(k, t)
 
   /* Use the same expression planner and fold lowering as the standalone model. */
   fun function(label :: String, e :: PairList):
@@ -344,7 +345,13 @@ fun inspect(contracts :: List, kernels :: MutableMap, sources :: MutableMap, sit
         def contexts = for PairList (site in sites.get(top, [])):
           PairList[site[0], site[1].attribute("name")]
         def certified = certify(proof, contexts)
-        certified && output_kernel(top, certified)
+        // Proof snapshots erase Vec layouts to bits. Recover the stride from
+        // the same declaration, only for private state with word-sized lanes.
+        def indexed = for Map ((k, t) in model.state):
+          keep_when t is_a SpecVec && t.width > 64 && t.width <= 64 * t.length
+          values(k, t.length)
+        parameterize {cpp.indexed_state: indexed}:
+          certified && output_kernel(top, certified)
       cond
       | !(leaf || parent) || missing.length() > 0: finish(#false)
       | model.state.length() == 0 && storage(top).length() != 0: finish(#false)

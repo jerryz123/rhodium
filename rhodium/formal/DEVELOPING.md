@@ -121,6 +121,14 @@ For a linked combinational consumer, also prove all input assumptions
 with the producer output bound to the connected pin and every other input
 free. Reuse the proven snapshots for native emission.
 The RSPECL target owns conversion between rsim words and spec bytes.
+For independent state, preserve the declaration's lane count when a wide
+`Vec` has word-sized elements. The private rsim carrier stores each lane in
+its own native word. Keep whole-value packing at the expression boundary,
+and read every update operand from the old state. Split common update
+guards before planning shared expressions so an idle edge can forward the
+carrier without evaluating address lookups. Exercise both full and partial
+index domains with `tools/run-racket-tests.sh cores/common/bpred/tests/btb-mixed.rhm`.
+
 For total expressions, `packed_shortcut` can identify a set of input pins
 whose zeros guarantee a zero result or a state hold. The target checks
 every word of those pins before conversion. Keep reset overrides and partial

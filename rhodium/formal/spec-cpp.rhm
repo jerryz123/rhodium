@@ -10,7 +10,7 @@ import:
   lib("racket/format.rkt").#{~r} as digits
   lib("racket/port.rkt") as port
 
-export matrix_pin total_event packed_shortcut packed_bindings packed_expression packed_successor cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
+export indexed_state state_bytes matrix_pin total_event packed_shortcut packed_bindings packed_expression packed_successor cpp_type model_header model_source runtime_source field_width cpp_id current_watched_address
 
 // Replay specializes the generated model to one word. Symbolic execution never reads this parameter.
 Parameter.def current_watched_address = 0
@@ -33,6 +33,15 @@ fun field_width(t :: PairList) :: PosInt:
       | n <= 64: 8
       | ~else: (n + 7) div 8
   | PairList["seq", n, elem]: 8 + n * field_width(elem)
+
+// Only independent mixed kernels own this storage. Pins, replay and proofs
+// retain their canonical packed representation.
+Parameter.def indexed_state = {}
+
+/* Count bytes in the private carrier, including per-slot high padding. */
+fun state_bytes(k :: String, t :: PairList):
+  def n = indexed_state().get(k, #false)
+  if n | n * field_width(PairList["bits", t[1] div n]) | field_width(t)
 
 /* Scalars use the smallest native word that fits, then little-endian byte arrays. */
 fun cpp_type(t :: PairList):
@@ -321,12 +330,39 @@ fun select_lane(e :: PairList):
       fmt("([&]() -> ~a { switch (~a) { ~a default: undefined(\"invalid selection index\"); } }())",
           cpp_type(e[1]), index, String.join(cases, " "))
 
+/* An indexed field can still be observed or assigned as a whole bit string. */
+fun lane_count(e :: PairList):
+  e[0] == "state" && indexed_state().get(e[2], #false)
+
+/* Recognize vector_read's exhaustive lane enumeration. Require the same
+   address and backing field at every offset. Partial domains retain their
+   original guard and default value. */
+fun indexed_read(e :: PairList):
+  def test = e[3]
+  def cell = e[4]
+  def n = cell[0] == "bits-slice" && lane_count(cell[3])
+  def addr = n && test[0] == "bits-equal" && test[3]
+  def mutable rest = e
+  addr && addr[1][1] <= 64 && (2 ** addr[1][1]) == n && cell[1][1] * n == cell[3][1][1]
+    && (for all (j in 0..n):
+          def i = n - 1 - j
+          def ok = rest[0] == "if" && rest[3][0] == "bits-equal" && rest[3][3] === addr
+                     && rest[3][4][0] == "literal" && rest[3][4][2] == i
+                     && rest[4][0] == "bits-slice" && rest[4][3] === cell[3] && rest[4][2] == i * cell[1][1]
+          when ok | rest := rest[5]
+          ok)
+    && fmt("old.~a[~a]", cpp_id(cell[3][2]), expr(addr))
+
 /* Preserve left-to-right failures for binary operations with partial operands. */
 fun emit_expr(e :: PairList):
   let PairList[op, t, data, & args] = e
   match op
   | "input": "in." ++ cpp_id(data)
-  | "state": "old." ++ cell_paths().get(data, cpp_id(data))
+  | "state":
+      def n = lane_count(e)
+      if n
+      | fmt("pack_lanes<~a,~a>(old.~a)", cpp_type(t), t[1] div n, cpp_id(data))
+      | "old." ++ cell_paths().get(data, cpp_id(data))
   | "cell": "source[index]"
   | "lane": fmt("packed_lane<~a,~a>(~a, ~a)", cpp_type(t), t[1], expr(e[3]), data)
   | "pack": fmt("pack_lanes<~a,~a>(old.~a)", cpp_type(t), data[0], data[1])
@@ -335,7 +371,7 @@ fun emit_expr(e :: PairList):
       def index :: Nat = current_watched_address()
       unless index < data | error("watched address out of range")
       constant(t, index)
-  | "if": selection(e[3], e[4], e[5])
+  | "if": indexed_read(e) || selection(e[3], e[4], e[5])
   | "select-lane": select_lane(e)
   | "and":
       def bound = threshold(e[4])
@@ -353,6 +389,8 @@ fun emit_expr(e :: PairList):
   | "fold-value": fmt("acc_~a", data)
   | "fold-index": fmt("static_cast<~a>(lane_~a)", cpp_type(t), data)
   | "transpose": fmt("transpose<~a,~a>(~a)", data, t[1] div data, expr(e[3]))
+  | "active-lane" when lane_count(e[3]) == data:
+      fmt("old.~a[~a]", cpp_id(e[3][2]), expr(e[4]))
   | "active-lane": fmt("packed_lane<~a,~a>(~a, ~a)", cpp_type(t), e[3][1][1] div data, expr(e[3]), expr(e[4]))
   | "vec-update":
       fmt("([&]{ const auto& vec = ~a; const auto lane = ~a; return replace_lane<~a>(vec, lane, ~a); }())",
@@ -373,9 +411,17 @@ fun emit_expr(e :: PairList):
       fmt("([&]{ const auto& lhs = ~a; return ~a(lhs, ~a); }())", expr(e[3]), callee, expr(e[4]))
   | "count": fmt("static_cast<~a>(~a.size())", cpp_type(t), expr(e[3]))
   | "bits-slice":
-      if e[3][1][1] <= 64
-      | fmt("static_cast<~a>((~a >> ~a) & UINT64_C(~a))", cpp_type(t), expr(e[3]), data, 2 ** t[1] - 1)
-      | fmt("wide_slice<~a,~a,~a>(~a)", cpp_type(t), data, t[1], expr(e[3]))
+      def n = lane_count(e[3])
+      def stride = n && e[3][1][1] div n
+      cond
+      | n && data mod stride + t[1] <= stride:
+          def word = fmt("old.~a[~a]", cpp_id(e[3][2]), data div stride)
+          if t[1] == stride
+          | word
+          | fmt("static_cast<~a>((~a >> ~a) & UINT64_C(~a))", cpp_type(t), word, data mod stride, 2 ** t[1] - 1)
+      | e[3][1][1] <= 64:
+          fmt("static_cast<~a>((~a >> ~a) & UINT64_C(~a))", cpp_type(t), expr(e[3]), data, 2 ** t[1] - 1)
+      | ~else: fmt("wide_slice<~a,~a,~a>(~a)", cpp_type(t), data, t[1], expr(e[3]))
   | "guarded": fmt("(~a ? ~a : throw Undefined(~a))", expr(e[3]), expr(e[4]), quoted("undefined event sample: " ++ data))
   | "sampled": fmt("(*outputs.~a)", cpp_id(data))
   | "slot": fmt("~a.slot(~a)", expr(e[3]), data)
@@ -733,7 +779,7 @@ fun grid_update(grid :: Grid):
   println("  }")
 
 /* Emit typed fields in stable order for drivers and explicit-state transitions. */
-fun record(name :: String, schema :: Map, ~optional: optional :: Boolean = #false,
+fun record(name :: String, schema :: Map, ~indexed: indexed :: Map = {}, ~optional: optional :: Boolean = #false,
            ~initial: initial :: maybe(Map) = #false, ~plan: plan :: InputPlan = ordinary_inputs):
   r.printf("  struct ~a {\n", name)
   for (k in plan.borrowed):
@@ -749,7 +795,11 @@ fun record(name :: String, schema :: Map, ~optional: optional :: Boolean = #fals
   for (k in schema.keys().sort()):
     keep_when !(k in plan.borrowed)
     def t = schema[k]
-    def type = cpp_type(t)
+    def n = indexed.get(k, #false)
+    def type = if n
+    | fmt("std::array<~a,~a>", cpp_type(PairList["bits", t[1] div n]), n)
+    | cpp_type(t)
+    when n | r.printf("    static_assert(sizeof(~a) == ~a);\n", type, state_bytes(k, t))
     r.printf("    ~a ~a~a;\n", (if optional | fmt("std::optional<~a>", type) | type),
              cpp_id(k), (if initial && !(initial[k] === #'arbitrary) | " = " ++ constant(t, initial[k]) | "{}"))
   println("  };")
@@ -1190,6 +1240,95 @@ fun packed_expression(e :: PairList):
     def values(_, emit, _) = plan_expressions(fun (): r.printf("  const auto result = ~a;\n", expr(e)))
     emit()
 
+/* Stage whole-vector holds, replacements and lane edits against immutable
+   old state. Unrecognized packed sources are evaluated exactly once. */
+fun indexed_assignment(k :: String, e :: PairList):
+  def n = indexed_state()[k]
+  def stride = e[1][1] div n
+  def dest = "next." ++ cpp_id(k)
+  def lane = cpp_type(PairList["bits", stride])
+  /* Split a vector_from_cells spine only at complete lane boundaries. */
+  fun cells(node :: PairList, count :: PosInt):
+    cond
+    | count == 1: [node]
+    | node[0] == "bits-concat" && node[3][1][1] == stride:
+        def low = cells(node[4], count - 1)
+        low && [node[3]] ++ low
+    | ~else: #false
+  def parts = cells(e, n)
+  cond
+  | e[0] == "state" && lane_count(e) == n:
+      r.printf("    ~a = old.~a;\n", dest, cpp_id(e[2]))
+  | e[0] == "literal" && e[2] == 0: r.printf("    ~a = {};\n", dest)
+  | e[0] == "vec-update" && e[2] == n:
+      indexed_assignment(k, e[3])
+      r.printf("    { const auto i = ~a; ~a[i] = ~a; }\n", expr(e[4]), dest, expr(e[5]))
+  | e[0] == "if":
+      r.printf("    if (~a) {\n", expr(e[3]))
+      indexed_assignment(k, e[4])
+      println("    } else {")
+      indexed_assignment(k, e[5])
+      println("    }")
+  | parts:
+      for (item in parts, j in 0..):
+        r.printf("    ~a[~a] = ~a;\n", dest, n - 1 - j, expr(item))
+  | ~else:
+      r.printf("    { const auto& bits = ~a;\n", expr(e))
+      r.printf("      for (std::size_t i=0; i<~a; ++i) ~a[i] = packed_lane<~a,~a>(bits, i); }\n",
+               n, dest, lane, stride)
+
+/* Split common control before planning shared expressions. A holding edge
+   can forward the carrier directly, without building any pending edits. */
+fun indexed_successor(updates :: Map):
+  def writes = for Map ((k, e) in updates):
+    keep_when e[0] != "state" || e[2] != k
+    values(k, e)
+  def first = writes.length() > 0 && writes.values()[0]
+  def guard = first && first[0] == "if" && first[3]
+  /* Plan each conjunct separately so a cheap disabled writer skips even
+     the common subexpressions of its address lookup. */
+  fun require_write(test :: PairList):
+    if test[0] == "and"
+    | block:
+        require_write(test[3])
+        require_write(test[4])
+    | block:
+        println("    {")
+        def values(_, emit, _) = plan_expressions(fun (): r.printf("    if (!(~a)) return current;\n", expr(test)))
+        emit()
+        println("    }")
+  /* Preserve the original evaluation context of partial operations. */
+  fun branch(i :: Nat):
+    indexed_successor(for Map ((k, e) in writes): values(k, e[i]))
+  cond
+  | !first: println("    return current;")
+  | guard && total_scalar(guard)
+      && (for all (e in writes.values()): e[0] == "if" && e[3] === guard):
+      if (for all ((k, e) in writes): e[5][0] == "state" && e[5][2] == k)
+      | block:
+          require_write(guard)
+          branch(4)
+      | block:
+          println("    {")
+          def values(_, emit_test, _) = plan_expressions(fun (): r.printf("    if (~a) {\n", expr(guard)))
+          emit_test()
+          branch(4)
+          println("    } else {")
+          branch(5)
+          println("    } }")
+  | ~else:
+      /* Keep each branch's shared terms inside its control region. */
+      fun body():
+        println("    next = old;")
+        for (k in writes.keys().sort()):
+          def e = writes[k]
+          cond
+          | indexed_state().has_key(k): indexed_assignment(k, e)
+          | e[1][0] == "seq": println(assignment(e, "next." ++ cpp_id(k)))
+          | ~else: r.printf("    next.~a = ~a;\n", cpp_id(k), expr(e))
+      def values(_, emit, _) = plan_expressions(body)
+      emit()
+
 /* Stage an abstract successor after all offers have settled. The caller
    owns publication, so do not commit, sample outputs or run event handlers. */
 fun packed_successor(model :: Map):
@@ -1203,13 +1342,16 @@ fun packed_successor(model :: Map):
         | !rhs: r.printf("  ~a = old.~a;\n", dest, cpp_id(k))
         | t[0] == "seq": println(assignment(lower_slots(rhs), dest))
         | ~else: r.printf("  ~a = ~a;\n", dest, expr(lower_slots(rhs)))
-    def values(_, emit, _) = plan_expressions(body, model["inputs"], model["state"])
-    emit()
+    if indexed_state().length() > 0
+    | indexed_successor(for Map ((k, e) in model["updates"]): values(k, lower_slots(e)))
+    | block:
+        def values(_, emit, _) = plan_expressions(body, model["inputs"], model["state"])
+        emit()
 
 /* Give external expression callers the exact field types and escaped names
    used by the ordinary native model. */
 fun packed_bindings(model :: Map):
-  record("State", model["state"])
+  record("State", model["state"], ~indexed: indexed_state())
   record("Inputs", model["inputs"])
 
 /* Each translation unit needs one copy of the checked arithmetic and sequence runtime. */

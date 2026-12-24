@@ -21,6 +21,9 @@ def result = compile_program(program, RspecsimTarget([spec.Btb]))
 check:
   result.diagnostics ~is []
   result.report.definitions.map(fun (row): row.execution) ~is ["spec", "covered"]
+  (for any (artifact in result.artifacts):
+     artifact.content.contains("old.prows[") && artifact.content.contains("next.prows[i]")
+       && artifact.content.contains("return current;")) ~is #true
   r.#{string=?}(run_model(result, driver), run_model(compile_program(program, rsim_target), driver)) ~is #true
 
 // The local direction counter and unused row encoding have separate
