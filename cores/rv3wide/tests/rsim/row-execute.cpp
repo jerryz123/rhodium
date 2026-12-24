@@ -1310,13 +1310,21 @@ static void pipelined_double_row(const Request &request, Reply &reply, bool wide
   eval(); CHECK(!chain_out.pfp_upending.pvalid && read_out.pvalid && issued_out.pbits==1);
 }
 
-// Hold writeback through four rows of continuous requests, then check claims
-// and ordered retirement across a masked row and ring wrap.
-static void shared_fp_stream(bool masked) {
+// Block FMA issue, replies and writeback independently. Eight rows wrap both
+// the three operand slots and the four result slots, at different rates.
+enum class FpSchedule { Continuous, Blocked, DoubleRelease };
+static void shared_fp_stream(std::uint16_t mask, FpSchedule schedule=FpSchedule::Blocked) {
+  const bool continuous=schedule==FpSchedule::Continuous;
+  const unsigned start=schedule==FpSchedule::Blocked?6:2;
+  unsigned active[16], total=0, first_group=0;
+  for(unsigned i=0;i<16;++i) if(mask>>i & 1) {
+    active[total++]=i;
+    first_group+=i<8;
+  }
   reset=1; launch_in={}; operands_in={}; fp_result_in={}; chain_in={}; tick_model(); reset=0;
   auto &d=launch_in.pbits.pdescriptor; auto &c=d.pcontrol;
   d.pinstruction=8u<<20 | 12u<<15 | 16u<<7;
-  d.pstate.pvtype=26; d.pstate.pvl=16; d.pmasked=masked; // e64,m4
+  d.pstate.pvtype=26; d.pstate.pvl=16; d.pmasked=mask!=0xffff; // e64,m4
   c.pcompute_ufamily=FpArithmetic; c.pfloating_upoint=c.pfp_uservice=1;
   c.pfp.pexecution.punit=1; c.preads.pvs1=c.preads.pvs2=c.preads.pold_uvd=1;
   fixed_write_credit=reserve_in.pready=shared_write_in.pready=0;
@@ -1328,7 +1336,6 @@ static void shared_fp_stream(bool masked) {
     operands_in.pvalid=capture;
     if(capture) {
       auto &o=operands_in.pbits;
-      const std::uint16_t mask=masked?0xfff3:0xffff;
       std::memcpy(&o.ppredicate,&mask,sizeof mask);
       for(unsigned src=0;src<3;++src) {
         const std::uint64_t base=100*(src+1)+2*(reads-1);
@@ -1336,43 +1343,57 @@ static void shared_fp_stream(bool masked) {
         std::memcpy(&o.pdata[src],data,sizeof data);
       }
     }
-    fp_request_in.pready=t>=4;
-    fp_result_in.pvalid=t>=7 && received<sent;
-    const unsigned lane=received+(masked && received>=2?2:0);
+    fp_request_in.pready=t>=start && (continuous || t<28 || t>29);
+    fp_result_in.pvalid=t>=(continuous?5:14) && received<sent;
+    const unsigned lane=received<total?active[received]:0;
     fp_result_in.pbits.ptag=2; fp_result_in.pbits.pvalue=400+lane;
     fp_result_in.pbits.pexception_uflags_uvalid=1;
     fp_result_in.pbits.pexception_uflags=1u<<(lane%5);
-    shared_write_in.pready=t>=15;
+    shared_write_in.pready=continuous || (t>=25 && t!=30 && t!=31);
     eval();
     const auto claims=((UINT64_C(1)<<reads)-(UINT64_C(1)<<writes))<<32;
     CHECK(chain_out.pfp_urows==claims);
     capture=read_out.pvalid; reads+=capture;
-    if(t==15) CHECK(reads==4 && sent==(masked?6:8) && received==sent);
-    if(!masked && t>=4 && t<12) CHECK(fp_request_out.pvalid);
+    if(!continuous) {
+      if(t==5 && start==6 && (mask==0xffff || mask==0x9999)) CHECK(reads==3 && !sent);
+      if(t==14) CHECK(reads==4 && sent==first_group && !received);
+      if(t==24) CHECK(reads==4 && received==first_group && shared_write_out.pvalid);
+      if(t==28) CHECK(reads==7); // Both credits must have returned, even on a double release.
+    }
+    if(t>=start && t<start+(continuous?total:first_group)) CHECK(fp_request_out.pvalid);
     if(fp_request_out.pvalid) {
       const auto &r=fp_request_out.pbits;
-      const unsigned n=sent+(masked && sent>=2?2:0);
+      CHECK(sent<total);
+      const unsigned n=active[sent];
       CHECK(r.pleft==100+n && r.pright==200+n && r.pthird==300+n && r.ptag==2);
       sent+=fp_request_in.pready;
     }
     if(fp_result_in.pvalid) { CHECK(fp_result_out.pready); ++received; }
     const bool publish=shared_write_out.pvalid && shared_write_in.pready;
-    const bool empty=masked && writes==1;
+    const unsigned enables=(mask>>(2*writes))&3;
     CHECK(bool(finished_out.pvalid)==(publish && writes==7));
-    CHECK(bool(fp_update_out.pvalid)==(publish && !empty));
+    CHECK(bool(fp_update_out.pvalid)==(publish && enables));
     if(shared_write_out.pvalid) {
       const auto &w=shared_write_out.pbits;
       CHECK(w.paddress==32+writes);
-      const std::uint64_t data[]={400+2*writes,401+2*writes};
-      if(!empty) CHECK(!std::memcmp(&w.pdata,data,sizeof data));
-      for(unsigned i=0;i<bytes;++i)
-        CHECK(reinterpret_cast<const unsigned char*>(&w.pmask)[i]==(empty?0:255));
-      if(publish && !empty) CHECK(fp_update_out.pbits==((1u<<(2*writes%5))|(1u<<((2*writes+1)%5))));
+      unsigned flags=0;
+      for(unsigned i=0;i<2;++i) {
+        const unsigned n=2*writes+i;
+        const bool enabled=enables>>i & 1;
+        const std::uint64_t expected=400+n;
+        if(enabled) {
+          CHECK(!std::memcmp(reinterpret_cast<const unsigned char*>(&w.pdata)+8*i,&expected,8));
+          flags|=1u<<(n%5);
+        }
+        for(unsigned j=0;j<8;++j)
+          CHECK(reinterpret_cast<const unsigned char*>(&w.pmask)[8*i+j]==(enabled?255:0));
+      }
+      if(publish && enables) CHECK(fp_update_out.pbits==flags);
       writes+=publish;
     }
     tick_model();
   }
-  eval(); CHECK(writes==8 && reads==8 && sent==(masked?14:16) && received==sent);
+  eval(); CHECK(writes==8 && reads==8 && sent==total && received==sent);
   CHECK(!chain_out.pfp_upending.pvalid && !chain_out.pfp_urows);
 }
 
@@ -1471,7 +1492,13 @@ static void held_mask_fragment(bool truth) {
 int main() {
   return run_test([] {
     compare_handoff();
-    if constexpr(bytes==16) { shared_fp_stream(false); shared_fp_stream(true); }
+    if constexpr(bytes==16) {
+      shared_fp_stream(0xffff,FpSchedule::Continuous);
+      shared_fp_stream(0xffff);
+      shared_fp_stream(0xfff3); // Empty second row holds a result position only.
+      shared_fp_stream(0x9999); // One request per row, alternating lanes.
+      shared_fp_stream(0xffcf,FpSchedule::DoubleRelease); // Empty third capture and first row's final send.
+    }
     if constexpr(bytes==16) { held_narrow_double(); held_mask_fragment(false); held_mask_fragment(true); }
     if constexpr(bytes==16) for(bool widen:{false,true}) for(bool early:{false,true})
       pipelined_double_row(fp_request_out,fp_result_in,widen,early);

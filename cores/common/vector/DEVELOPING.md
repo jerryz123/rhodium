@@ -343,9 +343,13 @@ eligible bytes with that row's control. VXU refines the boundary bytes and
 applies the returning predicate; neither mask may come from a successor
 accepted on the same edge.
 
-The shared FP adapter reserves four rows for one instruction. Fixed-latency
-lanes issue in row order and return in that order, so they need no extra tag
-besides the owner. Divide and square root allow only one outstanding lane.
+The shared FP adapter reserves four result rows for one instruction. Three
+right/third operand pairs cover the synchronous read and request pipeline.
+Reserve both at read grant. A fully masked return refunds its operand credit
+without joining the operand FIFO; otherwise release the pair on the last
+accepted lane request. Fixed-latency lanes issue in row order and return in
+that order, so they need no extra tag besides the owner. Divide and square
+root allow only one outstanding lane.
 Keep every reserved destination in `fp_rows` through its VRF write, including
 fully masked rows and multiple fragments of the same destination. Only the
 head can publish its flags or finish the instruction.

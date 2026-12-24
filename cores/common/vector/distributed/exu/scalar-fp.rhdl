@@ -18,6 +18,7 @@ import:
   lib("hardfloat/main.rhdl").RoundingMode
   lib("rhodium/std/bits.rhdl").Pow2Int
   lib("rhodium/std/bits.rhdl").expand_mask
+  lib("rhodium/std/bits.rhdl").wrap_increment
   lib("rhodium/std/reduction.rhdl").tree_reduce
   lib("flow/main.rhdl") open
 
@@ -58,8 +59,6 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   reg captured(~init: Bits(depth)(0).as_vec(Bool))
   reg destinations(Vec(depth, ExecuteDestination(Owner)))
   reg row_data(Vec(depth, Vec(chunks, Bits(16))))
-  reg b(Vec(depth, Bits(dlen)))
-  reg c(Vec(depth, Bits(dlen)))
   reg write_lanes(Vec(depth, Bits(chunks)))
   reg bases(Vec(depth, Bits(index_width(dlen))))
   reg high_halves(Vec(depth, Bool))
@@ -67,6 +66,17 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   reg remaining(~init: Bits(depth*chunks)(0).as_vec(Bits(chunks)))
   reg accrued(Vec(depth, Bits(5)))
   reg flags_valid(Vec(depth, Bool))
+
+  // Reserve at VRF grant, before the predicate is known. Three credits cover
+  // the read, operand return and first launch without a ready-to-grant path.
+  def operand_depth = 3
+  def OperandSlot = Bits(index_width(operand_depth))
+  def Count = Bits(index_width(operand_depth + 1))
+  reg operand_count(~init: Count(0))
+  reg operand_head(~init: OperandSlot(0))
+  reg operand_tail(~init: OperandSlot(0))
+  reg b(Vec(operand_depth, Bits(dlen)))
+  reg c(Vec(operand_depth, Bits(dlen)))
 
   // Only one instruction is resident: all lanes have the same service latency
   // and owner. Iterative operations still keep just one lane outstanding.
@@ -80,7 +90,8 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
   reg narrowed(Bool)
   def dest = destinations[head]
   def busy = reserved[head]
-  available <== !busy ||| (!reserved[tail] & !wait_for_reply & (allocate.bits.owner === dest.owner))
+  def result_free = !busy ||| (!reserved[tail] & !wait_for_reply & (allocate.bits.owner === dest.owner))
+  available <== result_free & (operand_count < Count(operand_depth))
   pending.valid <== busy
   pending.bits <== dest
   def claims = for List (i in 0..depth): row_event(reserved[i], destinations[i].row)
@@ -116,8 +127,8 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
     tag: dest.owner
     control: control
     left: operand(row_data[issuing].as_bits(), left_format)
-    right: operand(b[issuing], right_format)
-    third: operand(c[issuing], element_format)
+    right: operand(b[operand_head], right_format)
+    third: operand(c[operand_head], element_format)
     left_precision: left_format
     right_precision: right_format
     third_precision: element_format
@@ -174,6 +185,21 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
 
   def initial = align_source(left, small_left).as_vec(Bits(16))
   def aligned_right = align_source(right, small_right)
+  // Only nonempty rows enter the operand FIFO, in oldest(unsent) order.
+  // An empty capture can refund its credit on the same edge as a last send.
+  def enqueue = capture & live.any()
+  def refund = capture & !live.any()
+  def last_send = request.fire() & (unsent[issuing] === send.as_bits())
+  /* Count each independent reservation or release in the occupancy width. */
+  fun credit(event :: Bool): event.as_bits().zext(Count.packed_width())
+  operand_count <== operand_count + credit(allocate.valid) - credit(refund) - credit(last_send)
+  when enqueue: operand_tail <== wrap_increment(operand_tail, operand_depth)
+  when last_send: operand_head <== wrap_increment(operand_head, operand_depth)
+  for (slot in 0..operand_depth):
+    when (enqueue & (operand_tail === OperandSlot(slot))):
+      b[slot] <== aligned_right
+      c[slot] <== third
+
   when (response.fire()):
     assert((response.bits.tag === dest.owner) & !unsent[returning].as_vec(Bool)[reply.index], "fp_result_has_issued_lane")
 
@@ -186,8 +212,6 @@ sync_circuit VectorSharedFpRow(xlen :: XLen, vlen :: VectorLength, slots :: Pow2
       reserved[slot] <== Bool(#false)
     when (capture & (incoming === index)):
       captured[slot] <== Bool(#true)
-      b[slot] <== aligned_right
-      c[slot] <== third
       high_halves[slot] <== upper
       bases[slot] <== offset
       write_lanes[slot] <== live
