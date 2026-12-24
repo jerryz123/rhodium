@@ -86,7 +86,11 @@ void exercise(unsigned shift,unsigned first,unsigned limit,unsigned eew,unsigned
       if (write_in.pready) { claims &= ~(UINT64_C(1)<<w.paddress); ++grants; }
       else ++stall_cycles;
     }
-    if (finished_out.pvalid) { ++finished; CHECK(!chain_out.punwritten_uvd && !claims && finished_out.pbits==2); }
+    if (finished_out.pvalid) {
+      ++finished;
+      const auto final_row = write_out.pvalid && write_in.pready ? UINT64_C(1)<<write_out.pbits.paddress : 0;
+      CHECK(chain_out.punwritten_uvd==final_row && !claims && finished_out.pbits==2);
+    }
     tick_model();
   }
   CHECK(sent==count && returned==count && grants==rows.size() && (rows.empty() || stall_cycles));

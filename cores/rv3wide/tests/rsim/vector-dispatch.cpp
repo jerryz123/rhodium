@@ -38,12 +38,31 @@ int main() {
     offer(2,false); CHECK(ingress_out.pready); tick_model();
     offer(3,false); CHECK(ingress_out.pready); tick_model();
     offer(0,true); CHECK(!ingress_out.pready && !address_out.pvalid);
-    tick_model(); ingress_in.pvalid=0; work_in.pready=1;
-    for (unsigned i=0;i<4;++i) {
-      eval(); CHECK(!address_out.pvalid && work_out.pvalid && work_out.pbits.pentry.powner==i);
-      CHECK(work_out.pbits.pdirect==(i<2)); tick_model();
+    tick_model(); work_in.pready=1; eval();
+    // A full VXDQ retires the store while accepting the new load into both queues.
+    CHECK(ingress_out.pready && !address_out.pvalid && work_out.pvalid);
+    CHECK(work_out.pbits.pentry.powner==0 && work_out.pbits.pentry.pchecked.pdescriptor.pcontrol.pstore);
+    tick_model(); ingress_in.pvalid=0;
+    for (unsigned i=1;i<=4;++i) {
+      eval(); CHECK(work_out.pvalid && work_out.pbits.pentry.powner==i%4);
+      CHECK(work_out.pbits.pdirect==(i==1 || i==4));
+      CHECK(!work_out.pbits.pentry.pchecked.pdescriptor.pcontrol.pstore);
+      CHECK(address_out.pvalid==(i==1));
+      if (address_out.pvalid) CHECK(address_out.pbits.pissue.powner==0);
+      tick_model();
     }
     eval(); CHECK(!work_out.pvalid && !address_out.pvalid);
+    // An older checked address wins VMDQ. The direct request must neither
+    // bypass into work nor be lost when the checked command drains.
+    checked_address_in.pvalid=1; checked_address_in.pbits.pissue.powner=2;
+    offer(3,true);
+    CHECK(checked_address_out.pready && !ingress_out.pready && !work_out.pvalid);
+    tick_model(); checked_address_in.pvalid=0; eval();
+    CHECK(address_out.pvalid && address_out.pbits.pissue.powner==2);
+    CHECK(ingress_out.pready && work_out.pvalid && work_out.pbits.pentry.powner==3);
+    tick_model(); ingress_in.pvalid=0; eval();
+    CHECK(address_out.pvalid && address_out.pbits.pissue.powner==3 && !work_out.pvalid);
+    tick_model();
     // Physical aliases use the inclusive certified envelope, not the base
     // or the upper VA bits. Keep both queues stalled and replace all inputs.
     for (unsigned mode : {1u,2u,3u}) { // strided, unordered and ordered ei8

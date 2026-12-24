@@ -122,7 +122,7 @@ void exercise(bool store, bool masked) {
       if (++predicate_samples==4) predicate_claim=0;
     }
     CHECK(busy);
-    if (!store) CHECK(!prepare_out.pready);
+    if (!store) CHECK(prepare_out.pready==finished_out.pvalid);
     if (memory_out.prequest.pvalid) {
       if (!first_offer) first_offer=t;
       const auto& req=memory_out.prequest.pbits;
@@ -219,8 +219,9 @@ void single_load(bool fully_masked) {
     eval(); CHECK(write_out.pvalid && launch_0_out.pready && !prepare_out.pready && !finished_out.pvalid && !delivered_out.pvalid);
     CHECK(write_out.pbits.pdata.words==data(0)); tick_model();
   }
-  write_in.pready=1; tick_model(); eval();
-  CHECK(finished_out.pvalid && finished_out.pbits.powner==3); tick_model();
+  write_in.pready=1; eval();
+  CHECK(write_out.pvalid && prepare_out.pready && finished_out.pvalid && finished_out.pbits.powner==3);
+  tick_model();
   eval(); CHECK(launch_0_out.pready);
 }
 
@@ -228,6 +229,8 @@ void single_load(bool fully_masked) {
 // Issue all four requests before any reply, then accept all replies with the
 // VRF blocked. Neither formatting, claims nor the write owner may switch early.
 void load_handoff(bool stalled_launch) {
+  const auto first_return=next_event(row_sites::vector_load_return);
+  const auto first_write=next_event(row_sites::vector_load_sequence);
   launch_0_in={}; prepare_in={}; memory_in={}; write_in={}; chain_in={};
   memory_in.prequest.pready=1; oldest_owner=3;
   auto offer=[&](unsigned owner,unsigned addr,unsigned length) {
@@ -249,11 +252,17 @@ void load_handoff(bool stalled_launch) {
     memory_in.prequest.pready=t>=5 && (stalled_launch || requests!=1 || tail_stalls==3);
     memory_in.presponse.pvalid=returns<requests && t>=16 && (stalled_launch || requests==4);
     memory_in.presponse.pbits.pdata.words=data(returns);
-    write_in.pready=t>=32 && t%3!=0;
+    write_in.pready=t>=32 && (!stalled_launch || t!=33);
     eval();
     const bool launched=launch_0_in.pvalid && launch_0_out.pready;
     const bool prepared=prepare_in.pvalid && prepare_out.pready;
     if(t==0) CHECK(prepared);
+    // Hold the outgoing split row until grant. Accept B on that edge and
+    // present B's first row immediately, even if the VRF stalls again.
+    if(t>0 && t<32) CHECK(!prepared && !finished_out.pvalid);
+    if(t==32) CHECK(prepared && write_out.pvalid && finished_out.pvalid && chain_out.powner==3);
+    if(t==33) CHECK(write_out.pvalid && chain_out.powner==0 && chain_out.punwritten_uvd==(3u<<16));
+    if(t==34+unsigned(stalled_launch)) CHECK(write_out.pvalid && finished_out.pvalid);
     if(t==launch_b) CHECK(!prepared && launched);
     if(stalled_launch && t==launch_b) CHECK(write_out.pvalid && !write_in.pready && returns==2);
     if(!stalled_launch && t==1) CHECK(!requests && !returns);
@@ -290,6 +299,13 @@ void load_handoff(bool stalled_launch) {
     if(prepared) prepare_in.pvalid=0;
   }
   eval(); CHECK(!busy && finished==2 && delivered==2 && writes==3);
+  // The outgoing write consumes both split fragments, not B's first return.
+  for (unsigned i=0;i<3;++i) {
+    const rheg::Ref child{row_sites::vector_load_sequence,first_write+i};
+    const auto parents=parent_sequences(child,row_sites::vector_load_return);
+    if (!i) CHECK((parents==std::set<std::uint64_t>{first_return,first_return+1}));
+    else CHECK(parents==std::set<std::uint64_t>{first_return+i+1});
+  }
 }
 
 // Fill the physical queue independently of its operand sequencer. Every
@@ -735,7 +751,7 @@ void physical_ranges(bool older_store, bool alias, bool odd_start) {
 // Both cursors eventually contend. In the store-first case its original
 // unaccepted beat must survive displacement, with one transfer and one ACK.
 enum class Admission { both, load_only, store_only, uncached_store };
-void round_robin_rows(bool hold_store, Admission admission=Admission::both) {
+void round_robin_rows(bool hold_store, Admission admission=Admission::both, bool collide=false) {
   reset=1; tick_model(); reset=0;
   oldest_owner=3;
   const auto stalled_before = stalled_results, granted_before = granted_results;
@@ -783,7 +799,9 @@ void round_robin_rows(bool hold_store, Admission admission=Admission::both) {
     memory_in.presponse.pvalid=received<sent && t>=15;
     memory_in.presponse.pbits.pstore=received<4 && is_store(received);
     memory_in.presponse.pbits.pdata.words=data(received);
-    write_in.pready=(finished&2)!=0 && stalled_results>stalled_before;
+    // Grant the first row alongside the last ACK, putting the final VRF
+    // write and the store completion on the same edge.
+    write_in.pready=collide ? received>=3 : (finished&2)!=0 && stalled_results>stalled_before;
     eval();
     const auto& offer=memory_out.prequest.pbits;
     memory_in.prequest.pready=t>=10 && (offer.pservice!=0 || !(offer.pstore
@@ -805,10 +823,16 @@ void round_robin_rows(bool hold_store, Admission admission=Admission::both) {
     }
     if (finished_out.pvalid) {
       if (finished_out.pbits.powner==3) {
-        CHECK(!written && std::count_if(addresses.begin(),addresses.begin()+received,[](auto addr){return addr<0x70000;})==2);
+        CHECK(std::count_if(addresses.begin(),addresses.begin()+received,[](auto addr){return addr<0x70000;})==2);
+        if (collide) CHECK(written==2 && write_out.pvalid && !prepare_out.pready);
+        else CHECK(!written);
         finished|=2;
       }
-      else { CHECK(finished_out.pbits.powner==0 && written==2); finished|=1; }
+      else {
+        CHECK(finished_out.pbits.powner==0 && written==2);
+        if (collide) CHECK(finished==2 && !write_out.pvalid && prepare_out.pready);
+        finished|=1;
+      }
     }
     const bool capture=read_in.pready && read_out.pvalid;
     tick_model(); read_result_in.pvalid=capture;
@@ -1029,6 +1053,7 @@ int main() {
     for (bool store : {false,true}) for (bool alias : {false,true})
       for (bool odd_start : {false,true}) physical_ranges(store,alias,odd_start);
     for (bool hold_store : {false,true}) round_robin_rows(hold_store);
+    round_robin_rows(true,Admission::both,true);
     round_robin_rows(true,Admission::load_only);
     round_robin_rows(true,Admission::store_only);
     round_robin_rows(true,Admission::uncached_store);

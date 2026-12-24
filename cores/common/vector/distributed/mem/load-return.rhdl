@@ -127,12 +127,15 @@ sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   def release = mux(consume, mux(live, held, extent), Count(0))
   def retained = received - mux(consume & live, extent - held, Count(0))
   def append = loads.fire() & retained.any()
-  held <== mux(setup.valid, Count(0), held - release + mux(append, retained, Count(0)))
+  // A replacement coincident with the final write consumes the old byte
+  // parents normally. Flushing that edge would erase the outgoing ancestry.
+  def flush = setup.valid & !consume
+  held <== mux(flush, Count(0), held - release + mux(append, retained, Count(0)))
   def size = 8 * bytes
   def prefix = !Bits(size)(0) >> (Count(size) - mux(live, held, extent))
   def selected = prefix & mux(segmented, segment_field_mask(dlen, layout, field), !Bits(size)(0))
   describe_interface_window_storage(
-    depth, append, release, held, setup.valid,
+    depth, append, release, held, flush,
     for List (i in 0..size): selected[i].into(Bool),
     ~append_count: retained, ~live: live
   )

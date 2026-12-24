@@ -42,7 +42,9 @@ circuit Arbiter(T :: DataType, n :: PosInt, ~eager_ready: eager_ready :: Boolean
     def eligible = cond
     | !eager_ready: grant[index]
     | index == 0: Bool(#true)
-    | ~else: !any(requests.as_bits()[0..index])
+    // Build only the priority prefix: packing every request first creates
+    // a false dependency on this input's own valid in ready/valid loops.
+    | ~else: !any(for List (i in 0..index): ingress[i].valid)
     ingress[index].ready <== egress.ready & eligible
 
   egress.valid <== grant.valid

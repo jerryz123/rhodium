@@ -41,7 +41,7 @@ sync_circuit DistributedVectorDispatch(xlen :: XLen, vlen :: VectorLength, slots
   interface checked_address(Decoupled(Command), ~role: consumer)
   interface address(Decoupled(Command), ~role: producer)
   inst vmdq(Queue(Command, 1, ~pipe: #true))
-  inst vxdq(Queue(QueuedWork(), 4, ~flow: #true))
+  inst vxdq(Queue(QueuedWork(), 4, ~flow: #true, ~pipe: #true))
   def Array(registers, memory) = ingress |> atomic_fork(2)
   (registers |> map_flow(e => QueuedWork()):
      checked:
@@ -68,7 +68,8 @@ sync_circuit DistributedVectorDispatch(xlen :: XLen, vlen :: VectorLength, slots
       pages: mux(d.precertified, d.certificate.pages(), window_pages)
       service: VectorMemoryService.Cached
   def physical = memory |> filter_flow(_e => direct) |> map_flow(e => physical_command(e))
-  Array(checked_address, physical) |> arbiter() |> vmdq.ingress
+  // The fork needs address capacity independently of the VXDQ dequeue grant.
+  Array(checked_address, physical) |> arbiter(~eager_ready: #true) |> vmdq.ingress
   vmdq.egress |> address
 
   interface scalar_probe(Valid(RowFootprint()), ~role: consumer)

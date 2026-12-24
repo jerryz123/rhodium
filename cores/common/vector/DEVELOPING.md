@@ -355,8 +355,10 @@ independently of XLEN. Latch the granted slot on cursor launch, not the live
 head or drain pointer. A checked stream can replace its closed slot's mapping
 after the last fragment transfers; older replies use their own response metadata.
 Only the head of the four-entry VXDQ can install register work, including any
-paired VPS reader. Thus younger VRF operations cannot overtake a queued
-descriptor; once installed, the row scoreboards enforce cross-sequencer hazards.
+paired VPS reader. It bypasses when empty and can accept a replacement on a
+full-queue dequeue. Keep VMDQ arbitration eager-ready so that the atomic fork
+sees address capacity independently of the VXDQ grant. Once installed, the
+row scoreboards enforce cross-sequencer hazards.
 VPS uses both operand slots for indices and permutations. During a reduction,
 slot zero instead holds the packed identity, VS1 seed, and successive feedback
 values until release. A seed return does not make either operand slot valid.
@@ -412,9 +414,12 @@ tail. The drain head releases the footprint independently of VRF writeback.
 Allocation records older overlapping opposite-kind entries, plus older
 overlapping stores for a store; disjoint addresses and load/load pairs
 need no dependency. Compare both physical pages, not the virtual address.
-VLSeq retains destination geometry and claims through the final granted write;
-VSSeq retains operand geometry through capture. Neither queues a second
-instruction. Unmasked single-field contiguous loads generate their byte masks
+VLSeq retains destination geometry and claims through the final granted write.
+For an unmasked single-field contiguous load, that grant can also complete
+the owner and install its successor. If a store takes the completion port,
+retain the load owner without repeating its write. VSSeq retains operand
+geometry through capture. Neither queues a second instruction.
+Unmasked single-field contiguous loads generate their byte masks
 in the VLSU; other loads wait for their sequenced operands. Return credits are
 counted by instruction owner, and the merger accepts only the active VLSeq owner.
 Checked streams retain exclusive ownership.

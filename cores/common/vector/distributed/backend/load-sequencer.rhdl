@@ -40,9 +40,28 @@ sync_circuit VectorLoadSequencer(xlen :: XLen, vlen :: VectorLength, slots :: Po
   reg issued(~init: Bool(#false))
   def checked = resolved_issue(current.kind)
   def stream = current.kind === MemoryIssueKind.ResolvedStream
+  reg unwritten(RowSet)
+  chain.owner <== current.owner
+  chain.unwritten_vd <== mux(active, unwritten, RowSet(0))
+  def safe = !chain.older_accesses.as_vec(Bool)[result.bits.address]
+  result |> gate_flow(safe) |> write
+  def written = row_event(write.fire(), write.bits.address)
+  def autonomous = autonomous_rows(current.kind, current.masked, current.layout.nf)
+  output drain_independent: Bool
+  drain_independent <== autonomous & !(unwritten & chain.older_accesses).any()
+
+  // An autonomous load writes each claimed row exactly once, after its last
+  // fragment. Keep the old owner visible until both write and finish transfer.
+  def complete = active & issued & !returns_pending
+  def final_write = active & autonomous & write.fire() & (unwritten === written)
+  finished.valid <== final_write ||| (complete & !stream & !chain.unwritten_vd.any())
+  finished.bits <== MemoryEvent(slots):
+    owner: current.owner
+    checked: checked
+
   def reuse = active & stream & issued & (prepare.bits.kind === MemoryIssueKind.ResolvedStream) & (prepare.bits.owner === current.owner)
   output room: Bool
-  room <== !active
+  room <== !active ||| finished.fire()
   prepare.ready <== room ||| reuse
   def push = prepare.fire()
   busy <== active
@@ -86,11 +105,7 @@ sync_circuit VectorLoadSequencer(xlen :: XLen, vlen :: VectorLength, slots :: Po
     seed: format.seed
     seed_lane: format.data.begin[0..index_width(dlen div 8)]
 
-  def safe = !chain.older_accesses.as_vec(Bool)[result.bits.address]
-  result |> gate_flow(safe) |> write
-  chain.owner <== current.owner
   reg predicates(PredicateSet)
-  reg unwritten(RowSet)
   def values(data_rows, predicate_rows) = memory_command_rows(xlen, vlen, operand_geometry(xlen, vlen, slots, prepare.bits))
   def row = operands.prepared
   def skip = row.fire() & !row.bits.enabled.any()
@@ -101,16 +116,8 @@ sync_circuit VectorLoadSequencer(xlen :: XLen, vlen :: VectorLength, slots :: Po
   when push: unwritten <== data_rows ||| mux(reuse, unwritten, RowSet(0))
   elsewhen (gather_row.valid): unwritten <== unwritten ||| row_event(Bool(#true), gather_row.bits)
   elsewhen (current.layout.nf.any()): unwritten <== unwritten & !row_event(visit.valid, visit.bits)
-  elsewhen (!stream): unwritten <== unwritten & !(row_event(skip, row.bits.row) ||| row_event(write.fire(), write.bits.address))
-  chain.unwritten_vd <== mux(active, unwritten, RowSet(0))
+  elsewhen (!stream): unwritten <== unwritten & !(row_event(skip, row.bits.row) ||| written)
   chain.unread_v0 <== mux(active, predicates, PredicateSet(0))
-  output drain_independent: Bool
-  drain_independent <== autonomous_rows(current.kind, current.masked, current.layout.nf) & !(unwritten & chain.older_accesses).any()
-  def complete = active & issued & !returns_pending
-  finished.valid <== complete & !stream & !chain.unwritten_vd.any()
-  finished.bits <== MemoryEvent(slots):
-    owner: current.owner
-    checked: checked
   def pop = finished.fire() ||| (complete & stream & !gather_live & !(push & reuse))
   when (push ||| pop): active <== push
   when push: issued <== independent
