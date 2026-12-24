@@ -161,10 +161,14 @@ sync_circuit VectorMemoryRowSequencer(xlen :: XLen, vlen :: VectorLength, ~store
     data:
       if store_path
       | block:
-          reg assembly(Bits(dlen))
+          // VSSeq holds the partial beat. Ordinal zero ignores the previous
+          // owner even when this visit skips a masked field.
+          input assembly: Bits(dlen)
+          interface segment_update(Valid(Bits(dlen)), ~role: producer)
           def part = segment_fragment(dlen, layout, read_result.bits, issued_ordinal, issued_element, ~pack: #true)
           def joined = mux(issued_ordinal.any(), assembly, Bits(dlen)(0)) ||| mux(issued_skip, Bits(dlen)(0), part)
-          when (field_return & !final_return): assembly <== joined
+          segment_update.valid <== field_return & !final_return
+          segment_update.bits <== joined
           mux(layout.nf.any(), joined, read_result.bits)
       | Bits(dlen)(0)
     last: mux(plain_store, issued_last, last)

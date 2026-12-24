@@ -244,6 +244,63 @@ static void masked_segment(bool second,bool late_mask=false) {
   CHECK(done && denied && boundary && overwritten && saw_claims && grants==3 && returns==3 && samples==3);
 }
 
+// Reuse two bytes of the same VS3 row across a blocked L1D request. Each
+// new stream must fetch v8 again, even when the preceding owner also used v8.
+static void scatter_row(unsigned seed) {
+  launch_1_in={}; prepare_in={}; memory_in={}; read_result_in={}; store_reads_in={}; checked_element_in={};
+  auto& issue=launch_1_in.pbits.pissue;
+  issue.powner=1;
+  issue.pkind=6; // ResolvedStream
+  auto& d=issue.pdescriptor;
+  d.pinstruction=vs3<<7; d.pscalar=0x4001; d.pstate.pvl=bytes;
+  d.pcontrol.pmemory=d.pcontrol.pstore=1;
+  d.pcontrol.pmemory_uaddressing=2; // IndexedUnordered
+  launch_1_in.pbits.ppages[0]=0x60;
+  stream_live=stream_store=launch_1_in.pvalid=1;
+  stream_owner=issue.powner;
+  eval(); CHECK(launch_1_out.pready);
+  tick_model(); launch_1_in.pvalid=0;
+  unsigned reads=0,denied=0,sent=0,acks=0,drained=0;
+  unsigned stalls[2]={};
+  bool returning=false,continued=false;
+  for(unsigned t=0;t<80 && drained<2;++t) {
+    read_in.pready=denied>=3;
+    read_result_in.pvalid=returning;
+    Row src;
+    for(unsigned i=0;i<bytes;++i) src[i]=returning ? seed+i : 0xde;
+    std::memcpy(&read_result_in.pbits,src.data(),bytes);
+    checked_element_in.pvalid=sent==1 && !continued;
+    checked_element_in.pbits.paddress=0x4000+bytes-2;
+    checked_element_in.pbits.prow=2*vs3;
+    checked_element_in.pbits.poffset=bytes-1;
+    memory_in.prequest.pready=sent<2 && stalls[sent]>=4;
+    memory_in.presponse.pvalid=sent==2 && acks<sent;
+    memory_in.presponse.pbits.pstore=1;
+    eval();
+    if(read_out.pvalid) {
+      CHECK(!reads && read_out.pbits==2*vs3);
+      if(!read_in.pready) ++denied;
+    }
+    returning=read_out.pvalid && read_in.pready;
+    reads+=returning;
+    continued|=checked_element_in.pvalid && checked_element_out.pready;
+    if(memory_out.prequest.pvalid) {
+      const auto& r=memory_out.prequest.pbits;
+      const unsigned lane=sent ? bytes-2 : 1;
+      CHECK(sent<2 && reads==1 && r.pstore && r.paddress==0x60000 && r.pbyte_umask==(1u<<lane));
+      CHECK(reinterpret_cast<const unsigned char*>(&r.pdata)[lane]==seed+(sent ? bytes-1 : 0));
+      if(memory_in.prequest.pready) ++sent; else ++stalls[sent];
+    }
+    acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
+    if(element_drained_out.pvalid) { CHECK(element_drained_out.pbits==1); ++drained; }
+    tick_model();
+  }
+  CHECK(continued && denied==3 && reads==1 && stalls[0]==4 && stalls[1]==4);
+  CHECK(sent==2 && acks==2 && drained==2);
+  stream_live=stream_store=0; checked_element_in={}; memory_in={}; read_result_in={};
+  tick_model(); eval(); CHECK(!busy);
+}
+
 // Each beat visits four of five fields. The 8th-to-9th visit crosses a
 // boundary on two skips: neither an older writer nor VRF denial may stall it.
 static void masked_boundary_skip() {
@@ -373,8 +430,12 @@ int main() {
     segmented_store(3,two_lanes_eew,0,Boundary::DenyPort);
     segmented_store(3,two_lanes_eew,0,Boundary::BlockWriter);
     segmented_store(3,two_lanes_eew,0,Boundary::Open,true);
-    masked_segment(false);
+    // No reset between these owners. A skipped first field starts a clean
+    // assembly, and assembly data must never be mistaken for a scatter hit.
+    scatter_row(0xe0);
     masked_segment(true);
+    scatter_row(0x90);
+    masked_segment(false);
     masked_segment(false,true);
     masked_boundary_skip();
     for (unsigned d=1;d<bytes;++d) {

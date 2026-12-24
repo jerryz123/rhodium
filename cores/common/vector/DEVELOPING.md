@@ -424,7 +424,11 @@ boundary, ordinal zero may issue or skip using the saved enables and post-transf
 FIFO credit. On denial keep the enables and retry at zero; if the sample was
 blocked, use the normal predicate phase. A wholly empty successor takes its own
 ordered FIFO slot, never the outgoing beat's slot.
-Scatter row reuse stays in VSSeq.
+VSSeq shares the partial assembly row with the streaming scatter's cached
+VS3 row. The exclusive checker starts only after older row work drains and
+bypasses ordinary store preparation for a streaming scatter. Keep the scatter
+tag valid only within that stream. Ordinal zero starts a fresh assembly even
+on a masked skip; final fields and fresh scatter returns bypass the register.
 RV5Stage and RV2Wide continue to use [backend.rhdl](backend.rhdl) and its
 single sequencer; neither imports distributed scheduling logic.
 

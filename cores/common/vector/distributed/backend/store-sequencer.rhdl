@@ -43,12 +43,15 @@ sync_circuit VectorStoreSequencer(xlen :: XLen, vlen :: VectorLength, slots :: P
   reg segmented(Bool)
   inst segments(VectorSegmentClaims(xlen, vlen))
   work |> gate_flow(!capturing) |> map_flow(entry => operand_geometry(xlen, vlen, slots, entry)) |> to_valid() |> capture.launch
-  // Scatter addresses are irregular, but VS3 lanes advance in order. Keep
-  // the last demanded row across page changes, never across instructions.
+  // The exclusive checker streams scatters without launching capture. Share
+  // one row between their cached VS3 data and partial segmented beats.
+  reg row_data(Bits(dlen))
+  capture.assembly <== row_data
+  // Only a scatter hit may reuse the row across page changes.
   reg resident(~init: Bool(#false))
   reg row_tag(RowAddress)
-  reg row_data(Bits(dlen))
   reg reading(~init: Bool(#false))
+  assert(!(capturing & (scatter_live ||| reading)), "scatter_and_store_capture_are_exclusive")
   def demand = scatter.demand
   def hit = resident & (row_tag === demand.bits)
   def Array(row_return, scatter_return) = read_result |> fork_valid(2)
@@ -102,6 +105,7 @@ sync_circuit VectorStoreSequencer(xlen :: XLen, vlen :: VectorLength, slots :: P
   reading <== missed
   when missed: row_tag <== demand.bits
   when fill: row_data <== captured.bits
+  elsewhen (capture.segment_update.valid): row_data <== capture.segment_update.bits
   when (!scatter_live ||| missed ||| fill): resident <== scatter_live & fill
   // On return the operand bypasses the row register. Later elements may
   // reuse its identity until a new read or the end of the scatter stream.
