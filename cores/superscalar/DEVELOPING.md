@@ -1665,6 +1665,12 @@ context/epoch against the actual candidate. Revisit this boundary if WB gains
 a stall or translation can change independently. With an external MMU,
 `candidate_current` remains a live WB veto.
 
+RV2Wide can enqueue a certified vector memory operation in the in-order VDQ
+while earlier vector requests still use the shared memory port. The backend
+orders those requests. WB still waits for undrained scalar stores, pending
+scalar completions and ordered accesses. Without a certificate, the shared
+port must drain before admission.
+
 For the distributed backend, MEM also classifies whether this descriptor
 would take the direct route **if certified**, and captures that bit on the
 same edge as the descriptor. WB checks the proof, scalar memory ordering and

@@ -1723,9 +1723,9 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
     | assert(vector_fast.candidate_current, "superscalar_mem_proof_context_survives_to_wb")
     | #void
 
-  // Certified operations may reserve a free native cursor. Address issue
-  // still checks physical overlap, age, and the cursor's actual readiness.
-  def wb_follow_native:
+  // The unified VDQ preserves vector order. Distributed issue additionally
+  // needs a direct cursor whose address queue checks physical overlap.
+  def wb_backend_orders_memory:
     if distributed_rows
     | block:
         // MEM captured this kind with the surviving descriptor. Its value
@@ -1734,9 +1734,12 @@ sync_circuit SuperscalarCore(profile :: SuperscalarPipelineConfig = SuperscalarP
         when (wb_vector_offer & wb_vector.vector.memory):
           assert(store === wb_vector.vector.store, "superscalar_native_offer_kind_matches_owner")
 
-        wb_direct_if_certified & wb_vector_certified & vector.native_can_follow & !scalar_memory.ordered_busy & !scalar_store_undrained
-    | Bool(#false)
-  def wb_vector_ordered = !wb_vector.vector.memory ||| ((wb_prior_memory_drained ||| wb_follow_native) & !wb_memory_completion.pending & !wb_ordered_memory_pending)
+        wb_direct_if_certified & vector.native_can_follow
+    | Bool(#true)
+  // The shared port's drain includes older vector traffic. Only a current
+  // certificate can bypass it, never an older scalar store or completion.
+  def wb_follow_vector = wb_vector_certified & wb_backend_orders_memory & !scalar_memory.ordered_busy & !scalar_store_undrained
+  def wb_vector_ordered = !wb_vector.vector.memory ||| ((wb_prior_memory_drained ||| wb_follow_vector) & !wb_memory_completion.pending & !wb_ordered_memory_pending)
   def wb_vector_gpr_write = wb_vector.vector.integer_destination & wb_vector.write
   def wb_vector_results_available = !wb_vector_gpr_write ||| wb_vector_scalar_available
   def wb_vector_fpr_available = !wb_vector.vector.floating_scalar_destination ||| !wb_vector_fpr_pending ||| fp.vector_written.valid

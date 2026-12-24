@@ -21,6 +21,7 @@ unsigned proof_epoch = 0;
 unsigned fast_checks = 0;
 unsigned cycle = 0, stores = 0, proof_count = 0, deferred_count = 0;
 unsigned redirect_count = 0, response_delay = 12;
+unsigned store_drain_cycle = 0;
 unsigned request_block_until = 0;
 unsigned commit_block_until = 0;
 std::uint64_t lookup_retry_address = 0, lookup_slow_address = 0;
@@ -253,7 +254,7 @@ void settle() {
     pipeline_in.presponse.pbits.poutcome = 3;
   pipeline_in.presponse.pbits.pdata = words[lookup.paddress & ~(std::uint64_t(bytes) - 1)];
   pipeline_in.pcommit_uready = cycle >= commit_block_until;
-  memory_in.pdrained = responses.empty();
+  memory_in.pdrained = responses.empty() && cycle >= store_drain_cycle;
   memory_in.pordered_ubusy = 0;
   memory_in.preservation_uvalid = 0;
   memory_in.presponse.pvalid = !responses.empty() && responses.front().due <= cycle;
@@ -1483,6 +1484,45 @@ void checked_store_scalar_ordering() {
   request_block_until = 0;
 }
 
+void certified_load_store_ordering() {
+  run(16);
+  setvl(bytes == 8 ? 3 : 2, 1);
+  send(addi(1, 0, 0x600));
+  send(addi(2, 0, 0x33));
+  send(vi(23, 0, 2, 4, 8)); // vmv.v.x v8,x2
+  const unsigned access = 0x02000000 | (1 << 15) | ((bytes == 8 ? 7 : 6) << 12);
+  const unsigned load = access | (9 << 7) | 0x07;
+  fast_enabled = slow = true;
+  response_delay = 24;
+  words[0x1600] = 0;
+  const auto writes = stores;
+  send(access | (8 << 7) | 0x27);
+  for (unsigned wait = 0; responses.empty(); ++wait) {
+    CHECK(wait < 40);
+    step();
+  }
+  const auto ack = responses.front().due;
+  const auto pc = next_pc;
+  const auto redirects = redirect_count;
+  send(load);
+  CHECK(vector_trace::admission_cycles.at(pc) < ack && redirect_count == redirects);
+  CHECK(vector_trace::admission_counts.at(pc) == 1);
+  extract(9, 7, 0x33);
+  CHECK(responses.empty() && stores == writes + 1);
+
+  // A scalar hit has committed but its buffered store has not drained.
+  slow = false;
+  response_delay = 12;
+  send(0x0020a023); // sw x2,0(x1)
+  CHECK(stores == writes + 2);
+  store_drain_cycle = cycle + 24;
+  const auto follower = next_pc;
+  send(load);
+  CHECK(vector_trace::admission_cycles.at(follower) >= store_drain_cycle);
+  CHECK(vector_trace::admission_counts.at(follower) == 1);
+  fast_enabled = false;
+}
+
 void vector_memory_start_overlap() {
   for (unsigned mode = 0; mode < 4; ++mode) {
     run(120);
@@ -2510,6 +2550,7 @@ int main() {
     vector_gpr_owner_overlap();
     masked_scan_gpr_returns();
     checked_store_scalar_ordering();
+    certified_load_store_ordering();
     vector_memory_start_overlap();
     paired_vector_stores();
     conflict_based_pairing();
