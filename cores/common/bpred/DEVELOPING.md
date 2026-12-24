@@ -35,6 +35,15 @@ Keep the exact invalidation match off the row payload write path. A targeted
 invalidation vetoes both writers whether it hits or misses; only row validity
 needs the match. Page replacement likewise clears dependent valid bits, with
 the newly written row taking priority over its own eviction.
+
+Only the page cursor and its wrapped successor can evict live tags. Compute
+both source-or-target dependency masks from registered entries, independently
+of the two writers. Each writer uses free-page availability and current tag
+matches to choose the masks: protect a matching source or target at the cursor,
+and skip an empty cursor used by the first of two new tags. Keep this choice
+parallel to page allocation. If the victim policy changes, update both paths
+and check that no stale source can hit under a replacement tag.
+
 Never narrow architectural branch-update payloads. Default XLEN keeps
 standalone predictors lossless.
 Named frontends select widths covering their successful Sv39/Bare PCs and

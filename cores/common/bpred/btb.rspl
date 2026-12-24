@@ -139,3 +139,8 @@ spec for rtl.Btb:
       invariant entry_cursor = replacement <= (entry_count - 1)
       invariant page_cursor = page_replacement <= (page_count - 1)
       invariant references = valid_references(entries, page_count)
+      // A cursor hit protects the same page as the priority-selected match.
+      // Only absent tags are installed, and equal new tags share one slot.
+      for (i in 1..page_count):
+        for (j in 0..i):
+          invariant distinct(i * page_count + j) = !pages[i].valid || !pages[j].valid || (pages[i].tag =/= pages[j].tag)

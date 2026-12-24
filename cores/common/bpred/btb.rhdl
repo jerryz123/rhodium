@@ -129,14 +129,31 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
   def miss_index = mux(empty.any(), priority_encoder(empty), replacement)
   def empty_pages = vec(for List (index in 0..page_count): !pages[index].valid)
   def first_empty_page = priority_encoder(empty_pages)
+  def other_empty_pages = vec(for List (i in 0..page_count): empty_pages[i] & (first_empty_page =/= Bits(page_index_bits)(i)))
   def next_page = wrap_increment(page_replacement, page_count)
+
+
+  /* Only the cursor and its successor can displace live pages. Decode
+     their dependents from registered state before either writer allocates. */
+
+  /* Identifies rows which would lose a source or target tag at this page. */
+  fun dependents(page :: Bits(page_index_bits)) :~ Mask(entry_count):
+    def refs = vec(for List (i in 0..entry_count): (entries[i].pc_page === page) ||| (entries[i].target_page === page))
+    refs.into(Mask(entry_count))
+
+  def cursor_dependents = dependents(page_replacement)
+  def next_dependents = dependents(next_page)
+  def no_dependents = Mask(entry_count)(0)
+  def pages_full = !empty_pages.any()
+  def cursor_empty = empty_pages[page_replacement]
+
 
   /* A combinational write plan includes decoded row strobes and page dependents,
      so choosing a writer does not start another associative lookup or allocation. */
   bundle WritePlan():
     entry: Entry
     write_entries: Vec(entry_count, Bool)
-    clear_entries: Vec(entry_count, Bool)
+    clear_entries: Mask(entry_count)
     write_pc_pages: Vec(page_count, Bool)
     write_target_pages: Vec(page_count, Bool)
     pc_tag: Bits(address_width - match_bits)
@@ -178,18 +195,28 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
       pc_found: priority_encoder(pc_pages)
       empty_pages.any(): first_empty_page
 
-    def remaining = vec(for List (i in 0..page_count): empty_pages[i] & (pc_page =/= Bits(page_index_bits)(i)))
     def target_victim = mux(page_replacement === pc_page, next_page, page_replacement)
     def target_page = priority_mux(~default: target_victim):
       same_page: pc_page
       target_found: existing_target
-      remaining.any(): priority_encoder(remaining)
+      pc_found & empty_pages.any(): first_empty_page
+      other_empty_pages.any(): priority_encoder(other_empty_pages)
 
     def new_pc = can_write & branch & !pc_found
     def new_target = can_write & branch & !same_page & !target_found
     def pc_rows = vec(for List (i in 0..page_count): new_pc & (pc_page === Bits(page_index_bits)(i)))
     def target_rows = vec(for List (i in 0..page_count): new_target & (target_page === Bits(page_index_bits)(i)))
-    def replaced = vec(for List (i in 0..page_count): pages[i].valid & (pc_rows[i] ||| target_rows[i]))
+
+    /* A pair of new pages needs one victim with one free slot, two when
+       full. Skip a cursor used by either address or by the last free slot. */
+
+    def both_new = new_pc & new_target
+    def needs_victim = (pages_full & (new_pc ||| new_target)) ||| (both_new & !other_empty_pages.any())
+    def skip_cursor = cursor_empty ||| pc_pages[page_replacement] ||| target_pages[page_replacement]
+    def evict_cursor = needs_victim & !skip_cursor
+    def evict_next = (needs_victim & skip_cursor) ||| (pages_full & both_new)
+    def cleared = mux(evict_cursor, cursor_dependents, no_dependents) ||| mux(evict_next, next_dependents, no_dependents)
+
     def entry = BtbEntry(match_bits, page_count):
       valid: branch
       pc_low: pc[0..match_bits]
@@ -204,7 +231,7 @@ sync_circuit Btb(xlen :: XLen, entry_count :: PosInt = 32, match_bits :: PosInt 
     WritePlan():
       entry: entry
       write_entries: vec(for List (i in 0..entry_count): can_write & (entry_index === Bits(index_bits)(i)))
-      clear_entries: vec(for List (i in 0..entry_count): replaced[entries[i].pc_page] ||| replaced[entries[i].target_page])
+      clear_entries: cleared
       write_pc_pages: pc_rows
       write_target_pages: target_rows
       pc_tag: page_tag(pc)
