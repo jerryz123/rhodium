@@ -192,6 +192,23 @@
              (>= (hash-ref (exn:fail:counterexample-inputs e) "word") (expt 2 127))))
       (lambda () (check-phase 'step #t (list (cons 'payload (! top-bit))) #:inputs (hash "word" a)))))))
 
+(test-case "both selector polarities must satisfy a split preservation check"
+  (define-symbolic* select allowed boolean?)
+  (define domain (|| select allowed))
+  (call-with-refinement-solver
+   (lambda ()
+     (define (check-selection claim)
+       (check-phase 'preservation domain
+                    (list (cons 'enabled domain) (cons 'successor claim))
+                    #:split select #:inputs (hash "select" select "allowed" allowed)))
+     (check-not-exn (lambda () (check-selection (=> (! select) allowed))))
+     (for ([bad '(#t #f)])
+       (check-exn
+        (lambda (e)
+          (and (exn:fail:counterexample? e)
+               (equal? (hash-ref (exn:fail:counterexample-inputs e) "select") bad)))
+        (lambda () (check-selection (! (equal? select bad)))))))))
+
 (test-case "fixed priority agrees with a circular search starting at zero"
   (for ([n '(1 2 3 8 17 32)])
     (define w (max 1 (integer-length (sub1 n))))

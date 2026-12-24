@@ -113,10 +113,33 @@
   (define answer (solve-claim compact))
   (if (or (host-eq? compact violation) (unsat? answer)) answer (solve-claim violation)))
 
-#| A large disjunction of possible successor failures can dominate induction.
-   Split only sizeable monitor steps, after discarding concrete truths. Keep
-   reset, small batches, standalone checks and other solvers on the joint path. |#
-(define (check-phase name premise goals #:inputs [inputs #f])
+#| Detect a shared input selector upstream of wide updates. Checking each
+   polarity separately lets the solver simplify away the losing writer
+   before comparing the successor. Never enumerate combinations of pins. |#
+(define (writer-control model inputs)
+  (define seen (make-hasheq))
+  (define controls (make-hash))
+  #| Only count different mux nodes selecting between two input payloads. |#
+  (define (visit e)
+    (unless (hash-ref seen e #f)
+      (hash-set! seen e #t)
+      (match e
+        [(list "if" (list "bits" w) _ (list "input" _ k)
+               (list "bits-slice" _ _ (list "input" _ a))
+               (list "bits-slice" _ _ (list "input" _ b)))
+         (when (and (>= w 32) (not (host-equal? a b)))
+           (hash-update! controls k add1 0))]
+        [_ (for-each visit (list-tail e 3))])))
+  (for-each visit (hash-values (hash-ref model "updates")))
+  (for/first ([k (in-list (sort (hash-keys controls) string<?))]
+              #:when (and (>= (hash-ref controls k) 2) (constant? (hash-ref inputs k))))
+    (hash-ref inputs k)))
+
+#| Keep large monitor steps in a private session with a common premise.
+   A clocked preservation batch can instead specialize one shared control.
+   Use nonincremental solving for those two cases so Z3 eliminates equal
+   pre-state words. Retry the original obligation to report exact witnesses. |#
+(define (check-phase name premise goals #:inputs [inputs #f] #:split [split #f])
   (clean-vc!)
   (define pending (filter (lambda (goal) (not (host-eq? (cdr goal) #t))) goals))
   (cond
@@ -135,7 +158,13 @@
                      violation #:batch? #f)))]
     [else
      (check-goals name (if (host-eq? premise #t) (sat) (solve-claim premise)) pending inputs
-                  (lambda (claim key) (solve-violation (&& premise (! claim)))) #:batch? #t)]))
+                  (lambda (claim key)
+                    (define bad (&& premise (! claim)))
+                    (if (and (not key) (constant? split) (boolean? split)
+                             (for/and ([value '(#t #f)])
+                               (unsat? (solve (assert (evaluate bad (sat (hash split value))))))))
+                        (unsat)
+                        (solve-violation bad))) #:batch? #t)]))
 
 #| Require a feasible domain and an unsatisfiable violation for every obligation.
    Both query strategies use the same ordered failure and witness reporting. |#
@@ -349,7 +378,8 @@
     (list* (cons 'initial start)
            (cons 'projection (&& (edge-defined projection) (edge-defined spec) (edge-legal on-reset)))
            (goals on-reset)))
-  (check-phase 'preservation step (goals spec))
+  (define split (and (z3? (current-solver)) (writer-control model (edge-inputs spec))))
+  (check-phase 'preservation step (goals spec) #:split split)
   (when (checking-rsim-state?)
     (check-phase 'simulation-reset (&& base related-old) (goals spec)))
   (when side

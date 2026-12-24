@@ -456,6 +456,14 @@ the `successor` failure label and identify the failing part in the diagnostic.
 Release each session on return or exception. Standalone checks and other
 solvers continue to use ordinary `solve`.
 
+For clocked preservation, a shared Boolean input can select several wide
+fields from different writers. The checker may specialize the entire
+violation, including its premise, for each value of one such input. Use
+ordinary `solve` for these two queries so Z3 can eliminate equal state words
+before comparing the selected writer. Both cases must be unsatisfiable.
+Keep the original feasibility check and retry the unsplit query for
+counterexamples or unknown results.
+
 [The term rewriter](refinement-terms.rkt) returns an equivalent claim and
 a candidate to try first. The checker owns solver sessions, exact retries
 and failure reporting. For each goal in a large step, the rewriter forwards
