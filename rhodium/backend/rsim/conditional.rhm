@@ -148,6 +148,76 @@ fun shared_zero_guards(schedule :: RsimSchedule, body :: RsimEvaluation) :: Map:
 
   guards.snapshot()
 
+/* A lookup default can bypass a whole shared datapath spread over many
+   helpers. Trace demand on the original graph, before branch placement hides
+   individual uses. A false demand entry means unconditional execution. */
+fun lookup_guards(schedule :: RsimSchedule, body :: RsimEvaluation, remaining :: List,
+                  conditionals :: Map, constants :: Map) :: Map:
+  def steps = schedule.steps
+  def available = for Set (value in remaining): value
+  def lookups = MutableMap{}
+  def masks = MutableMap{}
+  for (value in body.steps):
+    def step = steps[value]
+    // Limit the test to one 64-bit membership mask. Ignore small choices
+    // already handled well by per-branch conditional placement.
+    when step.opcode == "rtl.mux_lookup" && step.attributes["keys"].length() >= 4
+    | def mutable selector = step.operands[0]
+      // Record projections through control muxes often select the very same
+      // scalar on every arm. Follow only exact identities, including default.
+      while steps[selector].opcode == "rtl.mux_lookup"
+            && (for all (arm in steps[selector].operands.drop(2)): arm == steps[selector].operands[1]):
+        selector := steps[selector].operands[1]
+
+      def width = scalar_width(steps[selector].type)
+      when selector in available && !constants.has_key(selector) && width && width <= 6
+      | lookups[value] := selector
+        def mutable mask = masks.get(selector, 0)
+        for (key in step.attributes["keys"]): mask := mask bits.or (2 ** key)
+        masks[selector] := mask
+
+  if lookups.length() == 0
+  | {}
+  | def demand = MutableMap{}
+    /* At fanout, every use must accept the same guard. Never guard the
+       discriminator itself or any input to an opaque call or effect. */
+    fun require_value(value :: Nat, guard :: maybe(Nat)):
+      demand[value] := if demand.get(value, guard) == guard | guard | #false
+
+    for (sink in body.sinks):
+      for (value in sink.dependencies.values): require_value(value, #false)
+    for (selector in masks.keys()): require_value(selector, #false)
+    for (owner in conditionals.values()):
+      for (pin in owner.active): require_value(pin, #false)
+
+    // Reverse order visits every consumer first. Only explicit lookup
+    // branches introduce a guard. The selector and default inherit demand
+    // from the result, as do the operands of every other pure operation.
+    for (offset in 0..body.steps.length()):
+      def value = body.steps[body.steps.length() - 1 - offset]
+      def step = steps[value]
+      unless pure_computation(step) | require_value(value, #false)
+      def guard = demand.get(value, #false)
+      def selector = lookups.get(value, #false)
+      for (operand in step.operands, i in 0..):
+        require_value(operand, if selector && i >= 2 | selector | guard)
+
+    // Only expose long contiguous runs. Short fragments stay eager so the
+    // optimization cannot turn ordinary muxes into a swarm of tiny helpers.
+    def guards = MutableMap{}
+    def mutable start = 0
+    while start < remaining.length():
+      def selector = demand.get(remaining[start], #false)
+      def mutable end = start + 1
+      when selector && selector < remaining[start]
+      | while end < remaining.length() && demand.get(remaining[end], #false) == selector:
+          end := end + 1
+        when end - start >= 64 && masks[selector] != 2 ** (2 ** scalar_width(steps[selector].type)) - 1
+        | def guard = RsimLookupGuard(selector, masks[selector])
+          for (i in start..end): guards[remaining[i]] := guard
+      start := end
+    guards.snapshot()
+
 /* Plan one invocation independently: a value used by another phase need not
    stay eager here. A shared producer moves only when every use requests the
    same lexical path. Each original value has one owner; processing outer selections
@@ -283,7 +353,9 @@ fun conditional_body(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
       def selected = (!active || active.length() > 0) && plan([value], evaluation.dependencies[value], value, ~active: active)
       when selected | conditionals[value] := selected
 
-  RsimEvaluation(body.steps.filter(~keep: fun (value): !(value in removed)), sinks.snapshot(), conditionals.snapshot())
+  def remaining = body.steps.filter(~keep: fun (value): !(value in removed))
+  def owners = conditionals.snapshot()
+  RsimEvaluation(remaining, sinks.snapshot(), owners, lookup_guards(schedule, body, remaining, owners, evaluation.constants))
 
 /* Use the same bounded ownership rule for selections, registers, and guarded effect
    operands. Only pure computations move; effect ordering and output publication

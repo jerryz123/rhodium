@@ -7,6 +7,7 @@ import:
   "../../../compile/program.rhm".compile_program
   "region-target.rhm".rsim_target
   "cache-fixtures.rhm".make_cache_borrows
+  "branch-fixtures.rhm".make_lookup_guards
 
 def d = Design()
 def b = Builder(d)
@@ -36,4 +37,7 @@ for (artifact in compile_program(DesignElaboration(d, top), rsim_target).artifac
   file.#{display-to-file}(artifact.content, rkt.#{build-path}(dir, artifact.name), ~exists: #'replace)
 
 for (artifact in compile_program(make_cache_borrows(), rsim_target).artifacts):
+  file.#{display-to-file}(artifact.content, rkt.#{build-path}(dir, artifact.name), ~exists: #'replace)
+
+for (artifact in compile_program(make_lookup_guards(), rsim_target).artifacts):
   file.#{display-to-file}(artifact.content, rkt.#{build-path}(dir, artifact.name), ~exists: #'replace)

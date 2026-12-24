@@ -70,6 +70,47 @@ int main() {
     print(run([str(work / 'test')], work, 'execute'), end='')
 
     run_borrow_suite(work, run)
+    run_lookup_suite(work, run)
+
+
+def run_lookup_suite(work, run):
+    source = (work / 'RsimLookupGuards.cpp').read_text()
+    source, count = re.subn(r'(?m)^([^\n]*\(v\d+ \* v\d+\)[^\n]*;)$',
+                            r'  ++products;\n\1', source)
+    assert count == 96, count
+    (work / 'lookup.cpp').write_text('extern unsigned products;\n' + source)
+    (work / 'lookup-main.cpp').write_text(r"""
+#include "RsimLookupGuards.hpp"
+#include <cassert>
+#include <cstdint>
+unsigned products = 0;
+int main() {
+  rsim_pRsimLookupGuards::Model dut;
+  // Only the selector changes between some ticks. A cached placeholder
+  // from an inactive tick must never be reused when either lookup hits.
+  for (std::uint32_t x : {3u, 7u, 0xffffffffu}) {
+    dut.inputs.pdata = x;
+    for (unsigned key : {4u, 63u, 8u, 0u, 7u, 15u, 1u, 6u, 5u, 3u, 2u}) {
+      dut.inputs.pselect = key;
+      dut.inputs.pother = key & 1;
+      products = 0;
+      dut.tick();
+      const bool first = key == 0 || key == 1 || key == 3 || key == 5;
+      const bool second = key == 2 || key == 6 || key == 7 || key == 63;
+      std::uint32_t expected = x + x;
+      for (unsigned i = 0; i < 96; ++i) expected *= x;
+      assert(products == (first || second ? 96u : 0u));
+      assert(dut.outputs().pfirst == (first ? expected : x + x));
+      assert(dut.outputs().psecond == (second ? expected : x + x));
+      assert(dut.outputs().pshared == x + x);
+    }
+  }
+}
+""")
+    run(shlex.split(os.environ.get('CXX', 'c++')) + ['-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(work / 'lookup.cpp'),
+        str(work / 'lookup-main.cpp'), '-o', str(work / 'lookup')], work, 'lookup-build')
+    run([str(work / 'lookup')], work, 'lookup-run')
 
 
 def run_borrow_suite(work, run):

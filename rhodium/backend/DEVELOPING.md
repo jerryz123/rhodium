@@ -352,6 +352,22 @@ kernel. Otherwise evaluate those producers in schedule order in one scope
 so different lanes can share their route lookup. Other consumers retain
 their producers. State holds and nonzero defaults do not qualify.
 
+Large datapaths can feed several lookup arms across helper boundaries.
+For lookups with at least four keys and a selector of at most six bits,
+`lookup_guards` collects explicit keys in a 64-bit mask per selector.
+It walks uses backward before branch placement hides individual edges.
+A miss can suppress a pure producer only when every use is guarded by
+that same selector. Defaults and selectors inherit the result's demand.
+Effects and independent uses keep their dependencies eager. Lookups that
+return one identical value on every path can alias that selector.
+
+Partition runs of at least 64 remaining steps at guard boundaries, retaining
+the usual cost budget within each run. A guarded helper with scalar exits
+writes zeros to owned scratch slots on a miss. The original lookup still
+computes its exact default. Keep aggregate exits eager to preserve borrowed
+references. Include guard reads in boundary liveness and transitive cache
+invalidation so changing only the selector reactivates the entire datapath.
+
 Moved work is bounded per owner by the same step-cost estimate as regions.
 The defaults are 4096 cost units and 128 producers for nested branch trees,
 or 8192 cost units and 1024 steps for straight-line work under a proven
@@ -1137,6 +1153,9 @@ One-bit AND/OR cases count exclusive arithmetic in both evaluation phases,
 including nested Boolean/mux selections, reset-gated captures, shared outputs,
 and repeated operands. Wider bitwise AND retains eager operand computation.
 The ordinary and forced-region native runners both include these fixtures.
+The cache fixture counts arithmetic across lookup helpers while only the
+selector changes, including disjoint keys, the highest mask bit and default
+misses. Planner tests cover competing selectors and independent consumers.
 
 `tests/rsim-evaluation-test.rhm` checks planned consumers, value availability,
 storage dependencies, shared output computation, and occurrence identity with

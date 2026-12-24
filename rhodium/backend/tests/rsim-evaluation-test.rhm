@@ -238,6 +238,7 @@ fun check_regions(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan, bo
     def uses = MutableSet{}
     def resources = MutableSet{}
     def constant_uses = MutableSet{}
+    when region.lookup_guard | uses.add(region.lookup_guard.selector)
     for (index in region.steps):
       if evaluation.constants.has_key(index)
       | constant_uses.add(index)
@@ -291,6 +292,32 @@ fun packed_fixture(last, expose, zeros, limit):
   def evaluation = plan_conditionals(schedule, build_evaluation_plan(schedule), ~budget: limit)
   check_regions(schedule, evaluation, evaluation.outputs, 1)
   evaluation.outputs.conditionals.get(9, #false)
+
+// A default or a disjoint selector using the arithmetic makes it eager.
+// Keep the selector at step zero and check helper boundaries independently.
+fun lookup_fixture(escape):
+  def inputs = [RsimPort("sel", Bits(3), 0), RsimPort("other", Bits(3), 1), RsimPort("x", Bits(32), 2)]
+  def steps = MutableList[]
+  for (pin in inputs): steps.add(RsimStep("input", pin.type, [], {"name": pin.name}))
+  for (i in 0..80): steps.add(RsimStep("rtl.mul", Bits(32), [i + 2, 2], {}))
+  for (sel in [0, (if escape == "peer" | 1 | 0)]):
+    def fallback = if escape == "default" | 82 | 2
+    steps.add(RsimStep("rtl.mux_lookup", Bits(32), [sel, fallback, 82, 82, 82, 82], {"keys": [0, 2, 3, 5]}))
+  def outputs = [RsimPort("a", Bits(32), 83), RsimPort("b", Bits(32), 84)]
+                ++ (if escape == "output" | [RsimPort("direct", Bits(32), 82)] | [])
+  def model = RsimSchedule("Lookups", inputs, outputs, steps.snapshot(), [], [], [], [], [], [])
+  def planned = plan_conditionals(model, build_evaluation_plan(model))
+  check_regions(model, planned, planned.outputs, 90)
+  planned.outputs.lookup_guards
+
+def lookup_plan = lookup_fixture("none")
+check:
+  lookup_plan.length() ~is 80
+  lookup_plan[3].selector ~is 0
+  lookup_plan[82].mask ~is 45
+  lookup_fixture("peer") ~is {}
+  lookup_fixture("default") ~is {}
+  lookup_fixture("output") ~is {}
 
 def packed_owner = packed_fixture(6, #false, [0], 4096)
 check:

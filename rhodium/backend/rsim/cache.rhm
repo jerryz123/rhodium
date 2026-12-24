@@ -50,6 +50,13 @@ fun immutable_borrows(schedule :: RsimSchedule, regions :: List.of(RsimRegion),
 fun plan_region_cache(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
                       regions :: List.of(RsimRegion), layout :: BoundaryStorage) :: RsimRegionCache:
   def immutable = immutable_borrows(schedule, regions, layout, evaluation.constants)
+  // An inactive helper writes placeholders. Its selector must invalidate
+  // downstream caches too, including eager steps between guarded helpers.
+  def selectors = MutableMap{}
+  for (region in regions):
+    when region.lookup_guard
+    | for (value in region.steps): selectors[value] := region.lookup_guard.selector
+
   def eligible = MutableSet{}
   def invalidations = MutableMap{}
   def inputs = MutableMap{}
@@ -71,6 +78,7 @@ fun plan_region_cache(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan
           for (storage in evaluation.dependencies[value].storage):
             roots.add(RsimCacheSource(storage.kind, storage.slot, storage.result || 0))
 
+          when selectors.has_key(value) | visit(selectors[value])
           for (operand in evaluation.dependencies[value].values): visit(operand)
 
       for (value in region.steps): visit(value)

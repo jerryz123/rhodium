@@ -654,6 +654,18 @@ fun emit_regions(regions :: List.of(RsimRegion), layout :: BoundaryStorage, phas
   | for (region in regions, index in 0..regions.length()):
       def consumer = region.sinks.length() > 0
       source.add("RHODIUM_RSIM_NOINLINE void Model::" ++ phase ++ "_region" ++ to_string(index) ++ "([[maybe_unused]] " ++ (if consumer | "const " | "") ++ phase ++ "Scratch& scratch, [[maybe_unused]] const State& current" ++ (if consumer | ", [[maybe_unused]] " ++ destination | "") ++ ") const {")
+      // Skip only pure helpers with scalar exits. Refresh every owned slot
+      // with a normalized placeholder for eager downstream computations.
+      // Borrowed projections already have a live backing, even on this path.
+      when region.lookup_guard && (for all (output in region.outputs): scalar_width(plan.steps[output].type) != #false)
+      | def guard = region.lookup_guard
+        def key = storage_reference(layout.bindings[guard.selector], constants)
+        source.add("  if (((" ++ literal(guard.mask) ++ " >> (" ++ key ++ ")) & 1) == 0) {")
+        for (output in region.outputs):
+          def slot = scratch_slot(layout.bindings[output])
+          when slot | source.add("    " ++ scratch_reference(slot) ++ " = {};")
+        source.add("    return;\n  }")
+
       for (input in region.inputs):
         source.add(backing_declaration(input, plan.steps[input].type, storage_reference(layout.bindings[input], constants), types))
 

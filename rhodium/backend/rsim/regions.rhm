@@ -17,7 +17,8 @@ export RsimRegion build_regions step_cost
    Cost is an estimate, not a native compiler resource bound. */
 class RsimRegion(steps :: List.of(Nat), sinks :: List.of(RsimSink),
                  inputs :: List.of(Nat), outputs :: List.of(Nat), constants :: List.of(Nat),
-                 storage :: List.of(RsimStorageRead), cost :: PosInt, conditionals :: Map = {})
+                 storage :: List.of(RsimStorageRead), cost :: PosInt, conditionals :: Map = {},
+                 lookup_guard :: maybe(RsimLookupGuard) = #false)
 
 /* Estimate expanded carrier work, counting aggregate leaves and wide limbs.
    Vector size multiplies its element cost without expanding a host-side list. */
@@ -142,6 +143,9 @@ fun build_regions(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
 
   for (index in body.steps):
     unless index < schedule.steps.length() | error(~who: #'rsim, "region step is outside the schedule")
+    // Keep guarded runs homogeneous even when a budget splits one run.
+    when steps.length() > 0 && body.lookup_guards.get(steps[0], #false) != body.lookup_guards.get(index, #false)
+    | finish()
     when module_cuts && steps.length() > 0 && cost * 2 >= budget && cost <= budget
       && schedule.steps[steps[steps.length() - 1]].occurrence != schedule.steps[index].occurrence
     | cut := steps.length()
@@ -186,6 +190,7 @@ fun build_regions(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
       | seen_storage[region].add(read)
         storage[region].add(read)
 
+  def guards = MutableMap{}
   def mutable previous = -1
   for (chunk in chunks, region in 0..chunks.length()):
     for (index in chunk.steps):
@@ -197,6 +202,12 @@ fun build_regions(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
         producer[index] := region
 
     for (sink in chunk.sinks): use_dependencies(sink.dependencies, region)
+    // A helper guard is a real use, including for scratch lifetimes and
+    // cache invalidation. Its selector is eager and precedes this chunk.
+    when chunk.steps.length() > 0 && body.lookup_guards.has_key(chunk.steps[0])
+    | def guard = body.lookup_guards[chunk.steps[0]]
+      guards[region] := guard
+      use_value(guard.selector, region)
 
   for List (chunk in chunks, region in 0..chunks.length()):
     def conditionals = MutableMap{}
@@ -204,4 +215,5 @@ fun build_regions(schedule :: RsimSchedule, evaluation :: RsimEvaluationPlan,
       when body.conditionals.has_key(index) | conditionals[index] := body.conditionals[index]
 
     RsimRegion(chunk.steps, chunk.sinks, inputs[region].keys().sort(), outputs[region].keys().sort(),
-               constants[region].keys().sort(), storage[region].snapshot(), costs[region], conditionals.snapshot())
+               constants[region].keys().sort(), storage[region].snapshot(), costs[region], conditionals.snapshot(),
+               guards.get(region, #false))

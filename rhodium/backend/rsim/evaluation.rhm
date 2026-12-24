@@ -10,6 +10,7 @@ export:
   RsimDependencies
   RsimSink
   RsimConditional
+  RsimLookupGuard
   RsimEvaluation
   RsimEvaluationPlan
   pre_edge_sinks
@@ -42,10 +43,16 @@ class RsimSink(kind :: String, index :: Nat, dependencies :: RsimDependencies,
                conditional :: maybe(RsimConditional) = #false,
                members :: List = [], guard :: List = [])
 
+/* The selector is an eager scalar step. Bit k of the mask is set when at
+   least one explicit lookup arm for key k can demand this run of steps. */
+class RsimLookupGuard(selector :: Nat, mask :: PosInt)
+
 /* Select original step IDs and ordered consumers for one storage snapshot.
    Conditional step owners replace their ordinary operands with external leaves;
-   their private producers are absent from steps and emitted inside the owner. */
-class RsimEvaluation(steps :: List.of(Nat), sinks :: List.of(RsimSink), conditionals :: Map = {})
+   their private producers are absent from steps and emitted inside the owner.
+   Lookup guards cover contiguous runs of the remaining values, not sinks. */
+class RsimEvaluation(steps :: List.of(Nat), sinks :: List.of(RsimSink), conditionals :: Map = {},
+                     lookup_guards :: Map = {})
 
 /* Shares one dependency inventory between full pre-edge sampling and output
    refresh. The two bodies can observe different storage snapshots. */

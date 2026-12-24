@@ -3,7 +3,7 @@
 import:
   "../../../core/main.rhm" open
 
-export make_branches make_conditionals make_boolean_gates
+export make_branches make_conditionals make_boolean_gates make_lookup_guards
 
 fun make_branches():
   def design = Design()
@@ -181,5 +181,30 @@ fun make_boolean_gates():
     b.drive(b.output(top, name, Bits(16)), b.cast(top, mask, Bits(16)))
 
   b.drive(b.output(top, "tap", Bits(1)), rows[0])
+  b.finish(top)
+  DesignElaboration(design, top)
+
+// A large common datapath feeds disjoint key sets through equivalent selectors.
+// The default and an independent output still need its original input.
+fun make_lookup_guards():
+  def design = Design()
+  def b = Builder(design)
+  def top = b.module("RsimLookupGuards")
+  def clock = b.input(top, "clock", Clock)
+  def select = b.input(top, "select", Bits(6))
+  def other = b.input(top, "other", Bits(1))
+  def x = b.input(top, "data", Bits(32))
+  def alias = b.mux_lookup(top, other, select, [[1, select]])
+  def shared = b.add(top, x, x)
+  def mutable result = shared
+  for (_ in 0..96):
+    result := b.mul(top, result, x)
+
+  for (name in ["first", "second"], selector in [select, alias], keys in [[0, 1, 3, 5], [2, 6, 7, 63]]):
+    def selected = b.mux_lookup(top, selector, shared, for List (key in keys): [key, result])
+    def reg = b.register(top, name ++ "_state", Bits(32), clock)
+    b.drive(reg.next, selected)
+    b.drive(b.output(top, name, Bits(32)), reg.current)
+  b.drive(b.output(top, "shared", Bits(32)), shared)
   b.finish(top)
   DesignElaboration(design, top)
