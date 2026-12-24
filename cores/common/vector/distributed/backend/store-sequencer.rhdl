@@ -12,7 +12,6 @@ import:
   "../common/row-types.rhdl" open
   "../common/memory-route.rhdl" open
   "../common/memory-command.rhdl" open
-  "../mem/segment.rhdl" open
   "memory-row.rhdl".VectorMemoryRowSequencer
 
 /* Release VSSeq on the last operand capture into the VLSU, independently of cache issue and acknowledgement. */
@@ -40,13 +39,9 @@ sync_circuit VectorStoreSequencer(xlen :: XLen, vlen :: VectorLength, slots :: P
   reg unread_vs3(RowSet)
   reg unread_v0(PredicateSet)
   def values(data_rows, predicate_rows) = memory_command_rows(xlen, vlen, operand_geometry(xlen, vlen, slots, work.bits))
-  reg segmented(Bool)
-  inst segments(VectorSegmentClaims(xlen, vlen))
   work |> gate_flow(!capturing) |> map_flow(entry => operand_geometry(xlen, vlen, slots, entry)) |> to_valid() |> capture.launch
-  // The exclusive checker streams scatters without launching capture. Share
-  // one row between their cached VS3 data and partial segmented beats.
+  // Streaming scatter retains a VS3 row without filling the segment banks.
   reg row_data(Bits(dlen))
-  capture.assembly <== row_data
   // Only a scatter hit may reuse the row across page changes.
   reg resident(~init: Bool(#false))
   reg row_tag(RowAddress)
@@ -66,7 +61,7 @@ sync_circuit VectorStoreSequencer(xlen :: XLen, vlen :: VectorLength, slots :: P
   scatter.operand.bits <== mux(fill, captured.bits, row_data)
   def need = demand.valid & !hit
   store_reads.owner <== mux(scatter_live, scatter_owner, capture_owner)
-  store_reads.unread_vs3 <== mux(scatter_live, row_event(need, demand.bits), mux(capturing, mux(segmented, segments.claims, unread_vs3), RowSet(0)))
+  store_reads.unread_vs3 <== mux(scatter_live, row_event(need, demand.bits), mux(capturing, unread_vs3, RowSet(0)))
   store_reads.unread_v0 <== mux(capturing, unread_v0, PredicateSet(0))
   capture.older_writes <== store_reads.older_writes
   capture.singleton <== singleton
@@ -76,15 +71,9 @@ sync_circuit VectorStoreSequencer(xlen :: XLen, vlen :: VectorLength, slots :: P
      owner: capture_owner
      payload: r
   ) |> rows
-  segments.install.valid <== work.fire()
-  segments.install.bits <== operand_geometry(xlen, vlen, slots, work.bits)
-  capture.visit |> segments.visit
-  segments.skip.valid <== capture.prepared.fire() & !capture.prepared.bits.enabled.any()
-  segments.skip.bits <== capture.prepared.bits.row
   when (work.fire()):
     capture_owner <== work.bits.owner
     capturing <== Bool(#true)
-    segmented <== operand_geometry(xlen, vlen, slots, work.bits).layout.nf.any()
     unread_vs3 <== data_rows
     unread_v0 <== predicate_rows
   elsewhen capturing:
@@ -105,7 +94,6 @@ sync_circuit VectorStoreSequencer(xlen :: XLen, vlen :: VectorLength, slots :: P
   reading <== missed
   when missed: row_tag <== demand.bits
   when fill: row_data <== captured.bits
-  elsewhen (capture.segment_update.valid): row_data <== capture.segment_update.bits
   when (!scatter_live ||| missed ||| fill): resident <== scatter_live & fill
   // On return the operand bypasses the row register. Later elements may
   // reuse its identity until a new read or the end of the scatter stream.

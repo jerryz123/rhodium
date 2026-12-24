@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import:
+  lib("rhodium/std/reduction.rhdl").tree_reduce
   "../../bundles.rhdl" open
   "../../geometry.rhdl" open
-  "../../backend-kind.rhm".vector_dlen
+  "../../backend-kind.rhm" open
   "../../precheck.rhdl".vector_field_extent
   "row-types.rhdl" open
   lib("cores/common/vector-layout.rhm").vector_row_bytes
@@ -22,18 +23,18 @@ bundle SegmentLayout():
   base: RowAddress
   spacing: Bits(3)
 
+def SegmentBeats = 8 * DistributedRowsPerRegister
+
 /* Captured with the VRF-side load owner; address issue may happen later. */
 bundle LoadReturnSetup(dlen :: PosInt):
   layout: SegmentLayout()
   displacement: Bits(index_width(vector_row_bytes(dlen)))
   elementwise: Bool
+  first: RowAddress
+  last: RowAddress
+  skipped: Bits(SegmentBeats)
   seed: Bool
   seed_lane: Bits(index_width(vector_row_bytes(dlen)))
-
-/* A field visit releases one beat's obligation on a segmented load or store. */
-bundle SegmentFieldVisit():
-  field: Bits(3)
-  stream: RowAddress
 
 /* Operand geometry is resolved before preparation. No instruction encoding or
    architectural vector state is needed by a VRF or physical-address cursor.
@@ -114,7 +115,11 @@ fun checked_memory_command(xlen :: XLen, vlen :: VectorLength, d :: VectorDescri
 /* Project command spans onto rows; segment claims track each field separately. */
 fun memory_command_rows(xlen :: XLen, vlen :: VectorLength, c :: MemoryCommand(xlen, vlen)):
   def bytes = vector_dlen(vlen) div 8
-  values(vector_span_cover(vlen, c.data, bytes, PhysicalRows, c.layout.base),
+  def first = vector_span_cover(vlen, c.data, bytes, PhysicalRows, c.layout.base)
+  def fields = for List (f in 0..8):
+    def distance = (RowAddress(f) << c.layout.spacing) << index_width(DistributedRowsPerRegister)
+    mux(c.layout.nf >= Bits(3)(f), first << distance, RowSet(0))
+  values(tree_reduce(fields, fun (a,b): a ||| b),
          vector_span_cover(vlen, c.predicate, bytes, PredicateSet.packed_width(), RegisterRowIndex(0)))
 
 /* Interleave the per-field byte extent for the existing beat and fragment cursors. */
@@ -123,4 +128,4 @@ fun memory_command_span(xlen :: XLen, vlen :: VectorLength, c :: MemoryCommand(x
     begin: vector_field_extent(c.data.begin.zext(68), c.layout.nf)[0..vector_span_width(vlen)]
     end: vector_field_extent(c.data.end.zext(68), c.layout.nf)[0..vector_span_width(vlen)]
 
-export LoadReturnSetup SegmentFieldVisit SegmentLayout MemoryCommand direct_memory_command checked_memory_command memory_command_rows memory_command_span
+export LoadReturnSetup SegmentBeats SegmentLayout MemoryCommand direct_memory_command checked_memory_command memory_command_rows memory_command_span

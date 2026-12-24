@@ -1890,8 +1890,8 @@ int main() {
       state(0,0,0,32); send(store(16),out); drain();
       CHECK((stored.at(out+16)[0]&255)==(enable ? 127 : 0));
     }
-    // A younger VXSeq add reads B. Giving VLSeq the first interleaved beat
-    // writes both low halves, but must not wake the add until B's high half lands.
+    // A partial tile cannot write either field or wake the younger VXSeq
+    // add. Only the complete B row releases its dependency.
     state(0,0,0,16); writes.clear(); load_write_cycles.clear(); reads_alu.clear();
     block_returns=true; send(load(16)|(1u<<29),src);
     while(pending.size()<2) step();
@@ -1899,9 +1899,9 @@ int main() {
     const auto before_half=load_return_cycles.size();
     block_returns=false; while(load_return_cycles.size()==before_half) step(); block_returns=true;
     for(unsigned t=0;t<15;++t) step();
-    CHECK((writes==std::vector<Word>{32,34}) && reads_alu.empty());
+    CHECK(writes.empty() && reads_alu.empty());
     block_returns=false; drain();
-    CHECK((writes==std::vector<Word>{32,34,32,34}) && reads_alu.size()==1);
+    CHECK((writes==std::vector<Word>{32,34}) && reads_alu.size()==1);
     CHECK(reads_alu.front().first>load_write_cycles.back() && reads_alu.front().second==34);
     // Check each field against an independent byte oracle before re-interleaving.
     for (unsigned fields=2; fields<=8; ++fields) {

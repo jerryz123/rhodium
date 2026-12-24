@@ -97,14 +97,13 @@ element before issuing it, including both pages of a split element.
 Certified mask transfers use byte offsets and round VL up to a whole byte.
 Whole-register loads and stores use the encoded EEW and group size, not VL.
 For certified unit-stride segments of two through eight fields, the same port
-transfers interleaved bytes in memory order. The VLSU separates a load beat
-into field fragments; VLSeq accepts each active fragment on its masked VRF write.
-VSSeq gathers store fields into one DLEN beat at a time. It can read one ready
-field per cycle across beat boundaries when the VLSU has room for the next beat.
-For a masked store, VSSeq can sample the successor's predicate while visiting
-the current beat. A field with no enabled lanes needs no VRF read, and a later
-v0 overwrite cannot change the saved byte enables.
-A younger instruction cannot consume a partially written field row.
+transfers interleaved bytes in memory order. Separate load and store segment
+buffers transpose groups of N logical DLEN beats into N field rows or vice
+versa. Each buffer has two banks, so one group can fill while another drains.
+VLSeq writes each active field row once; VSSeq reads it once and retains its
+predicate with the data. Partial groups preserve inactive bytes, and a later
+v0 overwrite cannot change saved byte enables. A younger instruction cannot
+consume a field row until its write transfers.
 Strided segments reuse this field packing when the WB certificate covers
 their full single-page range, `vstart` is zero, the base and signed stride
 are element-aligned, and the stride magnitude is at least one segment.

@@ -81,17 +81,13 @@ void exercise(unsigned displacement, unsigned first, unsigned limit, unsigned ee
 enum class Boundary { Open, DenyPort, BlockWriter };
 
 static void segmented_store(unsigned fields,unsigned eew,unsigned lmul=0,Boundary boundary=Boundary::Open,bool two_groups=false) {
-  // Block the second field, then L1D. Each field has an independent last
-  // capture, even when the first field in a beat rotates.
+  // Sample each field once, including across a denied bank handoff.
   prepare_in={}; launch_1_in={}; launch_0_in={}; memory_in={}; read_result_in={}; store_reads_in={};
   auto &d=launch_1_in.pbits.pissue.pdescriptor;
-  const unsigned size=1u<<eew, lanes=bytes/size, visits=std::min(lanes,fields);
+  const unsigned size=1u<<eew, lanes=bytes/size;
   const unsigned field_rows=2u<<lmul;
   const unsigned beats=fields*(two_groups ? 2 : 1);
-  auto address=[&](unsigned visit) {
-    const unsigned beat=visit/visits, field=(beat*lanes+visit%visits)%fields;
-    return 2*vs3+field_rows*field+beat/fields;
-  };
+  auto address=[&](unsigned i) { return 2*vs3+field_rows*(i%fields)+i/fields; };
   d.pstate.pvl=(beats/fields)*lanes; d.pstate.pvtype=(eew<<3)|lmul; d.pcontrol.pmemory_udata_ueew=eew; d.pcontrol.pstore=1; d.pcontrol.pmemory_unf=fields-1;
   d.pscalar=0x4000-bytes; d.pinstruction=vs3<<7;
   launch_1_in.pbits.pissue.powner=2; prepare_in.pbits=launch_1_in.pbits.pissue;
@@ -101,48 +97,40 @@ static void segmented_store(unsigned fields,unsigned eew,unsigned lmul=0,Boundar
   auto &probe=launch_0_in.pbits.pissue.pdescriptor; probe={}; probe.pscalar=0x8000; probe.pstate.pvl=1;
   launch_0_in.pbits.ppages[0]=0x90;
   unsigned captures=0,sent=0,acks=0,finishes=0,stalls=0,read_row=0,last_grant=0;
-  bool returning=false,saw_denial=false,saw_no_credit=false;
+  bool returning=false,saw_denial=false;
   for(unsigned t=0;t<300 && !finishes;++t) {
-    const bool first_boundary=returning && captures+1==visits;
+    const bool first_boundary=returning && two_groups && captures+1==fields;
     read_in.pready=!(first_boundary && boundary==Boundary::DenyPort);
     store_reads_in.polder_uwrites=t<15 ? UINT64_C(1)<<(16+field_rows) : 0;
     if(first_boundary && boundary==Boundary::BlockWriter)
-      store_reads_in.polder_uwrites |= UINT64_C(1)<<address(visits);
+      store_reads_in.polder_uwrites |= UINT64_C(1)<<address(fields);
     read_result_in.pvalid=returning;
     Row data;
     for(unsigned b=0;b<bytes;++b) data[b]=(0x11+((read_row-16)/field_rows)*0x19+((read_row-16)%field_rows)*bytes+b)&255;
-    if(captures>=beats*visits) data.fill(0xcc);
+    if(captures>=beats) data.fill(0xcc);
     std::memcpy(&read_result_in.pbits,data.data(),bytes);
-    memory_in.prequest.pready=two_groups || (t>=45 && t%4==0);
+    memory_in.prequest.pready=t>=45 && t%4==0;
     memory_in.presponse.pvalid=acks<sent && (two_groups || (t>=75 && t%3==0));
     memory_in.presponse.pbits.pstore=1;
     eval();
     std::uint64_t claims=0;
-    for(unsigned i=captures;i<beats*visits;++i) claims |= UINT64_C(1)<<address(i);
+    for(unsigned i=captures;i<beats;++i) claims |= UINT64_C(1)<<address(i);
     CHECK(store_reads_out.punread_uvs3==claims);
     CHECK(probe_conflict && launch_0_out.pready);
     if(t==12) CHECK(captures==1 && sent==0);
-    if(t==35 && fields==2) CHECK(captures==4 && sent==0);
+    if(t==35) CHECK(captures==beats && sent==0);
     if(first_boundary) {
       CHECK(bool(read_out.pvalid)==(boundary!=Boundary::BlockWriter));
-      if(read_out.pvalid) CHECK(read_out.pbits==address(visits));
+      if(read_out.pvalid) CHECK(read_out.pbits==address(fields));
       saw_denial=!read_out.pvalid || !read_in.pready;
     }
-    if(saw_denial && captures==visits && !returning) CHECK(read_out.pvalid && read_in.pready && read_out.pbits==address(visits));
-    // The first two beats fill both FIFO slots while L1D is stopped. Do not
-    // even offer the third beat's first read on the second beat's final return.
-    if(!two_groups && fields>2 && t<45 && captures+unsigned(returning)==2*visits) {
-      CHECK(!sent && !read_out.pvalid);
-      saw_no_credit=true;
-    }
-    if(two_groups && returning && captures+1==fields*visits)
-      CHECK(read_out.pvalid && read_in.pready && read_out.pbits==address(fields*visits));
+    if(saw_denial && captures==fields && !returning) CHECK(read_out.pvalid && read_in.pready && read_out.pbits==address(fields));
     if(returning) ++captures;
     returning=read_out.pvalid && read_in.pready;
     if(returning) {
       read_row=read_out.pbits;
       CHECK(read_row==address(captures));
-      if(captures%visits && captures!=1) CHECK(t==last_grant+1);
+      if(captures>1 && !(captures==fields && saw_denial)) CHECK(t==last_grant+1);
       last_grant=t;
     }
     if(memory_out.prequest.pvalid) {
@@ -159,9 +147,8 @@ static void segmented_store(unsigned fields,unsigned eew,unsigned lmul=0,Boundar
     acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
     finishes+=finished_out.pvalid; tick_model();
   }
-  CHECK(finishes==1 && sent==beats && acks==beats && (two_groups || stalls) && captures==beats*visits);
+  CHECK(finishes==1 && sent==beats && acks==beats && stalls && captures==beats);
   CHECK(saw_denial==(boundary!=Boundary::Open));
-  CHECK(saw_no_credit==(!two_groups && fields>2));
 }
 
 // With three fields and two element lanes per beat, the middle beat wraps
@@ -179,11 +166,10 @@ static void masked_segment(bool second,bool late_mask=false) {
   launch_1_in.pbits.ppages[0]=0x60; prepare_in.pbits=launch_1_in.pbits.pissue;
   launch_1_in.pvalid=prepare_in.pvalid=1; tick_model(); launch_1_in.pvalid=prepare_in.pvalid=0;
   unsigned grants=0,returns=0,samples=0,sent=0,acks=0,done=0,field=0;
-  bool returning=false, denied=false, saw_claims=false, boundary=false, overwritten=false;
+  bool returning=false, denied=false, saw_claims=false, overwritten=false;
   for(unsigned t=0;t<120 && !done;++t) {
-    // In the middle beat the blocked row is masked off. In the last beat it
-    // is either genuinely needed (second) or the entire beat is empty.
-    store_reads_in.polder_uwrites=t<25 && (second || returns>=1) ? 1ull<<(first_row+2*blocked) : 0;
+    // Once captured, the predicate is independent of a new writer to v0.
+    store_reads_in.polder_uwrites=t<25 && second ? 1ull<<(first_row+2*blocked) : 0;
     const bool wait_v0=t<2 || (late_mask && samples==1 && t<12);
     if(wait_v0) store_reads_in.polder_uwrites|=1;
     read_in.pready=denied || grants!=1; // deny one live offer, including across another field's return
@@ -195,24 +181,14 @@ static void masked_segment(bool second,bool late_mask=false) {
     memory_in.presponse.pbits.pstore=1;
     eval();
     const bool sample=mask_1_out.psample.pvalid;
-    CHECK(store_reads_out.punread_uv0==(samples<3 ? 1u : 0u));
+    CHECK(store_reads_out.punread_uv0==!samples);
     if(wait_v0) CHECK(!sample);
-    if(returning && grants==(second ? 1u : 2u)) {
-      // Rotating successor starts with field 2 or 1. The port denies field 1
-      // on this exact edge; a late predicate must not delay the outgoing beat.
-      CHECK(!boundary && bool(read_out.pvalid)==!late_mask);
-      if(!late_mask) CHECK(samples>=(second ? 3u : 2u) && read_out.pbits==first_row+2*grants);
-      boundary=true;
-    }
     if(t==20) {
       CHECK(!sent && overwritten && returns==(second ? 2u : 3u));
-      // The final v0 sample is independent of FIFO space. The empty final
-      // beat releases its VS3 obligations only when it takes its ordered slot.
-      const auto tail_claims=(1ull<<(first_row+2)) | (1ull<<(first_row+4));
-      CHECK(store_reads_out.punread_uvs3==(second ? 1ull<<(first_row+4) : tail_claims));
+      CHECK(store_reads_out.punread_uvs3==(second ? 1ull<<(first_row+4) : 0));
       saw_claims=true;
     }
-    if(sample) { CHECK(samples<3 && mask_1_out.psample.pbits==0); ++samples; }
+    if(sample) { CHECK(!samples && mask_1_out.psample.pbits==0); ++samples; }
     if(returning) ++returns;
     returning=read_out.pvalid && read_in.pready;
     if(read_out.pvalid) {
@@ -234,14 +210,14 @@ static void masked_segment(bool second,bool late_mask=false) {
     acks+=memory_in.presponse.pvalid && memory_out.presponse.pready;
     if(finished_out.pvalid) { CHECK(acks==2); ++done; }
     tick_model();
-    if(sample && samples==3) {
+    if(sample) {
       CHECK(!sent && !memory_in.prequest.pready);
       predicate[0]^=3; // A younger v0 write after last use must not change the retained byte enables.
       std::memcpy(&mask_1_in.pdata,predicate.data(),bytes);
       overwritten=true;
     }
   }
-  CHECK(done && denied && boundary && overwritten && saw_claims && grants==3 && returns==3 && samples==3);
+  CHECK(done && denied && overwritten && saw_claims && grants==3 && returns==3 && samples==1);
 }
 
 // Reuse two bytes of the same VS3 row across a blocked L1D request. Each
@@ -301,8 +277,7 @@ static void scatter_row(unsigned seed) {
   tick_model(); eval(); CHECK(!busy);
 }
 
-// Each beat visits four of five fields. The 8th-to-9th visit crosses a
-// boundary on two skips: neither an older writer nor VRF denial may stall it.
+// Five fields straddle four beats; the middle predicate hole spans two beats.
 static void masked_boundary_skip() {
   constexpr unsigned size=bytes/4, eew=bytes==8 ? 1 : 2;
   prepare_in={}; launch_0_in={}; launch_1_in={}; memory_in={}; read_result_in={}; store_reads_in={};
@@ -314,9 +289,8 @@ static void masked_boundary_skip() {
   launch_1_in.pvalid=prepare_in.pvalid=1; tick_model(); launch_1_in.pvalid=prepare_in.pvalid=0;
   unsigned samples=0,slot=0,field=0,sent=0,acks=0; bool returning=false,done=false;
   for(unsigned t=0;t<60 && !done;++t) {
-    const bool live=slot<15 && slot/5!=1;
-    read_in.pready=slot!=8;
-    store_reads_in.polder_uwrites=slot==8 ? 1ull<<(2*(vs3+3)) : 0;
+    const bool live=slot<5;
+    read_in.pready=1;
     read_result_in.pvalid=returning;
     Row src; for(unsigned b=0;b<bytes;++b) src[b]=field*16+b;
     std::memcpy(&read_result_in.pbits,src.data(),bytes);
@@ -347,7 +321,7 @@ static void masked_boundary_skip() {
     done=finished_out.pvalid;
     tick_model();
   }
-  CHECK(done && samples==4 && sent==4 && acks==4);
+  CHECK(done && samples==1 && sent==4 && acks==4);
 }
 
 // Six e8 rows start in the last slice of v0 row 0 and finish in row 1.
@@ -425,13 +399,12 @@ int main() {
     segmented_store(2,1,1); // Short m2 fields: read v8 and v10, never v9 or v11.
     for(unsigned n=2;n<=8;++n)
       for(unsigned e=0;(1u<<e)<=bytes/2;++e) segmented_store(n,e);
-    // Two lanes and three fields rotate the first VS3 field 0 -> 2 -> 1.
+    // Deny the first read of group two on the last capture of group one.
     constexpr unsigned two_lanes_eew=bytes==8 ? 2 : 3;
-    segmented_store(3,two_lanes_eew,0,Boundary::DenyPort);
-    segmented_store(3,two_lanes_eew,0,Boundary::BlockWriter);
+    segmented_store(3,two_lanes_eew,0,Boundary::DenyPort,true);
+    segmented_store(3,two_lanes_eew,0,Boundary::BlockWriter,true);
     segmented_store(3,two_lanes_eew,0,Boundary::Open,true);
-    // No reset between these owners. A skipped first field starts a clean
-    // assembly, and assembly data must never be mistaken for a scatter hit.
+    // Alternate tile and scatter owners without reset; never reuse stale data.
     scatter_row(0xe0);
     masked_segment(true);
     scatter_row(0x90);

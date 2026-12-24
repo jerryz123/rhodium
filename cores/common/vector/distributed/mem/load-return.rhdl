@@ -1,5 +1,5 @@
 #lang rhodium
-/* Absorbs ordered VLSU load replies and formats enabled fragments for unbuffered VLSeq writeback. */
+/* Absorbs ordered VLSU load replies and transposes complete segment groups before VLSeq writeback. */
 // SPDX-License-Identifier: Apache-2.0
 
 import:
@@ -7,6 +7,7 @@ import:
   lib("riscv/isa/vector.rhm").VectorLength
   lib("rhodium/std/bits.rhdl") open
   lib("flow/main.rhdl") open
+  "../../precheck.rhdl".vector_field_extent
   "../../backend-kind.rhm".vector_dlen
   "../../register-file.rhdl".VectorRegisterWrite
   "../common/memory-command.rhdl" open
@@ -23,7 +24,7 @@ sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   interface returned(Decoupled(ReturnedRow(vlen, Owner)), ~role: consumer)
   interface splat(Decoupled(SplatPosition(dlen)), ~role: consumer)
   interface result(Decoupled(VectorRegisterWrite(dlen, vlen)), ~role: producer)
-  interface visit(Valid(SegmentFieldVisit()), ~role: producer)
+  interface visit(Valid(RowAddress), ~role: producer)
   interface element_drained(Valid(Owner), ~role: producer)
   input reserve: Bool
   output credits: MemoryPendingCount
@@ -52,19 +53,51 @@ sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
   head_credits <== pending[drain_owner]
   element_drained.valid <== loads.fire() & loads.bits.credit.element_end
   element_drained.bits <== loads.bits.credit.owner
-  reg ordinal(~init: Bits(3)(0))
-  merger.field_lanes <== segment_field_lanes(dlen, layout, ordinal)
-  def stream = merger.result.bits.address
-  def pos = segment_position(dlen, layout, stream)
-  def values(field, element) = segment_visit(dlen, layout, pos, ordinal)
-  def physical = mux(layout.nf.any(), segment_base(layout, field) + pos.group.zext(RowAddress.packed_width()), stream)
-  def final_field = ordinal === pos.last_ordinal
-  def fragment = VectorRegisterWrite(dlen, vlen):
-    address: physical
-    data: segment_fragment(dlen, layout, merger.result.bits.data, ordinal, element, ~pack: #false)
-    mask: segment_fragment(dlen, layout, merger.result.bits.mask, ordinal, element, ~pack: #false)
-  def normal :: VectorRegisterWrite(dlen, vlen) = mux(layout.nf.any(), fragment, merger.result.bits)
+  /* The registered owner supplies its geometry on the cycle after setup.
+     Pad partial groups and predicate holes without consuming a cache reply. */
+  reg start(~init: Bool(#false))
+  start <== setup.valid
+  def segmented = layout.nf.any()
+  inst tile(VectorSegmentBuffer(dlen, ~pack: #false))
+  tile.layout <== layout
+  tile.truncate <== Bool(#false)
+  reg filling(~init: Bool(#false))
+  reg stream(RowAddress)
+  reg group(RowAddress)
+  reg field(Bits(3))
+  def limit = segment_first(layout, format.last) + layout.nf.zext(RowAddress.packed_width())
+  def skipped = format.skipped.as_vec(Bool)[stream[0..index_width(SegmentBeats)]]
+  def empty = (stream < format.first) ||| (stream > format.last) ||| skipped
+  def merged = merger.result.bits
+  def bytes = dlen div 8
+  tile.ingress.valid <== filling & (empty ||| merger.result.valid)
+  tile.ingress.bits <== SegmentRow(dlen):
+    data: merged.data
+    enabled: mux(empty, Bits(bytes)(0), vec.tabulate(bytes, i => merged.mask[i*8]).as_bits())
+  def transposed = VectorRegisterWrite(dlen, vlen):
+    address: segment_base(layout, field) + group
+    data: tile.egress.bits.data
+    mask: expand_mask(tile.egress.bits.enabled, 8)
+  def normal = mux(segmented, transposed, merged)
+  def valid = mux(segmented, tile.egress.valid, merger.result.valid)
   def enabled = normal.mask.any()
+  tile.egress.ready <== !enabled ||| result.ready
+  merger.result.ready <== mux(segmented, filling & !empty & tile.ingress.ready, !enabled ||| result.ready)
+  when start:
+    filling <== segmented
+    stream <== segment_first(layout, format.first)
+    group <== segment_group(layout, format.first)
+    field <== Bits(3)(0)
+  elsewhen segmented:
+    when (tile.ingress.fire()):
+      stream <== stream + RowAddress(1)
+      when (stream === limit): filling <== Bool(#false)
+    when (tile.egress.fire()):
+      field <== mux(tile.last, Bits(3)(0), field + Bits(3)(1))
+      when (tile.last): group <== group + RowAddress(1)
+  assert(!(segmented & merger.result.fire()) ||| (merged.address === stream), "segment_load_row_order")
+  visit.valid <== tile.egress.fire()
+  visit.bits <== transposed.address
   // An encoded x0 stride reads once, at the first active position. Keep the
   // merged element (including split responses) for later masked writes.
   reg seed(Bits(math.min(xlen.width, dlen)))
@@ -74,28 +107,35 @@ sync_circuit VectorLoadReturn(xlen :: XLen, vlen :: VectorLength, Owner :: DataT
     address: splat.bits.row
     data: seed.zext(dlen) << repeat_shift
     mask: expand_mask(byte_enables << splat.bits.lane, 8)
-  splat.ready <== !merger.result.valid & result.ready
-  result.bits <== mux(merger.result.valid, normal, repeated)
-  result.valid <== (merger.result.valid & enabled) ||| (!merger.result.valid & splat.valid)
-  def advance = !enabled ||| result.ready
-  merger.result.ready <== final_field & advance
+  splat.ready <== !valid & result.ready
+  result.bits <== mux(valid, normal, repeated)
+  result.valid <== (valid & enabled) ||| (!valid & splat.valid)
   when (merger.result.fire() & format.seed): seed <== (normal.data >> (format.seed_lane ++ Bits(3)(0)))[0..math.min(xlen.width, dlen)]
-  // A normal field reads the current merge; a splat rereads the seed captured
-  // at its original grant. This window describes provenance, not a data FIFO.
-  def capture_seed = merger.result.fire() & format.seed
-  reg seed_valid(~init: Bool(#false))
-  when (setup.valid ||| capture_seed): seed_valid <== capture_seed
+  /* Record provenance in stream order, one entry per enabled byte. A
+     predicate suppresses a whole tuple, so compaction keeps field phase.
+     The ordinary bypass consumes a live prefix; a segment releases the
+     group on its last field. A splat retains its seed until next setup. */
+  def depth = 2 * 8 * bytes + bytes
+  def width = index_width(depth+1)
+  def Count = Bits(width)
+  reg held(~init: Count(0))
+  def received = popcount(loads.bits.credit.enabled).zext(width)
+  def written = popcount(vec.tabulate(bytes, i => result.bits.mask[i*8]).as_bits())
+  def extent = vector_field_extent(written.zext(68), layout.nf)[0..width]
+  def live = !segmented & (held < extent)
+  def consume = result.fire() & mux(segmented, tile.last, !format.seed & merger.result.valid)
+  def release = mux(consume, mux(live, held, extent), Count(0))
+  def retained = received - mux(consume & live, extent - held, Count(0))
+  def append = loads.fire() & retained.any()
+  held <== mux(setup.valid, Count(0), held - release + mux(append, retained, Count(0)))
+  def size = 8 * bytes
+  def prefix = !Bits(size)(0) >> (Count(size) - mux(live, held, extent))
+  def selected = prefix & mux(segmented, segment_field_mask(dlen, layout, field), !Bits(size)(0))
   describe_interface_window_storage(
-    1, capture_seed, (seed_valid & (setup.valid ||| capture_seed)).as_bits(),
-    seed_valid.as_bits(), Bool(#false), [!merger.result.valid], ~live: merger.result.valid
+    depth, append, release, held, setup.valid,
+    for List (i in 0..size): selected[i].into(Bool),
+    ~append_count: retained, ~live: live
   )
-  describe_interface_contract(merger.result, result, "field-or-seed", ~trace_model: interface_trace_window())
-  def consumed = merger.result.valid & advance
-  when consumed: ordinal <== mux(final_field, Bits(3)(0), ordinal + Bits(3)(1))
-  // Empty fields advance the segment cursor but never appear on the write port.
-  visit.valid <== consumed
-  visit.bits <== SegmentFieldVisit():
-    field: field
-    stream: stream
+  describe_interface_contract(loads, result, "load-bytes", ~trace_model: interface_trace_window())
 
 export VectorLoadReturn

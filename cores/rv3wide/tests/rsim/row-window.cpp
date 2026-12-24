@@ -439,15 +439,15 @@ void displaced_lineage(unsigned length, bool segmented=false) {
     done=finished_out.pvalid;
     tick_model();
   }
-  const unsigned visit_bytes=segmented ? 8 : 16;
+  constexpr unsigned visit_bytes=16;
   CHECK(done && sent==(8+length+15)/16 && returned==sent && written==(length+visit_bytes-1)/visit_bytes);
   for(unsigned i=0;i<returned;++i) {
     CHECK(parent_sequences({r,reply+i},a)==std::set<std::uint64_t>{agen+i});
   }
   for(unsigned i=0;i<written;++i) {
     std::set<std::uint64_t> expected;
-    for(unsigned byte=i*visit_bytes;byte<std::min(length,(i+1)*visit_bytes);++byte)
-      expected.insert(reply+(8+byte)/16);
+    for(unsigned byte=0;byte<length;++byte)
+      if((segmented ? byte/8%2 : byte/visit_bytes)==i) expected.insert(reply+(8+byte)/16);
     CHECK(parent_sequences({w,write+i},r)==expected);
   }
 }

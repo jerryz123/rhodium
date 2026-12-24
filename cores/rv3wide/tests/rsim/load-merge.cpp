@@ -93,67 +93,54 @@ void exercise(unsigned shift,unsigned first,unsigned limit,unsigned eew,unsigned
   CHECK(issued==1 && delivered==1 && finished==1);
 }
 
-static void segmented_fragments(unsigned fields, unsigned eew, bool skip_upper=false) {
-  // One physical row per field. Buffer the last beat behind the penultimate
-  // beat's stalled final write; only accepted fragments retire row claims.
+static void segmented_groups(unsigned fields, unsigned eew, bool skip_upper=false) {
+  // Withhold the first write until a second group has returned. The banks
+  // must drain in order at one complete field row per cycle.
   prepare_in={}; launch_0_in={}; launch_1_in={}; memory_in={}; chain_in={}; mask_0_in={};
   auto &d=launch_0_in.pbits.pdescriptor;
   d.pinstruction=8<<7; d.pcontrol.pmemory_unf=fields-1; d.pscalar=0x4000-bytes;
-  const unsigned size=1u<<eew, lanes=bytes/size, visits=std::min(lanes,fields);
-  d.pmasked=skip_upper; d.pstate.pvl=lanes; d.pcontrol.pmemory_udata_ueew=eew; d.pstate.pvtype=eew<<3;
+  const unsigned size=1u<<eew, lanes=bytes/size, groups=skip_upper ? 1 : 2;
+  d.pmasked=skip_upper; d.pstate.pvl=groups*lanes; d.pcontrol.pmemory_udata_ueew=eew; d.pstate.pvtype=eew<<3;
   std::uint64_t predicate=(UINT64_C(1)<<(bytes/2))-1;
   std::memcpy(&mask_0_in.pdata,&predicate,sizeof(predicate));
   launch_0_in.pbits.powner=1; prepare_in.pbits=launch_0_in.pbits;
   window_pages[0]=0x60; window_pages[1]=0x90;
   launch_0_in.pvalid=prepare_in.pvalid=1; tick_model(); launch_0_in.pvalid=prepare_in.pvalid=0;
   unsigned sent=0,returned=0,grants=0,finished=0,stalls=0;
-  auto rowbit=[](unsigned r){return UINT64_C(1)<<r;};
-  const unsigned beats=skip_upper ? 1 : fields;
-  const unsigned held_grant=std::max(1u,beats-1)*visits-1;
-  bool successor_due=false;
+  const unsigned beats=skip_upper ? 1 : fields*groups;
   for(unsigned t=0;t<220 && !finished;++t) {
     memory_in.prequest.pready=1;
-    const bool successor=beats>1 && returned==beats-1;
-    memory_in.presponse.pvalid=returned<sent && t>=10 && (!successor || stalls>0);
+    memory_in.presponse.pvalid=returned<sent && t>=10;
     std::array<unsigned char,bytes> data;
     for(unsigned b=0;b<bytes;++b) data[b]=17+bytes*returned+b;
     std::memcpy(&memory_in.presponse.pbits.pdata,data.data(),bytes);
-    write_in.pready=grants!=held_grant || (stalls>=2 && returned==beats);
+    write_in.pready=stalls>=2 && returned==beats;
     eval();
-    if(stalls && grants==held_grant) CHECK(write_out.pvalid);
-    if(successor_due) CHECK(write_out.pvalid && write_in.pready);
-    std::uint64_t expected_claims=0;
-    for(unsigned i=grants;i<beats*visits;++i)
-      expected_claims |= rowbit(16+2*((i/visits*lanes+i%visits)%fields));
-    CHECK(chain_out.punwritten_uvd==expected_claims);
+    if(stalls && grants<fields*groups) CHECK(write_out.pvalid);
+    std::uint64_t claims=0;
+    for(unsigned i=grants;i<fields*groups;++i) claims |= UINT64_C(1)<<(16+2*(i%fields)+i/fields);
+    CHECK(chain_out.punwritten_uvd==claims);
     if(memory_out.prequest.pvalid) {
       CHECK(sent<beats && memory_out.prequest.pbits.paddress==(sent ? 0x90000u+(sent-1)*bytes : 0x61000u-bytes));
       CHECK(memory_out.prequest.pbits.pbyte_umask==((1u<<bytes)-1)); ++sent;
     }
-    if(memory_in.presponse.pvalid && memory_out.presponse.pready) {
-      if(successor) CHECK(grants==held_grant && write_out.pvalid && !write_in.pready);
-      ++returned;
-    }
-    successor_due=false;
+    returned+=memory_in.presponse.pvalid && memory_out.presponse.pready;
     if(write_out.pvalid) {
-      const unsigned beat=grants/visits, field=(beat*lanes+grants%visits)%fields;
+      const unsigned group=grants/fields, field=grants%fields;
       const auto &w=write_out.pbits;
-      CHECK(w.paddress==16+2*field);
+      CHECK(w.paddress==16+2*field+group);
       const auto *mask=reinterpret_cast<const unsigned char*>(&w.pmask);
       const auto *value=reinterpret_cast<const unsigned char*>(&w.pdata);
       for(unsigned b=0;b<bytes;++b) {
-        const unsigned stream=((b/size)*fields+field)*size+b%size;
-        CHECK(mask[b]==(stream/bytes==beat ? 255 : 0));
-        if(mask[b]) CHECK(value[b]==17+stream);
+        const unsigned stream=group*fields*bytes+((b/size)*fields+field)*size+b%size;
+        CHECK(mask[b]==(!skip_upper || b<bytes/2 ? 255 : 0));
+        if(mask[b]) CHECK(value[b]==((17+stream)&255));
       }
-      if(write_in.pready) {
-        successor_due=beats>1 && grants==held_grant;
-        ++grants;
-      } else ++stalls;
+      if(write_in.pready) ++grants; else ++stalls;
     }
     finished+=finished_out.pvalid; tick_model();
   }
-  CHECK(finished==1 && stalls && grants==beats*visits && sent==beats && returned==beats);
+  CHECK(finished==1 && stalls && grants==groups*fields && sent==beats && returned==beats);
 }
 
 // Check the interleaved byte stream independently of how the two cursors
@@ -197,6 +184,7 @@ static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked
 
   unsigned sent=0,replies=0,done=0,read_row=0,stalls=0;
   std::array<unsigned,8> written{};
+  unsigned field_rows=0;
   bool returning=false;
   for(unsigned t=0;t<1500 && !done;++t) {
     read_in.pready=t%5!=2; read_result_in.pvalid=returning;
@@ -210,7 +198,11 @@ static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked
     if(replies<sent) std::memcpy(&memory_in.presponse.pbits.pdata,expected[replies].data.data(),bytes);
     eval();
     returning=read_out.pvalid && read_in.pready;
-    if(returning) { read_row=read_out.pbits-16; CHECK(store && read_row<2*fields); }
+    if(returning) {
+      read_row=read_out.pbits-16;
+      CHECK(store && read_row==2*(field_rows%fields)+field_rows/fields);
+      ++field_rows;
+    }
     if(memory_out.prequest.pvalid) {
       CHECK(sent<expected.size());
       const auto& req=memory_out.prequest.pbits;
@@ -223,7 +215,8 @@ static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked
     if(write_out.pvalid && write_in.pready) {
       const auto& w=write_out.pbits;
       const unsigned f=(w.paddress-16)/2;
-      CHECK(!store && f<fields);
+      CHECK(!store && f<fields && w.paddress==16+2*(field_rows%fields)+field_rows/fields);
+      ++field_rows;
       for(unsigned b=0;b<bytes;++b) if(reinterpret_cast<const unsigned char*>(&w.pmask)[b]) {
         const unsigned off=(w.paddress%2)*bytes+b, i=off/size;
         CHECK(i<count && (predicate>>i&1) && !(written[f]>>off&1));
@@ -235,6 +228,7 @@ static void strided_segments(bool store,unsigned fields,unsigned eew,bool masked
     done+=finished_out.pvalid; tick_model();
   }
   CHECK(done && stalls && sent==expected.size() && replies==sent);
+  CHECK(field_rows==2*fields);
   if(!store) for(unsigned f=0;f<fields;++f) for(unsigned b=0;b<count*size;++b)
     CHECK((written[f]>>b&1)==(predicate>>(b/size)&1));
 }
@@ -587,9 +581,9 @@ int main() {
       strided_segments(store,8,e,false,64);
       for(unsigned n=2;n<=8;++n) strided_segments(store,n,e,true,-int((n+1)<<e));
     }
-    segmented_fragments(2,0,true);
+    segmented_groups(2,0,true);
     for(unsigned n=2;n<=8;++n)
-      for(unsigned e=0;(1u<<e)<=bytes/2;++e) segmented_fragments(n,e);
+      for(unsigned e=0;(1u<<e)<=bytes/2;++e) segmented_groups(n,e);
     for (unsigned shift=1;shift<bytes;++shift) {
       exercise(shift,0,2*bytes,0);       // first beat cannot write yet; middle beat contributes twice
       exercise(shift,bytes-1,bytes+1,0); // vstart in the previous row's suffix, short final carry

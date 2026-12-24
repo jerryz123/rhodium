@@ -12,7 +12,7 @@ import:
   "../common/row-types.rhdl" open
   "../common/memory-route.rhdl" open
   "../common/memory-command.rhdl" open
-  "../mem/segment.rhdl" open
+  "../../geometry.rhdl" open
   "memory-row.rhdl".VectorMemoryRowSequencer
   "../mem/beat-packer.rhdl".VectorBeatPacker
   "../../register-file.rhdl".VectorRegisterWrite
@@ -26,7 +26,7 @@ sync_circuit VectorLoadSequencer(xlen :: XLen, vlen :: VectorLength, slots :: Po
   interface rows(Decoupled(OwnedRow(PreparedBeat(vlen), Owner)), ~role: producer)
   interface result(Decoupled(VectorRegisterWrite(dlen, vlen)), ~role: consumer)
   interface return_setup(Valid(LoadReturnSetup(dlen)), ~role: producer)
-  interface visit(Valid(SegmentFieldVisit()), ~role: consumer)
+  interface visit(Valid(RowAddress), ~role: consumer)
   interface write(Decoupled(VectorRegisterWrite(dlen, vlen)), ~role: producer)
   interface mask(VectorPredicateTap(dlen), ~role: reader)
   interface chain(VectorLoadChain(Owner), ~role: engine)
@@ -71,10 +71,16 @@ sync_circuit VectorLoadSequencer(xlen :: XLen, vlen :: VectorLength, slots :: Po
   operands.read_result.valid <== Bool(#false)
   operands.read_result.bits <== dont_care(Bits(dlen))
 
-  def format = operand_geometry(xlen, vlen, slots, current)
+  def format = command
+  def span = memory_command_span(xlen, vlen, format)
+  def lane_bits = index_width(dlen div 8)
+  reg skipped(Bits(SegmentBeats))
   return_setup.valid <== push
   return_setup.bits <== LoadReturnSetup(dlen):
     layout: format.layout
+    first: (span.begin >> lane_bits)[0..RowAddress.packed_width()]
+    last: ((span.end - Bits(vector_span_width(vlen))(1)) >> lane_bits)[0..RowAddress.packed_width()]
+    skipped: skipped
     displacement: format.displacement
     elementwise: current.kind =/= MemoryIssueKind.Contiguous
     seed: format.seed
@@ -88,18 +94,15 @@ sync_circuit VectorLoadSequencer(xlen :: XLen, vlen :: VectorLength, slots :: Po
   def values(data_rows, predicate_rows) = memory_command_rows(xlen, vlen, operand_geometry(xlen, vlen, slots, prepare.bits))
   def row = operands.prepared
   def skip = row.fire() & !row.bits.enabled.any()
-  inst segments(VectorSegmentClaims(xlen, vlen))
-  segments.install.valid <== push
-  segments.install.bits <== operand_geometry(xlen, vlen, slots, prepare.bits)
-  visit |> segments.visit
-  segments.skip.valid <== skip
-  segments.skip.bits <== row.bits.row
+  when push: skipped <== Bits(SegmentBeats)(0)
+  elsewhen skip: skipped <== skipped ||| (Bits(SegmentBeats)(1) << row.bits.row)
   when push: current <== prepare.bits
   predicates <== mux(push, predicate_rows, predicates & !operands.predicate_done)
   when push: unwritten <== data_rows ||| mux(reuse, unwritten, RowSet(0))
   elsewhen (gather_row.valid): unwritten <== unwritten ||| row_event(Bool(#true), gather_row.bits)
+  elsewhen (current.layout.nf.any()): unwritten <== unwritten & !row_event(visit.valid, visit.bits)
   elsewhen (!stream): unwritten <== unwritten & !(row_event(skip, row.bits.row) ||| row_event(write.fire(), write.bits.address))
-  chain.unwritten_vd <== mux(active, mux(current.layout.nf.any(), segments.claims, unwritten), RowSet(0))
+  chain.unwritten_vd <== mux(active, unwritten, RowSet(0))
   chain.unread_v0 <== mux(active, predicates, PredicateSet(0))
   output drain_independent: Bool
   drain_independent <== autonomous_rows(current.kind, current.masked, current.layout.nf) & !(unwritten & chain.older_accesses).any()

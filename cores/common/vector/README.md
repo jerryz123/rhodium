@@ -226,7 +226,7 @@ no synthetic return or write.
 Each load return links to its accepted AGEN fragment; read the virtual and physical
 addresses on that AGEN event. Each VRF write links to
 the returns that supplied its enabled bytes, including bytes retained across
-beats, field visits, or repeated writes from a splat seed.
+beats, transposed groups of field rows, or repeated writes from a splat seed.
 
 Each event is named by its disassembled instruction and captures its PC,
 instruction-owner slot, and row information. The PC and instruction are

@@ -283,12 +283,19 @@ transfer. A declined proof still uses the exact element checker.
 
 For strided segments on both backends, bound the distance between segment starts
 and add the entire final segment before certifying the page. Keep overlapping
-segments on the field checker. The distributed segment sequencers work in
-interleaved logical rows. The beat packer walks to the next row or segment
-boundary, whichever comes first. Retain its field index across logical rows
-and the AQ base across physical splits. A mask skip advances the same cursors
-without allocating a response. Load credits name interleaved offsets, so the
-merger assembles a logical row before it visits independent field claims.
+segments on the field checker. In the distributed backend, keep physical alignment
+outside the two-bank transpose buffers in `distributed/mem/segment.rhdl`.
+Each bank holds one DLEN row per field. Fill and drain advance independently
+on transfers; reserve space before issuing synchronous VS3 reads. Release a
+store claim on capture and a load claim on its field grant or empty-row skip.
+Transpose byte enables with data, padding inactive stream rows at both ends
+and inserting masked holes without consuming returns.
+
+The beat packer stops at the next row or segment boundary, whichever comes
+first. Retain its field index across logical rows and the AQ base across
+physical splits. Load credits name interleaved offsets; the merger assembles
+a logical row before transposition. Trace ancestry follows enabled bytes in
+memory order, retaining a group through its last field.
 
 The checker holds one XLEN-wide raw address per admitted instruction.
 Indexed and single-field unit-stride checks keep the base fixed; strided and
@@ -413,22 +420,14 @@ they carry packing/termination state. Release v0 on its last accepted sample;
 release VS3 on synchronous capture or when a sampled mask proves it unused.
 These can release different VS3 rows on one edge. Count a merger dequeue as
 free space only when the entire buffered source row transfers. For segmented
-stores, advance the field ordinal on grant or mask skip. Carry that visit's
-placement and field identity to the return stage: it updates the single DLEN
-assembly register and releases the field obligation while the next field can
-issue. The final return transfers the assembled beat and releases its field
-regardless of the next grant. A masked store uses the mask-only slot to sample
-the successor while visiting the current beat. Release that v0 row only on its
-last sample, accounting for all interleaved beats in the segment group. At the
-boundary, ordinal zero may issue or skip using the saved enables and post-transfer
-FIFO credit. On denial keep the enables and retry at zero; if the sample was
-blocked, use the normal predicate phase. A wholly empty successor takes its own
-ordered FIFO slot, never the outgoing beat's slot.
-VSSeq shares the partial assembly row with the streaming scatter's cached
-VS3 row. The exclusive checker starts only after older row work drains and
-bypasses ordinary store preparation for a streaming scatter. Keep the scatter
-tag valid only within that stream. Ordinal zero starts a fresh assembly even
-on a masked skip; final fields and fresh scatter returns bypass the register.
+stores, sample v0 once per group. Save it until all field reads or skips
+have issued. Use transpose-bank capacity rather than downstream FIFO credit
+to reserve each synchronous return. At a group boundary, issue field zero of
+the next bank on the final return if the bank is free and v0 is ready. A
+denied read advances neither the field cursor nor the source claims.
+The exclusive checker starts only after older row work drains. A streaming
+scatter bypasses ordinary store preparation; keep its cached VS3 tag valid
+only within that stream, and bypass a fresh return to the current operand.
 RV5Stage and RV2Wide continue to use [backend.rhdl](backend.rhdl) and its
 single sequencer; neither imports distributed scheduling logic.
 
