@@ -96,8 +96,13 @@
     (if (= end width) low (concat (extract (sub1 width) end word) low)))
   (if (concrete? index)
       (if (< (bitvector->natural index) count) (replace (bitvector->natural index)) word)
-      (for/fold ([out word]) ([i (in-range count)])
-        (if (bveq index (bv i (type-of index))) (replace i) out))))
+      ;; Decode each lane once. Selecting full-width copies here expands
+      ;; a single indexed write into a quadratic number of bit selections.
+      (apply concat
+             (for/list ([i (in-range (sub1 count) -1 -1)])
+               (define offset (* i stride))
+               (if (bveq index (bv i (type-of index))) bits
+                   (extract (sub1 (+ offset stride)) offset word))))))
 
 #| Preserve shared contributions when a guarded update both accumulates
    a mask and writes it to a vector. A skipped OR contributes zero, and
@@ -197,6 +202,24 @@
     [(list* op type data children)
      (interpret-strict op type data (for/list ([child children]) (run child)))]))
 
+#| Encode fixed priority with a logarithmic prefix and a one-hot projection.
+   No lane is selected on an empty mask, so every output bit is zero. |#
+(define (first-index requests index-type)
+  (define width (bitvector-size (type-of requests)))
+  (define index-width (bitvector-size index-type))
+  #| Shift by a constant distance, discarding the high prefix bits. |#
+  (define (shift x n)
+    (if (= n width) (bv 0 width) (concat (extract (- width n 1) 0 x) (bv 0 n))))
+  (define prefix
+    (let loop ([x requests] [n 1])
+      (if (>= n width) x (loop (bvor x (shift x n)) (* n 2)))))
+  (define winner (bvand requests (bvnot (shift prefix 1))))
+  (apply concat
+         (for/list ([k (in-range (sub1 index-width) -1 -1)])
+           (define lanes (for/sum ([i (in-range width)] #:when (bitwise-bit-set? i k))
+                           (arithmetic-shift 1 i)))
+           (bvnot (if (bveq (bvand winner (bv lanes width)) (bv 0 width)) (bv 1 1) (bv 0 1))))))
+
 #| Search both suffix and full mask in lane order. Later iterations overwrite
    higher lanes, so the first live suffix lane wins even when lane zero is live. |#
 (define (circular-index requests start)
@@ -235,7 +258,10 @@
      (define cell (extract (sub1 (+ lo stride)) lo word))
      (result (if (equal? type '("bool")) (bveq cell (bv 1 1)) cell) all-defined)]
     [(list "mask-from-index" index) (result (singleton (second type) index) all-defined)]
-    [(list "select-circular" requests start) (result (circular-index requests start) all-defined)]
+    [(list "select-circular" requests start)
+     (result (if (host-equal? start (bv 0 (type-of start)))
+                 (first-index requests (type-of start))
+                 (circular-index requests start)) all-defined)]
     [(list "bits-add" p q) (result (bvadd p q) all-defined)]
     [(list "signed-product" p q)
      (define wide (bitvector (second type)))

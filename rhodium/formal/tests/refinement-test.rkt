@@ -191,3 +191,22 @@
         (and (exn:fail:counterexample? e)
              (>= (hash-ref (exn:fail:counterexample-inputs e) "word") (expt 2 127))))
       (lambda () (check-phase 'step #t (list (cons 'payload (! top-bit))) #:inputs (hash "word" a)))))))
+
+(test-case "fixed priority agrees with a circular search starting at zero"
+  (for ([n '(1 2 3 8 17 32)])
+    (define w (max 1 (integer-length (sub1 n))))
+    (define-symbolic* mask (bitvector n))
+    (define-symbolic* start (bitvector w))
+    (define model
+      (hash "state" (hash) "inputs" (hash "mask" (list "bits" n) "start" (list "bits" w))
+            "outputs" (hash "out" `(("literal" ("bool") #t)
+                                     ("select-circular" ("bits" ,w) #f
+                                      ("input" ("bits" ,n) "mask") ("input" ("bits" ,w) "start"))))))
+    (define (pick cursor)
+      (define-values (index ok)
+        (spec-pin-at model "out" (hash) (hash "mask" mask "start" cursor)))
+      (check-true ok)
+      index)
+    (define actual (pick (bv 0 w)))
+    (define reference (pick start))
+    (check-true (unsat? (solve (assert (&& (bveq start (bv 0 w)) (! (bveq reference actual)))))))))

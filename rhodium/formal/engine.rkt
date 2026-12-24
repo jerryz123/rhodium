@@ -155,7 +155,7 @@
 (define (zero-completion path id width) (bv 0 width))
 
 #| Bind one occurrence without evaluating its inputs, outputs or partial operations. |#
-(define (bind-module modules module input-values path obligations ancestors completion)
+(define (bind-module modules module input-values path obligations ancestors completion predicates?)
   (define module-id (required module "id" "module"))
   (when (set-member? ancestors module-id)
     (error 'rhodium-formal "recursive module hierarchy at ~a" path))
@@ -213,7 +213,7 @@
       (define instance-name (operation-attribute operation "name"))
       (define bound
         (bind-module modules child child-values (string-append path "." instance-name)
-                     obligations (set-add ancestors module-id) completion))
+                     obligations (set-add ancestors module-id) completion predicates?))
       (define result-ids (required operation "results" "instance"))
       (define output-ports (required child "outputs" "child module"))
       (unless (= (length result-ids) (length output-ports))
@@ -248,9 +248,18 @@
       ["rtl.instance" (eval-instance operation result-id)]
       ["rtl.constant" (bv (operation-attribute operation "value") result-width)]
       ["rtl.dont_care" (completion path (hash-ref operation "id") result-width)]
-      ["rtl.not" (bvnot (car operands))]
-      ["rtl.and" (bvand (first operands) (second operands))]
-      ["rtl.or" (bvor (first operands) (second operands))]
+      ["rtl.not"
+       (if (and predicates? (= result-width 1))
+           (bv-boolean (! (bveq (car operands) (bv 1 1))))
+           (bvnot (car operands)))]
+      ["rtl.and"
+       (if (and predicates? (= result-width 1))
+           (bv-boolean (&& (bveq (first operands) (bv 1 1)) (bveq (second operands) (bv 1 1))))
+           (bvand (first operands) (second operands)))]
+      ["rtl.or"
+       (if (and predicates? (= result-width 1))
+           (bv-boolean (|| (bveq (first operands) (bv 1 1)) (bveq (second operands) (bv 1 1))))
+           (bvor (first operands) (second operands)))]
       ;; Explicit symbolic folds retain every operand; host short-circuit loops
       ;; must not treat a symbolic Boolean term as a concrete truth value.
       ["rtl.any"
@@ -292,9 +301,21 @@
        (define selector-width
          (value-width
           (module-value module (first (required operation "operands" "mux")))))
-       (for/fold ([selected default])
-                 ([key (in-list keys)] [choice (in-list choices)])
-         (if (bveq selector (bv key selector-width)) choice selected))]
+       ;; Exhaustive vector reads have no reachable default. Keep predicate
+       ;; lanes Boolean throughout the selection, as in the spec interpreter.
+       (define exhaustive?
+         (and predicates? (= (integer-length (sub1 (length keys))) selector-width)
+              (= (length keys) (arithmetic-shift 1 selector-width))
+              (equal? keys (range (length keys)))))
+       (cond
+         [(and exhaustive? (= result-width 1))
+          (bv-boolean
+           (for/fold ([selected #f]) ([key (in-list keys)] [choice (in-list choices)])
+             (if (bveq selector (bv key selector-width)) (bveq choice (bv 1 1)) selected)))]
+         [else
+          (for/fold ([selected (if exhaustive? (bv 0 result-width) default)])
+                    ([key (in-list keys)] [choice (in-list choices)])
+            (if (bveq selector (bv key selector-width)) choice selected))])]
       ["rtl.decode"
        (define selector (first operands))
        (define selector-id (first (required operation "operands" "decode")))
@@ -389,13 +410,13 @@
    check-domains))
 
 #| Evaluate the top occurrence on the supplied bitvector inputs. |#
-(define (interpret-top-bv index inputs [obligations #f] [completion fresh-completion])
+(define (interpret-top-bv index inputs [obligations #f] [completion fresh-completion] #:predicates? [predicates? #f])
   (define modules (hash-ref index "modules"))
   (define top (hash-ref modules (hash-ref index "top")))
   (define drivers
     (for/hash ([(name value) (in-hash inputs)])
       (values name (lambda () value))))
-  (define root (bind-module modules top drivers (required top "name" "top module") obligations (set) completion))
+  (define root (bind-module modules top drivers (required top "name" "top module") obligations (set) completion predicates?))
   (when obligations ((occurrence-check-domains root)))
   (for/hash ([(name read-output) (in-hash (occurrence-outputs root))])
     (values name (read-output))))
@@ -701,7 +722,9 @@
         (error 'step_transition "watched address width differs from memory port"))
       (hash-set ports (hash-ref w "name") index)))
   (define obligations (box '()))
-  (define observed (interpret-top-bv (hash-ref plan "index") all-inputs obligations))
+  ;; Clocked refinement compares decoded transition enables against logical
+  ;; spec predicates. Leave combinational packed-output proofs in bitvector form.
+  (define observed (interpret-top-bv (hash-ref plan "index") all-inputs obligations #:predicates? #t))
   #| Translate synthetic port names back to externally identified results. |#
   (define (project descriptors field)
     (for/hash ([entry (in-list descriptors)])
